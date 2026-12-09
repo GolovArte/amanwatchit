@@ -172,4 +172,85 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
     const persistedTheme = await userAgent.get('/api/v1/settings/appearance');
     expect(persistedTheme.body.new_year_theme_enabled).toBe(false);
   });
+
+  it('мигрирует старую таблицу watched_entries без категории game без потери записей', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { runMigrations } = await import('../server/db/database.ts');
+    db = new Database(':memory:');
+
+    // Simulate legacy SQLite DB created before 'game' was added to watched_entries CHECK constraint
+    db.exec(`
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'premium', 'admin')),
+        coins_balance INTEGER NOT NULL DEFAULT 0 CHECK (coins_balance >= 0),
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE titles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tmdb_id INTEGER UNIQUE,
+        media_type TEXT NOT NULL DEFAULT 'movie',
+        name TEXT NOT NULL,
+        original_name TEXT,
+        overview TEXT,
+        poster_url TEXT,
+        backdrop_url TEXT,
+        release_date TEXT,
+        tmdb_rating REAL,
+        imdb_id TEXT,
+        genres TEXT NOT NULL DEFAULT '[]',
+        raw_payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE watched_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+        custom_name TEXT,
+        category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'other')),
+        watched_date TEXT NOT NULL,
+        rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
+        notes TEXT,
+        added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+
+    runMigrations(db);
+
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const agent = request.agent(app);
+
+    const reg = await agent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'GamerOne', password: 'password123' });
+    expect(reg.status).toBe(201);
+
+    const movieRes = await agent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ name: 'Matrix', category: 'movie', watch_status: 'watched', watched_date: '2026-01' });
+    expect(movieRes.status).toBe(201);
+
+    const gameRes = await agent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        igdb_id: 1942,
+        media_type: 'game',
+        category: 'game',
+        watch_status: 'plan_to_watch',
+        watched_date: '2026-12',
+      });
+    expect(gameRes.status).toBe(201);
+    expect(gameRes.body.category).toBe('game');
+    expect(gameRes.body.title?.igdb_id).toBe(1942);
+  });
 });

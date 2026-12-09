@@ -444,11 +444,12 @@ export function resolveOrCreateManualTitle(
   const tx = db.transaction(() => {
     const allTitleRows = db
       .prepare(
-        'SELECT id, tmdb_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
+        'SELECT id, tmdb_id, igdb_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL OR igdb_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
       )
       .all() as Array<{
       id: number;
       tmdb_id: number | null;
+      igdb_id: number | null;
       name: string;
       original_name: string | null;
       raw_payload: string;
@@ -462,6 +463,7 @@ export function resolveOrCreateManualTitle(
     if (existingByName) {
       if (
         existingByName.tmdb_id === null &&
+        existingByName.igdb_id === null &&
         seasons &&
         seasons.length > 0 &&
         extractSeasonsFromRawPayload(existingByName.raw_payload).length === 0

@@ -289,7 +289,11 @@ export function runMigrations(db: AppDatabase): void {
   const catalogSchemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'catalog_items'")
     .get() as { sql: string } | undefined;
-  if (catalogSchemaRow && /title_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(catalogSchemaRow.sql)) {
+  if (
+    catalogSchemaRow &&
+    (/title_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(catalogSchemaRow.sql) ||
+      !catalogSchemaRow.sql.includes("'game'"))
+  ) {
     db.pragma('foreign_keys = OFF');
     try {
       const migrateCatalog = db.transaction(() => {
@@ -351,6 +355,52 @@ export function runMigrations(db: AppDatabase): void {
     db.exec('ALTER TABLE watched_entries ADD COLUMN watched_episode INTEGER NOT NULL DEFAULT 0');
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_watched_entries_status ON watched_entries(watch_status)');
+
+  // Idempotent migration for existing SQLite databases created before 'game' category in watched_entries CHECK constraint
+  const watchedSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watched_entries'")
+    .get() as { sql: string } | undefined;
+
+  if (watchedSchemaRow?.sql && !watchedSchemaRow.sql.includes("'game'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateWatched = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE watched_entries_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+            custom_name TEXT,
+            category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+            watch_status TEXT NOT NULL DEFAULT 'watched' CHECK (watch_status IN ('watched', 'watching', 'plan_to_watch')),
+            watched_season INTEGER NOT NULL DEFAULT 0 CHECK (watched_season >= 0),
+            watched_episode INTEGER NOT NULL DEFAULT 0 CHECK (watched_episode >= 0),
+            watched_date TEXT NOT NULL,
+            rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
+            notes TEXT,
+            added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO watched_entries_new (
+            id, title_id, custom_name, category, watch_status,
+            watched_season, watched_episode, watched_date, rating,
+            notes, added_by_user_id, created_at
+          )
+          SELECT
+            id, title_id, custom_name, category, COALESCE(watch_status, 'watched'),
+            COALESCE(watched_season, 0), COALESCE(watched_episode, 0), watched_date, rating,
+            notes, added_by_user_id, created_at
+          FROM watched_entries;
+          DROP TABLE watched_entries;
+          ALTER TABLE watched_entries_new RENAME TO watched_entries;
+          CREATE INDEX IF NOT EXISTS idx_watched_entries_date ON watched_entries(watched_date DESC);
+          CREATE INDEX IF NOT EXISTS idx_watched_entries_status ON watched_entries(watch_status);
+        `);
+      });
+      migrateWatched.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   // Idempotent backfill: ensure every watched entry belongs to the shared `titles` catalog
   const unlinkedWatched = db
