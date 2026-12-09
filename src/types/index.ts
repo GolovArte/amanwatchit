@@ -1,3 +1,8 @@
+import type { AuctionType } from './auctionModes';
+
+export * from './auctionModes';
+export * from './minigames';
+
 export type UserRole = 'user' | 'premium' | 'admin';
 
 export type TitleCategory = 'movie' | 'series' | 'cartoon' | 'anime' | 'game' | 'other';
@@ -8,7 +13,7 @@ export type CatalogStatus = 'active' | 'archived';
 
 export type AuctionStatus = 'draft' | 'active' | 'completed';
 
-export type TransactionReason = 'daily_bonus' | 'bet' | 'refund' | 'admin_grant';
+export type TransactionReason = 'daily_bonus' | 'bet' | 'refund' | 'admin_grant' | 'minigame_reward';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -194,6 +199,21 @@ export interface WatchedEntryDTO {
   title: TitleDTO | null;
 }
 
+export type WatchedMediaDomain = 'video' | 'game';
+
+export interface WatchedCollectionDTO {
+  id: number;
+  user_id: number;
+  username: string;
+  media_domain: WatchedMediaDomain;
+  name: string;
+  rating: number | null;
+  notes: string | null;
+  entry_ids: number[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface WatchedUserSummaryDTO {
   id: number;
   username: string;
@@ -256,6 +276,10 @@ export interface AuctionLotDTO {
   admin_bonus_weight: number;
   effective_weight: number;
   probability: number;
+  wheel_weight?: number;
+  wheel_probability?: number;
+  elimination_order?: number | null;
+  eliminated_at?: string | null;
   is_active: boolean;
   is_mandatory_min: boolean;
   created_at: string;
@@ -272,15 +296,59 @@ export interface SpinSectorSnapshot {
   coins_total: number;
   admin_bonus_weight: number;
   effective_weight: number;
+  wheel_weight?: number;
   probability: number;
   start_angle: number;
   end_angle: number;
+}
+
+export interface SpinResultPayload {
+  sectors: SpinSectorSnapshot[];
+  roll_value: number;
+  target_angle: number;
+  winner: SpinSectorSnapshot | null;
+  eliminated?: SpinSectorSnapshot | null;
+  picked?: SpinSectorSnapshot | null;
+  remaining_count?: number;
+  round_number?: number;
+  rounds_count?: number;
+  auction_type?: AuctionType;
+}
+
+export interface AuctionSpinRoundDTO {
+  id: number;
+  auction_id: number;
+  round_number: number;
+  auction_type: AuctionType;
+  created_by_admin_id: number;
+  created_by_admin_username?: string;
+  total_weight: number;
+  seed_hash: string;
+  seed: string;
+  picked_lot_id: number;
+  eliminated_lot_id: number | null;
+  eliminated_title_name: string | null;
+  eliminated_poster_url: string | null;
+  eliminated_category: TitleCategory | null;
+  winner_lot_id: number | null;
+  winner_title_name: string | null;
+  winner_poster_url: string | null;
+  winner_category: TitleCategory | null;
+  remaining_lots_count: number;
+  is_final: boolean;
+  result_payload: SpinResultPayload;
+  created_at: string;
 }
 
 export interface SpinResultDTO {
   id: number;
   auction_id: number;
   auction_name?: string;
+  auction_type?: AuctionType;
+  round_id?: number;
+  round_number?: number;
+  is_final?: boolean;
+  remaining_lots_count?: number;
   created_by_admin_id: number;
   created_by_admin_username?: string;
   status: SpinStatus;
@@ -291,19 +359,64 @@ export interface SpinResultDTO {
   winner_title_name: string;
   winner_poster_url: string | null;
   winner_category: TitleCategory;
+  eliminated_lot_id?: number | null;
+  eliminated_title_name?: string | null;
+  eliminated_poster_url?: string | null;
+  eliminated_category?: TitleCategory | null;
   result_payload: {
     sectors: SpinSectorSnapshot[];
     roll_value: number;
     target_angle: number;
     winner: SpinSectorSnapshot;
+    eliminated?: SpinSectorSnapshot | null;
+    picked?: SpinSectorSnapshot | null;
+    remaining_count?: number;
+    round_number?: number;
+    rounds_count?: number;
+    auction_type?: AuctionType;
   };
   created_at: string;
   completed_at: string | null;
 }
 
+export interface SpinEliminationStepDTO {
+  id: number;
+  round_id: number;
+  round_number: number;
+  auction_id: number;
+  auction_name?: string;
+  auction_type: AuctionType;
+  is_final: false;
+  remaining_lots_count: number;
+  created_by_admin_id: number;
+  created_by_admin_username?: string;
+  status: SpinStatus;
+  total_weight: number;
+  seed_hash: string;
+  seed: string;
+  eliminated_lot_id: number;
+  eliminated_title_name: string;
+  eliminated_poster_url: string | null;
+  eliminated_category: TitleCategory;
+  winner_lot_id: null;
+  winner_title_name: null;
+  winner_poster_url: null;
+  winner_category: null;
+  result_payload: SpinResultPayload;
+  created_at: string;
+  completed_at: null;
+}
+
+export type SpinStepResultDTO = SpinResultDTO | SpinEliminationStepDTO;
+
+export function isFinalSpinResult(spin: SpinStepResultDTO): spin is SpinResultDTO {
+  return spin.is_final !== false && spin.winner_lot_id !== null;
+}
+
 export interface AuctionDTO {
   id: number;
   name: string;
+  auction_type: AuctionType;
   categories: TitleCategory[];
   status: AuctionStatus;
   created_by_admin_id: number;
@@ -312,7 +425,10 @@ export interface AuctionDTO {
   completed_at: string | null;
   total_effective_weight: number;
   lots_count: number;
+  remaining_lots_count?: number;
+  eliminated_lots_count?: number;
   lots?: AuctionLotDTO[];
+  rounds?: AuctionSpinRoundDTO[];
   mandatory_missing_catalog_item_ids?: number[];
   min_coins_threshold?: number | null;
   spin?: SpinResultDTO | null;
@@ -348,6 +464,7 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   bet: 'Инвестиция в лот',
   refund: 'Возврат е-баллов',
   admin_grant: 'Начисление админа',
+  minigame_reward: 'Награда за мини-игру',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {

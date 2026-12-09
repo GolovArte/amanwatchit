@@ -9,7 +9,9 @@ import type {
   TitleLotStatus,
   TitleSeasonDTO,
   UserRole,
+  WatchedCollectionDTO,
   WatchedEntryDTO,
+  WatchedMediaDomain,
   WatchedUserSummaryDTO,
   WatchStatus,
 } from '../../src/types/index.ts';
@@ -630,6 +632,10 @@ export function updateWatchedEntry(
      WHERE id = ?`
   ).run(nextStatus, nextCategory, nextSeason, nextEpisode, nextDate, nextRating, nextNotes, entryId);
 
+  if (nextStatus !== 'watched') {
+    db.prepare('DELETE FROM watched_collection_items WHERE watched_entry_id = ?').run(entryId);
+  }
+
   const updated = getWatchedRowById(db, entryId)!;
   return hydrateWatchedRow(db, updated);
 }
@@ -753,6 +759,342 @@ export function promoteWatchedEntryToLot(
     catalog_item: getCatalogItemById(db, catalogItemId, actorUserId),
     entry: hydrateWatchedRow(db, updatedRow),
   };
+}
+
+interface WatchedCollectionRow {
+  id: number;
+  user_id: number;
+  username: string;
+  media_domain: string;
+  name: string;
+  rating: number | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function assertValidMediaDomain(value: unknown): WatchedMediaDomain {
+  if (value === 'video' || value === 'game') {
+    return value;
+  }
+  throw new AppError(400, 'Неверный тип коллекции. Допустимы: video, game.');
+}
+
+function parseCollectionName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name) {
+    throw new AppError(400, 'Укажите название коллекции.');
+  }
+  if (name.length > 120) {
+    throw new AppError(400, 'Название коллекции не может превышать 120 символов.');
+  }
+  return name;
+}
+
+function parseCollectionNotes(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new AppError(400, 'Заметка коллекции должна быть строкой.');
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 4000) : null;
+}
+
+function parseCollectionEntryIds(value: unknown): number[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new AppError(400, 'Список тайтлов коллекции должен быть массивом.');
+  }
+  if (value.length > 200) {
+    throw new AppError(400, 'В одной коллекции не может быть более 200 записей.');
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const raw of value) {
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор записи в коллекции.');
+    }
+    if (!seen.has(num)) {
+      seen.add(num);
+      result.push(num);
+    }
+  }
+  return result;
+}
+
+function validateCollectionEntries(
+  db: AppDatabase,
+  ownerUserId: number,
+  mediaDomain: WatchedMediaDomain,
+  entryIds: number[]
+): void {
+  if (entryIds.length === 0) return;
+
+  const stmt = db.prepare(
+    `SELECT w.id, w.added_by_user_id, w.category, w.watch_status, t.media_type AS title_media_type, t.igdb_id AS title_igdb_id
+     FROM watched_entries w
+     LEFT JOIN titles t ON t.id = w.title_id
+     WHERE w.id = ?`
+  );
+
+  for (const entryId of entryIds) {
+    const row = stmt.get(entryId) as
+      | {
+          id: number;
+          added_by_user_id: number;
+          category: TitleCategory;
+          watch_status: WatchStatus;
+          title_media_type: string | null;
+          title_igdb_id: number | null;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new AppError(404, 'Одна из выбранных записей в списке просмотра не найдена.');
+    }
+    if (row.added_by_user_id !== ownerUserId) {
+      throw new AppError(403, 'В коллекцию можно добавлять только записи её владельца.');
+    }
+    if (row.watch_status !== 'watched') {
+      throw new AppError(
+        400,
+        'В коллекцию можно добавлять только записи из категории «Просмотрено» / «Пройдено».'
+      );
+    }
+    const entryIsGame = isGameEntry(row.category, {
+      media_type: row.title_media_type ?? '',
+      igdb_id: row.title_igdb_id ?? null,
+    });
+    const entryDomain: WatchedMediaDomain = entryIsGame ? 'game' : 'video';
+    if (entryDomain !== mediaDomain) {
+      throw new AppError(400, 'Нельзя смешивать фильмы/сериалы и игры в одной коллекции.');
+    }
+  }
+}
+
+function hydrateWatchedCollectionRow(
+  db: AppDatabase,
+  row: WatchedCollectionRow
+): WatchedCollectionDTO {
+  const items = db
+    .prepare(
+      `SELECT wci.watched_entry_id
+       FROM watched_collection_items wci
+       JOIN watched_entries w ON w.id = wci.watched_entry_id
+       WHERE wci.collection_id = ? AND w.watch_status = 'watched'
+       ORDER BY wci.sort_order ASC, wci.added_at ASC, wci.watched_entry_id ASC`
+    )
+    .all(row.id) as Array<{ watched_entry_id: number }>;
+
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    username: row.username,
+    media_domain: row.media_domain === 'game' ? 'game' : 'video',
+    name: row.name,
+    rating: row.rating,
+    notes: row.notes,
+    entry_ids: items.map((i) => i.watched_entry_id),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function getWatchedCollectionById(db: AppDatabase, collectionId: number): WatchedCollectionDTO | null {
+  const row = db
+    .prepare(
+      `SELECT
+         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.created_at, c.updated_at
+       FROM watched_collections c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.id = ?`
+    )
+    .get(collectionId) as WatchedCollectionRow | undefined;
+
+  return row ? hydrateWatchedCollectionRow(db, row) : null;
+}
+
+export function listWatchedCollections(
+  db: AppDatabase,
+  filterUserId?: number,
+  filterMediaDomain?: WatchedMediaDomain
+): WatchedCollectionDTO[] {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (filterUserId !== undefined) {
+    conditions.push('c.user_id = ?');
+    params.push(filterUserId);
+  }
+  if (filterMediaDomain !== undefined) {
+    conditions.push('c.media_domain = ?');
+    params.push(assertValidMediaDomain(filterMediaDomain));
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT
+         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.created_at, c.updated_at
+       FROM watched_collections c
+       JOIN users u ON u.id = c.user_id
+       ${whereClause}
+       ORDER BY c.updated_at DESC, c.id DESC`
+    )
+    .all(...params) as WatchedCollectionRow[];
+
+  return rows.map((row) => hydrateWatchedCollectionRow(db, row));
+}
+
+export function createWatchedCollection(
+  db: AppDatabase,
+  actorUserId: number,
+  payload: {
+    name?: unknown;
+    media_domain?: unknown;
+    rating?: unknown;
+    notes?: unknown;
+    entry_ids?: unknown;
+  }
+): WatchedCollectionDTO {
+  const name = parseCollectionName(payload.name);
+  const mediaDomain: WatchedMediaDomain =
+    payload.media_domain !== undefined && payload.media_domain !== null && payload.media_domain !== ''
+      ? assertValidMediaDomain(payload.media_domain)
+      : 'video';
+  const rating = parseOptionalRating(payload.rating);
+  const notes = parseCollectionNotes(payload.notes);
+  const entryIds = parseCollectionEntryIds(payload.entry_ids);
+
+  const tx = db.transaction(() => {
+    validateCollectionEntries(db, actorUserId, mediaDomain, entryIds);
+
+    const info = db
+      .prepare(
+        `INSERT INTO watched_collections (user_id, media_domain, name, rating, notes)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(actorUserId, mediaDomain, name, rating, notes);
+
+    const collectionId = Number(info.lastInsertRowid);
+    if (entryIds.length > 0) {
+      const detachStmt = db.prepare(
+        'DELETE FROM watched_collection_items WHERE watched_entry_id = ?'
+      );
+      const insertItemStmt = db.prepare(
+        `INSERT INTO watched_collection_items (collection_id, watched_entry_id, sort_order)
+         VALUES (?, ?, ?)`
+      );
+      entryIds.forEach((entryId, idx) => {
+        detachStmt.run(entryId);
+        insertItemStmt.run(collectionId, entryId, idx);
+      });
+    }
+
+    return collectionId;
+  });
+
+  const collectionId = tx.immediate();
+  return getWatchedCollectionById(db, collectionId)!;
+}
+
+export function updateWatchedCollection(
+  db: AppDatabase,
+  collectionId: number,
+  actorUserId: number,
+  actorRole: UserRole,
+  payload: {
+    name?: unknown;
+    rating?: unknown;
+    notes?: unknown;
+    entry_ids?: unknown;
+  }
+): WatchedCollectionDTO {
+  const existing = db
+    .prepare(
+      'SELECT id, user_id, media_domain, name, rating, notes FROM watched_collections WHERE id = ?'
+    )
+    .get(collectionId) as
+    | {
+        id: number;
+        user_id: number;
+        media_domain: string;
+        name: string;
+        rating: number | null;
+        notes: string | null;
+      }
+    | undefined;
+
+  if (!existing) {
+    throw new AppError(404, 'Коллекция не найдена.');
+  }
+  if (actorRole !== 'admin' && existing.user_id !== actorUserId) {
+    throw new AppError(403, 'Редактировать коллекцию может только её владелец или администратор.');
+  }
+
+  const nextName = payload.name !== undefined ? parseCollectionName(payload.name) : existing.name;
+  const nextRating =
+    payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.rating;
+  const nextNotes =
+    payload.notes !== undefined ? parseCollectionNotes(payload.notes) : existing.notes;
+  const hasEntryIdsUpdate = payload.entry_ids !== undefined;
+  const nextEntryIds = hasEntryIdsUpdate ? parseCollectionEntryIds(payload.entry_ids) : [];
+  const mediaDomain: WatchedMediaDomain = existing.media_domain === 'game' ? 'game' : 'video';
+
+  const tx = db.transaction(() => {
+    if (hasEntryIdsUpdate) {
+      validateCollectionEntries(db, existing.user_id, mediaDomain, nextEntryIds);
+    }
+
+    db.prepare(
+      `UPDATE watched_collections
+       SET name = ?, rating = ?, notes = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextName, nextRating, nextNotes, collectionId);
+
+    if (hasEntryIdsUpdate) {
+      db.prepare('DELETE FROM watched_collection_items WHERE collection_id = ?').run(collectionId);
+      if (nextEntryIds.length > 0) {
+        const detachStmt = db.prepare(
+          'DELETE FROM watched_collection_items WHERE watched_entry_id = ?'
+        );
+        const insertItemStmt = db.prepare(
+          `INSERT INTO watched_collection_items (collection_id, watched_entry_id, sort_order)
+           VALUES (?, ?, ?)`
+        );
+        nextEntryIds.forEach((entryId, idx) => {
+          detachStmt.run(entryId);
+          insertItemStmt.run(collectionId, entryId, idx);
+        });
+      }
+    }
+  });
+
+  tx.immediate();
+  return getWatchedCollectionById(db, collectionId)!;
+}
+
+export function deleteWatchedCollection(
+  db: AppDatabase,
+  collectionId: number,
+  actorUserId: number,
+  actorRole: UserRole
+): { ok: true } {
+  const existing = db
+    .prepare('SELECT id, user_id FROM watched_collections WHERE id = ?')
+    .get(collectionId) as { id: number; user_id: number } | undefined;
+
+  if (!existing) {
+    throw new AppError(404, 'Коллекция не найдена.');
+  }
+  if (actorRole !== 'admin' && existing.user_id !== actorUserId) {
+    throw new AppError(403, 'Удалить коллекцию может только её владелец или администратор.');
+  }
+
+  // ON DELETE CASCADE removes links in watched_collection_items only; watched_entries remain intact
+  db.prepare('DELETE FROM watched_collections WHERE id = ?').run(collectionId);
+  return { ok: true };
 }
 
 interface CalendarRow {

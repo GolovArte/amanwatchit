@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Lock, ShieldCheck, Timer } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Flame, Lock, ShieldCheck, Timer, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
+import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import {
   DEFAULT_SPIN_DURATION_SEC,
   MAX_SPIN_DURATION_SEC,
@@ -18,8 +19,10 @@ import {
   AUCTION_STATUS_LABELS,
   CATEGORY_LABELS,
   formatAuctionCategoriesLabel,
+  getAuctionModeDefinition,
   hasActivePremiumPrivileges,
-  type SpinResultDTO,
+  type AuctionType,
+  type SpinStepResultDTO,
 } from '../../types';
 
 export function AuctionDetailPage() {
@@ -43,6 +46,31 @@ export function AuctionDetailPage() {
     enabled: Number.isInteger(auctionId) && auctionId > 0,
   });
 
+  const invalidateAfterSpin = () => {
+    queryClient.invalidateQueries({ queryKey: ['auction', auctionId] });
+    queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+    queryClient.invalidateQueries({ queryKey: ['auctions'] });
+    queryClient.invalidateQueries({ queryKey: ['spins'] });
+    queryClient.invalidateQueries({ queryKey: ['winners'] });
+    queryClient.invalidateQueries({ queryKey: ['catalog'] });
+    queryClient.invalidateQueries({ queryKey: ['site-titles'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+  };
+
+  const updateTypeMutation = useMutation({
+    mutationFn: (auctionType: AuctionType) =>
+      api.updateAuction(auctionId, { auction_type: auctionType }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['auction', auctionId], updated);
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      notify(`Тип аукциона: «${getAuctionModeDefinition(updated.auction_type).label}».`, 'info');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось изменить тип аукциона.', 'error');
+    },
+  });
+
   const startMutation = useMutation({
     mutationFn: () => api.startAuction(auctionId),
     onSuccess: (updated) => {
@@ -58,15 +86,6 @@ export function AuctionDetailPage() {
 
   const spinMutation = useMutation({
     mutationFn: () => api.spinAuction(auctionId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['auction', auctionId] });
-      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
-      queryClient.invalidateQueries({ queryKey: ['auctions'] });
-      queryClient.invalidateQueries({ queryKey: ['spins'] });
-      queryClient.invalidateQueries({ queryKey: ['winners'] });
-      queryClient.invalidateQueries({ queryKey: ['catalog'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
-    },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось выполнить розыгрыш.', 'error');
     },
@@ -93,14 +112,23 @@ export function AuctionDetailPage() {
   }
 
   const auction = auctionQuery.data;
+  const auctionMode = getAuctionModeDefinition(auction.auction_type);
+  const isEliminationMode = auctionMode.id === 'elimination';
   const lots = auction.lots ?? [];
+  const rounds = auction.rounds ?? [];
+  const survivingLots = lots.filter((l) => l.elimination_order == null);
+  const eliminatedLots = lots
+    .filter((l) => l.elimination_order != null)
+    .sort((a, b) => (a.elimination_order ?? 0) - (b.elimination_order ?? 0));
+  const orderedLots = [...survivingLots, ...eliminatedLots];
+  const nextRoundNumber = rounds.length + 1;
   const missingMandatoryCount = auction.mandatory_missing_catalog_item_ids?.length ?? 0;
 
-  const wheelSectors = lots.map((lot) => ({
+  const wheelSectors = survivingLots.map((lot) => ({
     lot_id: lot.id,
     title_name: lot.title.name,
-    effective_weight: lot.effective_weight,
-    probability: lot.probability,
+    effective_weight: lot.wheel_weight ?? lot.effective_weight,
+    probability: lot.wheel_probability ?? lot.probability,
   }));
 
   const canManageAuction = hasActivePremiumPrivileges(user);
@@ -108,9 +136,10 @@ export function AuctionDetailPage() {
     canManageAuction &&
     auction.status === 'active' &&
     !auction.spin &&
+    survivingLots.length > 0 &&
     auction.total_effective_weight > 0;
 
-  const handleSpin = async (): Promise<SpinResultDTO> => {
+  const handleSpin = async (): Promise<SpinStepResultDTO> => {
     setSpinDurationDraft(String(effectiveSpinDurationSec));
     saveSpinDurationSec(effectiveSpinDurationSec);
     setIsWheelAnimating(true);
@@ -123,6 +152,12 @@ export function AuctionDetailPage() {
   };
 
   const isWinnerRevealed = Boolean(auction.spin) && !isWheelAnimating && !spinMutation.isPending;
+
+  const spinButtonLabel = isEliminationMode
+    ? survivingLots.length === 2
+      ? 'Финальная прокрутка'
+      : `Крутить раунд #${nextRoundNumber}`
+    : 'Крутить колесо';
 
   return (
     <div className="space-y-8">
@@ -139,6 +174,8 @@ export function AuctionDetailPage() {
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div>
             <div className="text-xs text-[#9A968E] flex flex-wrap items-center gap-2 mb-1">
+              <span className="text-[#D4A853] font-medium">{auctionMode.label}</span>
+              <span aria-hidden="true">·</span>
               <span>{formatAuctionCategoriesLabel(auction.categories)}</span>
               <span aria-hidden="true">·</span>
               <span
@@ -186,6 +223,34 @@ export function AuctionDetailPage() {
         </div>
       </div>
 
+      {/* Mode Switcher in draft */}
+      {auction.status === 'draft' && (
+        <AuctionTypeSwitcher
+          value={auction.auction_type}
+          onChange={(nextType) => updateTypeMutation.mutate(nextType)}
+          disabled={!canManageAuction || updateTypeMutation.isPending}
+          lockedReason={!canManageAuction ? 'Меняет Аман / Админ' : undefined}
+        />
+      )}
+
+      {/* Active elimination progress bar */}
+      {auction.status === 'active' && isEliminationMode && (
+        <div className="p-4 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/[0.08] flex flex-wrap items-center justify-between gap-3 text-sm">
+          <div className="flex items-center gap-2.5 text-[#FCA5A5]">
+            <Flame className="w-4 h-4 text-[#F87171] shrink-0" />
+            <span>
+              Колесо на выбывание ·{' '}
+              <strong className="text-[#F5F3EE]">
+                {survivingLots.length === 2 ? 'Финальный раунд' : `Раунд #${nextRoundNumber}`}
+              </strong>
+            </span>
+          </div>
+          <span className="font-mono text-xs tabular-nums text-[#D4A853]">
+            Осталось на колесе: {survivingLots.length} из {lots.length}
+          </span>
+        </div>
+      )}
+
       {/* Warning banner if draft is missing mandatory invested lots */}
       {auction.status === 'draft' && missingMandatoryCount > 0 && (
         <div className="p-4 rounded-xl border border-[#EAB308]/35 bg-[#EAB308]/[0.07] flex items-start gap-3 text-sm text-[#FDE68A]">
@@ -202,8 +267,13 @@ export function AuctionDetailPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Wheel primary anchor */}
         <section className="lg:col-span-7 min-w-0 rounded-xl border border-white/[0.08] bg-[#141419] p-6 sm:p-8 space-y-4">
-          {canManageAuction && (
-            <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-[#9A968E]">
+              Режим: <strong className="text-[#D4A853]">{auctionMode.label}</strong> ·{' '}
+              {auctionMode.sectorShareLabel}
+            </span>
+
+            {canManageAuction && (
               <label
                 title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
                 className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs text-[#9A968E]"
@@ -244,8 +314,9 @@ export function AuctionDetailPage() {
                 />
                 <span className="text-[11px] text-[#9A968E]">сек</span>
               </label>
-            </div>
-          )}
+            )}
+          </div>
+
           <WheelCanvas
             sectors={wheelSectors}
             spinResult={auction.spin ?? null}
@@ -253,42 +324,56 @@ export function AuctionDetailPage() {
             isRequestingSpin={spinMutation.isPending}
             onSpin={handleSpin}
             spinDurationSec={effectiveSpinDurationSec}
+            auctionType={auction.auction_type}
+            spinButtonLabel={spinButtonLabel}
             onAnimationStateChange={setIsWheelAnimating}
+            onWinnerModalClose={invalidateAfterSpin}
           />
         </section>
 
-        {/* Lots & probabilities */}
+        {/* Lots & probabilities + rounds log + audit */}
         <section className="lg:col-span-5 space-y-5">
           <div className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
-            <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
+            <div className="p-5 border-b border-white/[0.08] flex items-center justify-between gap-2">
               <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-                Лоты и вероятности
+                Лоты и {isEliminationMode ? 'выбывание' : 'вероятности'}
               </h2>
               <span className="text-xs font-mono tabular-nums text-[#D4A853]">
                 Всего вес: {auction.total_effective_weight}
               </span>
             </div>
 
-            {lots.length === 0 ? (
+            {orderedLots.length === 0 ? (
               <div className="p-6 text-sm text-[#9A968E]">
                 В аукцион ещё не добавлены лоты.
               </div>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {lots.map((lot) => {
+                {orderedLots.map((lot) => {
                   const isWinner = isWinnerRevealed && auction.spin?.winner_lot_id === lot.id;
+                  const isEliminated = lot.elimination_order != null;
+                  const displayShare = (lot.wheel_probability ?? lot.probability) * 100;
+
                   return (
                     <div
                       key={lot.id}
                       className={`p-4 flex items-center justify-between gap-4 ${
-                        isWinner ? 'bg-[#D4A853]/12' : ''
+                        isWinner
+                          ? 'bg-[#D4A853]/12'
+                          : isEliminated
+                          ? 'bg-[#0B0B0E]/45 opacity-60'
+                          : ''
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <p
                             className={`text-sm font-semibold truncate ${
-                              isWinner ? 'text-[#D4A853]' : 'text-[#F5F3EE]'
+                              isWinner
+                                ? 'text-[#D4A853]'
+                                : isEliminated
+                                ? 'text-[#9A968E] line-through decoration-[#EF4444]/70'
+                                : 'text-[#F5F3EE]'
                             }`}
                           >
                             {lot.title.name}
@@ -310,21 +395,46 @@ export function AuctionDetailPage() {
                               </span>
                             </>
                           )}
-                          {lot.is_mandatory_min && (
+                          {lot.is_mandatory_min && !isEliminated && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>Обязательный</span>
                             </>
                           )}
+                          {isEliminated && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#F87171]">
+                                Выбыл #{lot.elimination_order}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="font-mono text-sm font-semibold tabular-nums text-[#F5F3EE]">
-                          {(lot.probability * 100).toFixed(1)}%
-                        </p>
-                        <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
-                          вес {lot.effective_weight}
-                        </p>
+                        {isWinner ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#D4A853]">
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>Победитель</span>
+                          </span>
+                        ) : isEliminated ? (
+                          <p className="font-mono text-xs font-semibold text-[#F87171]">
+                            Выбыл #{lot.elimination_order}
+                          </p>
+                        ) : (
+                          <>
+                            <p
+                              className={`font-mono text-sm font-semibold tabular-nums ${
+                                isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#F5F3EE]'
+                              }`}
+                            >
+                              {displayShare.toFixed(1)}%
+                            </p>
+                            <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                              {isEliminationMode ? 'выбыв.' : 'победа'} · вес {lot.effective_weight}
+                            </p>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -332,6 +442,46 @@ export function AuctionDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Elimination rounds history */}
+          {rounds.length > 0 && isEliminationMode && (
+            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
+                  <Flame className="w-4 h-4 text-[#F87171]" />
+                  <span>Ход выбывания по раундам</span>
+                </div>
+                <span className="font-mono text-xs text-[#9A968E]">{rounds.length} р.</span>
+              </div>
+              <ol className="space-y-2 text-xs">
+                {rounds.map((round) => (
+                  <li
+                    key={round.id}
+                    className="px-3 py-2 rounded-lg bg-[#0B0B0E]/70 border border-white/[0.06] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono text-[#9A968E] mr-2">#{round.round_number}</span>
+                      {round.eliminated_title_name ? (
+                        <span className="text-[#FCA5A5]">
+                          Выбыл:{' '}
+                          <strong className="text-[#F5F3EE]">{round.eliminated_title_name}</strong>
+                        </span>
+                      ) : round.winner_title_name ? (
+                        <span className="text-[#D4A853]">
+                          Победитель: <strong>{round.winner_title_name}</strong>
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-[11px] text-[#9A968E] shrink-0">
+                      {round.is_final
+                        ? 'Финал'
+                        : `Ост.: ${round.remaining_lots_count}`}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
 
           {/* Cryptographic Spin Audit Box */}
           {isWinnerRevealed && auction.spin && (
@@ -341,6 +491,10 @@ export function AuctionDetailPage() {
                 <span>Протокол честности розыгрыша</span>
               </div>
               <dl className="space-y-2 text-xs">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9A968E]">Тип колеса</dt>
+                  <dd className="text-[#D4A853] font-medium">{auctionMode.label}</dd>
+                </div>
                 <div className="flex justify-between gap-2">
                   <dt className="text-[#9A968E]">Запустил розыгрыш</dt>
                   <dd className="text-[#F5F3EE] font-medium">

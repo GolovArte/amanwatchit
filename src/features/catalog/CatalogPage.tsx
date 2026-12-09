@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Coins, Lock, Search, Trophy, X } from 'lucide-react';
+import { Coins, Lock, Pencil, Search, Trophy, X } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -37,6 +37,8 @@ export function CatalogPage() {
   const [selectedDetailItemId, setSelectedDetailItemId] = useState<number | null>(null);
   const [activeBetItem, setActiveBetItem] = useState<CatalogItemDTO | null>(null);
   const [betAmount, setBetAmount] = useState<string>('25');
+  const [editingWhyWatchItemId, setEditingWhyWatchItemId] = useState<number | null>(null);
+  const [whyWatchDraft, setWhyWatchDraft] = useState('');
 
   useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem));
   useModalBackNavigation(selectedDetailItemId !== null, () => setSelectedDetailItemId(null));
@@ -72,6 +74,35 @@ export function CatalogPage() {
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось сделать ставку.', 'error');
+    },
+  });
+
+  const updateWhyWatchMutation = useMutation({
+    mutationFn: ({ itemId, why_watch }: { itemId: number; why_watch: string | null }) =>
+      api.updateCatalogItem(itemId, { why_watch }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<CatalogItemDTO[]>(['catalog', 'all'], (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev
+      );
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'] });
+      queryClient.invalidateQueries({ queryKey: ['requests'] });
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      queryClient.invalidateQueries({ queryKey: ['winners'] });
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      setEditingWhyWatchItemId(null);
+      setWhyWatchDraft('');
+      notify(
+        updated.title.why_watch ? 'Комментарий сохранён.' : 'Комментарий удалён.',
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось обновить комментарий.',
+        'error'
+      );
     },
   });
 
@@ -123,11 +154,19 @@ export function CatalogPage() {
   );
 
   useEffect(() => {
+    setEditingWhyWatchItemId(null);
+    setWhyWatchDraft('');
+  }, [selectedDetailItemId]);
+
+  useEffect(() => {
     if (!selectedDetailItemId && !activeBetItem) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (activeBetItem) {
           setActiveBetItem(null);
+        } else if (editingWhyWatchItemId !== null) {
+          setEditingWhyWatchItemId(null);
+          setWhyWatchDraft('');
         } else {
           setSelectedDetailItemId(null);
         }
@@ -135,7 +174,7 @@ export function CatalogPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedDetailItemId, activeBetItem]);
+  }, [selectedDetailItemId, activeBetItem, editingWhyWatchItemId]);
 
   const handleOpenBetModal = (item: CatalogItemDTO) => {
     setActiveBetItem(item);
@@ -657,13 +696,81 @@ export function CatalogPage() {
                   {/* Horizontal dividing line above "Почему стоит посмотреть / сыграть" */}
                   <hr className="border-0 h-px bg-white/15 my-6" />
 
-                  <div className="space-y-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
-                      {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
-                        ? 'Почему стоит сыграть'
-                        : 'Почему стоит посмотреть'}
-                    </h3>
-                    {selectedDetailItem.title.why_watch ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
+                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                          ? 'Почему стоит сыграть'
+                          : 'Почему стоит посмотреть'}
+                      </h3>
+                      {(user?.role === 'admin' ||
+                        user?.id === selectedDetailItem.added_by_user_id) &&
+                        editingWhyWatchItemId !== selectedDetailItem.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingWhyWatchItemId(selectedDetailItem.id);
+                              setWhyWatchDraft(selectedDetailItem.title.why_watch ?? '');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/12 bg-[#0B0B0E]/70 text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3 shrink-0" />
+                            <span>
+                              {selectedDetailItem.title.why_watch
+                                ? 'Изменить'
+                                : 'Добавить комментарий'}
+                            </span>
+                          </button>
+                        )}
+                    </div>
+
+                    {editingWhyWatchItemId === selectedDetailItem.id ? (
+                      <div className="p-3.5 rounded-xl bg-[#0B0B0E]/80 border border-[#D4A853]/35 space-y-3">
+                        <textarea
+                          rows={3}
+                          maxLength={1000}
+                          value={whyWatchDraft}
+                          onChange={(e) => setWhyWatchDraft(e.target.value)}
+                          placeholder={
+                            isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                              ? 'Напишите пару слов о том, чем интересна эта игра...'
+                              : 'Напишите пару слов о том, чем интересен этот тайтл...'
+                          }
+                          className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                            {whyWatchDraft.length}/1000
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={updateWhyWatchMutation.isPending}
+                              onClick={() => {
+                                setEditingWhyWatchItemId(null);
+                                setWhyWatchDraft('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
+                            >
+                              Отмена
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updateWhyWatchMutation.isPending}
+                              onClick={() =>
+                                updateWhyWatchMutation.mutate({
+                                  itemId: selectedDetailItem.id,
+                                  why_watch: whyWatchDraft.trim() || null,
+                                })
+                              }
+                              className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                            >
+                              {updateWhyWatchMutation.isPending ? 'Сохраняем...' : 'Сохранить'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : selectedDetailItem.title.why_watch ? (
                       <p className="text-sm sm:text-base text-[#F5F3EE] leading-relaxed whitespace-pre-line">
                         {selectedDetailItem.title.why_watch}
                       </p>

@@ -7,11 +7,13 @@ import {
   Film,
   Gamepad2,
   Gavel,
+  Pencil,
   Search,
   Trophy,
   X,
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
@@ -20,6 +22,7 @@ import {
   isGameEntry,
   normalizeTitleCategory,
   REQUEST_STATUS_LABELS,
+  type CatalogItemDTO,
   type IgdbSearchResultDTO,
   type RequestStatus,
   type SiteCatalogTitleDTO,
@@ -34,6 +37,7 @@ const MANUAL_CATEGORY_OPTIONS: Array<{ value: TitleCategory; label: string }> = 
 ];
 
 export function RequestsPage() {
+  const { user } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const titlePickerRef = useRef<HTMLDivElement | null>(null);
@@ -44,6 +48,8 @@ export function RequestsPage() {
   const [formMode, setFormMode] = useState<'video' | 'game'>('video');
   const isGameMode = formMode === 'game';
   const [statusFilter, setStatusFilter] = useState<'all' | RequestStatus>('all');
+  const [editingLotId, setEditingLotId] = useState<number | null>(null);
+  const [editingWhyDraft, setEditingWhyDraft] = useState('');
 
   // Unified catalog + TMDB / IGDB picker state
   const [titleQuery, setTitleQuery] = useState('');
@@ -65,6 +71,48 @@ export function RequestsPage() {
   const requestsQuery = useQuery({
     queryKey: ['requests', statusFilter],
     queryFn: () => api.listRequests(statusFilter === 'all' ? undefined : statusFilter),
+  });
+
+  const catalogQuery = useQuery({
+    queryKey: ['catalog', 'all'],
+    queryFn: () => api.listCatalog('all'),
+  });
+
+  const activeLotByTitleId = useMemo(() => {
+    const map = new Map<number, CatalogItemDTO>();
+    for (const item of catalogQuery.data ?? []) {
+      map.set(item.title_id, item);
+    }
+    return map;
+  }, [catalogQuery.data]);
+
+  const updateLotWhyWatchMutation = useMutation({
+    mutationFn: ({ itemId, why_watch }: { itemId: number; why_watch: string | null }) =>
+      api.updateCatalogItem(itemId, { why_watch }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<CatalogItemDTO[]>(['catalog', 'all'], (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev
+      );
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'] });
+      queryClient.invalidateQueries({ queryKey: ['requests'] });
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      queryClient.invalidateQueries({ queryKey: ['winners'] });
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      setEditingLotId(null);
+      setEditingWhyDraft('');
+      notify(
+        updated.title.why_watch ? 'Комментарий сохранён.' : 'Комментарий удалён.',
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось обновить комментарий.',
+        'error'
+      );
+    },
   });
 
   const siteTitlesQuery = useQuery({
@@ -1489,6 +1537,13 @@ export function RequestsPage() {
             {(requestsQuery.data ?? []).map((req) => {
               const year = req.title.release_date ? req.title.release_date.slice(0, 4) : null;
               const reqIsGame = isGameEntry(null, req.title);
+              const activeLot = activeLotByTitleId.get(req.title_id);
+              const canEditLotWhyWatch = Boolean(
+                activeLot &&
+                  user &&
+                  (user.role === 'admin' || user.id === activeLot.added_by_user_id)
+              );
+              const isEditingThisLot = Boolean(activeLot && editingLotId === activeLot.id);
               const statusTone =
                 req.status === 'approved'
                   ? 'text-[#22C55E]'
@@ -1546,15 +1601,95 @@ export function RequestsPage() {
                         </>
                       )}
                     </div>
-                    {req.title.why_watch && (
-                      <p className="mt-2 pl-2.5 border-l-2 border-[#D4A853]/50 text-xs text-[#D4D0C8] leading-relaxed">
-                        {req.title.why_watch}
-                      </p>
-                    )}
-                    {!req.title.why_watch && req.title.overview && (
-                      <p className="mt-2 text-xs text-[#9A968E] line-clamp-2 leading-relaxed">
-                        {req.title.overview}
-                      </p>
+                    {isEditingThisLot && activeLot ? (
+                      <div className="mt-2.5 p-3 rounded-xl bg-[#0B0B0E]/80 border border-[#D4A853]/35 space-y-2.5">
+                        <label
+                          htmlFor={`edit-why-${activeLot.id}`}
+                          className="block text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]"
+                        >
+                          {reqIsGame ? 'Почему стоит сыграть' : 'Почему стоит посмотреть'}
+                        </label>
+                        <textarea
+                          id={`edit-why-${activeLot.id}`}
+                          rows={3}
+                          maxLength={1000}
+                          value={editingWhyDraft}
+                          onChange={(e) => setEditingWhyDraft(e.target.value)}
+                          placeholder={
+                            reqIsGame
+                              ? 'Напишите пару слов о том, чем интересна эта игра...'
+                              : 'Напишите пару слов о том, чем интересен этот тайтл...'
+                          }
+                          className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                            {editingWhyDraft.length}/1000
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={updateLotWhyWatchMutation.isPending}
+                              onClick={() => {
+                                setEditingLotId(null);
+                                setEditingWhyDraft('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
+                            >
+                              Отмена
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updateLotWhyWatchMutation.isPending}
+                              onClick={() =>
+                                updateLotWhyWatchMutation.mutate({
+                                  itemId: activeLot.id,
+                                  why_watch: editingWhyDraft.trim() || null,
+                                })
+                              }
+                              className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                            >
+                              {updateLotWhyWatchMutation.isPending ? 'Сохраняем...' : 'Сохранить'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {req.title.why_watch && (
+                          <p className="mt-2 pl-2.5 border-l-2 border-[#D4A853]/50 text-xs text-[#D4D0C8] leading-relaxed whitespace-pre-line">
+                            {req.title.why_watch}
+                          </p>
+                        )}
+                        {!req.title.why_watch && req.title.overview && (
+                          <p className="mt-2 text-xs text-[#9A968E] line-clamp-2 leading-relaxed">
+                            {req.title.overview}
+                          </p>
+                        )}
+                        {canEditLotWhyWatch && activeLot && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLotId(activeLot.id);
+                                setEditingWhyDraft(req.title.why_watch ?? '');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/12 bg-[#0B0B0E]/70 text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 shrink-0" />
+                              <span>
+                                {req.title.why_watch
+                                  ? reqIsGame
+                                    ? 'Изменить «Почему стоит сыграть»'
+                                    : 'Изменить «Почему стоит посмотреть»'
+                                  : reqIsGame
+                                    ? 'Добавить «Почему стоит сыграть»'
+                                    : 'Добавить «Почему стоит посмотреть»'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

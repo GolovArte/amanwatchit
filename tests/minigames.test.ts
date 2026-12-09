@@ -1,0 +1,351 @@
+import Database from 'better-sqlite3';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApiApp } from '../server/app.ts';
+import { createDatabase, runMigrations, type AppDatabase } from '../server/db/database.ts';
+import type { IgdbClient } from '../server/integrations/igdbClient.ts';
+import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
+import { calculateMiniGameReward } from '../src/types/minigames.ts';
+
+function createStubTmdbClient(): TmdbClient {
+  return {
+    isConfigured: () => false,
+    searchMulti: async () => [],
+    fetchTitleDetails: async () => {
+      throw new Error('TMDB not configured in test');
+    },
+  } as unknown as TmdbClient;
+}
+
+function createStubIgdbClient(): IgdbClient {
+  return {
+    isConfigured: () => false,
+    searchGames: async () => [],
+    fetchGameDetails: async () => {
+      throw new Error('IGDB not configured in test');
+    },
+  } as unknown as IgdbClient;
+}
+
+describe('Мини-игры и заработок е-баллов', () => {
+  let db: AppDatabase | null = null;
+
+  afterEach(() => {
+    if (db) {
+      db.close();
+      db = null;
+    }
+  });
+
+  it('корректно рассчитывает награду с учётом порога, шага, лимита за забег и дневного лимита', () => {
+    const baseCfg = {
+      enabled: true,
+      score_per_coin: 100,
+      coins_per_step: 2,
+      min_score_for_reward: 100,
+      max_coins_per_run: 10,
+      daily_coins_limit: 15,
+    };
+
+    // Below minimum threshold
+    expect(calculateMiniGameReward(95, baseCfg, 0)).toMatchObject({
+      coins_awarded: 0,
+      capped_by_run_limit: false,
+      capped_by_daily_limit: false,
+      remaining_today_after: 15,
+    });
+
+    // Normal run: 350 -> 3 steps * 2 = 6 coins
+    expect(calculateMiniGameReward(350, baseCfg, 0)).toMatchObject({
+      raw_coins: 6,
+      coins_awarded: 6,
+      capped_by_run_limit: false,
+      capped_by_daily_limit: false,
+      remaining_today_after: 9,
+    });
+
+    // Run cap hit: 900 -> 18 raw, capped to 10
+    expect(calculateMiniGameReward(900, baseCfg, 0)).toMatchObject({
+      raw_coins: 18,
+      run_capped_coins: 10,
+      coins_awarded: 10,
+      capped_by_run_limit: true,
+      capped_by_daily_limit: false,
+      remaining_today_after: 5,
+    });
+
+    // Daily cap hit: already earned 12 of 15, run earns 10 -> awarded 3
+    expect(calculateMiniGameReward(900, baseCfg, 12)).toMatchObject({
+      coins_awarded: 3,
+      capped_by_daily_limit: true,
+      remaining_today_after: 0,
+    });
+
+    // Unlimited caps (0)
+    expect(
+      calculateMiniGameReward(
+        1000,
+        { ...baseCfg, max_coins_per_run: 0, daily_coins_limit: 0 },
+        50
+      )
+    ).toMatchObject({
+      coins_awarded: 20,
+      capped_by_run_limit: false,
+      capped_by_daily_limit: false,
+      remaining_today_after: null,
+    });
+
+    // Disabled game yields 0
+    expect(calculateMiniGameReward(500, { ...baseCfg, enabled: false }, 0)).toMatchObject({
+      coins_awarded: 0,
+    });
+  });
+
+  it('начисляет е-баллы за забег в Динозаврика, защищает от повтора/накрутки и применяет настройки админа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'DinoRunner', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. List mini-games
+    const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
+    expect(listRes.body).toHaveLength(1);
+    expect(listRes.body[0].config.game_id).toBe('dino');
+    expect(listRes.body[0].config.enabled).toBe(true);
+    expect(listRes.body[0].user_progress.earned_today).toBe(0);
+
+    // 2. Non-admin cannot change rewards
+    await playerAgent
+      .patch('/api/v1/admin/minigames/dino')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ coins_per_step: 50 })
+      .expect(403);
+
+    // 3. Start session and simulate a plausible 20-second run with score 450
+    const session1 = await playerAgent
+      .post('/api/v1/minigames/dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    // Backdate started_at_ms by 20s to simulate real play duration
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 20_000,
+      session1.body.session_token
+    );
+
+    const run1 = await playerAgent
+      .post('/api/v1/minigames/dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: session1.body.session_token,
+        score: 450,
+        duration_ms: 20_000,
+      })
+      .expect(201);
+
+    // Default config: 1 coin per 100 points => 450 -> 4 coins
+    expect(run1.body.coins_awarded).toBe(4);
+    expect(run1.body.coins_balance).toBe(initialBalance + 4);
+    expect(run1.body.is_new_best).toBe(true);
+    expect(run1.body.best_score).toBe(450);
+
+    // 4. Replaying the same session token is rejected (409)
+    await playerAgent
+      .post('/api/v1/minigames/dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: session1.body.session_token,
+        score: 450,
+        duration_ms: 20_000,
+      })
+      .expect(409);
+
+    // 5. Implausibly huge score immediately after session start is rejected (400)
+    const cheatSession = await playerAgent
+      .post('/api/v1/minigames/dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: cheatSession.body.session_token,
+        score: 99999,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 6. Transaction recorded with reason = 'minigame_reward'
+    const txRes = await playerAgent.get('/api/v1/me/transactions').expect(200);
+    const mgTx = txRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
+    expect(mgTx).toBeDefined();
+    expect(mgTx.amount).toBe(4);
+
+    // 7. Admin updates reward rules: +3 coins per 50 score, min 50, max 10/run, daily limit 12
+    const adminUpdate = await adminAgent
+      .patch('/api/v1/admin/minigames/dino')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 50,
+        coins_per_step: 3,
+        min_score_for_reward: 50,
+        max_coins_per_run: 10,
+        daily_coins_limit: 12,
+      })
+      .expect(200);
+
+    expect(adminUpdate.body.coins_per_step).toBe(3);
+    expect(adminUpdate.body.score_per_coin).toBe(50);
+    expect(adminUpdate.body.daily_coins_limit).toBe(12);
+    expect(adminUpdate.body.updated_by_username).toBe('ClubAdmin');
+
+    // 8. Next run uses new admin rules and respects remaining daily limit (12 - 4 = 8 remaining)
+    const session2 = await playerAgent
+      .post('/api/v1/minigames/dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 25_000,
+      session2.body.session_token
+    );
+
+    const run2 = await playerAgent
+      .post('/api/v1/minigames/dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: session2.body.session_token,
+        score: 250, // 5 steps * 3 = 15 raw -> capped to 10/run -> capped to 8 remaining daily
+        duration_ms: 25_000,
+      })
+      .expect(201);
+
+    expect(run2.body.coins_awarded).toBe(8);
+    expect(run2.body.capped_by_run_limit).toBe(true);
+    expect(run2.body.capped_by_daily_limit).toBe(true);
+    expect(run2.body.earned_today).toBe(12);
+    expect(run2.body.remaining_today).toBe(0);
+    expect(run2.body.coins_balance).toBe(initialBalance + 12);
+
+    // 9. Legitimate high-score run (>2000 pts at Dino's max speed ~60.86 pts/sec) passes time validation
+    const highScoreSession = await playerAgent
+      .post('/api/v1/minigames/dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    // 55s real gameplay in DinoRunnerGame reaches ~2450-2500 pts
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 55_000,
+      highScoreSession.body.session_token
+    );
+
+    const highScoreRun = await playerAgent
+      .post('/api/v1/minigames/dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: highScoreSession.body.session_token,
+        score: 2500,
+        duration_ms: 55_000,
+      })
+      .expect(201);
+
+    expect(highScoreRun.body.score).toBe(2500);
+    expect(highScoreRun.body.is_new_best).toBe(true);
+    expect(highScoreRun.body.best_score).toBe(2500);
+
+    // 10. Leaderboard reflects player's new 2500 best score
+    const afterList = await playerAgent.get('/api/v1/minigames').expect(200);
+    expect(afterList.body[0].leaderboard).toHaveLength(1);
+    expect(afterList.body[0].leaderboard[0].username).toBe('DinoRunner');
+    expect(afterList.body[0].leaderboard[0].best_score).toBe(2500);
+
+    // 11. Admin disables game -> starting new sessions fails with 409
+    await adminAgent
+      .patch('/api/v1/admin/minigames/dino')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ enabled: false })
+      .expect(200);
+
+    await playerAgent
+      .post('/api/v1/minigames/dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(409);
+  });
+
+  it('мигрирует старую таблицу coin_transactions без minigame_reward в CHECK constraint без потери данных', () => {
+    const legacyDb = new Database(':memory:');
+    try {
+      legacyDb.exec(`
+        CREATE TABLE users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','premium','admin')),
+          coins_balance INTEGER NOT NULL DEFAULT 0,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          terms_accepted INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO users (username, password_hash, role, coins_balance)
+        VALUES ('LegacyUser', 'hash', 'user', 50);
+
+        CREATE TABLE coin_transactions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          amount INTEGER NOT NULL,
+          reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant')),
+          related_lot_id INTEGER,
+          related_catalog_item_id INTEGER,
+          granted_date TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
+        VALUES (1, 50, 'daily_bonus', '2025-01-01');
+      `);
+
+      runMigrations(legacyDb);
+
+      // Existing transaction preserved
+      const countBefore = legacyDb
+        .prepare('SELECT COUNT(*) AS cnt FROM coin_transactions')
+        .get() as { cnt: number };
+      expect(countBefore.cnt).toBe(1);
+
+      // New minigame_reward reason now accepted
+      expect(() =>
+        legacyDb
+          .prepare(
+            `INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
+             VALUES (1, 5, 'minigame_reward', '2026-12-09')`
+          )
+          .run()
+      ).not.toThrow();
+
+      const countAfter = legacyDb
+        .prepare('SELECT COUNT(*) AS cnt FROM coin_transactions')
+        .get() as { cnt: number };
+      expect(countAfter.cnt).toBe(2);
+    } finally {
+      legacyDb.close();
+    }
+  });
+});

@@ -253,4 +253,86 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
     expect(gameRes.body.category).toBe('game');
     expect(gameRes.body.title?.igdb_id).toBe(1942);
   });
+
+  it('позволяет владельцу лота менять и очищать why_watch после добавления, запрещая это чужим пользователям', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const ownerAgent = request.agent(app);
+    const otherAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'AdminOwnerTest', password: 'password123' })
+      .expect(201);
+
+    await ownerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'LotOwner', password: 'password123' })
+      .expect(201);
+
+    await otherAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'OtherMember', password: 'password123' })
+      .expect(201);
+
+    const created = await ownerAgent
+      .post('/api/v1/catalog')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Начало',
+        media_type: 'movie',
+        category: 'movie',
+        why_watch: 'Первая версия',
+      });
+    expect(created.status).toBe(201);
+    const itemId = created.body.catalog_item.id as number;
+    expect(created.body.catalog_item.title.why_watch).toBe('Первая версия');
+
+    // Owner updates why_watch after adding lot
+    const updatedByOwner = await ownerAgent
+      .patch(`/api/v1/catalog/${itemId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ why_watch: '  Обновлённый комментарий к лоту  ' });
+    expect(updatedByOwner.status).toBe(200);
+    expect(updatedByOwner.body.title.why_watch).toBe('Обновлённый комментарий к лоту');
+
+    // Another user cannot edit why_watch on someone else's lot
+    const forbiddenOther = await otherAgent
+      .patch(`/api/v1/catalog/${itemId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ why_watch: 'Чужой текст' });
+    expect(forbiddenOther.status).toBe(403);
+
+    // Non-admin owner still cannot alter category or status
+    const forbiddenCategory = await ownerAgent
+      .patch(`/api/v1/catalog/${itemId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ category: 'series', why_watch: 'Должно отклоняться' });
+    expect(forbiddenCategory.status).toBe(403);
+
+    // Owner can clear why_watch to null
+    const clearedByOwner = await ownerAgent
+      .patch(`/api/v1/catalog/${itemId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ why_watch: '' });
+    expect(clearedByOwner.status).toBe(200);
+    expect(clearedByOwner.body.title.why_watch).toBeNull();
+
+    // Admin can edit why_watch and category on any lot
+    const updatedByAdmin = await adminAgent
+      .patch(`/api/v1/catalog/${itemId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ why_watch: 'Комментарий админа', category: 'other' });
+    expect(updatedByAdmin.status).toBe(200);
+    expect(updatedByAdmin.body.title.why_watch).toBe('Комментарий админа');
+    expect(updatedByAdmin.body.category).toBe('other');
+  });
 });

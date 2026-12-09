@@ -10,6 +10,7 @@ import {
   Film,
   Gamepad2,
   Gavel,
+  Layers,
   MessageSquare,
   Pencil,
   Play,
@@ -25,6 +26,8 @@ import {
 import { ApiError, api } from '../../api/client';
 import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
 import { PosterImage } from '../../components/PosterImage';
+import { WatchedCollectionCard } from '../../components/WatchedCollectionCard';
+import { WatchedCollectionModal } from '../../components/WatchedCollectionModal';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
@@ -39,6 +42,7 @@ import {
   type SiteCatalogTitleDTO,
   type TitleCategory,
   type TmdbSearchResultDTO,
+  type WatchedCollectionDTO,
   type WatchedEntryDTO,
   type WatchedUserSummaryDTO,
   type WatchStatus,
@@ -533,6 +537,24 @@ export function WatchedPage() {
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [editNotesDraft, setEditNotesDraft] = useState('');
   const [editRatingDraft, setEditRatingDraft] = useState<number | null>(null);
+  const [expandedCollectionIds, setExpandedCollectionIds] = useState<Set<number>>(() => new Set());
+  const [collectionModalState, setCollectionModalState] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    collection: WatchedCollectionDTO | null;
+  }>({ open: false, mode: 'create', collection: null });
+
+  const toggleCollectionExpanded = useCallback((collectionId: number) => {
+    setExpandedCollectionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(collectionId)) {
+        next.delete(collectionId);
+      } else {
+        next.add(collectionId);
+      }
+      return next;
+    });
+  }, []);
 
   const switchWatchStatus = useCallback(
     (nextStatus: WatchStatus) => {
@@ -777,6 +799,11 @@ export function WatchedPage() {
     refetchOnMount: 'always',
   });
 
+  const watchedCollectionsQuery = useQuery({
+    queryKey: ['watched-collections', mediaDomain],
+    queryFn: () => api.listWatchedCollections(undefined, mediaDomain),
+  });
+
   const reviewsQuery = useQuery({
     queryKey: ['watched-reviews', selectedEntry?.id],
     queryFn: () => api.listWatchedReviews(selectedEntry!.id),
@@ -816,6 +843,43 @@ export function WatchedPage() {
       : (allWatchedForDomainCountsQuery.data ?? watchedQuery.data ?? []);
     return raw.filter((e) => isGameEntry(e.category, e.title) === isGamesDomain);
   }, [isViewingAll, watchedQuery.data, allWatchedForDomainCountsQuery.data, isGamesDomain]);
+
+  const domainCollections = useMemo(
+    () => watchedCollectionsQuery.data ?? [],
+    [watchedCollectionsQuery.data]
+  );
+
+  const collectionByEntryId = useMemo(() => {
+    const map = new Map<number, WatchedCollectionDTO>();
+    for (const col of domainCollections) {
+      for (const entryId of col.entry_ids) {
+        map.set(entryId, col);
+      }
+    }
+    return map;
+  }, [domainCollections]);
+
+  const myDomainEntries = useMemo(() => {
+    if (!user?.id) return [];
+    if (isViewingOwnList || isViewingAll) {
+      return domainWatchedData.filter((e) => e.added_by_user_id === user.id);
+    }
+    return (myAllWatchedQuery.data ?? []).filter(
+      (e) => isGameEntry(e.category, e.title) === isGamesDomain
+    );
+  }, [user?.id, isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, isGamesDomain]);
+
+  const modalAvailableEntries = useMemo(() => {
+    const source =
+      collectionModalState.mode === 'edit' && collectionModalState.collection
+        ? collectionModalState.collection.user_id === user?.id
+          ? myDomainEntries
+          : allDomainWatchedEntries.filter(
+              (e) => e.added_by_user_id === collectionModalState.collection!.user_id
+            )
+        : myDomainEntries;
+    return source.filter((e) => e.watch_status === 'watched');
+  }, [collectionModalState, user?.id, myDomainEntries, allDomainWatchedEntries]);
 
   const domainCountsByUser = useMemo(() => {
     const map = new Map<number, { watched: number; watching: number; plan_to_watch: number }>();
@@ -1106,6 +1170,7 @@ export function WatchedPage() {
       queryClient.invalidateQueries({ queryKey: ['watched'] });
       queryClient.invalidateQueries({ queryKey: ['watched-users'] });
       queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
       queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
       void queryClient.refetchQueries({ queryKey: ['site-titles'] });
 
@@ -1226,6 +1291,7 @@ export function WatchedPage() {
       queryClient.invalidateQueries({ queryKey: ['watched'] });
       queryClient.invalidateQueries({ queryKey: ['watched-users'] });
       queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
       if (selectedEntry?.id === deletedId) {
         setSelectedEntry(null);
       }
@@ -1238,6 +1304,102 @@ export function WatchedPage() {
       notify(err instanceof ApiError ? err.detail : 'Не удалось удалить запись.', 'error');
     },
   });
+
+  const createCollectionMutation = useMutation({
+    mutationFn: api.createWatchedCollection,
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
+      setCollectionModalState({ open: false, mode: 'create', collection: null });
+      notify(`Коллекция «${created.name}» создана.`, 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось создать коллекцию.', 'error');
+    },
+  });
+
+  const updateCollectionMutation = useMutation({
+    mutationFn: (vars: {
+      collectionId: number;
+      payload: {
+        name?: string;
+        rating?: number | null;
+        notes?: string | null;
+        entry_ids?: number[];
+      };
+    }) => api.updateWatchedCollection(vars.collectionId, vars.payload),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
+      setCollectionModalState((prev) =>
+        prev.open && prev.collection?.id === updated.id
+          ? { open: false, mode: 'create', collection: null }
+          : prev
+      );
+      notify(`Коллекция «${updated.name}» обновлена.`, 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить коллекцию.', 'error');
+    },
+  });
+
+  const deleteCollectionMutation = useMutation({
+    mutationFn: api.deleteWatchedCollection,
+    onSuccess: (_data, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
+      setExpandedCollectionIds((prev) => {
+        if (!prev.has(deletedId)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedId);
+        return next;
+      });
+      setCollectionModalState({ open: false, mode: 'create', collection: null });
+      notify('Коллекция удалена. Все тайтлы остались в списке.', 'info');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить коллекцию.', 'error');
+    },
+  });
+
+  const handleSaveCollectionModal = async (payload: {
+    id?: number;
+    name: string;
+    rating: number | null;
+    notes: string | null;
+    entry_ids: number[];
+  }) => {
+    if (payload.id) {
+      await updateCollectionMutation.mutateAsync({
+        collectionId: payload.id,
+        payload: {
+          name: payload.name,
+          rating: payload.rating,
+          notes: payload.notes,
+          entry_ids: payload.entry_ids,
+        },
+      });
+    } else {
+      await createCollectionMutation.mutateAsync({
+        name: payload.name,
+        media_domain: mediaDomain,
+        rating: payload.rating,
+        notes: payload.notes,
+        entry_ids: payload.entry_ids,
+      });
+    }
+  };
+
+  const handleQuickSaveCollectionReview = useCallback(
+    async (collectionId: number, payload: { rating: number | null; notes: string | null }) => {
+      await updateCollectionMutation.mutateAsync({
+        collectionId,
+        payload,
+      });
+    },
+    [updateCollectionMutation]
+  );
+
+  const handleDeleteCollection = async (collectionId: number) => {
+    await deleteCollectionMutation.mutateAsync(collectionId);
+  };
 
   const promoteLotMutation = useMutation({
     mutationFn: api.promoteWatchedToLot,
@@ -1602,14 +1764,63 @@ export function WatchedPage() {
           return false;
         }
         if (!q) return true;
+        const parentCollection = status === 'watched' ? collectionByEntryId.get(item.id) : undefined;
         return (
           item.name.toLowerCase().includes(q) ||
           (item.title?.original_name ?? '').toLowerCase().includes(q) ||
-          (item.notes ?? '').toLowerCase().includes(q)
+          (item.notes ?? '').toLowerCase().includes(q) ||
+          (parentCollection?.name ?? '').toLowerCase().includes(q) ||
+          (parentCollection?.notes ?? '').toLowerCase().includes(q)
         );
       });
     },
-    [entriesByStatus, searchText, categoryFilter]
+    [entriesByStatus, searchText, categoryFilter, collectionByEntryId]
+  );
+
+  const buildDisplayUnits = useCallback(
+    (items: WatchedEntryDTO[], collections: WatchedCollectionDTO[]) => {
+      const colByEntry = new Map<number, WatchedCollectionDTO>();
+      for (const col of collections) {
+        for (const eid of col.entry_ids) {
+          colByEntry.set(eid, col);
+        }
+      }
+
+      const itemsById = new Map<number, WatchedEntryDTO>();
+      for (const item of items) {
+        itemsById.set(item.id, item);
+      }
+
+      const consumed = new Set<number>();
+      const units: Array<
+        | { kind: 'entry'; entry: WatchedEntryDTO }
+        | { kind: 'collection'; collection: WatchedCollectionDTO; entries: WatchedEntryDTO[] }
+      > = [];
+
+      for (const item of items) {
+        if (consumed.has(item.id)) continue;
+        const col = colByEntry.get(item.id);
+        if (col) {
+          const orderedEntries: WatchedEntryDTO[] = [];
+          for (const eid of col.entry_ids) {
+            const matched = itemsById.get(eid);
+            if (matched && !consumed.has(matched.id)) {
+              orderedEntries.push(matched);
+              consumed.add(matched.id);
+            }
+          }
+          if (orderedEntries.length > 0) {
+            units.push({ kind: 'collection', collection: col, entries: orderedEntries });
+            continue;
+          }
+        }
+        consumed.add(item.id);
+        units.push({ kind: 'entry', entry: item });
+      }
+
+      return units;
+    },
+    []
   );
 
   const filteredEntries = useMemo(
@@ -3419,6 +3630,19 @@ export function WatchedPage() {
                       {tabCounts[activeStatus]}
                     </span>
                   </div>
+
+                  {user && activeStatus === 'watched' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollectionModalState({ open: true, mode: 'create', collection: null })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/20 hover:border-[#D4A853]/60 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>Создать коллекцию</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Active List Content */}
@@ -3508,43 +3732,109 @@ export function WatchedPage() {
                   </div>
                 ) : isViewingAll ? (
                   <div className="space-y-8">
-                    {groupedUserSections.map((section, idx) => (
-                      <React.Fragment key={section.userId}>
-                        {idx > 0 && (
-                          <div className="py-1" role="separator" aria-orientation="horizontal">
-                            <hr className="border-0 h-px bg-white/15" />
-                          </div>
-                        )}
-                        <section
-                          aria-label={`Список пользователя ${section.username}`}
-                          className="space-y-4"
-                        >
-                          <div className="flex items-baseline justify-between gap-3">
-                            <div className="flex items-baseline gap-2.5 min-w-0">
-                              <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
-                                {section.username}
-                              </h3>
-                              {section.userId === user?.id && (
-                                <span className="text-xs font-medium text-[#D4A853] shrink-0">
-                                  (Мой список)
-                                </span>
+                    {groupedUserSections.map((section, idx) => {
+                      const userCollections =
+                        activeStatus === 'watched'
+                          ? domainCollections.filter((col) => col.user_id === section.userId)
+                          : [];
+                      const sectionUnits = buildDisplayUnits(section.items, userCollections);
+                      return (
+                        <React.Fragment key={section.userId}>
+                          {idx > 0 && (
+                            <div className="py-1" role="separator" aria-orientation="horizontal">
+                              <hr className="border-0 h-px bg-white/15" />
+                            </div>
+                          )}
+                          <section
+                            aria-label={`Список пользователя ${section.username}`}
+                            className="space-y-4"
+                          >
+                            <div className="flex items-baseline justify-between gap-3">
+                              <div className="flex items-baseline gap-2.5 min-w-0">
+                                <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
+                                  {section.username}
+                                </h3>
+                                {section.userId === user?.id && (
+                                  <span className="text-xs font-medium text-[#D4A853] shrink-0">
+                                    (Мой список)
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-xs font-mono tabular-nums text-[#9A968E] shrink-0">
+                                {isGamesDomain ? 'Игр' : 'Тайтлов'}: {section.items.length}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                              {sectionUnits.map((unit) =>
+                                unit.kind === 'collection' ? (
+                                  <WatchedCollectionCard
+                                    key={`col-${unit.collection.id}`}
+                                    collection={unit.collection}
+                                    entries={unit.entries}
+                                    totalEntriesCount={unit.collection.entry_ids.length}
+                                    isGamesDomain={isGamesDomain}
+                                    isExpanded={expandedCollectionIds.has(unit.collection.id)}
+                                    canManage={Boolean(
+                                      user?.role === 'admin' ||
+                                        (user && user.id === unit.collection.user_id)
+                                    )}
+                                    isSavingReview={updateCollectionMutation.isPending}
+                                    onToggleExpand={toggleCollectionExpanded}
+                                    onOpenEditModal={(col) =>
+                                      setCollectionModalState({
+                                        open: true,
+                                        mode: 'edit',
+                                        collection: col,
+                                      })
+                                    }
+                                    onQuickSaveReview={handleQuickSaveCollectionReview}
+                                    renderEntryCard={renderEntryCard}
+                                  />
+                                ) : (
+                                  renderEntryCard(unit.entry)
+                                )
                               )}
                             </div>
-                            <span className="text-xs font-mono tabular-nums text-[#9A968E] shrink-0">
-                              {isGamesDomain ? 'Игр' : 'Тайтлов'}: {section.items.length}
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                            {section.items.map((entry) => renderEntryCard(entry))}
-                          </div>
-                        </section>
-                      </React.Fragment>
-                    ))}
+                          </section>
+                        </React.Fragment>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {filteredEntries.map((entry) => renderEntryCard(entry))}
+                    {buildDisplayUnits(
+                      filteredEntries,
+                      activeStatus === 'watched' ? domainCollections : []
+                    ).map((unit) =>
+                      unit.kind === 'collection' ? (
+                        <WatchedCollectionCard
+                          key={`col-${unit.collection.id}`}
+                          collection={unit.collection}
+                          entries={unit.entries}
+                          totalEntriesCount={unit.collection.entry_ids.length}
+                          isGamesDomain={isGamesDomain}
+                          isExpanded={expandedCollectionIds.has(unit.collection.id)}
+                          canManage={Boolean(
+                            user?.role === 'admin' ||
+                              (user && user.id === unit.collection.user_id)
+                          )}
+                          isSavingReview={updateCollectionMutation.isPending}
+                          onToggleExpand={toggleCollectionExpanded}
+                          onOpenEditModal={(col) =>
+                            setCollectionModalState({
+                              open: true,
+                              mode: 'edit',
+                              collection: col,
+                            })
+                          }
+                          onQuickSaveReview={handleQuickSaveCollectionReview}
+                          renderEntryCard={renderEntryCard}
+                        />
+                      ) : (
+                        renderEntryCard(unit.entry)
+                      )
+                    )}
                   </div>
                 )}
                 </div>
@@ -4181,6 +4471,25 @@ export function WatchedPage() {
         </div>
         );
       })()}
+      <WatchedCollectionModal
+        isOpen={collectionModalState.open}
+        mode={collectionModalState.mode}
+        mediaDomain={mediaDomain}
+        initialCollection={collectionModalState.collection}
+        availableEntries={modalAvailableEntries}
+        allCollections={domainCollections.filter(
+          (col) =>
+            col.user_id ===
+            (collectionModalState.mode === 'edit' && collectionModalState.collection
+              ? collectionModalState.collection.user_id
+              : user?.id)
+        )}
+        isSubmitting={createCollectionMutation.isPending || updateCollectionMutation.isPending}
+        isDeleting={deleteCollectionMutation.isPending}
+        onClose={() => setCollectionModalState({ open: false, mode: 'create', collection: null })}
+        onSave={handleSaveCollectionModal}
+        onDelete={handleDeleteCollection}
+      />
       </div>
     </>
   );

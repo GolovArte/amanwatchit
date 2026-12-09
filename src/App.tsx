@@ -18,6 +18,7 @@ import { FirstLoginTermsModal } from './features/terms/FirstLoginTermsModal';
 import { WinnersPage } from './features/winners/WinnersPage';
 import { WatchedPage } from './features/watched/WatchedPage';
 import { CalendarPage } from './features/calendar/CalendarPage';
+import { EarnCoinsPage } from './features/minigames/EarnCoinsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -141,6 +142,14 @@ export default function App() {
                   element={
                     <RequireAuth>
                       <CalendarPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/earn"
+                  element={
+                    <RequireAuth>
+                      <EarnCoinsPage />
                     </RequireAuth>
                   }
                 />

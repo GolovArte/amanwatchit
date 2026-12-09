@@ -811,10 +811,9 @@ export function approveTitleRequest(
 
     let catalogItemId: number;
     if (reusableArchived) {
-      db.prepare("UPDATE catalog_items SET category = ?, status = 'active' WHERE id = ?").run(
-        category,
-        reusableArchived.id
-      );
+      db.prepare(
+        "UPDATE catalog_items SET category = ?, status = 'active', added_by_user_id = ? WHERE id = ?"
+      ).run(category, req.proposed_by_user_id, reusableArchived.id);
       catalogItemId = reusableArchived.id;
     } else {
       const info = db
@@ -946,19 +945,69 @@ export function listCatalogItems(
   return rows.map((r) => getCatalogItemById(db, r.id, currentUserId));
 }
 
+export interface CatalogUpdateActor {
+  id: number;
+  role: 'user' | 'premium' | 'admin';
+}
+
 export function updateCatalogItem(
   db: AppDatabase,
   itemId: number,
-  updates: { category?: unknown; status?: unknown }
+  updates: { category?: unknown; status?: unknown; why_watch?: unknown },
+  actor?: CatalogUpdateActor
 ): CatalogItemDTO {
   const existing = db
-    .prepare('SELECT id, title_id, category, status FROM catalog_items WHERE id = ?')
+    .prepare('SELECT id, title_id, category, status, added_by_user_id FROM catalog_items WHERE id = ?')
     .get(itemId) as
-    | { id: number; title_id: number; category: TitleCategory; status: CatalogStatus }
+    | {
+        id: number;
+        title_id: number;
+        category: TitleCategory;
+        status: CatalogStatus;
+        added_by_user_id: number;
+      }
     | undefined;
 
   if (!existing) {
     throw new AppError(404, 'Позиция каталога не найдена.');
+  }
+
+  const isAdmin = !actor || actor.role === 'admin';
+  const isOwner = Boolean(actor && existing.added_by_user_id === actor.id);
+
+  if ((updates.category !== undefined || updates.status !== undefined) && !isAdmin) {
+    throw new AppError(403, 'Только администратор может изменять категорию или статус лота.');
+  }
+
+  const hasWhyWatchUpdate = Object.prototype.hasOwnProperty.call(updates, 'why_watch');
+  let cleanWhyWatch: string | null | undefined = undefined;
+  if (hasWhyWatchUpdate && updates.why_watch !== undefined) {
+    if (!isAdmin && !isOwner) {
+      throw new AppError(
+        403,
+        'Вы можете редактировать поле «Почему стоит посмотреть» только у своих лотов.'
+      );
+    }
+    if (!isAdmin && existing.status !== 'active') {
+      throw new AppError(
+        409,
+        'Нельзя редактировать комментарий у архивного или уже завершившегося лота.'
+      );
+    }
+    if (updates.why_watch === null) {
+      cleanWhyWatch = null;
+    } else if (typeof updates.why_watch === 'string') {
+      const trimmed = updates.why_watch.trim();
+      if (trimmed.length > 1000) {
+        throw new AppError(
+          400,
+          'Комментарий «Почему стоит посмотреть» не должен превышать 1000 символов.'
+        );
+      }
+      cleanWhyWatch = trimmed.length > 0 ? trimmed : null;
+    } else {
+      throw new AppError(400, 'Поле «Почему стоит посмотреть» должно быть строкой.');
+    }
   }
 
   const nextCategory =
@@ -988,13 +1037,24 @@ export function updateCatalogItem(
     nextStatus = updates.status;
   }
 
-  db.prepare('UPDATE catalog_items SET category = ?, status = ? WHERE id = ?').run(
-    nextCategory,
-    nextStatus,
-    itemId
-  );
+  const tx = db.transaction(() => {
+    if (nextCategory !== existing.category || nextStatus !== existing.status) {
+      db.prepare('UPDATE catalog_items SET category = ?, status = ? WHERE id = ?').run(
+        nextCategory,
+        nextStatus,
+        itemId
+      );
+    }
+    if (cleanWhyWatch !== undefined) {
+      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
+        cleanWhyWatch,
+        existing.title_id
+      );
+    }
+  });
+  tx.immediate();
 
-  return getCatalogItemById(db, itemId, null);
+  return getCatalogItemById(db, itemId, actor?.id ?? null);
 }
 
 /**

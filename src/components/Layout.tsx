@@ -130,6 +130,7 @@ export function Layout() {
     { to: '/winners', label: 'Победители' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
+    { to: '/earn', label: 'Заработать' },
     { to: '/profile', label: 'Профиль' },
     ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
   ];

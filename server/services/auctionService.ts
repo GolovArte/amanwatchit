@@ -2,16 +2,28 @@ import crypto from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
 import {
   ALL_AUCTION_CATEGORIES,
+  DEFAULT_AUCTION_TYPE,
   isCategoryAllowedInAuction,
+  normalizeAuctionType,
   type AuctionDTO,
   type AuctionLotDTO,
+  type AuctionSpinRoundDTO,
   type AuctionStatus,
+  type AuctionType,
+  type SpinEliminationStepDTO,
   type SpinResultDTO,
+  type SpinResultPayload,
   type SpinSectorSnapshot,
+  type SpinStepResultDTO,
   type TitleCategory,
   type WinnerDTO,
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
+import {
+  buildSectorPlan,
+  getAuctionModeEngine,
+  parseAuctionTypeInput,
+} from './auctionModes.ts';
 import {
   assertValidCategory,
   getTitleById,
@@ -31,9 +43,22 @@ export function computeLotEffectiveWeight(coinsTotal: number, adminBonusWeight =
   return total > 0 ? total : BASE_LOT_WEIGHT;
 }
 
+/**
+ * After an auction completes, participating lots that have coins (> 0) and did not win
+ * have their coin sum reduced by 25%, rounded up to the nearest integer.
+ * Titles without coins (0) remain untouched.
+ */
+export function computePostAuctionDecayedCoins(coinsTotal: number): number {
+  if (!Number.isFinite(coinsTotal) || coinsTotal <= 0) {
+    return 0;
+  }
+  return Math.ceil((coinsTotal * 3) / 4);
+}
+
 interface AuctionRow {
   id: number;
   name: string;
+  auction_type: string;
   categories: string;
   status: AuctionStatus;
   created_by_admin_id: number;
@@ -51,6 +76,8 @@ interface AuctionLotRow {
   lot_coins_total: number;
   catalog_coins_total: number;
   admin_bonus_weight: number;
+  elimination_order: number | null;
+  eliminated_at: string | null;
   is_active: number;
   created_at: string;
 }
@@ -59,6 +86,7 @@ interface SpinRow {
   id: number;
   auction_id: number;
   auction_name?: string;
+  auction_type?: string;
   created_by_admin_id: number;
   created_by_admin_username?: string;
   status: 'pending' | 'completed';
@@ -69,6 +97,26 @@ interface SpinRow {
   result_payload: string;
   created_at: string;
   completed_at: string | null;
+}
+
+interface SpinRoundRow {
+  id: number;
+  auction_id: number;
+  auction_name?: string;
+  round_number: number;
+  auction_type: string;
+  created_by_admin_id: number;
+  created_by_admin_username?: string;
+  total_weight: number;
+  seed_hash: string;
+  seed: string;
+  picked_lot_id: number;
+  eliminated_lot_id: number | null;
+  winner_lot_id: number | null;
+  remaining_lots_count: number;
+  is_final: number;
+  result_payload: string;
+  created_at: string;
 }
 
 function parseCategories(raw: string): TitleCategory[] {
@@ -135,10 +183,18 @@ export function getMandatoryMinimumAnalysis(
 
 function mapSpinRow(row: SpinRow): SpinResultDTO {
   const payload = JSON.parse(row.result_payload) as SpinResultDTO['result_payload'];
+  const auctionType: AuctionType = normalizeAuctionType(
+    row.auction_type ?? payload.auction_type,
+    'classic'
+  );
   return {
     id: row.id,
     auction_id: row.auction_id,
     auction_name: row.auction_name,
+    auction_type: auctionType,
+    round_number: payload.round_number ?? payload.rounds_count,
+    is_final: true,
+    remaining_lots_count: payload.remaining_count ?? 1,
     created_by_admin_id: row.created_by_admin_id,
     created_by_admin_username: row.created_by_admin_username,
     status: row.status,
@@ -149,9 +205,41 @@ function mapSpinRow(row: SpinRow): SpinResultDTO {
     winner_title_name: payload.winner.title_name,
     winner_poster_url: payload.winner.poster_url,
     winner_category: payload.winner.category,
+    eliminated_lot_id: payload.eliminated?.lot_id ?? null,
+    eliminated_title_name: payload.eliminated?.title_name ?? null,
+    eliminated_poster_url: payload.eliminated?.poster_url ?? null,
+    eliminated_category: payload.eliminated?.category ?? null,
     result_payload: payload,
     created_at: row.created_at,
     completed_at: row.completed_at,
+  };
+}
+
+function mapSpinRoundRow(row: SpinRoundRow): AuctionSpinRoundDTO {
+  const payload = JSON.parse(row.result_payload) as SpinResultPayload;
+  return {
+    id: row.id,
+    auction_id: row.auction_id,
+    round_number: row.round_number,
+    auction_type: normalizeAuctionType(row.auction_type),
+    created_by_admin_id: row.created_by_admin_id,
+    created_by_admin_username: row.created_by_admin_username,
+    total_weight: row.total_weight,
+    seed_hash: row.seed_hash,
+    seed: row.seed,
+    picked_lot_id: row.picked_lot_id,
+    eliminated_lot_id: row.eliminated_lot_id,
+    eliminated_title_name: payload.eliminated?.title_name ?? null,
+    eliminated_poster_url: payload.eliminated?.poster_url ?? null,
+    eliminated_category: payload.eliminated?.category ?? null,
+    winner_lot_id: row.winner_lot_id,
+    winner_title_name: payload.winner?.title_name ?? null,
+    winner_poster_url: payload.winner?.poster_url ?? null,
+    winner_category: payload.winner?.category ?? null,
+    remaining_lots_count: row.remaining_lots_count,
+    is_final: Boolean(row.is_final),
+    result_payload: payload,
+    created_at: row.created_at,
   };
 }
 
@@ -159,7 +247,8 @@ export function createAuction(
   db: AppDatabase,
   adminId: number,
   nameInput: unknown,
-  categoriesInput: unknown
+  categoriesInput: unknown,
+  auctionTypeInput?: unknown
 ): AuctionDTO {
   const name = typeof nameInput === 'string' ? nameInput.trim() : '';
   if (name.length < 2 || name.length > 120) {
@@ -171,13 +260,14 @@ export function createAuction(
     throw new AppError(400, 'Выберите хотя бы одну категорию для аукциона.');
   }
   const uniqueCategories = Array.from(new Set(rawCategories.map((c) => assertValidCategory(c))));
+  const auctionType = parseAuctionTypeInput(auctionTypeInput, DEFAULT_AUCTION_TYPE);
 
   const info = db
     .prepare(
-      `INSERT INTO auctions (name, categories, status, created_by_admin_id)
-       VALUES (?, ?, 'draft', ?)`
+      `INSERT INTO auctions (name, auction_type, categories, status, created_by_admin_id)
+       VALUES (?, ?, ?, 'draft', ?)`
     )
-    .run(name, JSON.stringify(uniqueCategories), adminId);
+    .run(name, auctionType, JSON.stringify(uniqueCategories), adminId);
 
   return getAuctionById(db, Number(info.lastInsertRowid));
 }
@@ -186,7 +276,7 @@ export function listAuctions(db: AppDatabase): AuctionDTO[] {
   const rows = db
     .prepare(
       `SELECT
-         a.id, a.name, a.categories, a.status, a.created_by_admin_id,
+         a.id, a.name, a.auction_type, a.categories, a.status, a.created_by_admin_id,
          a.created_at, a.completed_at,
          u.username AS created_by_admin_username
        FROM auctions a
@@ -204,7 +294,7 @@ export function getAuctionById(db: AppDatabase, auctionId: number): AuctionDTO {
   const row = db
     .prepare(
       `SELECT
-         a.id, a.name, a.categories, a.status, a.created_by_admin_id,
+         a.id, a.name, a.auction_type, a.categories, a.status, a.created_by_admin_id,
          a.created_at, a.completed_at,
          u.username AS created_by_admin_username
        FROM auctions a
@@ -221,13 +311,15 @@ export function getAuctionById(db: AppDatabase, auctionId: number): AuctionDTO {
 }
 
 function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean): AuctionDTO {
+  const auctionType = normalizeAuctionType(row.auction_type);
+  const engine = getAuctionModeEngine(auctionType);
   const explicitCategories = parseCategories(row.categories);
 
   const lotRows = db
     .prepare(
       `SELECT
          al.id, al.auction_id, al.catalog_item_id, al.coins_total AS lot_coins_total,
-         al.admin_bonus_weight, al.is_active, al.created_at,
+         al.admin_bonus_weight, al.elimination_order, al.eliminated_at, al.is_active, al.created_at,
          ci.title_id, ci.category, ci.coins_total AS catalog_coins_total
        FROM auction_lots al
        JOIN catalog_items ci ON ci.id = al.catalog_item_id
@@ -254,15 +346,37 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
       row: l,
       coins,
       effectiveWeight: computeLotEffectiveWeight(coins, l.admin_bonus_weight),
+      isEliminated: l.elimination_order !== null,
     };
   });
 
-  const totalEffectiveWeight = resolvedWeights.reduce((acc, item) => acc + item.effectiveWeight, 0);
+  const survivingItems = resolvedWeights.filter((item) => !item.isEliminated);
+  const weightPool = row.status === 'active' ? survivingItems : resolvedWeights;
+  const totalEffectiveWeight = weightPool.reduce((acc, item) => acc + item.effectiveWeight, 0);
+
+  const wheelPool = survivingItems.length > 0 ? survivingItems : resolvedWeights;
+  const wheelWeights = engine.computeWheelWeights(
+    wheelPool.map((item) => ({
+      lot_id: item.row.id,
+      catalog_item_id: item.row.catalog_item_id,
+      title_id: item.row.title_id,
+      title_name: '',
+      poster_url: null,
+      category: item.row.category,
+      coins_total: item.coins,
+      admin_bonus_weight: item.row.admin_bonus_weight,
+      effective_weight: item.effectiveWeight,
+    }))
+  );
+  const totalWheelWeight = wheelPool.reduce(
+    (acc, item) => acc + (wheelWeights.get(item.row.id) ?? 0),
+    0
+  );
 
   const spinRow = db
     .prepare(
       `SELECT
-         s.*, a.name AS auction_name, u.username AS created_by_admin_username
+         s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
        FROM spins s
        JOIN auctions a ON a.id = s.auction_id
        JOIN users u ON u.id = s.created_by_admin_id
@@ -270,26 +384,57 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
     )
     .get(row.id) as SpinRow | undefined;
 
+  const roundRows = includeLots
+    ? (db
+        .prepare(
+          `SELECT
+             r.*, a.name AS auction_name, u.username AS created_by_admin_username
+           FROM auction_spin_rounds r
+           JOIN auctions a ON a.id = r.auction_id
+           JOIN users u ON u.id = r.created_by_admin_id
+           WHERE r.auction_id = ?
+           ORDER BY r.round_number ASC`
+        )
+        .all(row.id) as SpinRoundRow[])
+    : [];
+
   const lots: AuctionLotDTO[] | undefined = includeLots
-    ? resolvedWeights.map(({ row: l, coins, effectiveWeight }) => ({
-        id: l.id,
-        auction_id: l.auction_id,
-        catalog_item_id: l.catalog_item_id,
-        category: l.category,
-        coins_total: coins,
-        admin_bonus_weight: l.admin_bonus_weight,
-        effective_weight: effectiveWeight,
-        probability: totalEffectiveWeight > 0 ? effectiveWeight / totalEffectiveWeight : 0,
-        is_active: Boolean(l.is_active),
-        is_mandatory_min: mandatorySet.has(l.catalog_item_id),
-        created_at: l.created_at,
-        title: getTitleById(db, l.title_id),
-      }))
+    ? resolvedWeights.map(({ row: l, coins, effectiveWeight, isEliminated }) => {
+        const wheelWeight = isEliminated ? 0 : (wheelWeights.get(l.id) ?? 0);
+        const wheelProbability =
+          !isEliminated && totalWheelWeight > 0 ? wheelWeight / totalWheelWeight : 0;
+        const probability =
+          row.status === 'active' && isEliminated
+            ? 0
+            : totalEffectiveWeight > 0
+              ? effectiveWeight / totalEffectiveWeight
+              : 0;
+
+        return {
+          id: l.id,
+          auction_id: l.auction_id,
+          catalog_item_id: l.catalog_item_id,
+          category: l.category,
+          coins_total: coins,
+          admin_bonus_weight: l.admin_bonus_weight,
+          effective_weight: effectiveWeight,
+          probability,
+          wheel_weight: wheelWeight,
+          wheel_probability: wheelProbability,
+          elimination_order: l.elimination_order,
+          eliminated_at: l.eliminated_at,
+          is_active: Boolean(l.is_active),
+          is_mandatory_min: mandatorySet.has(l.catalog_item_id),
+          created_at: l.created_at,
+          title: getTitleById(db, l.title_id),
+        };
+      })
     : undefined;
 
   return {
     id: row.id,
     name: row.name,
+    auction_type: auctionType,
     categories,
     status: row.status,
     created_by_admin_id: row.created_by_admin_id,
@@ -298,7 +443,10 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
     completed_at: row.completed_at,
     total_effective_weight: totalEffectiveWeight,
     lots_count: lotRows.length,
+    remaining_lots_count: survivingItems.length,
+    eliminated_lots_count: lotRows.length - survivingItems.length,
     lots,
+    rounds: includeLots ? roundRows.map(mapSpinRoundRow) : undefined,
     mandatory_missing_catalog_item_ids: mandatoryInfo.missingMandatoryIds,
     min_coins_threshold: mandatoryInfo.minCoinsThreshold,
     spin: spinRow ? mapSpinRow(spinRow) : null,
@@ -638,17 +786,30 @@ export function startAuction(db: AppDatabase, auctionId: number): AuctionDTO {
 }
 
 /**
- * Executes the server-authoritative weighted random spin.
- * Computes SHA-256 verifiable seed & roll_value, chooses the winning lot proportionally
- * to effective_weight (coins_total + admin_bonus_weight), persists immutable spin record,
- * and marks the auction `completed`.
+ * Executes a server-authoritative weighted random wheel spin using the auction's
+ * configured mode engine (`elimination`, `classic`, or any future registered mode).
+ *
+ * - For multi-round modes (like `elimination`), each spin eliminates 1 lot and records
+ *   an immutable row in `auction_spin_rounds`, keeping the auction `active` until 1 lot remains.
+ * - Once the mode resolves a final winner, persists the immutable final record in `spins`,
+ *   archives the winning catalog item, and marks the auction `completed`.
  */
-export function spinAuction(db: AppDatabase, auctionId: number, adminId: number): SpinResultDTO {
+export function spinAuction(
+  db: AppDatabase,
+  auctionId: number,
+  adminId: number
+): SpinStepResultDTO {
   const tx = db.transaction(() => {
     const auction = db
-      .prepare('SELECT id, name, status, categories FROM auctions WHERE id = ?')
+      .prepare('SELECT id, name, auction_type, status, categories FROM auctions WHERE id = ?')
       .get(auctionId) as
-      | { id: number; name: string; status: AuctionStatus; categories: string }
+      | {
+          id: number;
+          name: string;
+          auction_type: string;
+          status: AuctionStatus;
+          categories: string;
+        }
       | undefined;
 
     if (!auction) {
@@ -663,13 +824,20 @@ export function spinAuction(db: AppDatabase, auctionId: number, adminId: number)
     }
 
     if (auction.status !== 'active') {
-      throw new AppError(400, 'Сначала запустите аукцион (кнопка «Зафиксировать и открыть колесо»), затем крутите колесо.');
+      throw new AppError(
+        400,
+        'Сначала запустите аукцион (кнопка «Зафиксировать и открыть колесо»), затем крутите колесо.'
+      );
     }
 
-    const lotRows = db
+    const auctionType = normalizeAuctionType(auction.auction_type);
+    const engine = getAuctionModeEngine(auctionType);
+
+    const allLotRows = db
       .prepare(
         `SELECT
            al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight,
+           al.elimination_order,
            ci.title_id, ci.category,
            t.name AS title_name, t.poster_url
          FROM auction_lots al
@@ -683,15 +851,16 @@ export function spinAuction(db: AppDatabase, auctionId: number, adminId: number)
       catalog_item_id: number;
       coins_total: number;
       admin_bonus_weight: number;
+      elimination_order: number | null;
       title_id: number;
       category: TitleCategory;
       title_name: string;
       poster_url: string | null;
     }>;
 
-    // Double-check mandatory invested-lots rule & positive weight before spin
+    // Double-check mandatory invested-lots rule & category rules before spin
     const explicitCategories = parseCategories(auction.categories);
-    const includedIds = new Set(lotRows.map((l) => l.catalog_item_id));
+    const includedIds = new Set(allLotRows.map((l) => l.catalog_item_id));
     const mandatory = getMandatoryMinimumAnalysis(db, explicitCategories, includedIds);
     if (mandatory.missingMandatoryIds.length > 0) {
       throw new AppError(
@@ -700,7 +869,7 @@ export function spinAuction(db: AppDatabase, auctionId: number, adminId: number)
       );
     }
 
-    for (const lot of lotRows) {
+    for (const lot of allLotRows) {
       if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
         throw new AppError(
           400,
@@ -715,25 +884,14 @@ export function spinAuction(db: AppDatabase, auctionId: number, adminId: number)
       }
     }
 
-    const totalWeight = lotRows.reduce(
-      (sum, l) => sum + computeLotEffectiveWeight(l.coins_total, l.admin_bonus_weight),
-      0
-    );
-    if (totalWeight <= 0) {
-      throw new AppError(400, 'Невозможно запустить колесо: суммарный эффективный вес равен 0.');
+    const survivingLotRows = allLotRows.filter((l) => l.elimination_order === null);
+    if (survivingLotRows.length === 0) {
+      throw new AppError(400, 'Невозможно запустить колесо: не осталось активных лотов.');
     }
 
-    // Build proportional sector snapshots (0..360 deg)
-    let cursorAngle = 0;
-    const sectors: SpinSectorSnapshot[] = lotRows.map((l) => {
-      const effectiveWeight = computeLotEffectiveWeight(l.coins_total, l.admin_bonus_weight);
-      const probability = effectiveWeight / totalWeight;
-      const span = probability * 360;
-      const startAngle = cursorAngle;
-      const endAngle = cursorAngle + span;
-      cursorAngle = endAngle;
-
-      return {
+    const { totalWheelWeight, sectors: rawSectors } = buildSectorPlan(
+      engine,
+      survivingLotRows.map((l) => ({
         lot_id: l.id,
         catalog_item_id: l.catalog_item_id,
         title_id: l.title_id,
@@ -742,94 +900,272 @@ export function spinAuction(db: AppDatabase, auctionId: number, adminId: number)
         category: l.category,
         coins_total: l.coins_total,
         admin_bonus_weight: l.admin_bonus_weight,
-        effective_weight: effectiveWeight,
-        probability,
-        start_angle: Number(startAngle.toFixed(4)),
-        end_angle: Number(endAngle.toFixed(4)),
-      };
-    });
+        effective_weight: computeLotEffectiveWeight(l.coins_total, l.admin_bonus_weight),
+      }))
+    );
+
+    if (totalWheelWeight <= 0) {
+      throw new AppError(400, 'Невозможно запустить колесо: суммарный эффективный вес равен 0.');
+    }
+
+    const sectors: SpinSectorSnapshot[] = rawSectors.map((s) => ({
+      ...s,
+      start_angle: Number(s.start_angle.toFixed(4)),
+      end_angle: Number(s.end_angle.toFixed(4)),
+    }));
 
     // Cryptographically strong random seed + SHA-256 verifiable roll
     const seed = crypto.randomBytes(32).toString('hex');
     const seedHash = crypto.createHash('sha256').update(seed).digest('hex');
-    const rollBig = BigInt(`0x${seedHash.slice(0, 16)}`) % BigInt(totalWeight);
+    const rollBig = BigInt(`0x${seedHash.slice(0, 16)}`) % BigInt(totalWheelWeight);
     const rollValue = Number(rollBig);
 
     let cumulative = 0;
-    let winner: SpinSectorSnapshot | null = null;
+    let pickedSector: SpinSectorSnapshot | null = null;
     for (const sector of sectors) {
-      if (sector.effective_weight <= 0) continue;
-      cumulative += sector.effective_weight;
+      const w = sector.wheel_weight ?? sector.effective_weight;
+      if (w <= 0) continue;
+      cumulative += w;
       if (rollValue < cumulative) {
-        winner = sector;
+        pickedSector = sector;
         break;
       }
     }
 
-    if (!winner) {
-      winner = sectors.find((s) => s.effective_weight > 0) ?? sectors[0];
+    if (!pickedSector) {
+      pickedSector =
+        sectors.find((s) => (s.wheel_weight ?? s.effective_weight) > 0) ?? sectors[0];
     }
 
-    // Pick a deterministic landing point well inside the winning sector (20%..80% across its arc)
+    // Pick a deterministic landing point well inside the picked sector (20%..80% across its arc)
     const offsetFraction =
       0.2 + (parseInt(seedHash.slice(16, 24), 16) / 0xffffffff) * 0.6;
     const targetAngle = Number(
-      (winner.start_angle + (winner.end_angle - winner.start_angle) * offsetFraction).toFixed(4)
+      (
+        pickedSector.start_angle +
+        (pickedSector.end_angle - pickedSector.start_angle) * offsetFraction
+      ).toFixed(4)
     );
 
-    const payload = {
+    const resolution = engine.resolveSpin({ sectors, pickedSector });
+
+    const roundCountRow = db
+      .prepare(
+        'SELECT COALESCE(MAX(round_number), 0) AS max_round FROM auction_spin_rounds WHERE auction_id = ?'
+      )
+      .get(auctionId) as { max_round: number };
+    const roundNumber = Number(roundCountRow.max_round) + 1;
+
+    if (resolution.eliminatedSector) {
+      const elimOrderRow = db
+        .prepare(
+          'SELECT COALESCE(MAX(elimination_order), 0) AS max_order FROM auction_lots WHERE auction_id = ?'
+        )
+        .get(auctionId) as { max_order: number };
+      const nextElimOrder = Number(elimOrderRow.max_order) + 1;
+
+      db.prepare(
+        `UPDATE auction_lots
+         SET elimination_order = ?, eliminated_at = datetime('now')
+         WHERE id = ? AND auction_id = ?`
+      ).run(nextElimOrder, resolution.eliminatedSector.lot_id, auctionId);
+    }
+
+    const roundPayload: SpinResultPayload = {
       sectors,
       roll_value: rollValue,
       target_angle: targetAngle,
-      winner,
+      picked: resolution.pickedSector,
+      eliminated: resolution.eliminatedSector,
+      winner: resolution.winnerSector,
+      remaining_count: resolution.remainingCountAfterSpin,
+      round_number: roundNumber,
+      auction_type: auctionType,
     };
 
-    const info = db
+    const roundInsert = db
       .prepare(
-        `INSERT INTO spins (
-           auction_id, created_by_admin_id, status, total_weight,
-           seed_hash, seed, winner_lot_id, result_payload
-         ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?)`
+        `INSERT INTO auction_spin_rounds (
+           auction_id, round_number, auction_type, created_by_admin_id,
+           total_weight, seed_hash, seed, picked_lot_id,
+           eliminated_lot_id, winner_lot_id, remaining_lots_count, is_final, result_payload
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         auctionId,
+        roundNumber,
+        auctionType,
         adminId,
-        totalWeight,
+        totalWheelWeight,
         seedHash,
         seed,
-        winner.lot_id,
-        JSON.stringify(payload)
+        resolution.pickedSector.lot_id,
+        resolution.eliminatedSector?.lot_id ?? null,
+        resolution.winnerSector?.lot_id ?? null,
+        resolution.remainingCountAfterSpin,
+        resolution.isAuctionCompleted ? 1 : 0,
+        JSON.stringify(roundPayload)
+      );
+    const roundId = Number(roundInsert.lastInsertRowid);
+
+    if (resolution.isAuctionCompleted && resolution.winnerSector) {
+      const finalPayload = {
+        ...roundPayload,
+        winner: resolution.winnerSector,
+        rounds_count: roundNumber,
+      };
+
+      const spinInsert = db
+        .prepare(
+          `INSERT INTO spins (
+             auction_id, created_by_admin_id, status, total_weight,
+             seed_hash, seed, winner_lot_id, result_payload
+           ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?)`
+        )
+        .run(
+          auctionId,
+          adminId,
+          totalWheelWeight,
+          seedHash,
+          seed,
+          resolution.winnerSector.lot_id,
+          JSON.stringify(finalPayload)
+        );
+
+      db.prepare(
+        `UPDATE auctions
+         SET status = 'completed', completed_at = datetime('now')
+         WHERE id = ?`
+      ).run(auctionId);
+
+      // Winning title leaves the active catalog and cannot be added to future auctions.
+      // Losing/eliminated titles remain active in catalog and unlocked for future auctions.
+      db.prepare("UPDATE catalog_items SET status = 'archived' WHERE id = ?").run(
+        resolution.winnerSector.catalog_item_id
+      );
+      db.prepare(
+        `DELETE FROM auction_lots
+         WHERE catalog_item_id = ?
+           AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
+      ).run(resolution.winnerSector.catalog_item_id);
+
+      // Participating non-winning lots with coins (> 0) lose 25% of their coins,
+      // rounded up to the nearest integer. 0-coin lots and non-participating items stay untouched.
+      const selectCatalogCoinsStmt = db.prepare(
+        'SELECT coins_total FROM catalog_items WHERE id = ?'
+      );
+      const updateCatalogCoinsStmt = db.prepare(
+        'UPDATE catalog_items SET coins_total = ? WHERE id = ?'
+      );
+      const syncDraftLotsCoinsStmt = db.prepare(
+        `UPDATE auction_lots
+         SET coins_total = ?
+         WHERE catalog_item_id = ?
+           AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
       );
 
-    db.prepare(
-      `UPDATE auctions
-       SET status = 'completed', completed_at = datetime('now')
-       WHERE id = ?`
-    ).run(auctionId);
+      for (const lot of allLotRows) {
+        if (lot.catalog_item_id === resolution.winnerSector.catalog_item_id) {
+          continue;
+        }
+        const currentRow = selectCatalogCoinsStmt.get(lot.catalog_item_id) as
+          | { coins_total: number }
+          | undefined;
+        const currentCoins = currentRow?.coins_total ?? 0;
+        if (currentCoins <= 0) {
+          continue;
+        }
+        const decayedCoins = computePostAuctionDecayedCoins(currentCoins);
+        if (decayedCoins !== currentCoins) {
+          updateCatalogCoinsStmt.run(decayedCoins, lot.catalog_item_id);
+          syncDraftLotsCoinsStmt.run(decayedCoins, lot.catalog_item_id);
+        }
+      }
 
-    // Winning title leaves the active catalog and cannot be added to future auctions.
-    // Losing titles remain active in catalog and unlocked for future auctions.
-    db.prepare("UPDATE catalog_items SET status = 'archived' WHERE id = ?").run(
-      winner.catalog_item_id
-    );
-    db.prepare(
-      `DELETE FROM auction_lots
-       WHERE catalog_item_id = ?
-         AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
-    ).run(winner.catalog_item_id);
+      return {
+        isFinal: true as const,
+        spinId: Number(spinInsert.lastInsertRowid),
+        roundId,
+        roundNumber,
+      };
+    }
 
-    return Number(info.lastInsertRowid);
+    return {
+      isFinal: false as const,
+      roundId,
+      roundNumber,
+    };
   });
 
-  const spinId = tx.immediate();
-  return getSpinById(db, spinId);
+  const outcome = tx.immediate();
+  if (outcome.isFinal) {
+    const finalSpin = getSpinById(db, outcome.spinId);
+    return {
+      ...finalSpin,
+      round_id: outcome.roundId,
+      round_number: outcome.roundNumber,
+      is_final: true,
+    };
+  }
+  return getSpinEliminationStepById(db, outcome.roundId);
+}
+
+function getSpinEliminationStepById(db: AppDatabase, roundId: number): SpinEliminationStepDTO {
+  const row = db
+    .prepare(
+      `SELECT
+         r.*, a.name AS auction_name, u.username AS created_by_admin_username
+       FROM auction_spin_rounds r
+       JOIN auctions a ON a.id = r.auction_id
+       JOIN users u ON u.id = r.created_by_admin_id
+       WHERE r.id = ?`
+    )
+    .get(roundId) as SpinRoundRow | undefined;
+
+  if (!row) {
+    throw new AppError(404, 'Раунд розыгрыша не найден.');
+  }
+
+  const payload = JSON.parse(row.result_payload) as SpinResultPayload;
+  const eliminated = payload.eliminated ?? payload.picked;
+  if (!eliminated) {
+    throw new AppError(500, 'Не удалось определить выбывший лот раунда.');
+  }
+
+  return {
+    id: row.id,
+    round_id: row.id,
+    round_number: row.round_number,
+    auction_id: row.auction_id,
+    auction_name: row.auction_name,
+    auction_type: normalizeAuctionType(row.auction_type),
+    is_final: false,
+    remaining_lots_count: row.remaining_lots_count,
+    created_by_admin_id: row.created_by_admin_id,
+    created_by_admin_username: row.created_by_admin_username,
+    status: 'completed',
+    total_weight: row.total_weight,
+    seed_hash: row.seed_hash,
+    seed: row.seed,
+    eliminated_lot_id: eliminated.lot_id,
+    eliminated_title_name: eliminated.title_name,
+    eliminated_poster_url: eliminated.poster_url,
+    eliminated_category: eliminated.category,
+    winner_lot_id: null,
+    winner_title_name: null,
+    winner_poster_url: null,
+    winner_category: null,
+    result_payload: payload,
+    created_at: row.created_at,
+    completed_at: null,
+  };
 }
 
 function getSpinById(db: AppDatabase, spinId: number): SpinResultDTO {
   const row = db
     .prepare(
       `SELECT
-         s.*, a.name AS auction_name, u.username AS created_by_admin_username
+         s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
        FROM spins s
        JOIN auctions a ON a.id = s.auction_id
        JOIN users u ON u.id = s.created_by_admin_id
@@ -847,7 +1183,7 @@ export function getAuctionResult(db: AppDatabase, auctionId: number): SpinResult
   const row = db
     .prepare(
       `SELECT
-         s.*, a.name AS auction_name, u.username AS created_by_admin_username
+         s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
        FROM spins s
        JOIN auctions a ON a.id = s.auction_id
        JOIN users u ON u.id = s.created_by_admin_id
@@ -865,7 +1201,7 @@ export function listSpins(db: AppDatabase, limit = 50): SpinResultDTO[] {
   const rows = db
     .prepare(
       `SELECT
-         s.*, a.name AS auction_name, u.username AS created_by_admin_username
+         s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
        FROM spins s
        JOIN auctions a ON a.id = s.auction_id
        JOIN users u ON u.id = s.created_by_admin_id
@@ -1000,10 +1336,15 @@ export function getOrCreateCurrentTemplateAuction(
 
     const info = db
       .prepare(
-        `INSERT INTO auctions (name, categories, status, created_by_admin_id)
-         VALUES (?, ?, 'draft', ?)`
+        `INSERT INTO auctions (name, auction_type, categories, status, created_by_admin_id)
+         VALUES (?, ?, ?, 'draft', ?)`
       )
-      .run(`Аукцион #${nextNumber}`, JSON.stringify(ALL_AUCTION_CATEGORIES), ownerId);
+      .run(
+        `Аукцион #${nextNumber}`,
+        DEFAULT_AUCTION_TYPE,
+        JSON.stringify(ALL_AUCTION_CATEGORIES),
+        ownerId
+      );
 
     return Number(info.lastInsertRowid);
   });
@@ -1013,18 +1354,24 @@ export function getOrCreateCurrentTemplateAuction(
 }
 
 /**
- * Updates name and/or categories of a draft auction template.
+ * Updates name, categories, and/or auction_type of a draft auction template.
  */
 export function updateAuctionMeta(
   db: AppDatabase,
   auctionId: number,
-  updates: { name?: unknown; categories?: unknown }
+  updates: { name?: unknown; categories?: unknown; auction_type?: unknown }
 ): AuctionDTO {
   const tx = db.transaction(() => {
     const auction = db
-      .prepare('SELECT id, name, categories, status FROM auctions WHERE id = ?')
+      .prepare('SELECT id, name, auction_type, categories, status FROM auctions WHERE id = ?')
       .get(auctionId) as
-      | { id: number; name: string; categories: string; status: AuctionStatus }
+      | {
+          id: number;
+          name: string;
+          auction_type: string;
+          categories: string;
+          status: AuctionStatus;
+        }
       | undefined;
 
     if (!auction) {
@@ -1043,6 +1390,11 @@ export function updateAuctionMeta(
       nextName = cleaned;
     }
 
+    let nextAuctionType = normalizeAuctionType(auction.auction_type);
+    if (updates.auction_type !== undefined) {
+      nextAuctionType = parseAuctionTypeInput(updates.auction_type, nextAuctionType);
+    }
+
     let nextCategoriesJson = auction.categories;
     let parsedNextCategories: TitleCategory[] | null = null;
     if (updates.categories !== undefined) {
@@ -1059,11 +1411,9 @@ export function updateAuctionMeta(
       nextCategoriesJson = JSON.stringify(uniqueCategories);
     }
 
-    db.prepare('UPDATE auctions SET name = ?, categories = ? WHERE id = ?').run(
-      nextName,
-      nextCategoriesJson,
-      auctionId
-    );
+    db.prepare(
+      'UPDATE auctions SET name = ?, auction_type = ?, categories = ? WHERE id = ?'
+    ).run(nextName, nextAuctionType, nextCategoriesJson, auctionId);
 
     if (parsedNextCategories) {
       const existingLots = db
@@ -1089,14 +1439,14 @@ export function updateAuctionMeta(
 }
 
 /**
- * Atomically starts (if still draft) and immediately executes the server-side
- * weighted spin for the auction, returning the immutable SpinResultDTO.
+ * Atomically starts (if still draft) and immediately executes the next server-side
+ * weighted spin step for the auction, returning the SpinStepResultDTO.
  */
 export function launchAndSpinAuction(
   db: AppDatabase,
   auctionId: number,
   adminId: number
-): SpinResultDTO {
+): SpinStepResultDTO {
   const row = db
     .prepare('SELECT id, status FROM auctions WHERE id = ?')
     .get(auctionId) as { id: number; status: AuctionStatus } | undefined;

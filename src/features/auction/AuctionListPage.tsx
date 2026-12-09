@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Coins,
   Film,
+  Flame,
   Gamepad2,
   Play,
   Plus,
@@ -17,6 +18,7 @@ import {
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
+import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import {
   DEFAULT_SPIN_DURATION_SEC,
   MAX_SPIN_DURATION_SEC,
@@ -32,9 +34,11 @@ import {
   buildAuctionCategoriesFromFlags,
   formatAuctionCategoriesLabel,
   getAuctionContentFlags,
+  getAuctionModeDefinition,
   hasActivePremiumPrivileges,
   isCategoryAllowedInAuction,
-  type SpinResultDTO,
+  type AuctionType,
+  type SpinStepResultDTO,
   type TitleCategory,
 } from '../../types';
 
@@ -48,7 +52,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
   const [nameDraft, setNameDraft] = useState('');
   const [coinDrafts, setCoinDrafts] = useState<Record<number, string>>({});
-  const [activeSpinResult, setActiveSpinResult] = useState<SpinResultDTO | null>(null);
+  const [activeSpinResult, setActiveSpinResult] = useState<SpinStepResultDTO | null>(null);
   const [isWheelAnimating, setIsWheelAnimating] = useState(false);
   const [showCompletedAuctions, setShowCompletedAuctions] = useState(false);
   const [showSpinHistory, setShowSpinHistory] = useState(false);
@@ -134,6 +138,27 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     onError: (err) => {
       notify(
         err instanceof ApiError ? err.detail : 'Не удалось обновить типы контента аукциона.',
+        'error'
+      );
+    },
+  });
+
+  const updateAuctionTypeMutation = useMutation({
+    mutationFn: ({
+      auctionId,
+      auctionType,
+    }: {
+      auctionId: number;
+      auctionType: AuctionType;
+    }) => api.updateAuction(auctionId, { auction_type: auctionType }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      notify(`Тип аукциона: «${getAuctionModeDefinition(updated.auction_type).label}».`, 'info');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось переключить тип аукциона.',
         'error'
       );
     },
@@ -226,6 +251,27 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   };
 
   const lots = template?.lots ?? [];
+  const auctionMode = getAuctionModeDefinition(template?.auction_type);
+  const isEliminationMode = auctionMode.id === 'elimination';
+
+  const survivingLots = useMemo(
+    () => lots.filter((l) => l.elimination_order == null),
+    [lots]
+  );
+  const eliminatedLots = useMemo(
+    () =>
+      lots
+        .filter((l) => l.elimination_order != null)
+        .sort((a, b) => (a.elimination_order ?? 0) - (b.elimination_order ?? 0)),
+    [lots]
+  );
+  const orderedLots = useMemo(
+    () => [...survivingLots, ...eliminatedLots],
+    [survivingLots, eliminatedLots]
+  );
+  const completedRoundsCount = template?.rounds?.length ?? eliminatedLots.length;
+  const nextRoundNumber = completedRoundsCount + 1;
+
   const contentFlags = useMemo(
     () => getAuctionContentFlags(template?.categories ?? []),
     [template?.categories]
@@ -249,16 +295,16 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
   const missingMandatoryCount = template?.mandatory_missing_catalog_item_ids?.length ?? 0;
 
-  // Live wheel sectors from current template (while spinning, WheelCanvas uses activeSpinResult sectors)
+  // Live wheel sectors from surviving lots using the active auction mode weights
   const templateWheelSectors = useMemo(
     () =>
-      lots.map((lot) => ({
+      survivingLots.map((lot) => ({
         lot_id: lot.id,
         title_name: lot.title.name,
-        effective_weight: lot.effective_weight,
-        probability: lot.probability,
+        effective_weight: lot.wheel_weight ?? lot.effective_weight,
+        probability: lot.wheel_probability ?? lot.probability,
       })),
-    [lots]
+    [survivingLots]
   );
 
   // Completed & other auctions (exclude currently open template so it is not duplicated)
@@ -326,9 +372,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const canLaunchTemplate =
     canManageAuction &&
     Boolean(template) &&
-    lots.length > 0 &&
+    survivingLots.length > 0 &&
     (template?.total_effective_weight ?? 0) > 0 &&
-    missingMandatoryCount === 0 &&
+    (template?.status === 'draft' ? missingMandatoryCount === 0 : true) &&
     !launchMutation.isPending &&
     !isWheelAnimating &&
     !activeSpinResult;
@@ -394,8 +440,12 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
                 <div className="flex flex-wrap items-center gap-3 text-xs text-[#9A968E] shrink-0">
                   <span>
-                    Лотов:{' '}
-                    <strong className="font-mono tabular-nums text-[#F5F3EE]">{lots.length}</strong>
+                    {template.status === 'active' && isEliminationMode ? 'Осталось: ' : 'Лотов: '}
+                    <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                      {template.status === 'active' && isEliminationMode
+                        ? `${survivingLots.length}/${lots.length}`
+                        : lots.length}
+                    </strong>
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -417,6 +467,50 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                   )}
                 </div>
               </div>
+
+              {/* Active elimination round progress banner */}
+              {template.status === 'active' && isEliminationMode && (
+                <div className="px-3.5 py-2.5 rounded-lg border border-[#EF4444]/35 bg-[#EF4444]/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-[#FCA5A5]">
+                    <Flame className="w-4 h-4 text-[#F87171] shrink-0" />
+                    <span>
+                      Идёт выбывание ·{' '}
+                      <strong className="text-[#F5F3EE]">
+                        {survivingLots.length === 2
+                          ? 'Финальный раунд'
+                          : `Раунд #${nextRoundNumber}`}
+                      </strong>
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums text-[#D4A853]">
+                    На колесе: {survivingLots.length} · Выбыло: {eliminatedLots.length}
+                  </span>
+                </div>
+              )}
+
+              {/* Auction Wheel Type Switcher */}
+              <AuctionTypeSwitcher
+                value={template.auction_type}
+                onChange={(nextType) =>
+                  updateAuctionTypeMutation.mutate({
+                    auctionId: template.id,
+                    auctionType: nextType,
+                  })
+                }
+                disabled={
+                  !canManageAuction ||
+                  template.status !== 'draft' ||
+                  Boolean(activeSpinResult) ||
+                  updateAuctionTypeMutation.isPending
+                }
+                lockedReason={
+                  template.status !== 'draft'
+                    ? 'Аукцион запущен'
+                    : !canManageAuction
+                    ? 'Выбирает Аман'
+                    : undefined
+                }
+              />
 
               {/* Content Type Checkboxes: Video & Games (editable by Premium & Admin) */}
               <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-white/[0.08] bg-[#0B0B0E]/60">
@@ -533,7 +627,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
               {/* Dynamic List of Lot Fields */}
               <div className="space-y-2">
-                {lots.map((lot, idx) => {
+                {orderedLots.map((lot, idx) => {
+                  const isEliminated = lot.elimination_order != null;
+                  const displayShare = (lot.wheel_probability ?? lot.probability) * 100;
                   const coinInputStr = coinDrafts[lot.id] ?? '';
                   const coinInputNum = Math.floor(Number(coinInputStr));
                   const exceedsBalance =
@@ -548,7 +644,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                     coinInputNum <= availableBalance;
                   const isUsingBaseWeight = lot.coins_total === 0 && lot.admin_bonus_weight === 0;
                   const showCoinInput = Boolean(
-                    user && template.status === 'draft' && !activeSpinResult
+                    user && template.status === 'draft' && !activeSpinResult && !isEliminated
                   );
                   const showRemoveButton = Boolean(
                     canManageAuction && template.status === 'draft' && !activeSpinResult
@@ -558,15 +654,25 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                   return (
                     <div
                       key={lot.id}
-                      className="px-3.5 py-3 sm:py-2.5 rounded-lg bg-[#0B0B0E]/80 border border-white/[0.08] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3"
+                      className={`px-3.5 py-3 sm:py-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 ${
+                        isEliminated
+                          ? 'bg-[#0B0B0E]/45 border-[#EF4444]/20 opacity-60'
+                          : 'bg-[#0B0B0E]/80 border-white/[0.08]'
+                      }`}
                     >
                       <div className="flex items-start sm:items-center justify-between gap-3 min-w-0 flex-1 w-full sm:w-auto">
                         <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                           <span className="font-mono text-xs tabular-nums text-[#68655F] w-6 shrink-0 pt-0.5 sm:pt-0">
-                            #{idx + 1}
+                            {isEliminated ? `×${lot.elimination_order}` : `#${idx + 1}`}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-medium text-[#F5F3EE] break-words sm:truncate">
+                            <p
+                              className={`text-sm font-medium break-words sm:truncate ${
+                                isEliminated
+                                  ? 'text-[#9A968E] line-through decoration-[#EF4444]/70'
+                                  : 'text-[#F5F3EE]'
+                              }`}
+                            >
                               {lot.title.name}
                             </p>
                             <p className="mt-0.5 sm:mt-0 text-[11px] text-[#9A968E] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -585,19 +691,38 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                                   </span>
                                 </>
                               )}
-                              {lot.is_mandatory_min && (
+                              {lot.is_mandatory_min && !isEliminated && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span>Обязательный</span>
+                                </>
+                              )}
+                              {isEliminated && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#F87171]">
+                                    Выбыл в раунде #{lot.elimination_order}
+                                  </span>
                                 </>
                               )}
                             </p>
                           </div>
                         </div>
 
-                        <span className="sm:hidden font-mono text-xs font-semibold tabular-nums text-[#D4A853] shrink-0 pt-0.5">
-                          {(lot.probability * 100).toFixed(1)}%
-                        </span>
+                        {isEliminated ? (
+                          <span className="sm:hidden font-mono text-[11px] font-semibold text-[#F87171] shrink-0 pt-0.5">
+                            Выбыл
+                          </span>
+                        ) : (
+                          <span
+                            title={auctionMode.sectorShareLabel}
+                            className={`sm:hidden font-mono text-xs font-semibold tabular-nums shrink-0 pt-0.5 ${
+                              isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
+                            }`}
+                          >
+                            {displayShare.toFixed(1)}%
+                          </span>
+                        )}
                       </div>
 
                       <div
@@ -619,9 +744,27 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                             </button>
                           )}
 
-                          <span className="hidden sm:inline sm:order-2 font-mono text-xs font-semibold tabular-nums text-[#D4A853] w-12 text-right">
-                            {(lot.probability * 100).toFixed(1)}%
-                          </span>
+                          {isEliminated ? (
+                            <span className="hidden sm:inline sm:order-2 font-mono text-[11px] font-semibold text-[#F87171] text-right whitespace-nowrap">
+                              Выбыл #{lot.elimination_order}
+                            </span>
+                          ) : (
+                            <div
+                              title={auctionMode.sectorShareLabel}
+                              className="hidden sm:flex sm:order-2 flex-col items-end w-16 shrink-0"
+                            >
+                              <span
+                                className={`font-mono text-xs font-semibold tabular-nums ${
+                                  isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
+                                }`}
+                              >
+                                {displayShare.toFixed(1)}%
+                              </span>
+                              <span className="text-[10px] text-[#68655F] leading-none">
+                                {isEliminationMode ? 'выбыв.' : 'победа'}
+                              </span>
+                            </div>
+                          )}
 
                           {user && template.status === 'draft' && !activeSpinResult && (
                             <div className="order-2 sm:order-1 ml-auto sm:ml-0 flex items-center gap-1.5">
@@ -787,7 +930,11 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           ? 'Запускаем...'
                           : isWheelAnimating
                           ? 'Колесо вращается...'
-                          : 'Запустить аукцион'}
+                          : template.status === 'active' && isEliminationMode
+                          ? survivingLots.length === 2
+                            ? 'Финальная прокрутка'
+                            : `Крутить раунд #${nextRoundNumber}`
+                          : auctionMode.launchButtonLabel}
                       </span>
                     </button>
                   </div>
@@ -797,6 +944,11 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
             {/* Right: Live Wheel synced with template & spinning immediately on launch */}
             <div className="lg:col-span-5 min-w-0 flex flex-col items-center justify-center rounded-xl bg-[#0B0B0E]/60 border border-white/[0.07] p-4 sm:p-5">
+              <div className="mb-2 flex items-center gap-2 text-[11px] text-[#9A968E]">
+                <span className="font-medium text-[#D4A853]">{auctionMode.label}</span>
+                <span aria-hidden="true">·</span>
+                <span>{auctionMode.sectorShareLabel}</span>
+              </div>
               <WheelCanvas
                 sectors={templateWheelSectors}
                 spinResult={null}
@@ -804,6 +956,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                 hideControls
                 autoSpinResult={activeSpinResult}
                 spinDurationSec={effectiveSpinDurationSec}
+                auctionType={template.auction_type}
                 onAnimationStateChange={setIsWheelAnimating}
                 onWinnerModalClose={handleWinnerModalClose}
               />
@@ -871,6 +1024,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                       <div>
                         <div className="flex items-center justify-between gap-3 text-xs mb-1.5">
                           <span className="text-[#9A968E]">
+                            {getAuctionModeDefinition(auction.auction_type).shortLabel} ·{' '}
                             {formatAuctionCategoriesLabel(auction.categories)}
                           </span>
                           <span className={`font-semibold ${statusTone} whitespace-nowrap`}>
@@ -985,8 +1139,17 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#F5F3EE]">
-                          {spin.result_payload.winner.effective_weight}/{spin.total_weight} (
-                          {(spin.result_payload.winner.probability * 100).toFixed(1)}%)
+                          {spin.auction_type === 'elimination' ? (
+                            <>
+                              вес {spin.result_payload.winner.effective_weight} ·{' '}
+                              {spin.result_payload.rounds_count ?? spin.round_number ?? 1} р.
+                            </>
+                          ) : (
+                            <>
+                              {spin.result_payload.winner.effective_weight}/{spin.total_weight} (
+                              {(spin.result_payload.winner.probability * 100).toFixed(1)}%)
+                            </>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-xs text-[#9A968E]">
                           {spin.created_by_admin_username}

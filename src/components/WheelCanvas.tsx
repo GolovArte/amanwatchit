@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Play, RotateCcw, Trophy, X } from 'lucide-react';
-import { CATEGORY_LABELS, type SpinResultDTO, type SpinSectorSnapshot } from '../types';
+import { Flame, Play, RotateCcw, Trophy, X } from 'lucide-react';
+import {
+  CATEGORY_LABELS,
+  getAuctionModeDefinition,
+  isFinalSpinResult,
+  type AuctionType,
+  type SpinStepResultDTO,
+} from '../types';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import { PosterImage } from './PosterImage';
@@ -124,23 +130,35 @@ export function evaluateWheelSpinProgress(progress: number, durationSec: number)
 
 interface WheelCanvasProps {
   sectors: WheelSectorInput[];
-  spinResult: SpinResultDTO | null;
+  spinResult: SpinStepResultDTO | null;
   canSpin: boolean;
   isRequestingSpin?: boolean;
-  onSpin?: () => Promise<SpinResultDTO>;
+  onSpin?: () => Promise<SpinStepResultDTO>;
   hideControls?: boolean;
-  autoSpinResult?: SpinResultDTO | null;
+  autoSpinResult?: SpinStepResultDTO | null;
   spinDurationSec?: number;
+  auctionType?: AuctionType;
+  spinButtonLabel?: string;
   onAnimationStateChange?: (animating: boolean) => void;
   onWinnerModalClose?: () => void;
 }
 
+function getSpinResultKey(result: SpinStepResultDTO | null): string | null {
+  if (!result) return null;
+  if (result.round_id !== undefined) {
+    return `round:${result.round_id}`;
+  }
+  return `spin:${result.id}:${result.round_number ?? 0}`;
+}
+
 function computeNormalizedSectors(
   sectors: WheelSectorInput[],
-  spinResult: SpinResultDTO | null
+  spinResult: SpinStepResultDTO | null
 ): Array<WheelSectorInput & { start_angle: number; end_angle: number }> {
   if (spinResult?.result_payload?.sectors?.length) {
-    return spinResult.result_payload.sectors.filter((s) => s.effective_weight > 0);
+    return spinResult.result_payload.sectors.filter(
+      (s) => (s.wheel_weight ?? s.effective_weight) > 0
+    );
   }
   const positive = sectors.filter((s) => s.effective_weight > 0);
   const total = positive.reduce((sum, s) => sum + s.effective_weight, 0);
@@ -181,52 +199,58 @@ export function WheelCanvas({
   hideControls = false,
   autoSpinResult = null,
   spinDurationSec = DEFAULT_SPIN_DURATION_SEC,
+  auctionType = 'elimination',
+  spinButtonLabel,
   onAnimationStateChange,
   onWinnerModalClose,
 }: WheelCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const rotationRef = useRef<number>(0);
-  const lastAutoSpinIdRef = useRef<number | null>(null);
+  const lastAutoSpinKeyRef = useRef<string | null>(null);
   const spinDurationSecRef = useRef<number>(clampSpinDurationSec(spinDurationSec));
 
   useEffect(() => {
     spinDurationSecRef.current = clampSpinDurationSec(spinDurationSec);
   }, [spinDurationSec]);
 
-  const effectiveSpin = autoSpinResult ?? spinResult;
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [completedSpinKey, setCompletedSpinKey] = useState<string | null>(null);
+  const [activeLocalSpin, setActiveLocalSpin] = useState<SpinStepResultDTO | null>(null);
+  const [modalSpin, setModalSpin] = useState<SpinStepResultDTO | null>(null);
+  const [activePointerTitle, setActivePointerTitle] = useState<string>('');
+
+  const effectiveSpin = autoSpinResult ?? activeLocalSpin ?? spinResult;
+  const effectiveSpinKey = getSpinResultKey(effectiveSpin);
+  const activeMode = getAuctionModeDefinition(effectiveSpin?.auction_type ?? auctionType);
 
   const normalizedSectors = useMemo(
     () => computeNormalizedSectors(sectors, effectiveSpin),
     [sectors, effectiveSpin]
   );
 
-  const [isAnimating, setIsAnimating] = useState(false);
-  const [completedSpinId, setCompletedSpinId] = useState<number | null>(null);
-  const [modalSpin, setModalSpin] = useState<SpinResultDTO | null>(null);
-  const [activePointerTitle, setActivePointerTitle] = useState<string>('');
-
   useBodyScrollLock(Boolean(modalSpin));
   useModalBackNavigation(Boolean(modalSpin), () => {
     setModalSpin(null);
+    setActiveLocalSpin(null);
     onWinnerModalClose?.();
   });
 
-  const isWinnerRevealed =
+  const isOutcomeRevealed =
     Boolean(effectiveSpin) &&
     !isAnimating &&
     !isRequestingSpin &&
-    (!autoSpinResult || completedSpinId === autoSpinResult.id);
+    ((!autoSpinResult && !activeLocalSpin) || completedSpinKey === effectiveSpinKey);
 
   // Sync resting angle if spinResult already exists on mount/refresh (when not auto-spinning)
   useEffect(() => {
-    if (spinResult && !autoSpinResult && !isAnimating) {
+    if (spinResult && !autoSpinResult && !activeLocalSpin && !isAnimating) {
       rotationRef.current = computeTargetRotation(spinResult.result_payload.target_angle, 0, 0);
     }
     if (normalizedSectors.length === 0) {
       setActivePointerTitle('');
     }
-  }, [spinResult, autoSpinResult, isAnimating, normalizedSectors.length]);
+  }, [spinResult, autoSpinResult, activeLocalSpin, isAnimating, normalizedSectors.length]);
 
   const drawWheel = useCallback(
     (rotationDeg: number) => {
@@ -287,7 +311,15 @@ export function WheelCanvas({
         const spanDeg = sector.end_angle - sector.start_angle;
 
         const isWinner =
-          isWinnerRevealed && effectiveSpin!.winner_lot_id === sector.lot_id;
+          isOutcomeRevealed &&
+          effectiveSpin !== null &&
+          isFinalSpinResult(effectiveSpin) &&
+          effectiveSpin.winner_lot_id === sector.lot_id;
+
+        const isEliminated =
+          isOutcomeRevealed &&
+          effectiveSpin !== null &&
+          effectiveSpin.eliminated_lot_id === sector.lot_id;
 
         ctx.beginPath();
         ctx.moveTo(cx, cy);
@@ -296,11 +328,17 @@ export function WheelCanvas({
 
         ctx.fillStyle = isWinner
           ? '#63491E'
+          : isEliminated
+          ? '#4A1C22'
           : SECTOR_PALETTE[index % SECTOR_PALETTE.length];
         ctx.fill();
 
-        ctx.lineWidth = isWinner ? 2 : 1;
-        ctx.strokeStyle = isWinner ? '#E5BC6B' : 'rgba(212, 168, 83, 0.25)';
+        ctx.lineWidth = isWinner || isEliminated ? 2 : 1;
+        ctx.strokeStyle = isWinner
+          ? '#E5BC6B'
+          : isEliminated
+          ? '#EF4444'
+          : 'rgba(212, 168, 83, 0.25)';
         ctx.stroke();
 
         // Sector text (only if sector wide enough to remain legible)
@@ -323,12 +361,12 @@ export function WheelCanvas({
             title = `${title}…`;
           }
 
-          ctx.fillStyle = isWinner ? '#FFFDF7' : '#F5F3EE';
+          ctx.fillStyle = isWinner ? '#FFFDF7' : isEliminated ? '#FCA5A5' : '#F5F3EE';
           ctx.fillText(title, radius - 16, spanDeg >= 16 ? -7 : 0);
 
           if (spanDeg >= 16) {
             ctx.font = '500 11px "JetBrains Mono", monospace';
-            ctx.fillStyle = '#D4A853';
+            ctx.fillStyle = isEliminated ? '#F87171' : '#D4A853';
             ctx.fillText(pctLabel, radius - 16, 9);
           }
           ctx.restore();
@@ -357,7 +395,7 @@ export function WheelCanvas({
         setActivePointerTitle(underPointer.title_name);
       }
     },
-    [normalizedSectors, effectiveSpin, isWinnerRevealed]
+    [normalizedSectors, effectiveSpin, isOutcomeRevealed]
   );
 
   // Redraw when sectors, spinResult, or window size change
@@ -377,11 +415,12 @@ export function WheelCanvas({
   }, []);
 
   const runSpinAnimation = useCallback(
-    (result: SpinResultDTO, openModalAtEnd: boolean) => {
+    (result: SpinStepResultDTO, openModalAtEnd: boolean) => {
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
       }
 
+      const resultKey = getSpinResultKey(result);
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const plan = computeWheelSpinPlan(spinDurationSecRef.current);
       const startRotation = rotationRef.current;
@@ -393,7 +432,7 @@ export function WheelCanvas({
 
       if (reducedMotion) {
         rotationRef.current = targetRotation;
-        setCompletedSpinId(result.id);
+        setCompletedSpinKey(resultKey);
         setIsAnimating(false);
         onAnimationStateChange?.(false);
         drawWheel(targetRotation);
@@ -417,7 +456,7 @@ export function WheelCanvas({
           animFrameRef.current = requestAnimationFrame(step);
         } else {
           animFrameRef.current = null;
-          setCompletedSpinId(result.id);
+          setCompletedSpinKey(resultKey);
           setIsAnimating(false);
           onAnimationStateChange?.(false);
           drawWheel(targetRotation);
@@ -434,19 +473,23 @@ export function WheelCanvas({
 
   // Trigger animation automatically when parent supplies a fresh autoSpinResult
   useEffect(() => {
-    if (autoSpinResult && autoSpinResult.id !== lastAutoSpinIdRef.current) {
-      lastAutoSpinIdRef.current = autoSpinResult.id;
+    const autoKey = getSpinResultKey(autoSpinResult);
+    if (autoSpinResult && autoKey !== lastAutoSpinKeyRef.current) {
+      lastAutoSpinKeyRef.current = autoKey;
       runSpinAnimation(autoSpinResult, true);
     }
     if (!autoSpinResult) {
-      lastAutoSpinIdRef.current = null;
-      setCompletedSpinId(null);
+      lastAutoSpinKeyRef.current = null;
+      if (!activeLocalSpin) {
+        setCompletedSpinKey(null);
+      }
     }
-  }, [autoSpinResult, runSpinAnimation]);
+  }, [autoSpinResult, activeLocalSpin, runSpinAnimation]);
 
   const handleSpinClick = async () => {
     if (!canSpin || !onSpin || isAnimating || isRequestingSpin) return;
     const result = await onSpin();
+    setActiveLocalSpin(result);
     runSpinAnimation(result, true);
   };
 
@@ -457,10 +500,13 @@ export function WheelCanvas({
 
   const handleCloseModal = () => {
     setModalSpin(null);
+    setActiveLocalSpin(null);
     onWinnerModalClose?.();
   };
 
-  const winnerSector: SpinSectorSnapshot | null = effectiveSpin?.result_payload?.winner ?? null;
+  const winnerSector =
+    effectiveSpin && isFinalSpinResult(effectiveSpin) ? effectiveSpin.result_payload.winner : null;
+  const eliminatedSector = effectiveSpin?.result_payload?.eliminated ?? null;
 
   return (
     <div className="w-full min-w-0 flex flex-col items-center">
@@ -518,7 +564,7 @@ export function WheelCanvas({
       {!hideControls && (
         <>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            {!effectiveSpin ? (
+            {!effectiveSpin || !isFinalSpinResult(effectiveSpin) ? (
               <button
                 type="button"
                 disabled={!canSpin || isAnimating || isRequestingSpin || normalizedSectors.length === 0}
@@ -528,10 +574,12 @@ export function WheelCanvas({
                 <Play className="w-4 h-4 fill-current" />
                 <span>
                   {isRequestingSpin
-                    ? 'Определяем победителя...'
+                    ? activeMode.id === 'elimination'
+                      ? 'Определяем выбывший лот...'
+                      : 'Определяем победителя...'
                     : isAnimating
                     ? 'Колесо вращается...'
-                    : 'Крутить колесо'}
+                    : spinButtonLabel ?? activeMode.nextRoundButtonLabel}
                 </span>
               </button>
             ) : (
@@ -557,22 +605,34 @@ export function WheelCanvas({
             )}
           </div>
 
-          {!effectiveSpin && !canSpin && (
+          {(!effectiveSpin || !isFinalSpinResult(effectiveSpin)) && !canSpin && (
             <p className="mt-3 text-xs text-[#9A968E] text-center">
-              Запускать колесо может только администратор после фиксации аукциона.
+              Запускать колесо может только администратор или премиум-пользователь после фиксации
+              аукциона.
             </p>
           )}
         </>
       )}
 
-      {winnerSector && isWinnerRevealed && (
+      {winnerSector && isOutcomeRevealed && (
         <div className="mt-4 text-center">
           <p className="text-xs text-[#9A968E]">Зафиксированный победитель</p>
           <p className="font-display text-xl text-[#D4A853] mt-0.5">{winnerSector.title_name}</p>
         </div>
       )}
 
-      {/* Winner Result Modal */}
+      {!winnerSector && eliminatedSector && isOutcomeRevealed && (
+        <div className="mt-4 text-center">
+          <p className="text-xs text-[#FCA5A5]">
+            Выбыл в раунде #{effectiveSpin?.round_number ?? 1}
+          </p>
+          <p className="font-display text-lg text-[#F5F3EE] mt-0.5 line-through decoration-[#EF4444]/80">
+            {eliminatedSector.title_name}
+          </p>
+        </div>
+      )}
+
+      {/* Spin Outcome Modal (Elimination round OR Final Winner) */}
       {modalSpin && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overscroll-contain"
@@ -580,68 +640,161 @@ export function WheelCanvas({
           aria-modal="true"
           aria-labelledby="winner-modal-heading"
         >
-          <div className="w-full max-w-md rounded-xl border border-[#D4A853]/40 bg-[#141419] overflow-hidden shadow-2xl">
-            <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[#D4A853]">
-                <Trophy className="w-4 h-4" />
-                <span className="text-xs font-semibold">Победитель розыгрыша</span>
+          {isFinalSpinResult(modalSpin) ? (
+            <div className="w-full max-w-md rounded-xl border border-[#D4A853]/40 bg-[#141419] overflow-hidden shadow-2xl">
+              <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[#D4A853]">
+                  <Trophy className="w-4 h-4" />
+                  <span className="text-xs font-semibold">
+                    {modalSpin.auction_type === 'elimination'
+                      ? 'Последний выживший · Победитель'
+                      : 'Победитель розыгрыша'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  aria-label="Закрыть окно победителя"
+                  className="p-1 text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleCloseModal}
-                aria-label="Закрыть окно победителя"
-                className="p-1 text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            <div className="p-6 flex flex-col items-center text-center">
-              <div className="w-40 aspect-[2/3] rounded-lg overflow-hidden border border-white/12 mb-5">
-                <PosterImage
-                  src={modalSpin.winner_poster_url}
-                  alt={modalSpin.winner_title_name}
-                />
-              </div>
-              <p className="text-xs text-[#9A968E] mb-1">
-                {CATEGORY_LABELS[modalSpin.winner_category]} · Шанс{' '}
-                <span className="font-mono tabular-nums text-[#D4A853]">
-                  {(modalSpin.result_payload.winner.probability * 100).toFixed(1)}%
-                </span>
-              </p>
-              <h3
-                id="winner-modal-heading"
-                className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE]"
-              >
-                {modalSpin.winner_title_name}
-              </h3>
-              <p className="mt-2 text-xs text-[#9A968E]">
-                Эффективный вес:{' '}
-                <span className="font-mono tabular-nums text-[#F5F3EE]">
-                  {modalSpin.result_payload.winner.effective_weight}
-                </span>{' '}
-                из{' '}
-                <span className="font-mono tabular-nums text-[#F5F3EE]">
-                  {modalSpin.total_weight}
-                </span>
-              </p>
+              <div className="p-6 flex flex-col items-center text-center">
+                {modalSpin.eliminated_title_name && (
+                  <div className="w-full mb-4 px-3 py-2 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/[0.08] text-xs text-[#FCA5A5]">
+                    В финальном раунде выбыл:{' '}
+                    <strong className="text-[#F5F3EE]">{modalSpin.eliminated_title_name}</strong>
+                  </div>
+                )}
 
-              <div className="mt-5 w-full p-3 rounded-lg bg-[#0B0B0E] border border-white/[0.08] text-left">
-                <p className="text-[11px] text-[#9A968E]">SHA-256 хеш розыгрыша</p>
-                <p className="mt-0.5 font-mono text-[11px] text-[#D4D0C8] break-all">
-                  {modalSpin.seed_hash}
+                <div className="w-40 aspect-[2/3] rounded-lg overflow-hidden border border-white/12 mb-5">
+                  <PosterImage
+                    src={modalSpin.winner_poster_url}
+                    alt={modalSpin.winner_title_name}
+                  />
+                </div>
+                <p className="text-xs text-[#9A968E] mb-1">
+                  {CATEGORY_LABELS[modalSpin.winner_category]}
+                  {modalSpin.auction_type === 'elimination' ? (
+                    <>
+                      {' '}
+                      · Раундов:{' '}
+                      <span className="font-mono tabular-nums text-[#D4A853]">
+                        {modalSpin.result_payload.rounds_count ?? modalSpin.round_number ?? 1}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {' '}
+                      · Шанс{' '}
+                      <span className="font-mono tabular-nums text-[#D4A853]">
+                        {(modalSpin.result_payload.winner.probability * 100).toFixed(1)}%
+                      </span>
+                    </>
+                  )}
                 </p>
+                <h3
+                  id="winner-modal-heading"
+                  className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE]"
+                >
+                  {modalSpin.winner_title_name}
+                </h3>
+                <p className="mt-2 text-xs text-[#9A968E]">
+                  Эффективный вес:{' '}
+                  <span className="font-mono tabular-nums text-[#F5F3EE]">
+                    {modalSpin.result_payload.winner.effective_weight}
+                  </span>
+                  {modalSpin.auction_type !== 'elimination' && (
+                    <>
+                      {' '}
+                      из{' '}
+                      <span className="font-mono tabular-nums text-[#F5F3EE]">
+                        {modalSpin.total_weight}
+                      </span>
+                    </>
+                  )}
+                </p>
+
+                <div className="mt-5 w-full p-3 rounded-lg bg-[#0B0B0E] border border-white/[0.08] text-left">
+                  <p className="text-[11px] text-[#9A968E]">SHA-256 хеш розыгрыша</p>
+                  <p className="mt-0.5 font-mono text-[11px] text-[#D4D0C8] break-all">
+                    {modalSpin.seed_hash}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="mt-6 w-full py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                >
+                  Отлично
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="w-full max-w-md rounded-xl border border-[#EF4444]/40 bg-[#141419] overflow-hidden shadow-2xl">
+              <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[#F87171]">
+                  <Flame className="w-4 h-4" />
+                  <span className="text-xs font-semibold">
+                    Раунд #{modalSpin.round_number} · Выбыл с колеса
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  aria-label="Закрыть окно раунда"
+                  className="p-1 text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleCloseModal}
-                className="mt-6 w-full py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
-              >
-                Отлично
-              </button>
+              <div className="p-6 flex flex-col items-center text-center">
+                <div className="w-36 aspect-[2/3] rounded-lg overflow-hidden border border-[#EF4444]/35 mb-5 grayscale-[35%] opacity-90">
+                  <PosterImage
+                    src={modalSpin.eliminated_poster_url}
+                    alt={modalSpin.eliminated_title_name}
+                  />
+                </div>
+                <p className="text-xs text-[#9A968E] mb-1">
+                  {CATEGORY_LABELS[modalSpin.eliminated_category]} · Шанс выбывания{' '}
+                  <span className="font-mono tabular-nums text-[#F87171]">
+                    {((modalSpin.result_payload.eliminated?.probability ?? 0) * 100).toFixed(1)}%
+                  </span>
+                </p>
+                <h3
+                  id="winner-modal-heading"
+                  className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] line-through decoration-[#EF4444]/75"
+                >
+                  {modalSpin.eliminated_title_name}
+                </h3>
+                <p className="mt-2.5 text-xs text-[#D4A853] font-medium">
+                  Осталось лотов на колесе:{' '}
+                  <strong className="font-mono tabular-nums text-sm">
+                    {modalSpin.remaining_lots_count}
+                  </strong>
+                </p>
+
+                <div className="mt-5 w-full p-3 rounded-lg bg-[#0B0B0E] border border-white/[0.08] text-left">
+                  <p className="text-[11px] text-[#9A968E]">SHA-256 хеш раунда</p>
+                  <p className="mt-0.5 font-mono text-[11px] text-[#D4D0C8] break-all">
+                    {modalSpin.seed_hash}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="mt-6 w-full py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                >
+                  К следующему раунду
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>

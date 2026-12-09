@@ -19,14 +19,19 @@ import {
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
+import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
+import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
 import {
   AUCTION_STATUS_LABELS,
   CATEGORY_LABELS,
+  DEFAULT_AUCTION_TYPE,
   TRANSACTION_REASON_LABELS,
   USER_ROLE_LABELS,
+  getAuctionModeDefinition,
   isCategoryAllowedInAuction,
   normalizeTitleCategory,
+  type AuctionType,
   type TitleCategory,
 } from '../../types';
 
@@ -59,7 +64,7 @@ export function AdminPage() {
   };
 
   const [activeTab, setActiveTab] = useState<
-    'requests' | 'catalog' | 'auctions' | 'users' | 'audit'
+    'requests' | 'catalog' | 'auctions' | 'minigames' | 'users' | 'audit'
   >('requests');
 
   // Users tab filter & per-user inline coin grant amounts
@@ -71,6 +76,7 @@ export function AdminPage() {
 
   // Auction builder state
   const [newAuctionName, setNewAuctionName] = useState('');
+  const [newAuctionType, setNewAuctionType] = useState<AuctionType>(DEFAULT_AUCTION_TYPE);
   const [newAuctionCategories, setNewAuctionCategories] = useState<TitleCategory[]>(['movie']);
   const [selectedAuctionId, setSelectedAuctionId] = useState<number | null>(null);
   const [bonusWeightInputs, setBonusWeightInputs] = useState<Record<number, string>>({});
@@ -185,8 +191,15 @@ export function AdminPage() {
   });
 
   const createAuctionMutation = useMutation({
-    mutationFn: ({ name, categories }: { name: string; categories: TitleCategory[] }) =>
-      api.createAuction(name, categories),
+    mutationFn: ({
+      name,
+      categories,
+      auctionType,
+    }: {
+      name: string;
+      categories: TitleCategory[];
+      auctionType: AuctionType;
+    }) => api.createAuction(name, categories, auctionType),
     onSuccess: (created) => {
       setNewAuctionName('');
       setSelectedAuctionId(created.id);
@@ -285,6 +298,7 @@ export function AdminPage() {
     createAuctionMutation.mutate({
       name: newAuctionName.trim(),
       categories: newAuctionCategories,
+      auctionType: newAuctionType,
     });
   };
 
@@ -334,6 +348,7 @@ export function AdminPage() {
               ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
               ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
               ['auctions', 'Аукционы'],
+              ['minigames', 'Мини-игры'],
               ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
               ['audit', 'Аудит и е-баллы'],
             ] as const
@@ -691,6 +706,13 @@ export function AdminPage() {
                 </button>
               </div>
             </div>
+
+            <AuctionTypeSwitcher
+              value={newAuctionType}
+              onChange={setNewAuctionType}
+              disabled={createAuctionMutation.isPending}
+              compact
+            />
           </form>
 
           {/* Select & Configure Auction */}
@@ -711,6 +733,7 @@ export function AdminPage() {
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="text-[#9A968E]">
+                        {getAuctionModeDefinition(a.auction_type).shortLabel} ·{' '}
                         {a.categories.map((c) => CATEGORY_LABELS[c]).join(' · ')}
                       </span>
                       <span
@@ -1323,6 +1346,7 @@ export function AdminPage() {
           </div>
         </div>
       )}
+      {activeTab === 'minigames' && <AdminMiniGamesPanel />}
     </div>
   );
 }

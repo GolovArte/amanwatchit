@@ -63,20 +63,32 @@ import {
   updateCatalogItem,
 } from './services/titleCatalogService.ts';
 import {
+  assertValidMediaDomain,
   assertValidWatchStatus,
   createCalendarEvent,
+  createWatchedCollection,
   createWatchedEntry,
   deleteCalendarEvent,
+  deleteWatchedCollection,
   deleteWatchedEntry,
   getSiteAppearanceSettings,
   listCalendarEvents,
+  listWatchedCollections,
   listWatchedEntries,
   listWatchedReviewsForEntry,
   listWatchedUsers,
   promoteWatchedEntryToLot,
   updateSiteAppearanceSettings,
+  updateWatchedCollection,
   updateWatchedEntry,
 } from './services/clubScheduleService.ts';
+import {
+  listMiniGameConfigsForAdmin,
+  listMiniGamesForUser,
+  startMiniGameSession,
+  submitMiniGameRun,
+  updateMiniGameConfigForAdmin,
+} from './services/minigameService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -495,10 +507,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.patch('/catalog/:itemId', requireAdmin, (req, res, next) => {
+  router.patch('/catalog/:itemId', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
-      const updated = updateCatalogItem(db, itemId, req.body ?? {});
+      const updated = updateCatalogItem(db, itemId, req.body ?? {}, {
+        id: req.currentUser!.id,
+        role: req.currentUser!.role,
+      });
       res.json(updated);
     } catch (err) {
       next(err);
@@ -536,7 +551,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   // Auctions & wheel spins (Premium & Admin can manage lots and launch wheel)
   router.post('/auctions', requirePremiumOrAdmin, (req: AuthenticatedRequest, res, next) => {
     try {
-      const created = createAuction(db, req.currentUser!.id, req.body?.name, req.body?.categories);
+      const created = createAuction(
+        db,
+        req.currentUser!.id,
+        req.body?.name,
+        req.body?.categories,
+        req.body?.auction_type
+      );
       res.status(201).json(created);
     } catch (err) {
       next(err);
@@ -722,6 +743,63 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     res.json(listWatchedUsers(db));
   });
 
+  router.get('/watched/collections', requireAuth, (req, res, next) => {
+    try {
+      const rawUserId = typeof req.query.user_id === 'string' ? req.query.user_id.trim() : '';
+      const filterUserId = rawUserId ? parsePositiveIntParam(rawUserId, 'user_id') : undefined;
+      const rawDomain =
+        typeof req.query.media_domain === 'string' ? req.query.media_domain.trim() : '';
+      const filterDomain = rawDomain ? assertValidMediaDomain(rawDomain) : undefined;
+      res.json(listWatchedCollections(db, filterUserId, filterDomain));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/watched/collections', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = createWatchedCollection(db, req.currentUser!.id, req.body ?? {});
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch(
+    '/watched/collections/:collectionId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const collectionId = parsePositiveIntParam(req.params.collectionId, 'collection_id');
+        const updated = updateWatchedCollection(
+          db,
+          collectionId,
+          req.currentUser!.id,
+          req.currentUser!.role,
+          req.body ?? {}
+        );
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/watched/collections/:collectionId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const collectionId = parsePositiveIntParam(req.params.collectionId, 'collection_id');
+        res.json(
+          deleteWatchedCollection(db, collectionId, req.currentUser!.id, req.currentUser!.role)
+        );
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/watched', requireAuth, (req, res, next) => {
     try {
       const rawUserId = typeof req.query.user_id === 'string' ? req.query.user_id.trim() : '';
@@ -878,6 +956,59 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         throw new AppError(400, 'Укажите корректный user_id.');
       }
       res.status(201).json(adminGrantCoins(db, userId, amount));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Mini-games (Earn Coins arcade + admin reward settings)
+  router.get('/minigames', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listMiniGamesForUser(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/minigames/:gameId/sessions',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+        res.status(201).json(startMiniGameSession(db, req.currentUser!.id, gameId));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post('/minigames/:gameId/runs', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+      res
+        .status(201)
+        .json(submitMiniGameRun(db, req.currentUser!.id, gameId, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/minigames', requireAdmin, (_req, res) => {
+    res.json(listMiniGameConfigsForAdmin(db));
+  });
+
+  router.patch('/admin/minigames/:gameId', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+      const updated = updateMiniGameConfigForAdmin(
+        db,
+        gameId,
+        req.currentUser!.id,
+        req.currentUser!.username,
+        req.body ?? {}
+      );
+      res.json(updated);
     } catch (err) {
       next(err);
     }

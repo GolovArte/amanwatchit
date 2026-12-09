@@ -114,6 +114,7 @@ export function runMigrations(db: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS auctions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
+      auction_type TEXT NOT NULL DEFAULT 'elimination',
       categories TEXT NOT NULL DEFAULT '["movie"]',
       status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'completed')),
       created_by_admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -128,6 +129,8 @@ export function runMigrations(db: AppDatabase): void {
       catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE RESTRICT,
       coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
       admin_bonus_weight INTEGER NOT NULL DEFAULT 0 CHECK (admin_bonus_weight >= 0),
+      elimination_order INTEGER,
+      eliminated_at TEXT,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(auction_id, catalog_item_id)
@@ -151,7 +154,7 @@ export function runMigrations(db: AppDatabase): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       amount INTEGER NOT NULL,
-      reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant')),
+      reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant', 'minigame_reward')),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
       granted_date TEXT,
@@ -176,6 +179,27 @@ export function runMigrations(db: AppDatabase): void {
       completed_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS auction_spin_rounds (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      auction_id INTEGER NOT NULL REFERENCES auctions(id) ON DELETE CASCADE,
+      round_number INTEGER NOT NULL CHECK (round_number >= 1),
+      auction_type TEXT NOT NULL DEFAULT 'elimination',
+      created_by_admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      total_weight INTEGER NOT NULL CHECK (total_weight > 0),
+      seed_hash TEXT NOT NULL,
+      seed TEXT NOT NULL,
+      picked_lot_id INTEGER NOT NULL REFERENCES auction_lots(id) ON DELETE RESTRICT,
+      eliminated_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE RESTRICT,
+      winner_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE RESTRICT,
+      remaining_lots_count INTEGER NOT NULL CHECK (remaining_lots_count >= 0),
+      is_final INTEGER NOT NULL DEFAULT 0,
+      result_payload TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(auction_id, round_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_auction_spin_rounds_auction_id
+      ON auction_spin_rounds(auction_id, round_number ASC);
+
     CREATE TABLE IF NOT EXISTS watched_entries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
@@ -191,6 +215,28 @@ export function runMigrations(db: AppDatabase): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_watched_entries_date ON watched_entries(watched_date DESC);
+
+    CREATE TABLE IF NOT EXISTS watched_collections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      media_domain TEXT NOT NULL DEFAULT 'video' CHECK (media_domain IN ('video', 'game')),
+      name TEXT NOT NULL,
+      rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
+      notes TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_collections_user_id ON watched_collections(user_id);
+
+    CREATE TABLE IF NOT EXISTS watched_collection_items (
+      collection_id INTEGER NOT NULL REFERENCES watched_collections(id) ON DELETE CASCADE,
+      watched_entry_id INTEGER NOT NULL UNIQUE REFERENCES watched_entries(id) ON DELETE CASCADE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      added_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (collection_id, watched_entry_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_collection_items_collection_id
+      ON watched_collection_items(collection_id);
 
     CREATE TABLE IF NOT EXISTS calendar_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -213,6 +259,45 @@ export function runMigrations(db: AppDatabase): void {
       updated_by_username TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS minigame_configs (
+      game_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      score_per_coin INTEGER NOT NULL DEFAULT 100 CHECK (score_per_coin >= 1),
+      coins_per_step INTEGER NOT NULL DEFAULT 1 CHECK (coins_per_step >= 0),
+      min_score_for_reward INTEGER NOT NULL DEFAULT 100 CHECK (min_score_for_reward >= 0),
+      max_coins_per_run INTEGER NOT NULL DEFAULT 15 CHECK (max_coins_per_run >= 0),
+      daily_coins_limit INTEGER NOT NULL DEFAULT 30 CHECK (daily_coins_limit >= 0),
+      updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_username TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS minigame_sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id TEXT NOT NULL,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      started_at_ms INTEGER NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_minigame_sessions_user_game
+      ON minigame_sessions(user_id, game_id);
+
+    CREATE TABLE IF NOT EXISTS minigame_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id TEXT NOT NULL,
+      score INTEGER NOT NULL CHECK (score >= 0),
+      duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+      coins_awarded INTEGER NOT NULL DEFAULT 0 CHECK (coins_awarded >= 0),
+      played_date TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_minigame_runs_user_game_date
+      ON minigame_runs(user_id, game_id, played_date);
+    CREATE INDEX IF NOT EXISTS idx_minigame_runs_game_score
+      ON minigame_runs(game_id, score DESC);
 
     UPDATE catalog_items
     SET status = 'archived'
@@ -252,6 +337,22 @@ export function runMigrations(db: AppDatabase): void {
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_igdb_id ON titles(igdb_id) WHERE igdb_id IS NOT NULL'
   );
+
+  // Idempotent column migrations for auction types and elimination tracking
+  const auctionCols = db.prepare('PRAGMA table_info(auctions)').all() as Array<{ name: string }>;
+  if (!auctionCols.some((c) => c.name === 'auction_type')) {
+    db.exec("ALTER TABLE auctions ADD COLUMN auction_type TEXT NOT NULL DEFAULT 'elimination'");
+    db.exec("UPDATE auctions SET auction_type = 'classic' WHERE status = 'completed'");
+  }
+  const auctionLotCols = db
+    .prepare('PRAGMA table_info(auction_lots)')
+    .all() as Array<{ name: string }>;
+  if (!auctionLotCols.some((c) => c.name === 'elimination_order')) {
+    db.exec('ALTER TABLE auction_lots ADD COLUMN elimination_order INTEGER');
+  }
+  if (!auctionLotCols.some((c) => c.name === 'eliminated_at')) {
+    db.exec('ALTER TABLE auction_lots ADD COLUMN eliminated_at TEXT');
+  }
 
   // Idempotent migration for existing SQLite databases created before 'premium' role
   const usersTableRow = db
@@ -397,6 +498,46 @@ export function runMigrations(db: AppDatabase): void {
         `);
       });
       migrateWatched.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Idempotent migration for existing SQLite databases created before 'minigame_reward' in coin_transactions
+  const coinTxSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'coin_transactions'")
+    .get() as { sql: string } | undefined;
+
+  if (coinTxSchemaRow?.sql && !coinTxSchemaRow.sql.includes("'minigame_reward'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateCoinTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE coin_transactions_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            amount INTEGER NOT NULL,
+            reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant', 'minigame_reward')),
+            related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
+            related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
+            granted_date TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO coin_transactions_new (
+            id, user_id, amount, reason, related_lot_id, related_catalog_item_id, granted_date, created_at
+          )
+          SELECT
+            id, user_id, amount, reason, related_lot_id, related_catalog_item_id, granted_date, created_at
+          FROM coin_transactions;
+          DROP TABLE coin_transactions;
+          ALTER TABLE coin_transactions_new RENAME TO coin_transactions;
+          CREATE INDEX IF NOT EXISTS idx_coin_transactions_user_id ON coin_transactions(user_id);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_daily_unique
+            ON coin_transactions(user_id, reason, granted_date)
+            WHERE reason = 'daily_bonus' AND granted_date IS NOT NULL;
+        `);
+      });
+      migrateCoinTx.immediate();
     } finally {
       db.pragma('foreign_keys = ON');
     }

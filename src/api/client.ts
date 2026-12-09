@@ -1,5 +1,6 @@
 import type {
   AuctionDTO,
+  AuctionType,
   CalendarEventDTO,
   CalendarScope,
   CalendarSourceKind,
@@ -7,14 +8,21 @@ import type {
   CoinTransactionDTO,
   IgdbSearchResultDTO,
   LotBetDTO,
+  MiniGameConfigDTO,
+  MiniGameRunResultDTO,
+  MiniGameSessionStartDTO,
+  MiniGameSummaryDTO,
   SiteAppearanceSettingsDTO,
   SiteCatalogTitleDTO,
   SpinResultDTO,
+  SpinStepResultDTO,
   TitleCategory,
   TitleRequestDTO,
   TmdbSearchResultDTO,
   UserDTO,
+  WatchedCollectionDTO,
   WatchedEntryDTO,
+  WatchedMediaDomain,
   WatchedUserSummaryDTO,
   WatchStatus,
   WinnerDTO,
@@ -252,7 +260,7 @@ export const api = {
 
   updateCatalogItem(
     itemId: number,
-    updates: { category?: TitleCategory; status?: 'active' | 'archived' }
+    updates: { category?: TitleCategory; status?: 'active' | 'archived'; why_watch?: string | null }
   ): Promise<CatalogItemDTO> {
     return requestJson<CatalogItemDTO>(`/catalog/${itemId}`, {
       method: 'PATCH',
@@ -301,16 +309,20 @@ export const api = {
     return requestJson<AuctionDTO>(`/auctions/${auctionId}`);
   },
 
-  createAuction(name: string, categories: TitleCategory[]): Promise<AuctionDTO> {
+  createAuction(
+    name: string,
+    categories: TitleCategory[],
+    auctionType?: AuctionType
+  ): Promise<AuctionDTO> {
     return requestJson<AuctionDTO>('/auctions', {
       method: 'POST',
-      body: { name, categories },
+      body: auctionType ? { name, categories, auction_type: auctionType } : { name, categories },
     });
   },
 
   updateAuction(
     auctionId: number,
-    updates: { name?: string; categories?: TitleCategory[] }
+    updates: { name?: string; categories?: TitleCategory[]; auction_type?: AuctionType }
   ): Promise<AuctionDTO> {
     return requestJson<AuctionDTO>(`/auctions/${auctionId}`, {
       method: 'PATCH',
@@ -318,8 +330,8 @@ export const api = {
     });
   },
 
-  launchAndSpinAuction(auctionId: number): Promise<SpinResultDTO> {
-    return requestJson<SpinResultDTO>(`/auctions/${auctionId}/launch-and-spin`, {
+  launchAndSpinAuction(auctionId: number): Promise<SpinStepResultDTO> {
+    return requestJson<SpinStepResultDTO>(`/auctions/${auctionId}/launch-and-spin`, {
       method: 'POST',
     });
   },
@@ -370,8 +382,8 @@ export const api = {
     });
   },
 
-  spinAuction(auctionId: number): Promise<SpinResultDTO> {
-    return requestJson<SpinResultDTO>(`/auctions/${auctionId}/spin`, {
+  spinAuction(auctionId: number): Promise<SpinStepResultDTO> {
+    return requestJson<SpinStepResultDTO>(`/auctions/${auctionId}/spin`, {
       method: 'POST',
     });
   },
@@ -477,6 +489,55 @@ export const api = {
     });
   },
 
+  listWatchedCollections(
+    userId?: number,
+    mediaDomain?: WatchedMediaDomain
+  ): Promise<WatchedCollectionDTO[]> {
+    const params = new URLSearchParams();
+    if (userId !== undefined) {
+      params.set('user_id', String(userId));
+    }
+    if (mediaDomain) {
+      params.set('media_domain', mediaDomain);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson<WatchedCollectionDTO[]>(`/watched/collections${qs}`);
+  },
+
+  createWatchedCollection(payload: {
+    name: string;
+    media_domain: WatchedMediaDomain;
+    rating?: number | null;
+    notes?: string | null;
+    entry_ids: number[];
+  }): Promise<WatchedCollectionDTO> {
+    return requestJson<WatchedCollectionDTO>('/watched/collections', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateWatchedCollection(
+    collectionId: number,
+    payload: {
+      name?: string;
+      rating?: number | null;
+      notes?: string | null;
+      entry_ids?: number[];
+    }
+  ): Promise<WatchedCollectionDTO> {
+    return requestJson<WatchedCollectionDTO>(`/watched/collections/${collectionId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteWatchedCollection(collectionId: number): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/watched/collections/${collectionId}`, {
+      method: 'DELETE',
+    });
+  },
+
   listCalendarEvents(): Promise<CalendarEventDTO[]> {
     return requestJson<CalendarEventDTO[]>('/calendar');
   },
@@ -572,6 +633,47 @@ export const api = {
     return requestJson<SiteAppearanceSettingsDTO>('/settings/appearance', {
       method: 'PATCH',
       body: { new_year_theme_enabled: newYearThemeEnabled },
+    });
+  },
+
+  listMiniGames(): Promise<MiniGameSummaryDTO[]> {
+    return requestJson<MiniGameSummaryDTO[]>('/minigames');
+  },
+
+  startMiniGameSession(gameId: string): Promise<MiniGameSessionStartDTO> {
+    return requestJson<MiniGameSessionStartDTO>(`/minigames/${encodeURIComponent(gameId)}/sessions`, {
+      method: 'POST',
+    });
+  },
+
+  submitMiniGameRun(
+    gameId: string,
+    payload: { session_token: string; score: number; duration_ms: number }
+  ): Promise<MiniGameRunResultDTO> {
+    return requestJson<MiniGameRunResultDTO>(`/minigames/${encodeURIComponent(gameId)}/runs`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  listAdminMiniGames(): Promise<MiniGameConfigDTO[]> {
+    return requestJson<MiniGameConfigDTO[]>('/admin/minigames');
+  },
+
+  updateAdminMiniGame(
+    gameId: string,
+    updates: {
+      enabled?: boolean;
+      score_per_coin?: number;
+      coins_per_step?: number;
+      min_score_for_reward?: number;
+      max_coins_per_run?: number;
+      daily_coins_limit?: number;
+    }
+  ): Promise<MiniGameConfigDTO> {
+    return requestJson<MiniGameConfigDTO>(`/admin/minigames/${encodeURIComponent(gameId)}`, {
+      method: 'PATCH',
+      body: updates,
     });
   },
 };

@@ -1480,6 +1480,7 @@ function hydrateAuctionDoc(
   return {
     id: auction.data.id,
     name: auction.data.name,
+    auction_type: 'classic',
     categories: derivedCategories,
     status: auction.data.status,
     created_by_admin_id: auction.data.created_by_admin_id,

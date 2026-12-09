@@ -290,7 +290,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     // 1. Auction with only Movie C & Movie A FAILS to start because Movie D (10 coins) is missing
     const aucRes = await adminAgent
       .post('/api/v1/auctions')
-      .send({ name: 'Вечерний кинопоказ', categories: ['movie'] });
+      .send({ name: 'Вечерний кинопоказ', categories: ['movie'], auction_type: 'classic' });
     expect(aucRes.status).toBe(201);
     const auctionId = aucRes.body.id as number;
 
