@@ -1,4 +1,4 @@
-export type MiniGameId = 'dino' | (string & {});
+export type MiniGameId = 'dino' | 'stack' | 'zuma' | (string & {});
 
 export interface MiniGameCatalogMetadata {
   game_id: MiniGameId;
@@ -34,6 +34,39 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     // 75 pts/sec + 200 grace leaves safe margin for network latency / frame jitter while still blocking instant faked scores.
     max_plausible_score_per_second: 75,
     plausible_score_grace: 200,
+  },
+  {
+    game_id: 'stack',
+    title: 'Башня (Stack Tower)',
+    subtitle: 'Изометрическая аркада на точность',
+    description:
+      'Останавливайте движущиеся блоки точно друг на друге. Лишние края отрезаются, а серия из 5 идеальных попаданий подряд слегка расширяет платформу.',
+    controls_hint: 'Пробел / клик / тап — поставить блок',
+    default_score_per_coin: 5,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 5,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // StackTowerGame max physical block-drop rate at peak speed is ~2.1 floors/sec.
+    // 5 floors/sec + 12 grace prevents false positives on fast runs while still blocking instant faked scores.
+    max_plausible_score_per_second: 5,
+    plausible_score_grace: 12,
+  },
+  {
+    game_id: 'zuma',
+    title: 'Зума (Zuma)',
+    subtitle: 'Спиральный шутер с шарами и комбо',
+    description:
+      'Стреляйте цветными шарами из центрального идола, собирайте комбинации от 3 в ряд и запускайте цепные реакции, пока цепочка не добралась до портала.',
+    controls_hint: 'Мышь / палец — прицел · Клик / тап / Пробел — выстрел · ПКМ / Shift — сменить шар',
+    default_score_per_coin: 150,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 150,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering rapid multi-combo chain reactions + wave clear bonuses while blocking instant fake scores.
+    max_plausible_score_per_second: 220,
+    plausible_score_grace: 500,
   },
 ];
 

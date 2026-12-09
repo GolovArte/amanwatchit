@@ -135,6 +135,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [queryClient]
   );
 
+  const isLoggedIn = Boolean(user);
+
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    let lastSyncAt = 0;
+
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastSyncAt < 5_000) return;
+      lastSyncAt = now;
+      void refreshUser();
+    };
+
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+    return () => {
+      window.removeEventListener('focus', syncIfVisible);
+      document.removeEventListener('visibilitychange', syncIfVisible);
+    };
+  }, [isLoggedIn, refreshUser]);
+
   const acceptTerms = useCallback(async () => {
     await api.acceptTerms();
     setUser((prev) => (prev ? { ...prev, terms_accepted: true } : prev));

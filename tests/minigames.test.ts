@@ -125,9 +125,14 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games
+    // 1. List mini-games (dino + stack + zuma)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(1);
+    expect(listRes.body).toHaveLength(3);
+    expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
+      'dino',
+      'stack',
+      'zuma',
+    ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
     expect(listRes.body[0].user_progress.earned_today).toBe(0);
@@ -289,6 +294,198 @@ describe('Мини-игры и заработок е-баллов', () => {
       .post('/api/v1/minigames/dino/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(409);
+  });
+
+  it('поддерживает мини-игру Stack Tower с независимыми наградами, рекордами и настройками админа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'StackMaster', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Admin sees all three games in /api/v1/admin/minigames
+    const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
+    expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
+      'dino',
+      'stack',
+      'zuma',
+    ]);
+
+    // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
+    const stackSession = await playerAgent
+      .post('/api/v1/minigames/stack/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 22_000,
+      stackSession.body.session_token
+    );
+
+    const stackRun = await playerAgent
+      .post('/api/v1/minigames/stack/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: stackSession.body.session_token,
+        score: 25,
+        duration_ms: 22_000,
+      })
+      .expect(201);
+
+    expect(stackRun.body.game_id).toBe('stack');
+    expect(stackRun.body.coins_awarded).toBe(5);
+    expect(stackRun.body.coins_balance).toBe(initialBalance + 5);
+    expect(stackRun.body.is_new_best).toBe(true);
+    expect(stackRun.body.best_score).toBe(25);
+
+    // 3. Instant fake 500-floor submission is rejected by anti-cheat
+    const fakeSession = await playerAgent
+      .post('/api/v1/minigames/stack/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/stack/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: fakeSession.body.session_token,
+        score: 500,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 4. Admin customizes Stack Tower rewards independently of Dino
+    await adminAgent
+      .patch('/api/v1/admin/minigames/stack')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 10,
+        coins_per_step: 4,
+        min_score_for_reward: 10,
+      })
+      .expect(200);
+
+    const afterGames = await playerAgent.get('/api/v1/minigames').expect(200);
+    const dinoSummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'dino'
+    );
+    const stackSummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'stack'
+    );
+    expect(dinoSummary.config.coins_per_step).toBe(1);
+    expect(stackSummary.config.coins_per_step).toBe(4);
+    expect(stackSummary.config.score_per_coin).toBe(10);
+    expect(stackSummary.leaderboard[0]).toMatchObject({
+      username: 'StackMaster',
+      best_score: 25,
+    });
+  });
+
+  it('поддерживает мини-игру Зума (Zuma) с начислением наград, защитой от накрутки и настройкой в админке', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ZumaPro', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Plausible 750-point run over 35s earns 5 coins (default: +1 coin per 150 points)
+    const zumaSession = await playerAgent
+      .post('/api/v1/minigames/zuma/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 35_000,
+      zumaSession.body.session_token
+    );
+
+    const zumaRun = await playerAgent
+      .post('/api/v1/minigames/zuma/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: zumaSession.body.session_token,
+        score: 750,
+        duration_ms: 35_000,
+      })
+      .expect(201);
+
+    expect(zumaRun.body.game_id).toBe('zuma');
+    expect(zumaRun.body.coins_awarded).toBe(5);
+    expect(zumaRun.body.coins_balance).toBe(initialBalance + 5);
+    expect(zumaRun.body.is_new_best).toBe(true);
+    expect(zumaRun.body.best_score).toBe(750);
+
+    // 2. Instant fake 50000-point submission rejected by anti-cheat
+    const fakeSession = await playerAgent
+      .post('/api/v1/minigames/zuma/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/zuma/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: fakeSession.body.session_token,
+        score: 50000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 3. Admin customizes Zuma rewards independently
+    await adminAgent
+      .patch('/api/v1/admin/minigames/zuma')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 100,
+        coins_per_step: 2,
+        min_score_for_reward: 100,
+      })
+      .expect(200);
+
+    const afterGames = await playerAgent.get('/api/v1/minigames').expect(200);
+    const zumaSummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'zuma'
+    );
+    expect(zumaSummary.config.coins_per_step).toBe(2);
+    expect(zumaSummary.config.score_per_coin).toBe(100);
+    expect(zumaSummary.leaderboard[0]).toMatchObject({
+      username: 'ZumaPro',
+      best_score: 750,
+    });
   });
 
   it('мигрирует старую таблицу coin_transactions без minigame_reward в CHECK constraint без потери данных', () => {

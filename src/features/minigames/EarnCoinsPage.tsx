@@ -4,7 +4,7 @@ import { Coins, Gamepad2, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
-import type { MiniGameRunResultDTO, UserDTO } from '../../types';
+import type { MiniGameRunResultDTO } from '../../types';
 import { getMiniGamePlugin } from './registry';
 
 function formatCoinsWord(n: number): string {
@@ -17,7 +17,7 @@ function formatCoinsWord(n: number): string {
 }
 
 export function EarnCoinsPage() {
-  const { user } = useAuth();
+  const { user, updateBalanceLocal } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -73,11 +73,8 @@ export function EarnCoinsPage() {
       }
       try {
         const result = await api.submitMiniGameRun(selectedGame.config.game_id, payload);
-        queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
-          prev ? { ...prev, coins_balance: result.coins_balance } : prev
-        );
+        updateBalanceLocal(result.coins_balance);
         queryClient.invalidateQueries({ queryKey: ['minigames'] });
-        queryClient.invalidateQueries({ queryKey: ['me'] });
         queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
 
         if (result.coins_awarded > 0) {
@@ -94,7 +91,7 @@ export function EarnCoinsPage() {
         throw err;
       }
     },
-    [selectedGame, queryClient, notify]
+    [selectedGame, updateBalanceLocal, queryClient, notify]
   );
 
   const activePlugin = selectedGame ? getMiniGamePlugin(selectedGame.config.game_id) : undefined;

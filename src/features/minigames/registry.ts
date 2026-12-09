@@ -5,6 +5,8 @@ import type {
   MiniGameUserProgressDTO,
 } from '../../types';
 import { DinoRunnerGame } from './games/DinoRunnerGame';
+import { StackTowerGame } from './games/StackTowerGame';
+import { ZumaGame } from './games/ZumaGame';
 
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
@@ -34,6 +36,14 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
   dino: {
     id: 'dino',
     component: DinoRunnerGame,
+  },
+  stack: {
+    id: 'stack',
+    component: StackTowerGame,
+  },
+  zuma: {
+    id: 'zuma',
+    component: ZumaGame,
   },
 };
 

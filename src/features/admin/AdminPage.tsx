@@ -21,6 +21,7 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
+import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
 import {
   AUCTION_STATUS_LABELS,
@@ -38,6 +39,7 @@ import {
 const ALL_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'game'];
 
 export function AdminPage() {
+  const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const { newYearThemeEnabled, isUpdating: isThemeUpdating, setNewYearThemeEnabled } =
@@ -140,6 +142,7 @@ export function AdminPage() {
       queryClient.invalidateQueries({ queryKey: ['auction', effectiveAuctionId] });
     }
     queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+    queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     queryClient.invalidateQueries({ queryKey: ['me'] });
   };
@@ -185,6 +188,7 @@ export function AdminPage() {
         `Возвращено ${res.refunded_total} е-баллов (${res.refunded_users} участникам) для «${res.catalog_item.title.name}».`,
         'success'
       );
+      void refreshUser();
       invalidateAll();
     },
     onError: (err) => notify(err instanceof ApiError ? err.detail : 'Не удалось вернуть ставки.', 'error'),
@@ -258,6 +262,9 @@ export function AdminPage() {
     mutationFn: ({ userId, amount }: { userId: number; amount: number }) =>
       api.adminGrantCoins(userId, amount),
     onSuccess: (res) => {
+      if (user && res.user_id === user.id) {
+        updateBalanceLocal(res.coins_balance);
+      }
       notify(`Начислено +${res.amount} е-баллов. Новый баланс: ${res.coins_balance}.`, 'success');
       invalidateAll();
     },
