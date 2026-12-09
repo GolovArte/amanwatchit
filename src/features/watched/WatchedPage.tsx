@@ -1317,6 +1317,18 @@ export function WatchedPage() {
     },
   });
 
+  const scrollToAddForm = () => {
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        addFormRef.current?.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      });
+    });
+  };
+
   const handleOpenAddFormForStatus = (status: WatchStatus) => {
     setMovingEntry(null);
     setFormTargetStatus(status);
@@ -1339,6 +1351,7 @@ export function WatchedPage() {
     setWatchedDate(getCurrentMonthIso());
     setIncludeWatchedDay(false);
     setShowAddForm(true);
+    scrollToAddForm();
   };
 
   /**
@@ -1388,10 +1401,7 @@ export function WatchedPage() {
     setIgdbError(null);
     setIgdbHasSearched(false);
     setShowAddForm(true);
-
-    window.setTimeout(() => {
-      addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 40);
+    scrollToAddForm();
   };
 
   const handleSelectSiteTitle = (item: SiteCatalogTitleDTO) => {
