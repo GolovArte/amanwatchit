@@ -34,17 +34,33 @@ export function assertValidCategory(value: unknown): TitleCategory {
   return value as TitleCategory;
 }
 
+const PROXIED_IMAGE_PATH_RE = /^\/img\/(tmdb|igdb)\/[a-zA-Z0-9._/-]+$/;
+
+function rewriteProxiedImageUrl(url: string | null): string | null {
+  if (!url) return url;
+  if (url.startsWith('https://image.tmdb.org/t/p/')) {
+    return `/img/tmdb/${url.slice('https://image.tmdb.org/t/p/'.length)}`;
+  }
+  if (url.startsWith('https://images.igdb.com/igdb/image/upload/')) {
+    return `/img/igdb/${url.slice('https://images.igdb.com/igdb/image/upload/'.length)}`;
+  }
+  return url;
+}
+
 function sanitizeImageUrl(url: unknown): string | null {
   if (typeof url !== 'string' || !url.trim()) {
     return null;
   }
   const trimmed = url.trim();
+  if (PROXIED_IMAGE_PATH_RE.test(trimmed) && !trimmed.includes('..')) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new AppError(400, 'URL изображения должен начинаться с http:// или https://.');
     }
-    return parsed.toString();
+    return rewriteProxiedImageUrl(parsed.toString());
   } catch (err) {
     if (err instanceof AppError) throw err;
     throw new AppError(400, 'Некорректный формат URL постера.');
@@ -159,8 +175,8 @@ export function mapTitleRow(row: TitleRow): TitleDTO {
     original_name: row.original_name,
     overview: row.overview,
     why_watch: row.why_watch ?? null,
-    poster_url: row.poster_url,
-    backdrop_url: row.backdrop_url,
+    poster_url: rewriteProxiedImageUrl(row.poster_url),
+    backdrop_url: rewriteProxiedImageUrl(row.backdrop_url),
     release_date: row.release_date,
     tmdb_rating: row.tmdb_rating,
     imdb_id: row.imdb_id,

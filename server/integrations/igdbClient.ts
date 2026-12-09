@@ -3,7 +3,7 @@ import { AppError } from '../core/errors.ts';
 
 const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 const IGDB_GAMES_URL = 'https://api.igdb.com/v4/games';
-const IGDB_IMAGE_BASE = 'https://images.igdb.com/igdb/image/upload';
+const IGDB_IMAGE_BASE = '/img/igdb';
 const DEFAULT_CACHE_TTL_MS = 12 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_RETRIES = 3;

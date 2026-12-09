@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, RotateCcw, Trophy, X } from 'lucide-react';
 import { CATEGORY_LABELS, type SpinResultDTO, type SpinSectorSnapshot } from '../types';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import { PosterImage } from './PosterImage';
 
 const SECTOR_PALETTE = [
@@ -206,6 +207,10 @@ export function WheelCanvas({
   const [activePointerTitle, setActivePointerTitle] = useState<string>('');
 
   useBodyScrollLock(Boolean(modalSpin));
+  useModalBackNavigation(Boolean(modalSpin), () => {
+    setModalSpin(null);
+    onWinnerModalClose?.();
+  });
 
   const isWinnerRevealed =
     Boolean(effectiveSpin) &&

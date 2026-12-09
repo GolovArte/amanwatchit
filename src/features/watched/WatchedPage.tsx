@@ -29,6 +29,7 @@ import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import {
   CATEGORY_LABELS,
   getWatchStatusLabel,
@@ -783,6 +784,7 @@ export function WatchedPage() {
   });
 
   useBodyScrollLock(Boolean(selectedEntry));
+  useModalBackNavigation(Boolean(selectedEntry), () => setSelectedEntry(null));
 
   // Reset inline note/review editor when switching or closing the modal
   useEffect(() => {

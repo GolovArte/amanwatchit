@@ -4,6 +4,7 @@ import { Crown, ShieldCheck, UserPlus, X } from 'lucide-react';
 import { ApiError } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 
 const HERO_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1796507280181.jpg';
@@ -26,6 +27,7 @@ export function AuthPage({ mode }: AuthPageProps) {
   const [amanConfirmStep, setAmanConfirmStep] = useState<1 | 2 | null>(null);
 
   useBodyScrollLock(amanConfirmStep !== null);
+  useModalBackNavigation(amanConfirmStep !== null, () => setAmanConfirmStep(null));
 
   useEffect(() => {
     if (amanConfirmStep === null) return;

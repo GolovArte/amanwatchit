@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
@@ -186,6 +187,7 @@ export function WinnersPage() {
   );
 
   useBodyScrollLock(Boolean(selectedEntry));
+  useModalBackNavigation(Boolean(selectedEntry), () => setSelectedSpinId(null));
 
   // Close modal on Escape
   useEffect(() => {

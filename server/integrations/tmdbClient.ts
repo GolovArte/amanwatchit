@@ -2,7 +2,7 @@ import type { TmdbSearchResultDTO } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
+const TMDB_IMAGE_BASE = '/img/tmdb';
 const DEFAULT_CACHE_TTL_MS = 12 * 60 * 1000; // 12 minutes
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_RETRIES = 3;

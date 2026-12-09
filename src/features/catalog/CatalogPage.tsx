@@ -5,6 +5,7 @@ import { Coins, Lock, Search, Trophy, X } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
@@ -38,6 +39,8 @@ export function CatalogPage() {
   const [betAmount, setBetAmount] = useState<string>('25');
 
   useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem));
+  useModalBackNavigation(selectedDetailItemId !== null, () => setSelectedDetailItemId(null));
+  useModalBackNavigation(Boolean(activeBetItem), () => setActiveBetItem(null));
 
   const catalogQuery = useQuery({
     queryKey: ['catalog', 'all'],
