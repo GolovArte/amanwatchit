@@ -1940,7 +1940,7 @@ export function WatchedPage() {
       {/* Full-viewport atmospheric backdrop for the Watch («Просмотр») page */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden"
       >
         <img
           src={WATCHED_PAGE_BG_URL}

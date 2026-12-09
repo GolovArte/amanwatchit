@@ -43,6 +43,21 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Fixed page backdrops use 100lvh (constant large viewport height) instead of inset-0
+   so mobile browser address-bar show/hide during scroll never resizes or jumps the image. */
+.page-backdrop-fixed {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100lvh;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: layout paint;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

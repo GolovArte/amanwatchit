@@ -159,7 +159,7 @@ export function CatalogPage() {
       {/* Full-viewport atmospheric backdrop for the Main («Главное») tab */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden"
       >
         <img
           src={CATALOG_PAGE_BG_URL}

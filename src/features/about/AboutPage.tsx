@@ -8,7 +8,7 @@ export function AboutPage() {
       {/* Full-viewport atmospheric backdrop for the About («О проекте и TMDB») page */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
       >
         <img
           src={ABOUT_PAGE_BG_URL}

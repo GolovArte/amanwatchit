@@ -219,7 +219,7 @@ export function WinnersPage() {
       {/* Full-viewport atmospheric backdrop for the Winners («Победители») tab */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
       >
         <img
           src={WINNERS_PAGE_BG_URL}

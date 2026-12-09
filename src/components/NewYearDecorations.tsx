@@ -229,7 +229,7 @@ export function NewYearAmbientBackdrop() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 select-none overflow-hidden"
+      className="pointer-events-none page-backdrop-fixed z-0 select-none overflow-hidden"
     >
       <div className="absolute -top-32 left-1/4 w-[44rem] h-[22rem] rounded-full bg-[#1E3A5F]/18 blur-[120px]" />
       <div className="absolute -top-28 right-1/6 w-[34rem] h-[20rem] rounded-full bg-[#D4A853]/10 blur-[110px]" />
