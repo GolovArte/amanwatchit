@@ -1,0 +1,644 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Play, RotateCcw, Trophy, X } from 'lucide-react';
+import { CATEGORY_LABELS, type SpinResultDTO, type SpinSectorSnapshot } from '../types';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { PosterImage } from './PosterImage';
+
+const SECTOR_PALETTE = [
+  '#2C2419', // warm dark bronze
+  '#1C252E', // cinema midnight slate
+  '#2E1C21', // velvet burgundy
+  '#1D2923', // deep forest noir
+  '#272030', // dusk plum
+  '#2C281C', // antique brass shadow
+  '#1A262B', // petrol night
+  '#30201B', // espresso mahogany
+];
+
+const WHEEL_CENTER_GIF_URL = '/assets/aistudio/tumblr_o3feysF2Fy1udh5n8o1_500_fee18979.gif';
+
+export interface WheelSectorInput {
+  lot_id: number;
+  title_name: string;
+  effective_weight: number;
+  probability: number;
+  start_angle?: number;
+  end_angle?: number;
+}
+
+export const DEFAULT_SPIN_DURATION_SEC = 6;
+export const MIN_SPIN_DURATION_SEC = 2;
+export const MAX_SPIN_DURATION_SEC = 120;
+export const SPIN_DURATION_STORAGE_KEY = 'ww_wheel_spin_duration_sec';
+
+export function clampSpinDurationSec(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_SPIN_DURATION_SEC;
+  return Math.min(MAX_SPIN_DURATION_SEC, Math.max(MIN_SPIN_DURATION_SEC, Math.round(value)));
+}
+
+export function readSavedSpinDurationSec(): number {
+  try {
+    const raw = window.localStorage.getItem(SPIN_DURATION_STORAGE_KEY);
+    if (!raw) return DEFAULT_SPIN_DURATION_SEC;
+    return clampSpinDurationSec(Number(raw));
+  } catch {
+    return DEFAULT_SPIN_DURATION_SEC;
+  }
+}
+
+export function saveSpinDurationSec(sec: number): void {
+  try {
+    window.localStorage.setItem(SPIN_DURATION_STORAGE_KEY, String(clampSpinDurationSec(sec)));
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
+
+export interface WheelSpinPlan {
+  durationSec: number;
+  durationMs: number;
+  extraTurns: number;
+  accelEnd: number;
+  cruiseEnd: number;
+}
+
+/**
+ * Computes an adaptive spin plan for a given duration in seconds:
+ * - Phase 1 [0, accelEnd]: smooth zero-jerk acceleration (sin^2 ramp)
+ * - Phase 2 [accelEnd, cruiseEnd]: brisk full-speed rotation (~2 rev/s) so sectors blur and outcome stays hidden
+ * - Phase 3 [cruiseEnd, 1]: smooth zero-jerk deceleration ((1-s)^2*(1+2s) velocity decay)
+ * Scales full revolutions proportionally to duration so peak speed stays physically consistent.
+ */
+export function computeWheelSpinPlan(durationSec: number): WheelSpinPlan {
+  const safeSec = clampSpinDurationSec(durationSec);
+  const accelSec = Math.min(safeSec * 0.22, 2.5);
+  const decelSec = Math.min(safeSec * 0.58, 12.0);
+  const accelEnd = accelSec / safeSec;
+  const decelSpan = decelSec / safeSec;
+  const cruiseEnd = Math.max(accelEnd, 1 - decelSpan);
+
+  // Normalized area under the 3-phase velocity profile: 0.5*a + (b - a) + 0.5*d = 1 - (a + d)/2
+  const velocityArea = 1 - (accelEnd + decelSpan) / 2;
+  const targetPeakRevPerSec = 2.0;
+  const extraTurns = Math.max(3, Math.round(velocityArea * safeSec * targetPeakRevPerSec));
+
+  return {
+    durationSec: safeSec,
+    durationMs: safeSec * 1000,
+    extraTurns,
+    accelEnd,
+    cruiseEnd,
+  };
+}
+
+/**
+ * Evaluates normalized angular progress E(u) in [0, 1] for normalized time u in [0, 1].
+ * Guaranteed C^1 smooth with E(0) = 0, E(1) = 1, E'(0) = 0, E'(1) = 0, and strictly increasing.
+ */
+export function evaluateWheelSpinProgress(progress: number, durationSec: number): number {
+  const u = Math.min(1, Math.max(0, progress));
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+
+  const { accelEnd: a, cruiseEnd: b } = computeWheelSpinPlan(durationSec);
+  const d = 1 - b;
+  const totalArea = 1 - (a + d) / 2;
+  if (totalArea <= 0) return u;
+
+  let integral: number;
+  if (u <= a && a > 0) {
+    // ∫ sin^2(pi*t / (2a)) dt = t/2 - (a/(2*pi)) * sin(pi*t/a)
+    integral = u / 2 - (a / (2 * Math.PI)) * Math.sin((Math.PI * u) / a);
+  } else if (u <= b) {
+    integral = a / 2 + (u - a);
+  } else {
+    // ∫ (1 - s)^2 * (1 + 2s) ds = s - s^3 + 0.5*s^4
+    const s = d > 0 ? (u - b) / d : 1;
+    const decelIntegral = d * (s - s * s * s + 0.5 * s * s * s * s);
+    integral = a / 2 + (b - a) + decelIntegral;
+  }
+
+  return Math.min(1, Math.max(0, integral / totalArea));
+}
+
+interface WheelCanvasProps {
+  sectors: WheelSectorInput[];
+  spinResult: SpinResultDTO | null;
+  canSpin: boolean;
+  isRequestingSpin?: boolean;
+  onSpin?: () => Promise<SpinResultDTO>;
+  hideControls?: boolean;
+  autoSpinResult?: SpinResultDTO | null;
+  spinDurationSec?: number;
+  onAnimationStateChange?: (animating: boolean) => void;
+  onWinnerModalClose?: () => void;
+}
+
+function computeNormalizedSectors(
+  sectors: WheelSectorInput[],
+  spinResult: SpinResultDTO | null
+): Array<WheelSectorInput & { start_angle: number; end_angle: number }> {
+  if (spinResult?.result_payload?.sectors?.length) {
+    return spinResult.result_payload.sectors.filter((s) => s.effective_weight > 0);
+  }
+  const positive = sectors.filter((s) => s.effective_weight > 0);
+  const total = positive.reduce((sum, s) => sum + s.effective_weight, 0);
+  if (total <= 0) return [];
+  let cursor = 0;
+  return positive.map((s) => {
+    const prob = s.effective_weight / total;
+    const span = prob * 360;
+    const start_angle = cursor;
+    const end_angle = cursor + span;
+    cursor = end_angle;
+    return {
+      ...s,
+      probability: prob,
+      start_angle,
+      end_angle,
+    };
+  });
+}
+
+/**
+ * Computes the wheel rotation angle (deg) that positions `targetAngle`
+ * directly under the 12-o'clock pointer (270 deg in canvas coordinates).
+ */
+export function computeTargetRotation(targetAngle: number, currentRotation = 0, extraTurns = 0): number {
+  const baseTarget = ((270 - (targetAngle % 360)) % 360 + 360) % 360;
+  const currentMod = ((currentRotation % 360) + 360) % 360;
+  const delta = (baseTarget - currentMod + 360) % 360;
+  return currentRotation + extraTurns * 360 + delta;
+}
+
+export function WheelCanvas({
+  sectors,
+  spinResult,
+  canSpin,
+  isRequestingSpin = false,
+  onSpin,
+  hideControls = false,
+  autoSpinResult = null,
+  spinDurationSec = DEFAULT_SPIN_DURATION_SEC,
+  onAnimationStateChange,
+  onWinnerModalClose,
+}: WheelCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+  const rotationRef = useRef<number>(0);
+  const lastAutoSpinIdRef = useRef<number | null>(null);
+  const spinDurationSecRef = useRef<number>(clampSpinDurationSec(spinDurationSec));
+
+  useEffect(() => {
+    spinDurationSecRef.current = clampSpinDurationSec(spinDurationSec);
+  }, [spinDurationSec]);
+
+  const effectiveSpin = autoSpinResult ?? spinResult;
+
+  const normalizedSectors = useMemo(
+    () => computeNormalizedSectors(sectors, effectiveSpin),
+    [sectors, effectiveSpin]
+  );
+
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [completedSpinId, setCompletedSpinId] = useState<number | null>(null);
+  const [modalSpin, setModalSpin] = useState<SpinResultDTO | null>(null);
+  const [activePointerTitle, setActivePointerTitle] = useState<string>('');
+
+  useBodyScrollLock(Boolean(modalSpin));
+
+  const isWinnerRevealed =
+    Boolean(effectiveSpin) &&
+    !isAnimating &&
+    !isRequestingSpin &&
+    (!autoSpinResult || completedSpinId === autoSpinResult.id);
+
+  // Sync resting angle if spinResult already exists on mount/refresh (when not auto-spinning)
+  useEffect(() => {
+    if (spinResult && !autoSpinResult && !isAnimating) {
+      rotationRef.current = computeTargetRotation(spinResult.result_payload.target_angle, 0, 0);
+    }
+    if (normalizedSectors.length === 0) {
+      setActivePointerTitle('');
+    }
+  }, [spinResult, autoSpinResult, isAnimating, normalizedSectors.length]);
+
+  const drawWheel = useCallback(
+    (rotationDeg: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssSize = canvas.clientWidth || 460;
+      if (canvas.width !== Math.round(cssSize * dpr) || canvas.height !== Math.round(cssSize * dpr)) {
+        canvas.width = Math.round(cssSize * dpr);
+        canvas.height = Math.round(cssSize * dpr);
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, cssSize, cssSize);
+
+      const cx = cssSize / 2;
+      const cy = cssSize / 2;
+      const radius = cssSize / 2 - 18;
+
+      // Outer cinema brass rim
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#141419';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
+      ctx.stroke();
+
+      if (normalizedSectors.length === 0) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fillStyle = '#141419';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 243, 238, 0.12)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#9A968E';
+        ctx.font = '500 14px Manrope, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Нет лотов с положительным весом', cx, cy);
+        ctx.restore();
+        return;
+      }
+
+      const rotRad = (rotationDeg * Math.PI) / 180;
+
+      // Draw each proportional sector
+      normalizedSectors.forEach((sector, index) => {
+        const startRad = (sector.start_angle * Math.PI) / 180 + rotRad;
+        const endRad = (sector.end_angle * Math.PI) / 180 + rotRad;
+        const midRad = (startRad + endRad) / 2;
+        const spanDeg = sector.end_angle - sector.start_angle;
+
+        const isWinner =
+          isWinnerRevealed && effectiveSpin!.winner_lot_id === sector.lot_id;
+
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, radius, startRad, endRad);
+        ctx.closePath();
+
+        ctx.fillStyle = isWinner
+          ? '#63491E'
+          : SECTOR_PALETTE[index % SECTOR_PALETTE.length];
+        ctx.fill();
+
+        ctx.lineWidth = isWinner ? 2 : 1;
+        ctx.strokeStyle = isWinner ? '#E5BC6B' : 'rgba(212, 168, 83, 0.25)';
+        ctx.stroke();
+
+        // Sector text (only if sector wide enough to remain legible)
+        if (spanDeg >= 8) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(midRad);
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+
+          const maxTextWidth = radius * 0.62;
+          const pctLabel = `${(sector.probability * 100).toFixed(1)}%`;
+          let title = sector.title_name;
+          ctx.font = `600 ${spanDeg < 18 ? 11 : 13}px Manrope, sans-serif`;
+
+          while (title.length > 4 && ctx.measureText(`${title}…`).width > maxTextWidth - 44) {
+            title = title.slice(0, -1);
+          }
+          if (title !== sector.title_name) {
+            title = `${title}…`;
+          }
+
+          ctx.fillStyle = isWinner ? '#FFFDF7' : '#F5F3EE';
+          ctx.fillText(title, radius - 16, spanDeg >= 16 ? -7 : 0);
+
+          if (spanDeg >= 16) {
+            ctx.font = '500 11px "JetBrains Mono", monospace';
+            ctx.fillStyle = '#D4A853';
+            ctx.fillText(pctLabel, radius - 16, 9);
+          }
+          ctx.restore();
+        }
+      });
+
+      // Rim tick pegs at sector boundaries
+      normalizedSectors.forEach((sector) => {
+        const angleRad = (sector.start_angle * Math.PI) / 180 + rotRad;
+        const px = cx + Math.cos(angleRad) * (radius + 1);
+        const py = cy + Math.sin(angleRad) * (radius + 1);
+        ctx.beginPath();
+        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#D4A853';
+        ctx.fill();
+      });
+
+      ctx.restore();
+
+      // Determine sector currently under 12 o'clock pointer (270 deg)
+      const pointerLocalAngle = ((270 - (rotationDeg % 360)) % 360 + 360) % 360;
+      const underPointer = normalizedSectors.find(
+        (s) => pointerLocalAngle >= s.start_angle && pointerLocalAngle < s.end_angle
+      );
+      if (underPointer) {
+        setActivePointerTitle(underPointer.title_name);
+      }
+    },
+    [normalizedSectors, effectiveSpin, isWinnerRevealed]
+  );
+
+  // Redraw when sectors, spinResult, or window size change
+  useEffect(() => {
+    drawWheel(rotationRef.current);
+    const onResize = () => drawWheel(rotationRef.current);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [drawWheel]);
+
+  useEffect(() => {
+    return () => {
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+    };
+  }, []);
+
+  const runSpinAnimation = useCallback(
+    (result: SpinResultDTO, openModalAtEnd: boolean) => {
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const plan = computeWheelSpinPlan(spinDurationSecRef.current);
+      const startRotation = rotationRef.current;
+      const targetRotation = computeTargetRotation(
+        result.result_payload.target_angle,
+        startRotation,
+        reducedMotion ? 1 : plan.extraTurns
+      );
+
+      if (reducedMotion) {
+        rotationRef.current = targetRotation;
+        setCompletedSpinId(result.id);
+        setIsAnimating(false);
+        onAnimationStateChange?.(false);
+        drawWheel(targetRotation);
+        if (openModalAtEnd) setModalSpin(result);
+        return;
+      }
+
+      const startTime = performance.now();
+      setIsAnimating(true);
+      onAnimationStateChange?.(true);
+
+      const step = (now: number) => {
+        const elapsed = now - startTime;
+        const progress = Math.min(elapsed / plan.durationMs, 1);
+        const eased = evaluateWheelSpinProgress(progress, plan.durationSec);
+        const currentRot = startRotation + (targetRotation - startRotation) * eased;
+        rotationRef.current = currentRot;
+        drawWheel(currentRot);
+
+        if (progress < 1) {
+          animFrameRef.current = requestAnimationFrame(step);
+        } else {
+          animFrameRef.current = null;
+          setCompletedSpinId(result.id);
+          setIsAnimating(false);
+          onAnimationStateChange?.(false);
+          drawWheel(targetRotation);
+          if (openModalAtEnd) {
+            setModalSpin(result);
+          }
+        }
+      };
+
+      animFrameRef.current = requestAnimationFrame(step);
+    },
+    [drawWheel, onAnimationStateChange]
+  );
+
+  // Trigger animation automatically when parent supplies a fresh autoSpinResult
+  useEffect(() => {
+    if (autoSpinResult && autoSpinResult.id !== lastAutoSpinIdRef.current) {
+      lastAutoSpinIdRef.current = autoSpinResult.id;
+      runSpinAnimation(autoSpinResult, true);
+    }
+    if (!autoSpinResult) {
+      lastAutoSpinIdRef.current = null;
+      setCompletedSpinId(null);
+    }
+  }, [autoSpinResult, runSpinAnimation]);
+
+  const handleSpinClick = async () => {
+    if (!canSpin || !onSpin || isAnimating || isRequestingSpin) return;
+    const result = await onSpin();
+    runSpinAnimation(result, true);
+  };
+
+  const handleReplayClick = () => {
+    if (!effectiveSpin || isAnimating) return;
+    runSpinAnimation(effectiveSpin, true);
+  };
+
+  const handleCloseModal = () => {
+    setModalSpin(null);
+    onWinnerModalClose?.();
+  };
+
+  const winnerSector: SpinSectorSnapshot | null = effectiveSpin?.result_payload?.winner ?? null;
+
+  return (
+    <div className="w-full min-w-0 flex flex-col items-center">
+      {/* Live pointer indicator */}
+      <div className="mb-3 h-6 w-full max-w-[460px] min-w-0 flex items-center justify-center px-2">
+        {activePointerTitle && (
+          <p
+            title={activePointerTitle}
+            className="w-full text-center text-xs font-medium text-[#F5F3EE] truncate"
+          >
+            {activePointerTitle}
+          </p>
+        )}
+      </div>
+
+      {/* Wheel frame + 12 o'clock brass pointer */}
+      <div className="relative w-full max-w-[460px] aspect-square flex items-center justify-center">
+        {/* Top pointer triangle */}
+        <div
+          aria-hidden="true"
+          className="absolute -top-1 left-1/2 -translate-x-1/2 z-20 drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+        >
+          <svg width="28" height="32" viewBox="0 0 28 32" fill="none">
+            <path
+              d="M14 31L2 5.5C1.3 4 2.4 2 4.1 2H23.9C25.6 2 26.7 4 26 5.5L14 31Z"
+              fill="#D4A853"
+              stroke="#0B0B0E"
+              strokeWidth="2"
+            />
+          </svg>
+        </div>
+
+        <canvas
+          ref={canvasRef}
+          aria-label="Колесо выбора тайтла"
+          className="w-full h-full block"
+        />
+
+        {/* Animated GIF center medallion */}
+        {normalizedSectors.length > 0 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-[22%] h-[22%] min-w-[68px] min-h-[68px] rounded-full overflow-hidden border-[2.5px] border-[#D4A853] bg-[#0B0B0E] shadow-[0_0_18px_rgba(0,0,0,0.75)]"
+          >
+            <img
+              src={WHEEL_CENTER_GIF_URL}
+              alt=""
+              className="w-full h-full object-cover"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Action controls */}
+      {!hideControls && (
+        <>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            {!effectiveSpin ? (
+              <button
+                type="button"
+                disabled={!canSpin || isAnimating || isRequestingSpin || normalizedSectors.length === 0}
+                onClick={handleSpinClick}
+                className="inline-flex items-center gap-2.5 px-7 py-3 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>
+                  {isRequestingSpin
+                    ? 'Определяем победителя...'
+                    : isAnimating
+                    ? 'Колесо вращается...'
+                    : 'Крутить колесо'}
+                </span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isAnimating}
+                  onClick={handleReplayClick}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-white/15 bg-[#1D1D24] text-xs font-semibold text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Повторить анимацию</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalSpin(effectiveSpin)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>Показать победителя</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {!effectiveSpin && !canSpin && (
+            <p className="mt-3 text-xs text-[#9A968E] text-center">
+              Запускать колесо может только администратор после фиксации аукциона.
+            </p>
+          )}
+        </>
+      )}
+
+      {winnerSector && isWinnerRevealed && (
+        <div className="mt-4 text-center">
+          <p className="text-xs text-[#9A968E]">Зафиксированный победитель</p>
+          <p className="font-display text-xl text-[#D4A853] mt-0.5">{winnerSector.title_name}</p>
+        </div>
+      )}
+
+      {/* Winner Result Modal */}
+      {modalSpin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overscroll-contain"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="winner-modal-heading"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[#D4A853]/40 bg-[#141419] overflow-hidden shadow-2xl">
+            <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[#D4A853]">
+                <Trophy className="w-4 h-4" />
+                <span className="text-xs font-semibold">Победитель розыгрыша</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                aria-label="Закрыть окно победителя"
+                className="p-1 text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 flex flex-col items-center text-center">
+              <div className="w-40 aspect-[2/3] rounded-lg overflow-hidden border border-white/12 mb-5">
+                <PosterImage
+                  src={modalSpin.winner_poster_url}
+                  alt={modalSpin.winner_title_name}
+                />
+              </div>
+              <p className="text-xs text-[#9A968E] mb-1">
+                {CATEGORY_LABELS[modalSpin.winner_category]} · Шанс{' '}
+                <span className="font-mono tabular-nums text-[#D4A853]">
+                  {(modalSpin.result_payload.winner.probability * 100).toFixed(1)}%
+                </span>
+              </p>
+              <h3
+                id="winner-modal-heading"
+                className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE]"
+              >
+                {modalSpin.winner_title_name}
+              </h3>
+              <p className="mt-2 text-xs text-[#9A968E]">
+                Эффективный вес:{' '}
+                <span className="font-mono tabular-nums text-[#F5F3EE]">
+                  {modalSpin.result_payload.winner.effective_weight}
+                </span>{' '}
+                из{' '}
+                <span className="font-mono tabular-nums text-[#F5F3EE]">
+                  {modalSpin.total_weight}
+                </span>
+              </p>
+
+              <div className="mt-5 w-full p-3 rounded-lg bg-[#0B0B0E] border border-white/[0.08] text-left">
+                <p className="text-[11px] text-[#9A968E]">SHA-256 хеш розыгрыша</p>
+                <p className="mt-0.5 font-mono text-[11px] text-[#D4D0C8] break-all">
+                  {modalSpin.seed_hash}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="mt-6 w-full py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+              >
+                Отлично
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

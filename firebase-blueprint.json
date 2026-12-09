@@ -1,0 +1,764 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin UID registry document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII document linking Firebase Auth UID to club member profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "terms_accepted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "memberId", "createdAt", "updatedAt"]
+    },
+    "ClubMember": {
+      "title": "ClubMember",
+      "description": "Non-PII club member profile with role, coin balance, and daily bonus tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "premium", "admin"]
+        },
+        "premium_active": { "type": "boolean" },
+        "coins_balance": { "type": "integer" },
+        "is_active": { "type": "boolean" },
+        "last_daily_bonus_date": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "username",
+        "role",
+        "premium_active",
+        "coins_balance",
+        "is_active",
+        "last_daily_bonus_date",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Title": {
+      "title": "Title",
+      "description": "Shared site catalog title entity (from TMDB or manual entry).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tmdb_id": { "type": "integer" },
+        "igdb_id": { "type": "integer" },
+        "media_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "original_name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "overview": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "why_watch": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "poster_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "backdrop_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "release_date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "tmdb_rating": { "type": "number" },
+        "imdb_id": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "igdb_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "steam_url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "genres": { "type": "array" },
+        "platforms": { "type": "array" },
+        "seasons": { "type": "array" },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "media_type",
+        "name",
+        "genres",
+        "seasons",
+        "visibility",
+        "created_at",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TitleRequest": {
+      "title": "TitleRequest",
+      "description": "Audit record for proposing/adding a title to auction lots.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title_id": { "type": "integer" },
+        "titleDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "proposed_by_user_id": { "type": "integer" },
+        "proposed_by_username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title_id",
+        "titleDocId",
+        "proposed_by_user_id",
+        "proposed_by_username",
+        "ownerUid",
+        "status",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Active or archived lot available for coin investment and auction wheel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title_id": { "type": "integer" },
+        "titleDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["movie", "series", "cartoon", "anime", "game", "other"]
+        },
+        "coins_total": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "added_by_user_id": { "type": "integer" },
+        "added_by_username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title_id",
+        "titleDocId",
+        "category",
+        "coins_total",
+        "status",
+        "added_by_user_id",
+        "added_by_username",
+        "ownerUid",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Auction": {
+      "title": "Auction",
+      "description": "Wheel auction session (draft, active, or completed).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categories": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "active", "completed"]
+        },
+        "created_by_admin_id": { "type": "integer" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "completed_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "categories",
+        "status",
+        "created_by_admin_id",
+        "ownerUid",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuctionLot": {
+      "title": "AuctionLot",
+      "description": "Lot participating in an auction under /auctions/{auctionId}/lots/{lotId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "auction_id": { "type": "integer" },
+        "catalog_item_id": { "type": "integer" },
+        "catalogItemDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "coins_total": { "type": "integer" },
+        "admin_bonus_weight": { "type": "integer" },
+        "is_active": { "type": "boolean" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "auction_id",
+        "catalog_item_id",
+        "catalogItemDocId",
+        "coins_total",
+        "admin_bonus_weight",
+        "is_active",
+        "ownerUid",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LotBet": {
+      "title": "LotBet",
+      "description": "Immutable record of coin investment on a catalog lot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "auction_id": { "type": "integer" },
+        "catalog_item_id": { "type": "integer" },
+        "catalogItemDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lot_id": { "type": "integer" },
+        "user_id": { "type": "integer" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": { "type": "integer" },
+        "title_name": { "type": "string", "maxLength": 200 },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "catalog_item_id",
+        "catalogItemDocId",
+        "user_id",
+        "username",
+        "ownerUid",
+        "amount",
+        "visibility",
+        "created_at",
+        "createdAt"
+      ]
+    },
+    "CoinTransaction": {
+      "title": "CoinTransaction",
+      "description": "Immutable financial audit log for daily bonus, bets, refunds, and grants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "user_id": { "type": "integer" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": { "type": "integer" },
+        "reason": {
+          "type": "string",
+          "enum": ["daily_bonus", "bet", "refund", "admin_grant"]
+        },
+        "related_lot_id": { "type": "integer" },
+        "related_catalog_item_id": { "type": "integer" },
+        "related_title_name": { "type": "string", "maxLength": 200 },
+        "granted_date": { "type": "string", "maxLength": 10 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "username",
+        "ownerUid",
+        "amount",
+        "reason",
+        "created_at",
+        "createdAt"
+      ]
+    },
+    "SpinResult": {
+      "title": "SpinResult",
+      "description": "Immutable outcome of a completed wheel spin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "auction_id": { "type": "integer" },
+        "auctionDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "auction_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "created_by_admin_id": { "type": "integer" },
+        "created_by_admin_username": { "type": "string", "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed"]
+        },
+        "total_weight": { "type": "integer" },
+        "seed_hash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seed": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "winner_lot_id": { "type": "integer" },
+        "roll_value": { "type": "integer" },
+        "target_angle": { "type": "number" },
+        "sectors": { "type": "array" },
+        "winner": { "type": "object" },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "completed_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "auction_id",
+        "auctionDocId",
+        "auction_name",
+        "created_by_admin_id",
+        "ownerUid",
+        "status",
+        "total_weight",
+        "seed_hash",
+        "seed",
+        "winner_lot_id",
+        "roll_value",
+        "target_angle",
+        "sectors",
+        "winner",
+        "visibility",
+        "created_at",
+        "completed_at",
+        "createdAt"
+      ]
+    },
+    "WatchedEntry": {
+      "title": "WatchedEntry",
+      "description": "User watch list entry across watched, watching, and plan_to_watch tabs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title_id": { "type": "integer" },
+        "titleDocId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["movie", "series", "cartoon", "anime", "game", "other"]
+        },
+        "watch_status": {
+          "type": "string",
+          "enum": ["watched", "watching", "plan_to_watch"]
+        },
+        "watched_season": { "type": "integer" },
+        "watched_episode": { "type": "integer" },
+        "watched_date": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+        },
+        "rating": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "added_by_user_id": { "type": "integer" },
+        "added_by_username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title_id",
+        "titleDocId",
+        "category",
+        "watch_status",
+        "watched_season",
+        "watched_episode",
+        "watched_date",
+        "added_by_user_id",
+        "added_by_username",
+        "ownerUid",
+        "visibility",
+        "created_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Personal member watch schedule event or premium auction calendar watch event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "calendar_scope": {
+          "type": "string",
+          "enum": ["personal", "auction"]
+        },
+        "source_kind": {
+          "type": "string",
+          "enum": ["personal", "winner", "lot"]
+        },
+        "event_date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "event_time": { "type": "string", "maxLength": 5 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "title_id": { "type": "integer" },
+        "titleDocId": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "created_by_user_id": { "type": "integer" },
+        "created_by_username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["club"]
+        },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "calendar_scope",
+        "event_date",
+        "title",
+        "created_by_user_id",
+        "created_by_username",
+        "ownerUid",
+        "visibility",
+        "created_at",
+        "createdAt"
+      ]
+    },
+    "ClubMeta": {
+      "title": "ClubMeta",
+      "description": "Sentinel & numeric ID sequence counter document.",
+      "type": "object",
+      "properties": {
+        "migrated": { "type": "boolean" },
+        "migratedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["migrated", "migratedByUid", "createdAt", "updatedAt"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global site appearance settings controlled by administrators (e.g., New Year theme toggle).",
+      "type": "object",
+      "properties": {
+        "new_year_theme_enabled": { "type": "boolean" },
+        "updated_by_uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updated_by_username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "new_year_theme_enabled",
+        "updated_by_uid",
+        "updated_by_username",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin UID lookup collection."
+    },
+    "/user_private/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII mapping between Firebase Auth UID and club member."
+    },
+    "/club_members/{memberId}": {
+      "schema": { "$ref": "#/entities/ClubMember" },
+      "description": "Public non-PII club member profiles with coin balances and roles."
+    },
+    "/titles/{titleId}": {
+      "schema": { "$ref": "#/entities/Title" },
+      "description": "Unified site-wide catalog of movies, series, cartoons, anime, and video games."
+    },
+    "/title_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/TitleRequest" },
+      "description": "History of lot proposals and additions."
+    },
+    "/catalog_items/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Active and archived auction lots with coin totals."
+    },
+    "/auctions/{auctionId}": {
+      "schema": { "$ref": "#/entities/Auction" },
+      "description": "Wheel auction sessions."
+    },
+    "/auctions/{auctionId}/lots/{lotId}": {
+      "schema": { "$ref": "#/entities/AuctionLot" },
+      "description": "Lots participating inside a specific auction."
+    },
+    "/lot_bets/{betId}": {
+      "schema": { "$ref": "#/entities/LotBet" },
+      "description": "Immutable record of member coin bets on lots."
+    },
+    "/coin_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CoinTransaction" },
+      "description": "Owner-scoped / admin-audited coin ledger."
+    },
+    "/spins/{spinId}": {
+      "schema": { "$ref": "#/entities/SpinResult" },
+      "description": "Immutable history of completed auction wheel spins and winners."
+    },
+    "/watched_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/WatchedEntry" },
+      "description": "Member watch lists (watched, watching, plan_to_watch) with episode progress and reviews."
+    },
+    "/calendar_events/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Club watch calendar events."
+    },
+    "/club_meta/{docId}": {
+      "schema": { "$ref": "#/entities/ClubMeta" },
+      "description": "One-time migration sentinel document."
+    },
+    "/site_settings/{docId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Admin-controlled site appearance settings (e.g., New Year festive theme)."
+    }
+  }
+}

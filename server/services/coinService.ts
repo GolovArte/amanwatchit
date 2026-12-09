@@ -1,0 +1,193 @@
+import type { AppDatabase } from '../db/database.ts';
+import type { CoinTransactionDTO } from '../../src/types/index.ts';
+import { AppError } from '../core/errors.ts';
+
+export function getDailyCoinsAmount(): number {
+  const parsed = Number(process.env.DAILY_COINS_AMOUNT ?? '10');
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 10;
+}
+
+export function getTodayDateKey(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * Idempotently grants the daily coin bonus to a single active user.
+ * Protected by both a SQLite IMMEDIATE transaction and a unique index on
+ * (user_id, reason, granted_date).
+ */
+export function grantDailyBonusIfEligible(
+  db: AppDatabase,
+  userId: number,
+  dateKey = getTodayDateKey()
+): { granted: boolean; amount: number; coins_balance: number } {
+  const bonusAmount = getDailyCoinsAmount();
+
+  const tx = db.transaction(() => {
+    const user = db
+      .prepare('SELECT id, coins_balance, is_active FROM users WHERE id = ?')
+      .get(userId) as { id: number; coins_balance: number; is_active: number } | undefined;
+
+    if (!user || !user.is_active) {
+      return { granted: false, amount: 0, coins_balance: user?.coins_balance ?? 0 };
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT id FROM coin_transactions
+         WHERE user_id = ? AND reason = 'daily_bonus' AND granted_date = ?`
+      )
+      .get(userId, dateKey);
+
+    if (existing) {
+      return { granted: false, amount: 0, coins_balance: user.coins_balance };
+    }
+
+    try {
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
+         VALUES (?, ?, 'daily_bonus', ?)`
+      ).run(userId, bonusAmount, dateKey);
+
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        bonusAmount,
+        userId
+      );
+
+      const updated = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(userId) as { coins_balance: number };
+
+      return { granted: true, amount: bonusAmount, coins_balance: updated.coins_balance };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.includes('UNIQUE constraint failed')) {
+        return { granted: false, amount: 0, coins_balance: user.coins_balance };
+      }
+      throw err;
+    }
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Grants daily coins to all active users who have not yet received today's bonus.
+ * Safe to execute multiple times per day (idempotent).
+ */
+export function grantDailyBonusToAllActiveUsers(
+  db: AppDatabase,
+  dateKey = getTodayDateKey()
+): { processedUsers: number; grantedCount: number } {
+  const activeUsers = db
+    .prepare('SELECT id FROM users WHERE is_active = 1')
+    .all() as Array<{ id: number }>;
+
+  let grantedCount = 0;
+  for (const row of activeUsers) {
+    const res = grantDailyBonusIfEligible(db, row.id, dateKey);
+    if (res.granted) {
+      grantedCount += 1;
+    }
+  }
+
+  return { processedUsers: activeUsers.length, grantedCount };
+}
+
+/**
+ * Admin-only coin grant creating an audited coin_transactions record and updating balance atomically.
+ */
+export function adminGrantCoins(
+  db: AppDatabase,
+  targetUserId: number,
+  amount: number
+): { user_id: number; coins_balance: number; amount: number } {
+  if (!Number.isInteger(amount) || amount <= 0 || amount > 100000) {
+    throw new AppError(400, 'Сумма начисления должна быть целым числом от 1 до 100 000.');
+  }
+
+  const tx = db.transaction(() => {
+    const user = db
+      .prepare('SELECT id, coins_balance FROM users WHERE id = ?')
+      .get(targetUserId) as { id: number; coins_balance: number } | undefined;
+
+    if (!user) {
+      throw new AppError(404, 'Пользователь не найден.');
+    }
+
+    db.prepare(
+      `INSERT INTO coin_transactions (user_id, amount, reason)
+       VALUES (?, ?, 'admin_grant')`
+    ).run(targetUserId, amount);
+
+    db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+      amount,
+      targetUserId
+    );
+
+    const updated = db
+      .prepare('SELECT coins_balance FROM users WHERE id = ?')
+      .get(targetUserId) as { coins_balance: number };
+
+    return {
+      user_id: targetUserId,
+      coins_balance: updated.coins_balance,
+      amount,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function listUserTransactions(db: AppDatabase, userId: number, limit = 100): CoinTransactionDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         ct.id,
+         ct.user_id,
+         u.username,
+         ct.amount,
+         ct.reason,
+         ct.related_lot_id,
+         ct.related_catalog_item_id,
+         t.name AS related_title_name,
+         ct.granted_date,
+         ct.created_at
+       FROM coin_transactions ct
+       JOIN users u ON u.id = ct.user_id
+       LEFT JOIN catalog_items ci ON ci.id = ct.related_catalog_item_id
+       LEFT JOIN titles t ON t.id = ci.title_id
+       WHERE ct.user_id = ?
+       ORDER BY ct.id DESC
+       LIMIT ?`
+    )
+    .all(userId, limit) as CoinTransactionDTO[];
+
+  return rows;
+}
+
+export function listAllTransactions(db: AppDatabase, limit = 200): CoinTransactionDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         ct.id,
+         ct.user_id,
+         u.username,
+         ct.amount,
+         ct.reason,
+         ct.related_lot_id,
+         ct.related_catalog_item_id,
+         t.name AS related_title_name,
+         ct.granted_date,
+         ct.created_at
+       FROM coin_transactions ct
+       JOIN users u ON u.id = ct.user_id
+       LEFT JOIN catalog_items ci ON ci.id = ct.related_catalog_item_id
+       LEFT JOIN titles t ON t.id = ci.title_id
+       ORDER BY ct.id DESC
+       LIMIT ?`
+    )
+    .all(limit) as CoinTransactionDTO[];
+
+  return rows;
+}

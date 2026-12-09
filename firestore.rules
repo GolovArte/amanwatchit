@@ -1,0 +1,838 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Reusable Primitives ───────────────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email is string;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'admin@club.watchlistwheel.local' ||
+        (request.auth.token.email == 'briancrafter255@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isPremiumOrAdmin() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/user_private/$(request.auth.uid)) &&
+        isActivePremiumMember(
+          get(/databases/$(database)/documents/user_private/$(request.auth.uid)).data.memberId
+        )
+      );
+    }
+
+    function isActivePremiumMember(memberId) {
+      let member = get(/databases/$(database)/documents/club_members/$(memberId)).data;
+      return member.role == 'premium' && member.premium_active == true;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['movie', 'series', 'cartoon', 'anime', 'game', 'other'];
+    }
+
+    function isValidWatchStatus(st) {
+      return st is string && st in ['watched', 'watching', 'plan_to_watch'];
+    }
+
+    function isValidIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidWatchedDate(val) {
+      return val is string && (
+        (val.size() == 7 && val.matches('^\\d{4}-\\d{2}$')) ||
+        (val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalInt(data, key) {
+      return !(key in data) || data[key] == null || data[key] is int;
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 80));
+    }
+
+    function isValidMapArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function utcDateString(ts) {
+      return string(ts.year()) + '-' +
+        (ts.month() < 10 ? '0' : '') + string(ts.month()) + '-' +
+        (ts.day() < 10 ? '0' : '') + string(ts.day());
+    }
+
+    function spentExactCoinsFromOwnBalance(delta) {
+      let memberId = get(/databases/$(database)/documents/user_private/$(request.auth.uid)).data.memberId;
+      let beforeBal = get(/databases/$(database)/documents/club_members/$(memberId)).data.coins_balance;
+      let afterBal = getAfter(/databases/$(database)/documents/club_members/$(memberId)).data.coins_balance;
+      return delta > 0 && afterBal >= 0 && beforeBal - afterBal == delta;
+    }
+
+    // ── Entity Validation Blueprints (Anti-Update-Gap) ───────────────────
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'memberId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'memberId', 'terms_accepted', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        isValidId(data.memberId) &&
+        (!('terms_accepted' in data) || data.terms_accepted is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClubMember(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'username', 'role', 'premium_active', 'coins_balance',
+          'is_active', 'last_daily_bonus_date', 'visibility', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'username', 'role', 'premium_active', 'coins_balance',
+          'is_active', 'last_daily_bonus_date', 'visibility', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        isValidId(data.ownerUid) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+        data.role is string && data.role in ['user', 'premium', 'admin'] &&
+        data.premium_active is bool &&
+        data.coins_balance is int && data.coins_balance >= 0 && data.coins_balance <= 10000000 &&
+        data.is_active is bool &&
+        data.last_daily_bonus_date is string && data.last_daily_bonus_date.size() <= 10 &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTitle(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'media_type', 'name', 'genres', 'seasons',
+          'visibility', 'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'tmdb_id', 'igdb_id', 'media_type', 'name', 'original_name', 'overview',
+          'why_watch', 'poster_url', 'backdrop_url', 'release_date', 'tmdb_rating', 'imdb_id',
+          'igdb_url', 'steam_url', 'genres', 'platforms', 'seasons', 'visibility',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        isValidId(data.ownerUid) &&
+        isOptionalInt(data, 'tmdb_id') &&
+        isOptionalInt(data, 'igdb_id') &&
+        data.media_type is string && data.media_type.size() >= 1 && data.media_type.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        isOptionalString(data, 'original_name', 200) &&
+        isOptionalString(data, 'overview', 3000) &&
+        isOptionalString(data, 'why_watch', 1000) &&
+        isOptionalString(data, 'poster_url', 500) &&
+        isOptionalString(data, 'backdrop_url', 500) &&
+        isOptionalString(data, 'release_date', 20) &&
+        isOptionalNumber(data, 'tmdb_rating') &&
+        isOptionalString(data, 'imdb_id', 32) &&
+        isOptionalString(data, 'igdb_url', 500) &&
+        isOptionalString(data, 'steam_url', 500) &&
+        isValidStringArray(data.genres, 20) &&
+        (!('platforms' in data) || data.platforms == null || isValidStringArray(data.platforms, 20)) &&
+        isValidMapArray(data.seasons, 60) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTitleRequest(data) {
+      return data.keys().hasAll([
+          'id', 'title_id', 'titleDocId', 'proposed_by_user_id', 'proposed_by_username',
+          'ownerUid', 'status', 'visibility', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title_id', 'titleDocId', 'proposed_by_user_id', 'proposed_by_username',
+          'ownerUid', 'status', 'visibility', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.title_id is int && data.title_id >= 1 &&
+        isValidId(data.titleDocId) &&
+        data.proposed_by_user_id is int && data.proposed_by_user_id >= 1 &&
+        data.proposed_by_username is string && data.proposed_by_username.size() >= 1 && data.proposed_by_username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogItem(data) {
+      return data.keys().hasAll([
+          'id', 'title_id', 'titleDocId', 'category', 'coins_total', 'status',
+          'added_by_user_id', 'added_by_username', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title_id', 'titleDocId', 'category', 'coins_total', 'status',
+          'added_by_user_id', 'added_by_username', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.title_id is int && data.title_id >= 1 &&
+        isValidId(data.titleDocId) &&
+        isValidCategory(data.category) &&
+        data.coins_total is int && data.coins_total >= 0 && data.coins_total <= 10000000 &&
+        data.status is string && data.status in ['active', 'archived'] &&
+        data.added_by_user_id is int && data.added_by_user_id >= 1 &&
+        data.added_by_username is string && data.added_by_username.size() >= 1 && data.added_by_username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuction(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'categories', 'status', 'created_by_admin_id',
+          'ownerUid', 'visibility', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'categories', 'status', 'created_by_admin_id',
+          'ownerUid', 'visibility', 'created_at', 'completed_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidStringArray(data.categories, 10) &&
+        data.status is string && data.status in ['draft', 'active', 'completed'] &&
+        data.created_by_admin_id is int && data.created_by_admin_id >= 1 &&
+        isValidId(data.ownerUid) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        isOptionalString(data, 'completed_at', 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuctionLot(data) {
+      return data.keys().hasAll([
+          'id', 'auction_id', 'catalog_item_id', 'catalogItemDocId', 'coins_total',
+          'admin_bonus_weight', 'is_active', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'auction_id', 'catalog_item_id', 'catalogItemDocId', 'coins_total',
+          'admin_bonus_weight', 'is_active', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.auction_id is int && data.auction_id >= 1 &&
+        data.catalog_item_id is int && data.catalog_item_id >= 1 &&
+        isValidId(data.catalogItemDocId) &&
+        data.coins_total is int && data.coins_total >= 0 && data.coins_total <= 10000000 &&
+        data.admin_bonus_weight is int && data.admin_bonus_weight >= 0 && data.admin_bonus_weight <= 1000000 &&
+        data.is_active is bool &&
+        isValidId(data.ownerUid) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLotBet(data) {
+      return data.keys().hasAll([
+          'id', 'catalog_item_id', 'catalogItemDocId', 'user_id', 'username',
+          'ownerUid', 'amount', 'visibility', 'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'auction_id', 'catalog_item_id', 'catalogItemDocId', 'lot_id',
+          'user_id', 'username', 'ownerUid', 'amount', 'title_name',
+          'visibility', 'created_at', 'createdAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        isOptionalInt(data, 'auction_id') &&
+        data.catalog_item_id is int && data.catalog_item_id >= 1 &&
+        isValidId(data.catalogItemDocId) &&
+        isOptionalInt(data, 'lot_id') &&
+        data.user_id is int && data.user_id >= 1 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.amount is int && data.amount >= 1 && data.amount <= 1000000 &&
+        isOptionalString(data, 'title_name', 200) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCoinTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'user_id', 'username', 'ownerUid', 'amount', 'reason', 'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'username', 'ownerUid', 'amount', 'reason',
+          'related_lot_id', 'related_catalog_item_id', 'related_title_name',
+          'granted_date', 'created_at', 'createdAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.user_id is int && data.user_id >= 1 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.amount is int && data.amount >= -1000000 && data.amount <= 1000000 && data.amount != 0 &&
+        data.reason is string && data.reason in ['daily_bonus', 'bet', 'refund', 'admin_grant'] &&
+        isOptionalInt(data, 'related_lot_id') &&
+        isOptionalInt(data, 'related_catalog_item_id') &&
+        isOptionalString(data, 'related_title_name', 200) &&
+        isOptionalString(data, 'granted_date', 10) &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSpinResult(data) {
+      return data.keys().hasAll([
+          'id', 'auction_id', 'auctionDocId', 'auction_name', 'created_by_admin_id',
+          'ownerUid', 'status', 'total_weight', 'seed_hash', 'seed', 'winner_lot_id',
+          'roll_value', 'target_angle', 'sectors', 'winner', 'visibility',
+          'created_at', 'completed_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'auction_id', 'auctionDocId', 'auction_name', 'created_by_admin_id',
+          'created_by_admin_username', 'ownerUid', 'status', 'total_weight', 'seed_hash',
+          'seed', 'winner_lot_id', 'roll_value', 'target_angle', 'sectors', 'winner',
+          'visibility', 'created_at', 'completed_at', 'createdAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.auction_id is int && data.auction_id >= 1 &&
+        isValidId(data.auctionDocId) &&
+        data.auction_name is string && data.auction_name.size() >= 1 && data.auction_name.size() <= 120 &&
+        data.created_by_admin_id is int && data.created_by_admin_id >= 1 &&
+        isOptionalString(data, 'created_by_admin_username', 64) &&
+        isValidId(data.ownerUid) &&
+        data.status == 'completed' &&
+        data.total_weight is int && data.total_weight >= 1 &&
+        data.seed_hash is string && data.seed_hash.size() >= 1 && data.seed_hash.size() <= 128 &&
+        data.seed is string && data.seed.size() >= 1 && data.seed.size() <= 128 &&
+        data.winner_lot_id is int && data.winner_lot_id >= 1 &&
+        data.roll_value is int && data.roll_value >= 0 &&
+        data.target_angle is number &&
+        isValidMapArray(data.sectors, 100) &&
+        data.winner is map &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.completed_at is string && data.completed_at.size() >= 1 && data.completed_at.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWatchedEntry(data) {
+      return data.keys().hasAll([
+          'id', 'title_id', 'titleDocId', 'category', 'watch_status',
+          'watched_season', 'watched_episode', 'watched_date',
+          'added_by_user_id', 'added_by_username', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title_id', 'titleDocId', 'category', 'watch_status',
+          'watched_season', 'watched_episode', 'watched_date', 'rating', 'notes',
+          'added_by_user_id', 'added_by_username', 'ownerUid', 'visibility',
+          'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.title_id is int && data.title_id >= 1 &&
+        isValidId(data.titleDocId) &&
+        isValidCategory(data.category) &&
+        isValidWatchStatus(data.watch_status) &&
+        data.watched_season is int && data.watched_season >= 0 && data.watched_season <= 200 &&
+        data.watched_episode is int && data.watched_episode >= 0 && data.watched_episode <= 5000 &&
+        isValidWatchedDate(data.watched_date) &&
+        (!('rating' in data) || data.rating == null || (data.rating is int && data.rating >= 1 && data.rating <= 10)) &&
+        isOptionalString(data, 'notes', 1000) &&
+        data.added_by_user_id is int && data.added_by_user_id >= 1 &&
+        data.added_by_username is string && data.added_by_username.size() >= 1 && data.added_by_username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarEvent(data) {
+      return data.keys().hasAll([
+          'id', 'calendar_scope', 'event_date', 'title', 'created_by_user_id',
+          'created_by_username', 'ownerUid', 'visibility', 'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'calendar_scope', 'source_kind', 'event_date', 'event_time', 'title',
+          'title_id', 'titleDocId', 'description', 'created_by_user_id',
+          'created_by_username', 'ownerUid', 'visibility', 'created_at', 'createdAt'
+        ]) &&
+        data.id is int && data.id >= 1 &&
+        data.calendar_scope is string && data.calendar_scope in ['personal', 'auction'] &&
+        (!('source_kind' in data) || data.source_kind == null || (data.source_kind is string && data.source_kind in ['personal', 'winner', 'lot'])) &&
+        isValidIsoDate(data.event_date) &&
+        isOptionalString(data, 'event_time', 5) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isOptionalInt(data, 'title_id') &&
+        isOptionalString(data, 'titleDocId', 64) &&
+        isOptionalString(data, 'description', 1000) &&
+        data.created_by_user_id is int && data.created_by_user_id >= 1 &&
+        data.created_by_username is string && data.created_by_username.size() >= 1 && data.created_by_username.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.visibility == 'club' &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClubMeta(data) {
+      return data.keys().hasAll(['migrated', 'migratedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['migrated', 'migratedByUid', 'createdAt', 'updatedAt']) &&
+        data.migrated is bool &&
+        isValidId(data.migratedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+          'new_year_theme_enabled', 'updated_by_uid', 'updated_by_username', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'new_year_theme_enabled', 'updated_by_uid', 'updated_by_username', 'createdAt', 'updatedAt'
+        ]) &&
+        data.new_year_theme_enabled is bool &&
+        isValidId(data.updated_by_uid) &&
+        data.updated_by_uid == request.auth.uid &&
+        data.updated_by_username is string &&
+        data.updated_by_username.size() >= 1 &&
+        data.updated_by_username.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ── Collections ───────────────────────────────────────────────────────
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(uid) && isValidAdminRecord(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /user_private/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(uid) && isValidUserPrivate(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isOwner(uid) || isAdmin()) &&
+        (exists(/databases/$(database)/documents/club_members/$(incoming().memberId)) ||
+         existsAfter(/databases/$(database)/documents/club_members/$(incoming().memberId)));
+      allow update: if isValidId(uid) && isValidUserPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])) ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['terms_accepted', 'updatedAt']) && incoming().terms_accepted == true) ||
+          isAdmin()
+        );
+      allow delete: if false;
+    }
+
+    match /club_members/{memberId} {
+      allow get: if isVerifiedUser() && isValidId(memberId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(memberId) && isValidClubMember(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            (
+              (incoming().role == 'user' && incoming().premium_active == false) ||
+              (incoming().role == 'premium' && incoming().premium_active == true)
+            ) &&
+            incoming().is_active == true &&
+            (incoming().coins_balance == 0 || incoming().coins_balance == 10)
+          )
+        );
+      allow update: if isVerifiedUser() && isValidId(memberId) && isValidClubMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            // Action: Owner claims daily +10 coin bonus once per UTC calendar date
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins_balance', 'last_daily_bonus_date', 'updatedAt']) &&
+            incoming().coins_balance == existing().coins_balance + 10 &&
+            incoming().last_daily_bonus_date != existing().last_daily_bonus_date &&
+            incoming().last_daily_bonus_date == utcDateString(request.time) &&
+            isValidIsoDate(incoming().last_daily_bonus_date)
+          ) ||
+          (
+            // Action: Owner spends coins on a lot bet
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins_balance', 'updatedAt']) &&
+            incoming().coins_balance >= 0 &&
+            incoming().coins_balance < existing().coins_balance
+          ) ||
+          (
+            // Action: Migrated legacy member claims their unclaimed non-admin profile on first registration
+            existing().ownerUid.matches('^legacy_[0-9]+$') &&
+            existing().role != 'admin' &&
+            existing().visibility == 'club' &&
+            request.auth.token.email == existing().username.lower() + '@club.watchlistwheel.local' &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /titles/{titleId} {
+      allow get: if isVerifiedUser() && isValidId(titleId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(titleId) && isValidTitle(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin());
+      allow update: if isVerifiedUser() && isValidId(titleId) && isValidTitle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['why_watch', 'updated_at', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['seasons', 'updated_at', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['media_type', 'updated_at', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    match /title_requests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(requestId) && isValidTitleRequest(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (exists(/databases/$(database)/documents/titles/$(incoming().titleDocId)) ||
+         existsAfter(/databases/$(database)/documents/titles/$(incoming().titleDocId)));
+      allow update: if isVerifiedUser() && isValidId(requestId) && isValidTitleRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    match /catalog_items/{itemId} {
+      allow get: if isVerifiedUser() && isValidId(itemId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(itemId) && isValidCatalogItem(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (isAdmin() || (incoming().coins_total == 0 && incoming().status == 'active')) &&
+        (exists(/databases/$(database)/documents/titles/$(incoming().titleDocId)) ||
+         existsAfter(/databases/$(database)/documents/titles/$(incoming().titleDocId)));
+      allow update: if isVerifiedUser() && isValidId(itemId) && isValidCatalogItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().title_id == existing().title_id &&
+        incoming().titleDocId == existing().titleDocId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            // Action: Any verified member invests coins atomically deducted from own balance
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins_total', 'updatedAt']) &&
+            incoming().coins_total > existing().coins_total &&
+            spentExactCoinsFromOwnBalance(incoming().coins_total - existing().coins_total)
+          ) ||
+          (
+            // Action: Premium or Admin archives winning lot on spin completion
+            isPremiumOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            incoming().status == 'archived'
+          ) ||
+          (
+            // Action: Re-activating an archived non-winning lot when re-proposed
+            existing().status == 'archived' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'status', 'updatedAt']) &&
+            incoming().status == 'active'
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /auctions/{auctionId} {
+      allow get: if isVerifiedUser() && isValidId(auctionId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(auctionId) && isValidAuction(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (isAdmin() || incoming().status == 'draft');
+      allow update: if isVerifiedUser() && isValidId(auctionId) && isValidAuction(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            // Terminal State Lock: Non-admins cannot mutate completed auctions
+            existing().status != 'completed' &&
+            isPremiumOrAdmin() &&
+            (
+              // Action: Update draft auction metadata
+              (existing().status == 'draft' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'categories', 'updatedAt'])) ||
+              // Action: Start auction (draft -> active)
+              (existing().status == 'draft' && incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              // Action: Complete auction on spin (draft/active -> completed)
+              (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completed_at', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if false;
+
+      // Master Gate: Subcollection /auctions/{auctionId}/lots/{lotId}
+      match /lots/{lotId} {
+        allow get: if isVerifiedUser() && isValidId(auctionId) && isValidId(lotId) && existing().visibility == 'club';
+        allow list: if isVerifiedUser() && isValidId(auctionId) && existing().visibility == 'club';
+        allow create: if isVerifiedUser() && isValidId(auctionId) && isValidId(lotId) &&
+          isValidAuctionLot(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+          (
+            isAdmin() ||
+            (
+              isPremiumOrAdmin() &&
+              incoming().admin_bonus_weight == 0 &&
+              exists(/databases/$(database)/documents/auctions/$(auctionId)) &&
+              get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'draft' &&
+              exists(/databases/$(database)/documents/catalog_items/$(incoming().catalogItemDocId)) &&
+              incoming().coins_total == get(/databases/$(database)/documents/catalog_items/$(incoming().catalogItemDocId)).data.coins_total
+            )
+          );
+        allow update: if isVerifiedUser() && isValidId(auctionId) && isValidId(lotId) &&
+          isValidAuctionLot(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().auction_id == existing().auction_id &&
+          incoming().catalog_item_id == existing().catalog_item_id &&
+          incoming().catalogItemDocId == existing().catalogItemDocId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/auctions/$(auctionId)) &&
+          (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'draft' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['coins_total', 'updatedAt']) &&
+              incoming().coins_total >= existing().coins_total &&
+              incoming().coins_total == getAfter(/databases/$(database)/documents/catalog_items/$(existing().catalogItemDocId)).data.coins_total
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(auctionId) && isValidId(lotId) &&
+          exists(/databases/$(database)/documents/auctions/$(auctionId)) &&
+          (
+            isAdmin() ||
+            (
+              isPremiumOrAdmin() &&
+              get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'draft'
+            )
+          );
+      }
+    }
+
+    match /lot_bets/{betId} {
+      allow get: if isVerifiedUser() && isValidId(betId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(betId) && isValidLotBet(incoming()) &&
+        incoming().createdAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (exists(/databases/$(database)/documents/catalog_items/$(incoming().catalogItemDocId)) ||
+         existsAfter(/databases/$(database)/documents/catalog_items/$(incoming().catalogItemDocId)));
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(betId) && isAdmin();
+    }
+
+    match /coin_transactions/{txId} {
+      allow get: if isVerifiedUser() && isValidId(txId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(txId) && isValidCoinTransaction(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            (
+              (incoming().reason == 'daily_bonus' && incoming().amount == 10) ||
+              (incoming().reason == 'bet' && incoming().amount < 0)
+            )
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /spins/{spinId} {
+      allow get: if isVerifiedUser() && isValidId(spinId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(spinId) && isValidSpinResult(incoming()) &&
+        incoming().createdAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        isPremiumOrAdmin() &&
+        (exists(/databases/$(database)/documents/auctions/$(incoming().auctionDocId)) ||
+         existsAfter(/databases/$(database)/documents/auctions/$(incoming().auctionDocId)));
+      allow update, delete: if false;
+    }
+
+    match /watched_entries/{entryId} {
+      allow get: if isVerifiedUser() && isValidId(entryId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(entryId) && isValidWatchedEntry(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (exists(/databases/$(database)/documents/titles/$(incoming().titleDocId)) ||
+         existsAfter(/databases/$(database)/documents/titles/$(incoming().titleDocId)));
+      allow update: if isVerifiedUser() && isValidId(entryId) && isValidWatchedEntry(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().title_id == existing().title_id &&
+        incoming().titleDocId == existing().titleDocId &&
+        incoming().added_by_user_id == existing().added_by_user_id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            // Action: Owner updates watch status, category, episode progress, date, rating, or notes
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'watch_status', 'category', 'watched_season', 'watched_episode',
+              'watched_date', 'rating', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(entryId) &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    match /calendar_events/{eventId} {
+      allow get: if isVerifiedUser() && isValidId(eventId) && existing().visibility == 'club';
+      allow list: if isVerifiedUser() && existing().visibility == 'club';
+      allow create: if isVerifiedUser() && isValidId(eventId) && isValidCalendarEvent(incoming()) &&
+        incoming().createdAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        (incoming().calendar_scope == 'personal' || isPremiumOrAdmin()) &&
+        (!('titleDocId' in incoming()) || incoming().titleDocId == null ||
+          exists(/databases/$(database)/documents/titles/$(incoming().titleDocId)) ||
+          existsAfter(/databases/$(database)/documents/titles/$(incoming().titleDocId)));
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(eventId) &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            (!('calendar_scope' in existing()) || existing().calendar_scope == 'personal' || isPremiumOrAdmin())
+          )
+        );
+    }
+
+    match /club_meta/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId);
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(docId) && isValidClubMeta(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(docId) && isValidClubMeta(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    match /site_settings/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId) && docId == 'appearance';
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(docId) && docId == 'appearance' &&
+        isValidSiteSettings(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(docId) && docId == 'appearance' &&
+        isValidSiteSettings(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'new_year_theme_enabled', 'updated_by_uid', 'updated_by_username', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if false;
+    }
+  }
+}

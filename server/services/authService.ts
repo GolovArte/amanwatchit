@@ -1,0 +1,333 @@
+import type { AppDatabase } from '../db/database.ts';
+import type { UserDTO, UserRole } from '../../src/types/index.ts';
+import { AppError } from '../core/errors.ts';
+import {
+  SESSION_TTL_MS,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword,
+} from '../core/security.ts';
+import { getTodayDateKey, grantDailyBonusIfEligible } from './coinService.ts';
+
+interface UserRow {
+  id: number;
+  username: string;
+  password_hash: string;
+  role: UserRole;
+  premium_active: number;
+  coins_balance: number;
+  is_active: number;
+  terms_accepted?: number;
+  created_at: string;
+}
+
+function validateCredentials(username: string, password: string): { cleanUsername: string } {
+  const cleanUsername = username.trim();
+  if (cleanUsername.length < 3 || cleanUsername.length > 32) {
+    throw new AppError(400, 'Имя пользователя должно содержать от 3 до 32 символов.');
+  }
+  if (!/^[a-zA-Z0-9а-яА-ЯёЁ._-]+$/.test(cleanUsername)) {
+    throw new AppError(400, 'Имя пользователя может содержать только буквы, цифры, точку, дефис и подчёркивание.');
+  }
+  if (password.length < 6 || password.length > 128) {
+    throw new AppError(400, 'Пароль должен содержать не менее 6 символов.');
+  }
+  return { cleanUsername };
+}
+
+function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
+  const today = getTodayDateKey();
+  const claimed = db
+    .prepare(
+      `SELECT 1 FROM coin_transactions
+       WHERE user_id = ? AND reason = 'daily_bonus' AND granted_date = ?`
+    )
+    .get(row.id, today);
+
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    premium_active: Boolean(row.premium_active),
+    coins_balance: row.coins_balance,
+    is_active: Boolean(row.is_active),
+    created_at: row.created_at,
+    daily_bonus_claimed_today: Boolean(claimed),
+    terms_accepted: row.terms_accepted !== 0,
+  };
+}
+
+export function createSession(db: AppDatabase, userId: number): string {
+  const token = generateSessionToken();
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+
+  db.prepare(
+    `INSERT INTO sessions (token_hash, user_id, expires_at)
+     VALUES (?, ?, ?)`
+  ).run(tokenHash, userId, expiresAt);
+
+  return token;
+}
+
+export function deleteSession(db: AppDatabase, token: string): void {
+  const tokenHash = hashSessionToken(token);
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+export function hasAnyAdmin(db: AppDatabase): boolean {
+  const row = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
+    .get() as { id: number } | undefined;
+  return Boolean(row);
+}
+
+export function isEnvAdminConfigured(): boolean {
+  const u = process.env.ADMIN_USERNAME?.trim();
+  const p = process.env.ADMIN_PASSWORD;
+  return Boolean(u && p && u.length >= 3 && p.length >= 6);
+}
+
+/**
+ * Synchronizes an admin account from environment variables (ADMIN_USERNAME / ADMIN_PASSWORD)
+ * when explicitly configured. Never creates unreachable random passwords.
+ */
+export function syncEnvAdmin(db: AppDatabase): void {
+  if (!isEnvAdminConfigured()) {
+    return;
+  }
+  const username = process.env.ADMIN_USERNAME!.trim();
+  const password = process.env.ADMIN_PASSWORD!;
+  const passwordHash = hashPassword(password);
+
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT id FROM users WHERE username = ?')
+      .get(username) as { id: number } | undefined;
+
+    if (existing) {
+      db.prepare("UPDATE users SET role = 'admin', password_hash = ?, is_active = 1 WHERE id = ?").run(
+        passwordHash,
+        existing.id
+      );
+      return existing.id;
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO users (username, password_hash, role, coins_balance, is_active)
+         VALUES (?, ?, 'admin', 0, 1)`
+      )
+      .run(username, passwordHash);
+
+    return Number(info.lastInsertRowid);
+  });
+
+  const adminId = tx.immediate();
+  grantDailyBonusIfEligible(db, adminId);
+}
+
+/**
+ * One-time first-run admin bootstrap when no admin exists and env admin is not configured.
+ * Locks itself atomically once any admin exists.
+ */
+export function bootstrapFirstAdmin(
+  db: AppDatabase,
+  username: string,
+  password: string
+): { user: UserDTO; token: string } {
+  if (isEnvAdminConfigured()) {
+    throw new AppError(403, 'Администратор уже настроен через переменные окружения.');
+  }
+
+  const { cleanUsername } = validateCredentials(username, password);
+  const passwordHash = hashPassword(password);
+
+  const tx = db.transaction(() => {
+    if (hasAnyAdmin(db)) {
+      throw new AppError(409, 'Администратор уже создан. Войдите с существующими данными.');
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM users WHERE username = ?')
+      .get(cleanUsername) as { id: number } | undefined;
+
+    if (existing) {
+      throw new AppError(409, 'Пользователь с таким именем уже существует.');
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO users (username, password_hash, role, coins_balance, is_active)
+         VALUES (?, ?, 'admin', 0, 1)`
+      )
+      .run(cleanUsername, passwordHash);
+
+    return Number(info.lastInsertRowid);
+  });
+
+  const userId = tx.immediate();
+  grantDailyBonusIfEligible(db, userId);
+
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  const token = createSession(db, userId);
+  return { user: toUserDTO(db, row), token };
+}
+
+export function registerUser(
+  db: AppDatabase,
+  username: string,
+  password: string,
+  accountRole: 'user' | 'premium' = 'user'
+): { user: UserDTO; token: string } {
+  const safeRole: 'user' | 'premium' = accountRole === 'premium' ? 'premium' : 'user';
+  const { cleanUsername } = validateCredentials(username, password);
+  const passwordHash = hashPassword(password);
+
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT id FROM users WHERE username = ?')
+      .get(cleanUsername);
+
+    if (existing) {
+      throw new AppError(409, 'Пользователь с таким логином уже зарегистрирован.');
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO users (username, password_hash, role, coins_balance, is_active, terms_accepted)
+         VALUES (?, ?, ?, 0, 1, 0)`
+      )
+      .run(cleanUsername, passwordHash, safeRole);
+
+    return Number(info.lastInsertRowid);
+  });
+
+  const userId = tx.immediate();
+  grantDailyBonusIfEligible(db, userId);
+
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  const token = createSession(db, userId);
+  return { user: toUserDTO(db, row), token };
+}
+
+export function loginUser(
+  db: AppDatabase,
+  username: string,
+  password: string
+): { user: UserDTO; token: string } {
+  const cleanUsername = username.trim();
+  if (!cleanUsername || !password) {
+    throw new AppError(400, 'Введите логин и пароль.');
+  }
+
+  const row = db
+    .prepare('SELECT * FROM users WHERE username = ?')
+    .get(cleanUsername) as UserRow | undefined;
+
+  if (!row || !verifyPassword(password, row.password_hash)) {
+    throw new AppError(401, 'Неверный логин или пароль.');
+  }
+
+  if (!row.is_active) {
+    throw new AppError(403, 'Учётная запись деактивирована.');
+  }
+
+  grantDailyBonusIfEligible(db, row.id);
+  const refreshed = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow;
+  const token = createSession(db, row.id);
+
+  return { user: toUserDTO(db, refreshed), token };
+}
+
+export function getUserBySessionToken(db: AppDatabase, token: string | undefined): UserDTO | null {
+  if (!token) {
+    return null;
+  }
+  const tokenHash = hashSessionToken(token);
+  const nowIso = new Date().toISOString();
+
+  const row = db
+    .prepare(
+      `SELECT u.*
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1`
+    )
+    .get(tokenHash, nowIso) as UserRow | undefined;
+
+  if (!row) {
+    return null;
+  }
+
+  // Ensure active returning users automatically receive their daily coin grant
+  const bonus = grantDailyBonusIfEligible(db, row.id);
+  const finalRow = bonus.granted
+    ? (db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow)
+    : row;
+
+  return toUserDTO(db, finalRow);
+}
+
+export function acceptUserTerms(db: AppDatabase, userId: number): UserDTO {
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
+    | { id: number }
+    | undefined;
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+  db.prepare('UPDATE users SET terms_accepted = 1 WHERE id = ?').run(userId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  return toUserDTO(db, updated);
+}
+
+export function listUsersForAdmin(db: AppDatabase): UserDTO[] {
+  const rows = db
+    .prepare('SELECT * FROM users ORDER BY id ASC')
+    .all() as UserRow[];
+  return rows.map((r) => toUserDTO(db, r));
+}
+
+export function updateUserStatusForAdmin(
+  db: AppDatabase,
+  targetUserId: number,
+  updates: { role?: unknown; premium_active?: unknown }
+): UserDTO {
+  const existing = db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .get(targetUserId) as UserRow | undefined;
+
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+
+  if (existing.role === 'admin') {
+    throw new AppError(400, 'Нельзя изменить статус учётной записи администратора.');
+  }
+
+  let nextRole: 'user' | 'premium' = existing.role === 'premium' ? 'premium' : 'user';
+  if (updates.role !== undefined) {
+    if (updates.role !== 'user' && updates.role !== 'premium') {
+      throw new AppError(400, 'Допустимы только статусы «Обычный» (user) и «Премиум» (premium).');
+    }
+    nextRole = updates.role;
+  }
+
+  let nextPremiumActive = Boolean(existing.premium_active);
+  if (updates.premium_active !== undefined) {
+    if (typeof updates.premium_active !== 'boolean') {
+      throw new AppError(400, 'Флаг активности премиум-статуса должен быть логическим значением.');
+    }
+    nextPremiumActive = updates.premium_active;
+  }
+
+  db.prepare('UPDATE users SET role = ?, premium_active = ? WHERE id = ?').run(
+    nextRole,
+    nextPremiumActive ? 1 : 0,
+    targetUserId
+  );
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
+  return toUserDTO(db, updated);
+}

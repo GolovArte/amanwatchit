@@ -1,0 +1,1012 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  Coins,
+  Film,
+  Gamepad2,
+  Play,
+  Plus,
+  Timer,
+  Trash2,
+  Trophy,
+} from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
+import { useToast } from '../../components/Layout';
+import {
+  DEFAULT_SPIN_DURATION_SEC,
+  MAX_SPIN_DURATION_SEC,
+  MIN_SPIN_DURATION_SEC,
+  WheelCanvas,
+  clampSpinDurationSec,
+  readSavedSpinDurationSec,
+  saveSpinDurationSec,
+} from '../../components/WheelCanvas';
+import {
+  AUCTION_STATUS_LABELS,
+  CATEGORY_LABELS,
+  buildAuctionCategoriesFromFlags,
+  formatAuctionCategoriesLabel,
+  getAuctionContentFlags,
+  hasActivePremiumPrivileges,
+  isCategoryAllowedInAuction,
+  type SpinResultDTO,
+  type TitleCategory,
+} from '../../types';
+
+export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
+  const { user, updateBalanceLocal } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const canManageAuction = hasActivePremiumPrivileges(user);
+  const isInactivePremium = user?.role === 'premium' && !user.premium_active;
+  const availableBalance = user?.coins_balance ?? 0;
+
+  const [nameDraft, setNameDraft] = useState('');
+  const [coinDrafts, setCoinDrafts] = useState<Record<number, string>>({});
+  const [activeSpinResult, setActiveSpinResult] = useState<SpinResultDTO | null>(null);
+  const [isWheelAnimating, setIsWheelAnimating] = useState(false);
+  const [showCompletedAuctions, setShowCompletedAuctions] = useState(false);
+  const [showSpinHistory, setShowSpinHistory] = useState(false);
+  const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
+    String(readSavedSpinDurationSec())
+  );
+
+  const effectiveSpinDurationSec = clampSpinDurationSec(
+    spinDurationDraft.trim() === '' ? DEFAULT_SPIN_DURATION_SEC : Number(spinDurationDraft)
+  );
+
+  const currentQuery = useQuery({
+    queryKey: ['current-auction'],
+    queryFn: api.getCurrentAuction,
+  });
+
+  const catalogQuery = useQuery({
+    queryKey: ['catalog', 'all'],
+    queryFn: () => api.listCatalog('all'),
+    enabled: canManageAuction,
+  });
+
+  const auctionsQuery = useQuery({
+    queryKey: ['auctions'],
+    queryFn: api.listAuctions,
+  });
+
+  const spinsQuery = useQuery({
+    queryKey: ['spins'],
+    queryFn: api.listSpins,
+  });
+
+  const template = currentQuery.data ?? null;
+
+  useEffect(() => {
+    if (template) {
+      setNameDraft(template.name);
+    }
+  }, [template?.id, template?.name]);
+
+  const invalidateTemplateQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+    queryClient.invalidateQueries({ queryKey: ['auctions'] });
+    queryClient.invalidateQueries({ queryKey: ['spins'] });
+    queryClient.invalidateQueries({ queryKey: ['winners'] });
+    queryClient.invalidateQueries({ queryKey: ['catalog'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+  };
+
+  const updateNameMutation = useMutation({
+    mutationFn: ({ auctionId, name }: { auctionId: number; name: string }) =>
+      api.updateAuction(auctionId, { name }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить название.', 'error');
+      if (template) setNameDraft(template.name);
+    },
+  });
+
+  const updateCategoriesMutation = useMutation({
+    mutationFn: ({
+      auctionId,
+      categories,
+    }: {
+      auctionId: number;
+      categories: TitleCategory[];
+    }) => api.updateAuction(auctionId, { categories }),
+    onSuccess: (updated) => {
+      const prevCount = template?.lots?.length ?? 0;
+      const nextCount = updated.lots?.length ?? 0;
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      if (nextCount < prevCount) {
+        notify(
+          `Допуск категорий обновлён. Неподходящих лотов убрано из шаблона: ${prevCount - nextCount}.`,
+          'info'
+        );
+      }
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось обновить типы контента аукциона.',
+        'error'
+      );
+    },
+  });
+
+  const addLotMutation = useMutation({
+    mutationFn: ({
+      auctionId,
+      catalogItemId,
+      bonusWeight,
+    }: {
+      auctionId: number;
+      catalogItemId: number;
+      bonusWeight: number;
+    }) => api.addAuctionLot(auctionId, catalogItemId, bonusWeight),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить лот.', 'error');
+    },
+  });
+
+  const removeLotMutation = useMutation({
+    mutationFn: ({ auctionId, lotId }: { auctionId: number; lotId: number }) =>
+      api.removeAuctionLot(auctionId, lotId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить лот.', 'error');
+    },
+  });
+
+  const addMandatoryMutation = useMutation({
+    mutationFn: (auctionId: number) => api.addMandatoryLots(auctionId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['current-auction'], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      notify('Все обязательные лоты с инвестициями добавлены.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить лоты.', 'error');
+    },
+  });
+
+  const addLotCoinsMutation = useMutation({
+    mutationFn: ({
+      auctionId,
+      lotId,
+      amount,
+    }: {
+      auctionId: number;
+      lotId: number;
+      amount: number;
+    }) => api.addCoinsToAuctionLot(auctionId, lotId, amount),
+    onSuccess: (res, variables) => {
+      updateBalanceLocal(res.coins_balance);
+      queryClient.setQueryData(['current-auction'], res.auction);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['me'] });
+      setCoinDrafts((prev) => ({ ...prev, [variables.lotId]: '' }));
+      notify(`Добавлено ${variables.amount} е-баллов в лот.`, 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить е-баллы.', 'error');
+    },
+  });
+
+  const launchMutation = useMutation({
+    mutationFn: (auctionId: number) => api.launchAndSpinAuction(auctionId),
+    onSuccess: (spinResult) => {
+      setActiveSpinResult(spinResult);
+      setIsWheelAnimating(true);
+      queryClient.invalidateQueries({ queryKey: ['winners'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось запустить аукцион.', 'error');
+    },
+  });
+
+  const handleWinnerModalClose = () => {
+    setActiveSpinResult(null);
+    setCoinDrafts({});
+    invalidateTemplateQueries();
+  };
+
+  const lots = template?.lots ?? [];
+  const contentFlags = useMemo(
+    () => getAuctionContentFlags(template?.categories ?? []),
+    [template?.categories]
+  );
+  const includedCatalogIds = useMemo(
+    () => new Set(lots.map((l) => l.catalog_item_id)),
+    [lots]
+  );
+
+  const availableCatalogItems = useMemo(
+    () =>
+      (catalogQuery.data ?? []).filter(
+        (item) =>
+          item.status === 'active' &&
+          !item.has_won &&
+          !includedCatalogIds.has(item.id) &&
+          isCategoryAllowedInAuction(item.category, template?.categories ?? [])
+      ),
+    [catalogQuery.data, includedCatalogIds, template?.categories]
+  );
+
+  const missingMandatoryCount = template?.mandatory_missing_catalog_item_ids?.length ?? 0;
+
+  // Live wheel sectors from current template (while spinning, WheelCanvas uses activeSpinResult sectors)
+  const templateWheelSectors = useMemo(
+    () =>
+      lots.map((lot) => ({
+        lot_id: lot.id,
+        title_name: lot.title.name,
+        effective_weight: lot.effective_weight,
+        probability: lot.probability,
+      })),
+    [lots]
+  );
+
+  // Completed & other auctions (exclude currently open template so it is not duplicated)
+  const completedAuctions = useMemo(
+    () =>
+      (auctionsQuery.data ?? []).filter(
+        (a) => a.status === 'completed' || (template && a.id !== template.id)
+      ),
+    [auctionsQuery.data, template]
+  );
+
+  const spins = spinsQuery.data ?? [];
+
+  const handleNameBlur = () => {
+    if (!template || !canManageAuction || template.status !== 'draft') return;
+    const trimmed = nameDraft.trim();
+    if (trimmed.length >= 2 && trimmed !== template.name) {
+      updateNameMutation.mutate({ auctionId: template.id, name: trimmed });
+    } else if (trimmed.length < 2) {
+      setNameDraft(template.name);
+    }
+  };
+
+  const handleToggleContentType = (kind: 'video' | 'games', checked: boolean) => {
+    if (!template || !canManageAuction || template.status !== 'draft' || activeSpinResult) return;
+    const nextVideo = kind === 'video' ? checked : contentFlags.video;
+    const nextGames = kind === 'games' ? checked : contentFlags.games;
+    if (!nextVideo && !nextGames) {
+      notify(
+        'В аукционе должен быть выбран хотя бы один тип контента: «Видео» или «Игры».',
+        'error'
+      );
+      return;
+    }
+    const nextCategories = buildAuctionCategoriesFromFlags(nextVideo, nextGames);
+    updateCategoriesMutation.mutate({ auctionId: template.id, categories: nextCategories });
+  };
+
+  const handleSelectNewLot = (catalogItemIdStr: string) => {
+    if (!template || !catalogItemIdStr) return;
+    const itemId = Number(catalogItemIdStr);
+    if (!Number.isInteger(itemId) || itemId <= 0) return;
+    addLotMutation.mutate({ auctionId: template.id, catalogItemId: itemId, bonusWeight: 0 });
+  };
+
+  const handleAddLotCoins = (lotId: number) => {
+    if (!template) return;
+    const raw = coinDrafts[lotId] ?? '';
+    const parsed = Math.floor(Number(raw));
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      notify('Введите положительное количество е-баллов.', 'error');
+      return;
+    }
+    if (parsed > availableBalance) {
+      notify(`На вашем счету только ${availableBalance} е-баллов.`, 'error');
+      return;
+    }
+    addLotCoinsMutation.mutate({
+      auctionId: template.id,
+      lotId,
+      amount: parsed,
+    });
+  };
+
+  const canLaunchTemplate =
+    canManageAuction &&
+    Boolean(template) &&
+    lots.length > 0 &&
+    (template?.total_effective_weight ?? 0) > 0 &&
+    missingMandatoryCount === 0 &&
+    !launchMutation.isPending &&
+    !isWheelAnimating &&
+    !activeSpinResult;
+
+  return (
+    <div id="auctions" className="space-y-10">
+      {/* Section Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
+        <div>
+          {embedded ? (
+            <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+              Аукцион и Колесо
+            </h2>
+          ) : (
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+              Аукцион и Колесо
+            </h1>
+          )}
+          <p className="mt-1.5 text-sm text-[#9A968E] max-w-2xl">
+            Крути колесо и испытай удачу. Крутить колесики может только АМАН.
+          </p>
+        </div>
+      </div>
+
+      {/* Always-Active New Auction Template + Launch Button + Live Wheel */}
+      <section className="rounded-xl border border-white/[0.1] bg-[#141419] p-5 sm:p-7">
+        {currentQuery.isLoading ? (
+          <div className="h-72 rounded-lg bg-[#1D1D24]/60 animate-pulse" />
+        ) : currentQuery.isError || !template ? (
+          <div className="p-5 rounded-lg border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5]">
+            Не удалось загрузить активный шаблон аукциона.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            {/* Left: Dynamic Lot Fields + Launch Control */}
+            <div className="lg:col-span-7 min-w-0 space-y-5">
+              {/* Template Title & Weight Summary */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[11px] font-medium text-[#D4A853] mb-1">
+                    Активный шаблон аукциона
+                  </p>
+                  {canManageAuction && template.status === 'draft' && !activeSpinResult ? (
+                    <input
+                      type="text"
+                      aria-label="Название нового аукциона"
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onBlur={handleNameBlur}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className="w-full bg-transparent font-display text-2xl font-semibold text-[#F5F3EE] border-b border-transparent hover:border-white/15 focus:border-[#D4A853] focus:outline-none pb-0.5 transition-colors"
+                    />
+                  ) : (
+                    <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
+                      {template.name}
+                    </h3>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[#9A968E] shrink-0">
+                  <span>
+                    Лотов:{' '}
+                    <strong className="font-mono tabular-nums text-[#F5F3EE]">{lots.length}</strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Вес:{' '}
+                    <strong className="font-mono tabular-nums text-[#D4A853]">
+                      {template.total_effective_weight}
+                    </strong>
+                  </span>
+                  {user && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-[#D4A853]">
+                        <Coins className="w-3.5 h-3.5" />
+                        <strong className="font-mono tabular-nums">
+                          {availableBalance.toLocaleString('ru-RU')}
+                        </strong>
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Content Type Checkboxes: Video & Games (editable by Premium & Admin) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-white/[0.08] bg-[#0B0B0E]/60">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-medium text-[#F5F3EE]">
+                    Допуск к аукциону
+                  </span>
+                  <p className="text-[11px] text-[#9A968E]">
+                    {contentFlags.video && contentFlags.games
+                      ? 'Участвуют все лоты: видео и игры'
+                      : contentFlags.video
+                        ? 'Только фильмы, сериалы, мультфильмы и аниме'
+                        : 'Только лоты из категории «Игры»'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label
+                    title={
+                      canManageAuction
+                        ? 'Разрешить участие фильмов, сериалов, мультфильмов и аниме'
+                        : 'Изменять допуск категорий могут премиум-пользователи и администратор'
+                    }
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors select-none ${
+                      contentFlags.video
+                        ? 'border-[#D4A853]/55 bg-[#D4A853]/12 text-[#F5F3EE]'
+                        : 'border-white/10 bg-[#141419] text-[#9A968E]'
+                    } ${
+                      canManageAuction && template.status === 'draft' && !activeSpinResult
+                        ? 'cursor-pointer hover:border-[#D4A853]/80'
+                        : 'opacity-75 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="Разрешить видео в аукционе"
+                      checked={contentFlags.video}
+                      disabled={
+                        !canManageAuction ||
+                        template.status !== 'draft' ||
+                        Boolean(activeSpinResult) ||
+                        updateCategoriesMutation.isPending
+                      }
+                      onChange={(e) => handleToggleContentType('video', e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-white/25 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <Film className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>Видео</span>
+                  </label>
+
+                  <label
+                    title={
+                      canManageAuction
+                        ? 'Разрешить участие лотов из категории «Игры»'
+                        : 'Изменять допуск категорий могут премиум-пользователи и администратор'
+                    }
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors select-none ${
+                      contentFlags.games
+                        ? 'border-[#D4A853]/55 bg-[#D4A853]/12 text-[#F5F3EE]'
+                        : 'border-white/10 bg-[#141419] text-[#9A968E]'
+                    } ${
+                      canManageAuction && template.status === 'draft' && !activeSpinResult
+                        ? 'cursor-pointer hover:border-[#D4A853]/80'
+                        : 'opacity-75 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="Разрешить игры в аукционе"
+                      checked={contentFlags.games}
+                      disabled={
+                        !canManageAuction ||
+                        template.status !== 'draft' ||
+                        Boolean(activeSpinResult) ||
+                        updateCategoriesMutation.isPending
+                      }
+                      onChange={(e) => handleToggleContentType('games', e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-white/25 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <Gamepad2 className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>Игры</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Mandatory invested-lots notice if applicable */}
+              {missingMandatoryCount > 0 && !activeSpinResult && (
+                <div className="p-3.5 rounded-lg border border-[#EAB308]/35 bg-[#EAB308]/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs text-[#FDE68A]">
+                    <AlertTriangle className="w-4 h-4 text-[#EAB308] shrink-0 mt-0.5" />
+                    <span>
+                      Для запуска нужно включить все лоты с инвестированными е-баллами{' '}
+                      {contentFlags.video && !contentFlags.games
+                        ? '(видео)'
+                        : !contentFlags.video && contentFlags.games
+                          ? '(игры)'
+                          : ''}{' '}
+                      — не хватает{' '}
+                      <strong className="font-mono tabular-nums">{missingMandatoryCount}</strong>.
+                      Лоты без е-баллов добавляются по желанию (базовый вес 10).
+                    </span>
+                  </div>
+                  {canManageAuction && (
+                    <button
+                      type="button"
+                      disabled={addMandatoryMutation.isPending}
+                      onClick={() => addMandatoryMutation.mutate(template.id)}
+                      className="px-3 py-1.5 rounded-md bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Добавить обязательные
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Dynamic List of Lot Fields */}
+              <div className="space-y-2">
+                {lots.map((lot, idx) => {
+                  const coinInputStr = coinDrafts[lot.id] ?? '';
+                  const coinInputNum = Math.floor(Number(coinInputStr));
+                  const exceedsBalance =
+                    coinInputStr.trim() !== '' &&
+                    Number.isFinite(coinInputNum) &&
+                    coinInputNum > availableBalance;
+                  const canSubmitCoins =
+                    !addLotCoinsMutation.isPending &&
+                    availableBalance > 0 &&
+                    Number.isInteger(coinInputNum) &&
+                    coinInputNum >= 1 &&
+                    coinInputNum <= availableBalance;
+                  const isUsingBaseWeight = lot.coins_total === 0 && lot.admin_bonus_weight === 0;
+                  const showCoinInput = Boolean(
+                    user && template.status === 'draft' && !activeSpinResult
+                  );
+                  const showRemoveButton = Boolean(
+                    canManageAuction && template.status === 'draft' && !activeSpinResult
+                  );
+                  const hasMobileActions = showCoinInput || showRemoveButton;
+
+                  return (
+                    <div
+                      key={lot.id}
+                      className="px-3.5 py-3 sm:py-2.5 rounded-lg bg-[#0B0B0E]/80 border border-white/[0.08] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3"
+                    >
+                      <div className="flex items-start sm:items-center justify-between gap-3 min-w-0 flex-1 w-full sm:w-auto">
+                        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                          <span className="font-mono text-xs tabular-nums text-[#68655F] w-6 shrink-0 pt-0.5 sm:pt-0">
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-[#F5F3EE] break-words sm:truncate">
+                              {lot.title.name}
+                            </p>
+                            <p className="mt-0.5 sm:mt-0 text-[11px] text-[#9A968E] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span>{CATEGORY_LABELS[lot.category]}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">
+                                {isUsingBaseWeight
+                                  ? `0 Е (баз. вес ${lot.effective_weight})`
+                                  : `${lot.coins_total} Е`}
+                              </span>
+                              {lot.admin_bonus_weight > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono tabular-nums text-[#D4A853]">
+                                    +{lot.admin_bonus_weight} бонус
+                                  </span>
+                                </>
+                              )}
+                              {lot.is_mandatory_min && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Обязательный</span>
+                                </>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="sm:hidden font-mono text-xs font-semibold tabular-nums text-[#D4A853] shrink-0 pt-0.5">
+                          {(lot.probability * 100).toFixed(1)}%
+                        </span>
+                      </div>
+
+                      <div
+                        className={`${
+                          hasMobileActions ? 'flex' : 'hidden sm:flex'
+                        } items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0 pt-1.5 sm:pt-0 border-t border-white/[0.05] sm:border-t-0`}
+                      >
+                        {showRemoveButton && (
+                            <button
+                              type="button"
+                              disabled={removeLotMutation.isPending}
+                              onClick={() =>
+                                removeLotMutation.mutate({ auctionId: template.id, lotId: lot.id })
+                              }
+                              aria-label={`Убрать лот ${lot.title.name}`}
+                              className="order-1 sm:order-3 p-1.5 -ml-1.5 sm:ml-0 rounded text-[#9A968E] hover:text-[#EF4444] transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          <span className="hidden sm:inline sm:order-2 font-mono text-xs font-semibold tabular-nums text-[#D4A853] w-12 text-right">
+                            {(lot.probability * 100).toFixed(1)}%
+                          </span>
+
+                          {user && template.status === 'draft' && !activeSpinResult && (
+                            <div className="order-2 sm:order-1 ml-auto sm:ml-0 flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={1}
+                                max={Math.max(1, availableBalance)}
+                                disabled={availableBalance <= 0 || addLotCoinsMutation.isPending}
+                                placeholder={availableBalance > 0 ? 'Е-баллы' : '0 Е'}
+                                aria-label={`Добавить е-баллы в лот ${lot.title.name}`}
+                                title={
+                                  availableBalance > 0
+                                    ? `Добавить е-баллы со своего баланса (доступно: ${availableBalance})`
+                                    : 'На счету нет е-баллов'
+                                }
+                                value={coinInputStr}
+                                onChange={(e) =>
+                                  setCoinDrafts((prev) => ({
+                                    ...prev,
+                                    [lot.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && canSubmitCoins) {
+                                    e.preventDefault();
+                                    handleAddLotCoins(lot.id);
+                                  }
+                                }}
+                                className={`w-24 sm:w-20 px-2 py-1 rounded bg-[#141419] border font-mono text-xs tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none disabled:opacity-45 ${
+                                  exceedsBalance
+                                    ? 'border-[#EF4444]/70 focus:border-[#EF4444]'
+                                    : 'border-white/12 focus:border-[#D4A853]'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                disabled={!canSubmitCoins}
+                                onClick={() => handleAddLotCoins(lot.id)}
+                                title={
+                                  exceedsBalance
+                                    ? `Недостаточно е-баллов (на счету: ${availableBalance})`
+                                    : 'Вложить е-баллы со своего счёта'
+                                }
+                                className="px-2.5 sm:px-2 py-1 rounded bg-[#D4A853]/15 border border-[#D4A853]/40 text-[#D4A853] text-xs font-semibold hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Dynamic empty slot field for adding the next lot (Premium & Admin) */}
+                {canManageAuction && template.status === 'draft' && !activeSpinResult && (
+                  <div className="px-3.5 py-2.5 rounded-lg border border-dashed border-white/15 bg-[#0B0B0E]/40 flex items-center gap-3">
+                    <span className="font-mono text-xs tabular-nums text-[#68655F] w-6 shrink-0">
+                      #{lots.length + 1}
+                    </span>
+                    <Plus className="w-4 h-4 text-[#D4A853] shrink-0" />
+                    <select
+                      aria-label="Добавить лот в шаблон аукциона"
+                      value=""
+                      disabled={addLotMutation.isPending || availableCatalogItems.length === 0}
+                      onChange={(e) => handleSelectNewLot(e.target.value)}
+                      className="flex-1 min-w-0 bg-[#141419] border border-white/10 rounded-md px-3 py-1.5 text-xs text-[#F5F3EE] focus:border-[#D4A853] disabled:opacity-50"
+                    >
+                      <option value="">
+                        {availableCatalogItems.length === 0
+                          ? 'Нет доступных лотов в выбранных типах контента'
+                          : 'Выберите из каталога'}
+                      </option>
+                      {availableCatalogItems.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title.name} — {CATEGORY_LABELS[item.category]} ({item.coins_total}{' '}
+                          Е)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {!canManageAuction && lots.length === 0 && (
+                  <div className="py-8 px-4 rounded-lg border border-dashed border-white/[0.08] text-center text-xs text-[#9A968E]">
+                    {isInactivePremium
+                      ? 'Ваш статус «Премиум» сейчас неактивен — добавление лотов и запуск колеса временно отключены администратором.'
+                      : 'Лоты в следующий аукцион ещё не добавлены. Добавлять тайтлы в аукцион и запускать колесо может Аман.'}
+                  </div>
+                )}
+              </div>
+
+              {/* Action Bar right next to lot fields */}
+              <div className="pt-2 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 sm:gap-4 min-w-0">
+                <p className="text-xs text-[#9A968E] min-w-0">
+                  {canManageAuction
+                    ? 'Все изменения лотов сохраняются автоматически, грязнульки.'
+                    : isInactivePremium
+                    ? 'Вы можете вкладывать свои е-баллы в лоты выше. Привилегии управления аукционом для вашего статуса «Премиум» сейчас отключены администратором.'
+                    : 'Вы можете вкладывать свои е-баллы в лоты выше. Добавлять лоты и запускать аукцион может Аман.'}
+                </p>
+
+                {canManageAuction && (
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto min-w-0">
+                    <label
+                      title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
+                      className="inline-flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto max-w-full px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs text-[#9A968E]"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Timer className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                        <span>Длительность</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={MIN_SPIN_DURATION_SEC}
+                          max={MAX_SPIN_DURATION_SEC}
+                          step={1}
+                          aria-label="Длительность прокрутки колеса в секундах"
+                          disabled={isWheelAnimating || launchMutation.isPending}
+                          value={spinDurationDraft}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setSpinDurationDraft(next);
+                            const parsed = Number(next);
+                            if (
+                              next.trim() !== '' &&
+                              Number.isFinite(parsed) &&
+                              parsed >= MIN_SPIN_DURATION_SEC
+                            ) {
+                              saveSpinDurationSec(parsed);
+                            }
+                          }}
+                          onBlur={() => {
+                            const clamped = clampSpinDurationSec(
+                              spinDurationDraft.trim() === ''
+                                ? DEFAULT_SPIN_DURATION_SEC
+                                : Number(spinDurationDraft)
+                            );
+                            setSpinDurationDraft(String(clamped));
+                            saveSpinDurationSec(clamped);
+                          }}
+                          className="w-14 px-1.5 py-0.5 rounded bg-[#141419] border border-white/12 font-mono text-xs tabular-nums text-center text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                        />
+                        <span className="text-[11px] text-[#9A968E]">сек</span>
+                      </span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={!canLaunchTemplate}
+                      onClick={() => {
+                        setSpinDurationDraft(String(effectiveSpinDurationSec));
+                        saveSpinDurationSec(effectiveSpinDurationSec);
+                        launchMutation.mutate(template.id);
+                      }}
+                      className="w-full sm:w-auto max-w-full inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>
+                        {launchMutation.isPending
+                          ? 'Запускаем...'
+                          : isWheelAnimating
+                          ? 'Колесо вращается...'
+                          : 'Запустить аукцион'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Live Wheel synced with template & spinning immediately on launch */}
+            <div className="lg:col-span-5 min-w-0 flex flex-col items-center justify-center rounded-xl bg-[#0B0B0E]/60 border border-white/[0.07] p-4 sm:p-5">
+              <WheelCanvas
+                sectors={templateWheelSectors}
+                spinResult={null}
+                canSpin={false}
+                hideControls
+                autoSpinResult={activeSpinResult}
+                spinDurationSec={effectiveSpinDurationSec}
+                onAnimationStateChange={setIsWheelAnimating}
+                onWinnerModalClose={handleWinnerModalClose}
+              />
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Completed & Past Auctions list (collapsible) */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#141419]/80 overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={showCompletedAuctions}
+          aria-controls="completed-auctions-panel"
+          onClick={() => setShowCompletedAuctions((prev) => !prev)}
+          className="group w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+        >
+          <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] group-hover:text-[#D4A853] transition-colors truncate">
+            Завершённые аукционы
+          </h3>
+
+          <ChevronDown
+            aria-hidden="true"
+            className={`w-4 h-4 text-[#9A968E] group-hover:text-[#D4A853] transition-all duration-200 shrink-0 ${
+              showCompletedAuctions ? 'rotate-180 text-[#D4A853]' : ''
+            }`}
+          />
+        </button>
+
+        {showCompletedAuctions && (
+          <div
+            id="completed-auctions-panel"
+            className="px-5 pb-5 pt-4 border-t border-white/[0.06]"
+          >
+            {auctionsQuery.isLoading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {[1, 2].map((n) => (
+                  <div
+                    key={n}
+                    className="h-40 rounded-xl bg-[#0B0B0E]/60 animate-pulse border border-white/[0.06]"
+                  />
+                ))}
+              </div>
+            ) : completedAuctions.length === 0 ? (
+              <div className="p-8 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/50 text-center text-sm text-[#9A968E]">
+                Завершённых аукционов пока нет — добавьте лоты в шаблон выше и нажмите «Запустить
+                аукцион».
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {completedAuctions.map((auction) => {
+                  const statusTone =
+                    auction.status === 'active'
+                      ? 'text-[#D4A853]'
+                      : auction.status === 'completed'
+                      ? 'text-[#22C55E]'
+                      : 'text-[#9A968E]';
+
+                  return (
+                    <Link
+                      key={auction.id}
+                      to={`/auction/${auction.id}`}
+                      className="group p-5 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/65 hover:border-[#D4A853]/45 transition-colors flex flex-col justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-3 text-xs mb-1.5">
+                          <span className="text-[#9A968E]">
+                            {formatAuctionCategoriesLabel(auction.categories)}
+                          </span>
+                          <span className={`font-semibold ${statusTone} whitespace-nowrap`}>
+                            {AUCTION_STATUS_LABELS[auction.status]}
+                          </span>
+                        </div>
+                        <h4 className="font-display text-xl font-semibold text-[#F5F3EE] group-hover:text-[#D4A853] transition-colors">
+                          {auction.name}
+                        </h4>
+                        <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#9A968E]">
+                          <span>
+                            Лотов:{' '}
+                            <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                              {auction.lots_count}
+                            </strong>
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Вес:{' '}
+                            <strong className="font-mono tabular-nums text-[#D4A853]">
+                              {auction.total_effective_weight}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between gap-3">
+                        {auction.spin ? (
+                          <div className="flex items-center gap-2 text-xs text-[#F5F3EE] min-w-0">
+                            <Trophy className="w-4 h-4 text-[#D4A853] shrink-0" />
+                            <span className="truncate">
+                              Победитель: <strong>{auction.spin.winner_title_name}</strong>
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[#9A968E]">
+                            Создал: {auction.created_by_admin_username}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#D4A853] shrink-0">
+                          <span>Открыть</span>
+                          <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                        </span>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Spin history (collapsible) */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#141419]/80 overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={showSpinHistory}
+          aria-controls="spin-history-panel"
+          onClick={() => setShowSpinHistory((prev) => !prev)}
+          className="group w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+        >
+          <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] group-hover:text-[#D4A853] transition-colors truncate">
+            История розыгрышей
+          </h3>
+
+          <ChevronDown
+            aria-hidden="true"
+            className={`w-4 h-4 text-[#9A968E] group-hover:text-[#D4A853] transition-all duration-200 shrink-0 ${
+              showSpinHistory ? 'rotate-180 text-[#D4A853]' : ''
+            }`}
+          />
+        </button>
+
+        {showSpinHistory && (
+          <div id="spin-history-panel" className="px-5 pb-5 pt-4 border-t border-white/[0.06]">
+            {spinsQuery.isLoading ? (
+              <div className="h-36 rounded-xl bg-[#0B0B0E]/60 animate-pulse border border-white/[0.06]" />
+            ) : spins.length === 0 ? (
+              <div className="p-8 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/50 text-sm text-[#9A968E] text-center">
+                Завершённых розыгрышей пока нет.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0B0B0E]/65">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">
+                      <th className="py-3 px-4 font-medium">Аукцион</th>
+                      <th className="py-3 px-4 font-medium">Победитель</th>
+                      <th className="py-3 px-4 font-medium text-right">Вес / Шанс</th>
+                      <th className="py-3 px-4 font-medium">Запустил</th>
+                      <th className="py-3 px-4 font-medium text-right">Дата</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {spins.map((spin) => (
+                      <tr key={spin.id} className="hover:bg-white/[0.02]">
+                        <td className="py-3.5 px-4">
+                          <Link
+                            to={`/auction/${spin.auction_id}`}
+                            className="font-medium text-[#F5F3EE] hover:text-[#D4A853]"
+                          >
+                            {spin.auction_name ?? `Аукцион #${spin.auction_id}`}
+                          </Link>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span className="font-semibold text-[#D4A853]">
+                            {spin.winner_title_name}
+                          </span>
+                          <span className="ml-2 text-xs text-[#9A968E]">
+                            {CATEGORY_LABELS[spin.winner_category]}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#F5F3EE]">
+                          {spin.result_payload.winner.effective_weight}/{spin.total_weight} (
+                          {(spin.result_payload.winner.probability * 100).toFixed(1)}%)
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-[#9A968E]">
+                          {spin.created_by_admin_username}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
+                          {new Date(`${spin.created_at}Z`).toLocaleString('ru-RU')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function AuctionListPage() {
+  return <AuctionSection />;
+}

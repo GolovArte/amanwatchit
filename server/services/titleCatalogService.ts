@@ -1,0 +1,1210 @@
+import type { AppDatabase } from '../db/database.ts';
+import type {
+  CatalogItemDTO,
+  CatalogStatus,
+  LotBetDTO,
+  RequestStatus,
+  SiteCatalogTitleDTO,
+  TitleCategory,
+  TitleDTO,
+  TitleLotStatus,
+  TitleRequestDTO,
+  TitleSeasonDTO,
+} from '../../src/types/index.ts';
+import { AppError } from '../core/errors.ts';
+import type { IgdbClient } from '../integrations/igdbClient.ts';
+import type { TmdbClient } from '../integrations/tmdbClient.ts';
+
+const VALID_CATEGORIES: ReadonlySet<TitleCategory> = new Set([
+  'movie',
+  'series',
+  'cartoon',
+  'anime',
+  'game',
+  'other',
+]);
+
+export function assertValidCategory(value: unknown): TitleCategory {
+  if (typeof value !== 'string' || !VALID_CATEGORIES.has(value as TitleCategory)) {
+    throw new AppError(
+      400,
+      'Неверная категория. Допустимы: movie, series, cartoon, anime, game, other.'
+    );
+  }
+  return value as TitleCategory;
+}
+
+function sanitizeImageUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.trim()) {
+    return null;
+  }
+  const trimmed = url.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new AppError(400, 'URL изображения должен начинаться с http:// или https://.');
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(400, 'Некорректный формат URL постера.');
+  }
+}
+
+interface TitleRow {
+  id: number;
+  tmdb_id: number | null;
+  igdb_id?: number | null;
+  media_type: string;
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  why_watch: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  tmdb_rating: number | null;
+  imdb_id: string | null;
+  igdb_url?: string | null;
+  steam_url?: string | null;
+  genres: string;
+  platforms?: string | null;
+  raw_payload?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function extractSeasonsFromRawPayload(rawPayloadStr?: string): TitleSeasonDTO[] {
+  if (!rawPayloadStr) return [];
+  try {
+    const parsed = JSON.parse(rawPayloadStr) as {
+      seasons?: Array<{
+        season_number?: unknown;
+        name?: unknown;
+        episode_count?: unknown;
+      }>;
+      number_of_episodes?: unknown;
+    };
+    if (!parsed || typeof parsed !== 'object') return [];
+
+    if (Array.isArray(parsed.seasons) && parsed.seasons.length > 0) {
+      const normalized = parsed.seasons
+        .map((s): TitleSeasonDTO | null => {
+          const seasonNum = Number(s?.season_number);
+          const epCount = Number(s?.episode_count);
+          if (
+            !Number.isInteger(seasonNum) ||
+            seasonNum < 1 ||
+            seasonNum > 200 ||
+            !Number.isInteger(epCount) ||
+            epCount < 1 ||
+            epCount > 2000
+          ) {
+            return null;
+          }
+          const rawName = typeof s?.name === 'string' && s.name.trim() ? s.name.trim() : '';
+          return {
+            season_number: seasonNum,
+            name: rawName || `Сезон ${seasonNum}`,
+            episode_count: epCount,
+          };
+        })
+        .filter((s): s is TitleSeasonDTO => s !== null)
+        .sort((a, b) => a.season_number - b.season_number);
+
+      if (normalized.length > 0) {
+        return normalized;
+      }
+    }
+
+    const totalEps = Number(parsed.number_of_episodes);
+    if (Number.isInteger(totalEps) && totalEps >= 1 && totalEps <= 2000) {
+      return [{ season_number: 1, name: 'Сезон 1', episode_count: totalEps }];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function mapTitleRow(row: TitleRow): TitleDTO {
+  let genres: string[] = [];
+  try {
+    const parsed = JSON.parse(row.genres);
+    if (Array.isArray(parsed)) {
+      genres = parsed.filter((g): g is string => typeof g === 'string');
+    }
+  } catch {
+    genres = [];
+  }
+
+  let platforms: string[] = [];
+  if (typeof row.platforms === 'string' && row.platforms.trim()) {
+    try {
+      const parsed = JSON.parse(row.platforms);
+      if (Array.isArray(parsed)) {
+        platforms = parsed.filter((p): p is string => typeof p === 'string');
+      }
+    } catch {
+      platforms = [];
+    }
+  }
+
+  return {
+    id: row.id,
+    tmdb_id: row.tmdb_id,
+    igdb_id: row.igdb_id ?? null,
+    media_type: row.media_type,
+    name: row.name,
+    original_name: row.original_name,
+    overview: row.overview,
+    why_watch: row.why_watch ?? null,
+    poster_url: row.poster_url,
+    backdrop_url: row.backdrop_url,
+    release_date: row.release_date,
+    tmdb_rating: row.tmdb_rating,
+    imdb_id: row.imdb_id,
+    igdb_url: row.igdb_url ?? null,
+    steam_url: row.steam_url ?? null,
+    genres,
+    platforms,
+    seasons: extractSeasonsFromRawPayload(row.raw_payload),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function getTitleById(db: AppDatabase, titleId: number): TitleDTO {
+  const row = db.prepare('SELECT * FROM titles WHERE id = ?').get(titleId) as TitleRow | undefined;
+  if (!row) {
+    throw new AppError(404, 'Тайтл не найден.');
+  }
+  return mapTitleRow(row);
+}
+
+interface SiteCatalogTitleRow extends TitleRow {
+  catalog_item_id: number | null;
+  catalog_category: TitleCategory | null;
+  catalog_status: CatalogStatus | null;
+  coins_total: number;
+  watched_category: TitleCategory | null;
+  win_count: number;
+}
+
+/**
+ * Lists all titles stored in the site's `titles` catalog (added via lots, requests,
+ * winners, or watched lists) with their resolved category and auction/lot status.
+ * Supports Unicode/Cyrillic case-insensitive filtering by `q`.
+ */
+export function listSiteCatalogTitles(
+  db: AppDatabase,
+  searchQuery?: string
+): SiteCatalogTitleDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         t.*,
+         (SELECT ci.id FROM catalog_items ci WHERE ci.title_id = t.id
+          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_item_id,
+         (SELECT ci.category FROM catalog_items ci WHERE ci.title_id = t.id
+          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_category,
+         (SELECT ci.status FROM catalog_items ci WHERE ci.title_id = t.id
+          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_status,
+         COALESCE(
+           (SELECT ci.coins_total FROM catalog_items ci WHERE ci.title_id = t.id
+            ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1),
+           0
+         ) AS coins_total,
+         (SELECT w.category FROM watched_entries w WHERE w.title_id = t.id
+          ORDER BY w.id DESC LIMIT 1) AS watched_category,
+         (SELECT COUNT(*)
+          FROM spins s
+          JOIN auction_lots al ON al.id = s.winner_lot_id
+          JOIN catalog_items ci2 ON ci2.id = al.catalog_item_id
+          WHERE ci2.title_id = t.id) AS win_count
+       FROM titles t
+       ORDER BY t.id DESC`
+    )
+    .all() as SiteCatalogTitleRow[];
+
+  const mapped: SiteCatalogTitleDTO[] = rows.map((row) => {
+    const title = mapTitleRow(row);
+    const winCount = Number(row.win_count ?? 0);
+    const isActive = row.catalog_status === 'active';
+    const lotStatus: TitleLotStatus = isActive
+      ? 'in_lots'
+      : winCount > 0
+        ? 'winner'
+        : 'none';
+    const category: TitleCategory =
+      row.catalog_category ?? row.watched_category ?? inferCategoryFromTitle(title);
+
+    return {
+      id: title.id,
+      title,
+      category,
+      lot_status: lotStatus,
+      coins_total: isActive ? (row.coins_total ?? 0) : 0,
+      catalog_item_id: isActive ? (row.catalog_item_id ?? null) : null,
+      win_count: winCount,
+    };
+  });
+
+  const q = typeof searchQuery === 'string' ? searchQuery.trim().toLowerCase() : '';
+  const filtered = q
+    ? mapped.filter(
+        (item) =>
+          item.title.name.toLowerCase().includes(q) ||
+          (item.title.original_name ?? '').toLowerCase().includes(q)
+      )
+    : mapped;
+
+  const statusOrder: Record<TitleLotStatus, number> = {
+    in_lots: 0,
+    winner: 1,
+    none: 2,
+  };
+
+  filtered.sort((a, b) => {
+    if (q) {
+      const aStarts = a.title.name.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.title.name.toLowerCase().startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+    }
+    const orderDiff = statusOrder[a.lot_status] - statusOrder[b.lot_status];
+    if (orderDiff !== 0) return orderDiff;
+    if (a.lot_status === 'in_lots' && b.lot_status === 'in_lots' && b.coins_total !== a.coins_total) {
+      return b.coins_total - a.coins_total;
+    }
+    return b.id - a.id;
+  });
+
+  return filtered;
+}
+
+export function hasCatalogItemWonAuction(db: AppDatabase, catalogItemId: number): boolean {
+  const row = db
+    .prepare(
+      `SELECT s.id
+       FROM spins s
+       JOIN auction_lots al ON al.id = s.winner_lot_id
+       WHERE al.catalog_item_id = ?
+       LIMIT 1`
+    )
+    .get(catalogItemId);
+  return Boolean(row);
+}
+
+export function countTitleAuctionWins(db: AppDatabase, titleId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM spins s
+       JOIN auction_lots al ON al.id = s.winner_lot_id
+       JOIN catalog_items ci ON ci.id = al.catalog_item_id
+       WHERE ci.title_id = ?`
+    )
+    .get(titleId) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
+export function hasTitleWonAuction(db: AppDatabase, titleId: number): boolean {
+  return countTitleAuctionWins(db, titleId) > 0;
+}
+
+export interface CreateRequestPayload {
+  title_id?: number;
+  tmdb_id?: number;
+  igdb_id?: number;
+  media_type?: string;
+  name?: string;
+  original_name?: string | null;
+  overview?: string | null;
+  why_watch?: string | null;
+  release_date?: string | null;
+  poster_url?: string | null;
+  genres?: string[];
+  platforms?: string[];
+}
+
+export async function resolveOrCreateTmdbTitle(
+  db: AppDatabase,
+  tmdbClient: TmdbClient,
+  tmdbId: number,
+  mediaType: 'movie' | 'tv',
+  cleanWhyWatch: string | null = null
+): Promise<number> {
+  const existingTitle = db
+    .prepare('SELECT id FROM titles WHERE tmdb_id = ?')
+    .get(tmdbId) as { id: number } | undefined;
+
+  if (existingTitle) {
+    return existingTitle.id;
+  }
+
+  const details = await tmdbClient.fetchTitleDetails(tmdbId, mediaType);
+  const insertTx = db.transaction(() => {
+    const again = db
+      .prepare('SELECT id FROM titles WHERE tmdb_id = ?')
+      .get(details.tmdb_id) as { id: number } | undefined;
+    if (again) return again.id;
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, genres, raw_payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        details.tmdb_id,
+        details.media_type,
+        details.name,
+        details.original_name,
+        details.overview,
+        cleanWhyWatch,
+        details.poster_url,
+        details.backdrop_url,
+        details.release_date,
+        details.tmdb_rating,
+        details.imdb_id,
+        JSON.stringify(details.genres),
+        JSON.stringify(details.raw_payload)
+      );
+    return Number(info.lastInsertRowid);
+  });
+  return insertTx.immediate();
+}
+
+export async function resolveOrCreateIgdbTitle(
+  db: AppDatabase,
+  igdbClient: IgdbClient,
+  igdbId: number,
+  cleanWhyWatch: string | null = null
+): Promise<number> {
+  const existingTitle = db
+    .prepare('SELECT id FROM titles WHERE igdb_id = ?')
+    .get(igdbId) as { id: number } | undefined;
+
+  if (existingTitle) {
+    return existingTitle.id;
+  }
+
+  const details = await igdbClient.fetchGameDetails(igdbId);
+  const insertTx = db.transaction(() => {
+    const again = db
+      .prepare('SELECT id FROM titles WHERE igdb_id = ?')
+      .get(details.igdb_id) as { id: number } | undefined;
+    if (again) return again.id;
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, igdb_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, igdb_url, steam_url, genres, platforms, raw_payload
+        ) VALUES (NULL, ?, 'game', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, '{}')`
+      )
+      .run(
+        details.igdb_id,
+        details.name,
+        details.original_name,
+        details.overview,
+        cleanWhyWatch,
+        details.poster_url,
+        details.backdrop_url,
+        details.release_date,
+        details.igdb_rating,
+        details.igdb_url,
+        details.steam_url,
+        JSON.stringify(details.genres ?? []),
+        JSON.stringify(details.platforms ?? [])
+      );
+    return Number(info.lastInsertRowid);
+  });
+  return insertTx.immediate();
+}
+
+export function resolveOrCreateManualTitle(
+  db: AppDatabase,
+  name: string,
+  mediaType = 'movie',
+  seasons?: TitleSeasonDTO[]
+): number {
+  const cleanName = name.trim();
+  if (cleanName.length < 1 || cleanName.length > 200) {
+    throw new AppError(400, 'Укажите название тайтла (от 1 до 200 символов).');
+  }
+  const cleanMediaType = mediaType.trim().slice(0, 32) || 'movie';
+  const normalizedName = cleanName.toLowerCase();
+  const payloadStr =
+    seasons && seasons.length > 0 ? JSON.stringify({ seasons }) : '{}';
+
+  const tx = db.transaction(() => {
+    const allTitleRows = db
+      .prepare(
+        'SELECT id, tmdb_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
+      )
+      .all() as Array<{
+      id: number;
+      tmdb_id: number | null;
+      name: string;
+      original_name: string | null;
+      raw_payload: string;
+    }>;
+    const existingByName = allTitleRows.find(
+      (r) =>
+        r.name.trim().toLowerCase() === normalizedName ||
+        (r.original_name !== null && r.original_name.trim().toLowerCase() === normalizedName)
+    );
+
+    if (existingByName) {
+      if (
+        existingByName.tmdb_id === null &&
+        seasons &&
+        seasons.length > 0 &&
+        extractSeasonsFromRawPayload(existingByName.raw_payload).length === 0
+      ) {
+        db.prepare("UPDATE titles SET raw_payload = ?, updated_at = datetime('now') WHERE id = ?").run(
+          payloadStr,
+          existingByName.id
+        );
+      }
+      return existingByName.id;
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, genres, raw_payload
+        ) VALUES (NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', ?)`
+      )
+      .run(cleanMediaType, cleanName, payloadStr);
+    return Number(info.lastInsertRowid);
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Creates a title request either by linking an existing site catalog `title_id`,
+ * resolving a TMDB ID (persisting full metadata in `titles`), or via manual entry.
+ * Ensures a single `Title` entity without duplicates and blocks titles already in lots or won.
+ */
+export async function createTitleRequest(
+  db: AppDatabase,
+  tmdbClient: TmdbClient,
+  userId: number,
+  payload: CreateRequestPayload,
+  igdbClient?: IgdbClient
+): Promise<TitleRequestDTO> {
+  let titleId: number;
+  const cleanWhyWatch =
+    typeof payload.why_watch === 'string' && payload.why_watch.trim()
+      ? payload.why_watch.trim().slice(0, 1000)
+      : null;
+
+  if (payload.title_id !== undefined && payload.title_id !== null) {
+    const parsedTitleId = Number(payload.title_id);
+    if (!Number.isInteger(parsedTitleId) || parsedTitleId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор тайтла.');
+    }
+    const existingTitle = db
+      .prepare('SELECT id FROM titles WHERE id = ?')
+      .get(parsedTitleId) as { id: number } | undefined;
+    if (!existingTitle) {
+      throw new AppError(404, 'Тайтл не найден в каталоге сайта.');
+    }
+    titleId = existingTitle.id;
+  } else if (typeof payload.igdb_id === 'number' && Number.isInteger(payload.igdb_id) && payload.igdb_id > 0) {
+    if (!igdbClient) {
+      throw new AppError(503, 'Клиент IGDB не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateIgdbTitle(db, igdbClient, payload.igdb_id, cleanWhyWatch);
+  } else if (typeof payload.tmdb_id === 'number' && Number.isInteger(payload.tmdb_id) && payload.tmdb_id > 0) {
+    const mediaType: 'movie' | 'tv' = payload.media_type === 'tv' ? 'tv' : 'movie';
+    titleId = await resolveOrCreateTmdbTitle(db, tmdbClient, payload.tmdb_id, mediaType, cleanWhyWatch);
+  } else {
+    const cleanName = typeof payload.name === 'string' ? payload.name.trim() : '';
+    if (cleanName.length < 1 || cleanName.length > 200) {
+      throw new AppError(
+        400,
+        'Укажите название тайтла (от 1 до 200 символов) или выберите тайтл из каталога / TMDB / IGDB.'
+      );
+    }
+    const cleanMediaType =
+      typeof payload.media_type === 'string' && payload.media_type.trim()
+        ? payload.media_type.trim().slice(0, 32)
+        : 'movie';
+    const posterUrl = sanitizeImageUrl(payload.poster_url);
+    const genres = Array.isArray(payload.genres)
+      ? payload.genres.map((g) => String(g).trim()).filter(Boolean).slice(0, 10)
+      : [];
+    const platforms = Array.isArray(payload.platforms)
+      ? payload.platforms.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
+      : [];
+    const normalizedName = cleanName.toLowerCase();
+
+    const manualTx = db.transaction(() => {
+      const manualRows = db
+        .prepare('SELECT id, name FROM titles WHERE tmdb_id IS NULL AND igdb_id IS NULL')
+        .all() as Array<{ id: number; name: string }>;
+      const existingByName = manualRows.find((r) => r.name.trim().toLowerCase() === normalizedName);
+
+      if (existingByName) {
+        return existingByName.id;
+      }
+
+      const info = db
+        .prepare(
+          `INSERT INTO titles (
+            tmdb_id, igdb_id, media_type, name, original_name, overview, why_watch,
+            poster_url, backdrop_url, release_date, tmdb_rating,
+            imdb_id, igdb_url, steam_url, genres, platforms, raw_payload
+          ) VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, '{}')`
+        )
+        .run(
+          cleanMediaType,
+          cleanName,
+          payload.original_name ? String(payload.original_name).trim().slice(0, 200) : null,
+          payload.overview ? String(payload.overview).trim().slice(0, 2000) : null,
+          cleanWhyWatch,
+          posterUrl,
+          payload.release_date ? String(payload.release_date).trim().slice(0, 20) : null,
+          JSON.stringify(genres),
+          JSON.stringify(platforms)
+        );
+      return Number(info.lastInsertRowid);
+    });
+    titleId = manualTx.immediate();
+  }
+
+  const reqTx = db.transaction(() => {
+    const inCatalog = db
+      .prepare("SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active'")
+      .get(titleId);
+    if (inCatalog) {
+      throw new AppError(409, 'Этот тайтл уже участвует в аукционе.');
+    }
+
+    const pendingReq = db
+      .prepare("SELECT id FROM title_requests WHERE title_id = ? AND status = 'pending'")
+      .get(titleId);
+    if (pendingReq) {
+      throw new AppError(409, 'Заявка на этот тайтл уже ожидает рассмотрения.');
+    }
+
+    // Update why_watch (and manual media_type if provided) when proposing an existing/re-proposed title
+    if (cleanWhyWatch !== null) {
+      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
+        cleanWhyWatch,
+        titleId
+      );
+    }
+    if (
+      !payload.title_id &&
+      !payload.tmdb_id &&
+      !payload.igdb_id &&
+      typeof payload.media_type === 'string' &&
+      payload.media_type.trim()
+    ) {
+      db.prepare(
+        "UPDATE titles SET media_type = ?, updated_at = datetime('now') WHERE id = ? AND tmdb_id IS NULL AND igdb_id IS NULL"
+      ).run(payload.media_type.trim().slice(0, 32), titleId);
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO title_requests (title_id, proposed_by_user_id, status)
+         VALUES (?, ?, 'pending')`
+      )
+      .run(titleId, userId);
+
+    return Number(info.lastInsertRowid);
+  });
+
+  const requestId = reqTx.immediate();
+  return getRequestById(db, requestId);
+}
+
+function inferCategoryFromTitle(title: TitleDTO, explicitCategory?: unknown): TitleCategory {
+  if (explicitCategory !== undefined && explicitCategory !== null && explicitCategory !== '') {
+    return assertValidCategory(explicitCategory);
+  }
+  if (title.media_type === 'game' || (typeof title.igdb_id === 'number' && title.igdb_id > 0)) {
+    return 'game';
+  }
+  const lowerGenres = title.genres.map((g) => g.toLowerCase());
+  if (lowerGenres.some((g) => g.includes('мультфильм') || g.includes('animation'))) {
+    return 'cartoon';
+  }
+  if (title.media_type === 'tv' || title.media_type === 'series') return 'series';
+  if (title.media_type === 'cartoon') return 'cartoon';
+  if (title.media_type === 'anime') return 'anime';
+  if (title.media_type === 'other') return 'other';
+  return 'movie';
+}
+
+/**
+ * Allows any authenticated user to add a title (from TMDB, IGDB, or manual entry)
+ * directly into the active catalog while preserving full request/proposer audit history.
+ */
+export async function addTitleDirectlyToCatalog(
+  db: AppDatabase,
+  tmdbClient: TmdbClient,
+  userId: number,
+  payload: CreateRequestPayload & { category?: unknown },
+  igdbClient?: IgdbClient
+): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
+  const createdReq = await createTitleRequest(db, tmdbClient, userId, payload, igdbClient);
+  const resolvedCategory = inferCategoryFromTitle(createdReq.title, payload.category);
+  return approveTitleRequest(db, createdReq.id, resolvedCategory);
+}
+
+function getRequestById(db: AppDatabase, requestId: number): TitleRequestDTO {
+  const row = db
+    .prepare(
+      `SELECT
+         r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+         u.username AS proposed_by_username
+       FROM title_requests r
+       JOIN users u ON u.id = r.proposed_by_user_id
+       WHERE r.id = ?`
+    )
+    .get(requestId) as
+    | {
+        id: number;
+        title_id: number;
+        proposed_by_user_id: number;
+        status: RequestStatus;
+        created_at: string;
+        proposed_by_username: string;
+      }
+    | undefined;
+
+  if (!row) {
+    throw new AppError(404, 'Заявка не найдена.');
+  }
+
+  return {
+    ...row,
+    title: getTitleById(db, row.title_id),
+  };
+}
+
+export function listTitleRequests(db: AppDatabase, status?: string): TitleRequestDTO[] {
+  const validStatuses = new Set(['pending', 'approved', 'rejected']);
+  const filterStatus = status && validStatuses.has(status) ? status : null;
+
+  const rows = (
+    filterStatus
+      ? db
+          .prepare(
+            `SELECT
+               r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+               u.username AS proposed_by_username
+             FROM title_requests r
+             JOIN users u ON u.id = r.proposed_by_user_id
+             WHERE r.status = ?
+             ORDER BY r.id DESC`
+          )
+          .all(filterStatus)
+      : db
+          .prepare(
+            `SELECT
+               r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+               u.username AS proposed_by_username
+             FROM title_requests r
+             JOIN users u ON u.id = r.proposed_by_user_id
+             ORDER BY
+               CASE r.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+               r.id DESC`
+          )
+          .all()
+  ) as Array<{
+    id: number;
+    title_id: number;
+    proposed_by_user_id: number;
+    status: RequestStatus;
+    created_at: string;
+    proposed_by_username: string;
+  }>;
+
+  return rows.map((row) => ({
+    ...row,
+    title: getTitleById(db, row.title_id),
+  }));
+}
+
+/**
+ * Admin approval: moves a pending request into `catalog_items` referencing the exact same `title_id`.
+ */
+export function approveTitleRequest(
+  db: AppDatabase,
+  requestId: number,
+  categoryInput: unknown
+): { request: TitleRequestDTO; catalog_item: CatalogItemDTO } {
+  const category = assertValidCategory(categoryInput);
+
+  const tx = db.transaction(() => {
+    const req = db
+      .prepare('SELECT id, title_id, proposed_by_user_id, status FROM title_requests WHERE id = ?')
+      .get(requestId) as
+      | { id: number; title_id: number; proposed_by_user_id: number; status: RequestStatus }
+      | undefined;
+
+    if (!req) {
+      throw new AppError(404, 'Заявка не найдена.');
+    }
+    if (req.status !== 'pending') {
+      throw new AppError(409, 'Эта заявка уже обработана.');
+    }
+
+    const activeCatalog = db
+      .prepare("SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active' LIMIT 1")
+      .get(req.title_id) as { id: number } | undefined;
+    if (activeCatalog) {
+      throw new AppError(409, 'Этот тайтл уже находится в активных лотах.');
+    }
+
+    db.prepare("UPDATE title_requests SET status = 'approved' WHERE id = ?").run(requestId);
+
+    // Reuse an archived lot ONLY if it never won and has 0 coins.
+    // Previously won rounds remain archived & immutable; returning winners start a fresh 0-coin lot.
+    const reusableArchived = db
+      .prepare(
+        `SELECT ci.id
+         FROM catalog_items ci
+         WHERE ci.title_id = ?
+           AND ci.status = 'archived'
+           AND ci.coins_total = 0
+           AND ci.id NOT IN (
+             SELECT al.catalog_item_id
+             FROM spins s
+             JOIN auction_lots al ON al.id = s.winner_lot_id
+           )
+         ORDER BY ci.id DESC
+         LIMIT 1`
+      )
+      .get(req.title_id) as { id: number } | undefined;
+
+    let catalogItemId: number;
+    if (reusableArchived) {
+      db.prepare("UPDATE catalog_items SET category = ?, status = 'active' WHERE id = ?").run(
+        category,
+        reusableArchived.id
+      );
+      catalogItemId = reusableArchived.id;
+    } else {
+      const info = db
+        .prepare(
+          `INSERT INTO catalog_items (title_id, category, coins_total, status, added_by_user_id)
+           VALUES (?, ?, 0, 'active', ?)`
+        )
+        .run(req.title_id, category, req.proposed_by_user_id);
+      catalogItemId = Number(info.lastInsertRowid);
+    }
+
+    return catalogItemId;
+  });
+
+  const catalogItemId = tx.immediate();
+  return {
+    request: getRequestById(db, requestId),
+    catalog_item: getCatalogItemById(db, catalogItemId, null),
+  };
+}
+
+export function rejectTitleRequest(db: AppDatabase, requestId: number): TitleRequestDTO {
+  const tx = db.transaction(() => {
+    const req = db
+      .prepare('SELECT id, status FROM title_requests WHERE id = ?')
+      .get(requestId) as { id: number; status: RequestStatus } | undefined;
+
+    if (!req) {
+      throw new AppError(404, 'Заявка не найдена.');
+    }
+    if (req.status !== 'pending') {
+      throw new AppError(409, 'Эта заявка уже обработана.');
+    }
+
+    db.prepare("UPDATE title_requests SET status = 'rejected' WHERE id = ?").run(requestId);
+  });
+
+  tx.immediate();
+  return getRequestById(db, requestId);
+}
+
+export function getCatalogItemById(
+  db: AppDatabase,
+  itemId: number,
+  currentUserId: number | null
+): CatalogItemDTO {
+  const row = db
+    .prepare(
+      `SELECT
+         ci.id, ci.title_id, ci.category, ci.coins_total, ci.status,
+         ci.added_by_user_id, ci.created_at,
+         u.username AS added_by_username
+       FROM catalog_items ci
+       JOIN users u ON u.id = ci.added_by_user_id
+       WHERE ci.id = ?`
+    )
+    .get(itemId) as
+    | {
+        id: number;
+        title_id: number;
+        category: TitleCategory;
+        coins_total: number;
+        status: CatalogStatus;
+        added_by_user_id: number;
+        created_at: string;
+        added_by_username: string;
+      }
+    | undefined;
+
+  if (!row) {
+    throw new AppError(404, 'Позиция каталога не найдена.');
+  }
+
+  const myBet = currentUserId
+    ? ((
+        db
+          .prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM lot_bets WHERE catalog_item_id = ? AND user_id = ?')
+          .get(itemId, currentUserId) as { total: number }
+      )?.total ?? 0)
+    : 0;
+
+  const activeAuction = db
+    .prepare(
+      `SELECT a.id
+       FROM auction_lots al
+       JOIN auctions a ON a.id = al.auction_id
+       WHERE al.catalog_item_id = ? AND al.is_active = 1 AND a.status = 'active'
+       LIMIT 1`
+    )
+    .get(itemId) as { id: number } | undefined;
+
+  return {
+    ...row,
+    my_bet_total: myBet,
+    locked_in_auction_id: activeAuction?.id ?? null,
+    has_won: hasCatalogItemWonAuction(db, itemId),
+    win_count: countTitleAuctionWins(db, row.title_id),
+    title: getTitleById(db, row.title_id),
+  };
+}
+
+export function listCatalogItems(
+  db: AppDatabase,
+  currentUserId: number | null,
+  category?: string,
+  includeArchived = false
+): CatalogItemDTO[] {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (!includeArchived) {
+    conditions.push("ci.status = 'active'");
+  }
+  if (category && VALID_CATEGORIES.has(category as TitleCategory)) {
+    conditions.push('ci.category = ?');
+    params.push(category);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT ci.id
+       FROM catalog_items ci
+       ${whereClause}
+       ORDER BY ci.coins_total DESC, ci.id DESC`
+    )
+    .all(...params) as Array<{ id: number }>;
+
+  return rows.map((r) => getCatalogItemById(db, r.id, currentUserId));
+}
+
+export function updateCatalogItem(
+  db: AppDatabase,
+  itemId: number,
+  updates: { category?: unknown; status?: unknown }
+): CatalogItemDTO {
+  const existing = db
+    .prepare('SELECT id, title_id, category, status FROM catalog_items WHERE id = ?')
+    .get(itemId) as
+    | { id: number; title_id: number; category: TitleCategory; status: CatalogStatus }
+    | undefined;
+
+  if (!existing) {
+    throw new AppError(404, 'Позиция каталога не найдена.');
+  }
+
+  const nextCategory =
+    updates.category !== undefined ? assertValidCategory(updates.category) : existing.category;
+
+  let nextStatus = existing.status;
+  if (updates.status !== undefined) {
+    if (updates.status !== 'active' && updates.status !== 'archived') {
+      throw new AppError(400, 'Недопустимый статус позиции каталога (active или archived).');
+    }
+    if (updates.status === 'active' && hasCatalogItemWonAuction(db, itemId)) {
+      throw new AppError(
+        409,
+        'Победивший раунд остаётся в архиве для сохранения истории. Верните тайтл в новый раунд со страницы «Победители» или через «Добавить лот».'
+      );
+    }
+    if (updates.status === 'active') {
+      const otherActive = db
+        .prepare(
+          "SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active' AND id != ? LIMIT 1"
+        )
+        .get(existing.title_id, itemId);
+      if (otherActive) {
+        throw new AppError(409, 'Для этого тайтла уже существует активный лот.');
+      }
+    }
+    nextStatus = updates.status;
+  }
+
+  db.prepare('UPDATE catalog_items SET category = ?, status = ? WHERE id = ?').run(
+    nextCategory,
+    nextStatus,
+    itemId
+  );
+
+  return getCatalogItemById(db, itemId, null);
+}
+
+/**
+ * Atomically places a coin bet on an active catalog item.
+ * Validates balance, blocks betting if item is locked in an active auction,
+ * updates users.coins_balance + catalog_items.coins_total + draft auction lots,
+ * and records both lot_bets and coin_transactions in a single IMMEDIATE transaction.
+ */
+export function placeCatalogBet(
+  db: AppDatabase,
+  userId: number,
+  catalogItemId: number,
+  amountInput: unknown
+): { catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO } {
+  const amount = Number(amountInput);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new AppError(400, 'Сумма ставки должна быть положительным целым числом.');
+  }
+
+  const tx = db.transaction(() => {
+    const item = db
+      .prepare('SELECT id, status, coins_total FROM catalog_items WHERE id = ?')
+      .get(catalogItemId) as { id: number; status: CatalogStatus; coins_total: number } | undefined;
+
+    if (!item) {
+      throw new AppError(404, 'Позиция каталога не найдена.');
+    }
+    if (hasCatalogItemWonAuction(db, catalogItemId)) {
+      throw new AppError(409, 'Этот тайтл уже победил в аукционе. Ставки закрыты.');
+    }
+    if (item.status !== 'active') {
+      throw new AppError(400, 'Нельзя делать ставки на архивный тайтл.');
+    }
+
+    const locked = db
+      .prepare(
+        `SELECT a.id, a.name
+         FROM auction_lots al
+         JOIN auctions a ON a.id = al.auction_id
+         WHERE al.catalog_item_id = ? AND al.is_active = 1 AND a.status = 'active'
+         LIMIT 1`
+      )
+      .get(catalogItemId) as { id: number; name: string } | undefined;
+
+    if (locked) {
+      throw new AppError(
+        409,
+        `Ставки заблокированы: тайтл участвует в запущенном аукционе «${locked.name}».`
+      );
+    }
+
+    const user = db
+      .prepare('SELECT id, username, coins_balance FROM users WHERE id = ?')
+      .get(userId) as { id: number; username: string; coins_balance: number } | undefined;
+
+    if (!user) {
+      throw new AppError(404, 'Пользователь не найден.');
+    }
+    if (user.coins_balance < amount) {
+      throw new AppError(
+        400,
+        `Недостаточно е-баллов. Доступно: ${user.coins_balance}, требуется: ${amount}.`
+      );
+    }
+
+    db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(amount, userId);
+    db.prepare('UPDATE catalog_items SET coins_total = coins_total + ? WHERE id = ?').run(
+      amount,
+      catalogItemId
+    );
+
+    // Keep any draft auction lots pointing to this catalog item synchronized
+    db.prepare(
+      `UPDATE auction_lots
+       SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = ?)
+       WHERE catalog_item_id = ?
+         AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
+    ).run(catalogItemId, catalogItemId);
+
+    const betInfo = db
+      .prepare(
+        `INSERT INTO lot_bets (auction_id, catalog_item_id, lot_id, user_id, amount)
+         VALUES (NULL, ?, NULL, ?, ?)`
+      )
+      .run(catalogItemId, userId, amount);
+
+    db.prepare(
+      `INSERT INTO coin_transactions (user_id, amount, reason, related_catalog_item_id)
+       VALUES (?, ?, 'bet', ?)`
+    ).run(userId, -amount, catalogItemId);
+
+    const updatedUser = db
+      .prepare('SELECT coins_balance FROM users WHERE id = ?')
+      .get(userId) as { coins_balance: number };
+
+    const createdBet = db
+      .prepare(
+        `SELECT lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id, u.username, lb.amount, lb.created_at
+         FROM lot_bets lb
+         JOIN users u ON u.id = lb.user_id
+         WHERE lb.id = ?`
+      )
+      .get(Number(betInfo.lastInsertRowid)) as LotBetDTO;
+
+    return {
+      coins_balance: updatedUser.coins_balance,
+      bet: createdBet,
+    };
+  });
+
+  const result = tx.immediate();
+  return {
+    catalog_item: getCatalogItemById(db, catalogItemId, userId),
+    coins_balance: result.coins_balance,
+    bet: result.bet,
+  };
+}
+
+export function listCatalogItemBets(db: AppDatabase, catalogItemId: number): LotBetDTO[] {
+  const exists = db.prepare('SELECT id FROM catalog_items WHERE id = ?').get(catalogItemId);
+  if (!exists) {
+    throw new AppError(404, 'Позиция каталога не найдена.');
+  }
+
+  return db
+    .prepare(
+      `SELECT
+         lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id,
+         u.username, lb.amount, lb.created_at, t.name AS title_name
+       FROM lot_bets lb
+       JOIN users u ON u.id = lb.user_id
+       JOIN catalog_items ci ON ci.id = lb.catalog_item_id
+       JOIN titles t ON t.id = ci.title_id
+       WHERE lb.catalog_item_id = ?
+       ORDER BY lb.id DESC`
+    )
+    .all(catalogItemId) as LotBetDTO[];
+}
+
+export function listUserBets(db: AppDatabase, userId: number): LotBetDTO[] {
+  return db
+    .prepare(
+      `SELECT
+         lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id,
+         u.username, lb.amount, lb.created_at, t.name AS title_name
+       FROM lot_bets lb
+       JOIN users u ON u.id = lb.user_id
+       JOIN catalog_items ci ON ci.id = lb.catalog_item_id
+       JOIN titles t ON t.id = ci.title_id
+       WHERE lb.user_id = ?
+       ORDER BY lb.id DESC
+       LIMIT 100`
+    )
+    .all(userId) as LotBetDTO[];
+}
+
+/**
+ * Admin-only refund of all current bets on a catalog item with complete audit trail
+ * in `coin_transactions`. Blocked if item is currently in an active auction.
+ */
+export function refundCatalogItemBets(
+  db: AppDatabase,
+  catalogItemId: number
+): { refunded_users: number; refunded_total: number; catalog_item: CatalogItemDTO } {
+  const tx = db.transaction(() => {
+    const item = db
+      .prepare('SELECT id, coins_total FROM catalog_items WHERE id = ?')
+      .get(catalogItemId) as { id: number; coins_total: number } | undefined;
+
+    if (!item) {
+      throw new AppError(404, 'Позиция каталога не найдена.');
+    }
+
+    const locked = db
+      .prepare(
+        `SELECT a.id
+         FROM auction_lots al
+         JOIN auctions a ON a.id = al.auction_id
+         WHERE al.catalog_item_id = ? AND al.is_active = 1 AND a.status = 'active'
+         LIMIT 1`
+      )
+      .get(catalogItemId);
+
+    if (locked) {
+      throw new AppError(409, 'Нельзя вернуть ставки, пока тайтл участвует в запущенном аукционе.');
+    }
+
+    const grouped = db
+      .prepare(
+        `SELECT user_id, SUM(amount) AS total
+         FROM lot_bets
+         WHERE catalog_item_id = ?
+         GROUP BY user_id`
+      )
+      .all(catalogItemId) as Array<{ user_id: number; total: number }>;
+
+    if (grouped.length === 0) {
+      throw new AppError(400, 'По этой позиции каталога нет ставок для возврата.');
+    }
+
+    let refundedTotal = 0;
+    for (const row of grouped) {
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        row.total,
+        row.user_id
+      );
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_catalog_item_id)
+         VALUES (?, ?, 'refund', ?)`
+      ).run(row.user_id, row.total, catalogItemId);
+      refundedTotal += row.total;
+    }
+
+    db.prepare('DELETE FROM lot_bets WHERE catalog_item_id = ?').run(catalogItemId);
+    db.prepare('UPDATE catalog_items SET coins_total = 0 WHERE id = ?').run(catalogItemId);
+    db.prepare(
+      `UPDATE auction_lots
+       SET coins_total = 0
+       WHERE catalog_item_id = ?
+         AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
+    ).run(catalogItemId);
+
+    return { refunded_users: grouped.length, refunded_total: refundedTotal };
+  });
+
+  const summary = tx.immediate();
+  return {
+    ...summary,
+    catalog_item: getCatalogItemById(db, catalogItemId, null),
+  };
+}

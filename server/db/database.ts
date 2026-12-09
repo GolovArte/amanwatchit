@@ -1,0 +1,389 @@
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+
+export type AppDatabase = Database.Database;
+
+/**
+ * Initialize a SQLite database connection with WAL mode, strict foreign keys,
+ * and complete Watchlist Wheel relational schema + indexes.
+ */
+export function createDatabase(dbPath?: string): AppDatabase {
+  const targetPath = dbPath ?? process.env.SQLITE_DB_PATH ?? './data/watchlist_wheel.db';
+
+  if (targetPath !== ':memory:') {
+    const dir = path.dirname(path.resolve(targetPath));
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  const db = new Database(targetPath);
+  db.pragma('busy_timeout = 5000');
+
+  if (targetPath !== ':memory:') {
+    const currentMode = String(db.pragma('journal_mode', { simple: true }) ?? '').toLowerCase();
+    if (currentMode === 'wal') {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+    }
+    db.pragma('journal_mode = DELETE');
+    db.pragma('synchronous = FULL');
+  }
+
+  db.pragma('foreign_keys = ON');
+
+  runMigrations(db);
+  return db;
+}
+
+/**
+ * Idempotent schema migration creating all core tables, foreign keys,
+ * check constraints, and unique indexes.
+ */
+export function runMigrations(db: AppDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'premium', 'admin')),
+      premium_active INTEGER NOT NULL DEFAULT 1,
+      coins_balance INTEGER NOT NULL DEFAULT 0 CHECK (coins_balance >= 0),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      terms_accepted INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+    CREATE TABLE IF NOT EXISTS titles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tmdb_id INTEGER UNIQUE,
+      igdb_id INTEGER,
+      media_type TEXT NOT NULL DEFAULT 'movie',
+      name TEXT NOT NULL,
+      original_name TEXT,
+      overview TEXT,
+      why_watch TEXT,
+      poster_url TEXT,
+      backdrop_url TEXT,
+      release_date TEXT,
+      tmdb_rating REAL,
+      imdb_id TEXT,
+      igdb_url TEXT,
+      steam_url TEXT,
+      genres TEXT NOT NULL DEFAULT '[]',
+      platforms TEXT NOT NULL DEFAULT '[]',
+      raw_payload TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS title_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
+      proposed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_title_requests_status ON title_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_title_requests_title_id ON title_requests(title_id);
+
+    CREATE TABLE IF NOT EXISTS catalog_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
+      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+      coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+      added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_catalog_items_category ON catalog_items(category);
+    CREATE INDEX IF NOT EXISTS idx_catalog_items_status ON catalog_items(status);
+    CREATE INDEX IF NOT EXISTS idx_catalog_items_title_id ON catalog_items(title_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_items_active_title
+      ON catalog_items(title_id)
+      WHERE status = 'active';
+
+    CREATE TABLE IF NOT EXISTS auctions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      categories TEXT NOT NULL DEFAULT '["movie"]',
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'completed')),
+      created_by_admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_auctions_status ON auctions(status);
+
+    CREATE TABLE IF NOT EXISTS auction_lots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      auction_id INTEGER NOT NULL REFERENCES auctions(id) ON DELETE CASCADE,
+      catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE RESTRICT,
+      coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
+      admin_bonus_weight INTEGER NOT NULL DEFAULT 0 CHECK (admin_bonus_weight >= 0),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(auction_id, catalog_item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_auction_lots_auction_id ON auction_lots(auction_id);
+    CREATE INDEX IF NOT EXISTS idx_auction_lots_catalog_item_id ON auction_lots(catalog_item_id);
+
+    CREATE TABLE IF NOT EXISTS lot_bets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      auction_id INTEGER REFERENCES auctions(id) ON DELETE SET NULL,
+      catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+      lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_lot_bets_catalog_item_id ON lot_bets(catalog_item_id);
+    CREATE INDEX IF NOT EXISTS idx_lot_bets_user_id ON lot_bets(user_id);
+
+    CREATE TABLE IF NOT EXISTS coin_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant')),
+      related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
+      related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
+      granted_date TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_coin_transactions_user_id ON coin_transactions(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_daily_unique
+      ON coin_transactions(user_id, reason, granted_date)
+      WHERE reason = 'daily_bonus' AND granted_date IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS spins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      auction_id INTEGER NOT NULL UNIQUE REFERENCES auctions(id) ON DELETE RESTRICT,
+      created_by_admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('pending', 'completed')),
+      total_weight INTEGER NOT NULL CHECK (total_weight > 0),
+      seed_hash TEXT NOT NULL,
+      seed TEXT NOT NULL,
+      winner_lot_id INTEGER NOT NULL REFERENCES auction_lots(id) ON DELETE RESTRICT,
+      result_payload TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS watched_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+      custom_name TEXT,
+      category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+      watch_status TEXT NOT NULL DEFAULT 'watched' CHECK (watch_status IN ('watched', 'watching', 'plan_to_watch')),
+      watched_season INTEGER NOT NULL DEFAULT 0 CHECK (watched_season >= 0),
+      watched_episode INTEGER NOT NULL DEFAULT 0 CHECK (watched_episode >= 0),
+      watched_date TEXT NOT NULL,
+      rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
+      notes TEXT,
+      added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_entries_date ON watched_entries(watched_date DESC);
+
+    CREATE TABLE IF NOT EXISTS calendar_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      calendar_scope TEXT NOT NULL DEFAULT 'personal' CHECK (calendar_scope IN ('personal', 'auction')),
+      source_kind TEXT,
+      event_date TEXT NOT NULL,
+      event_time TEXT,
+      title TEXT NOT NULL,
+      title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+      description TEXT,
+      created_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_calendar_events_date ON calendar_events(event_date ASC);
+
+    CREATE TABLE IF NOT EXISTS site_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_username TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    UPDATE catalog_items
+    SET status = 'archived'
+    WHERE status = 'active'
+      AND id IN (
+        SELECT al.catalog_item_id
+        FROM spins s
+        JOIN auction_lots al ON al.id = s.winner_lot_id
+      );
+
+    DELETE FROM auction_lots
+    WHERE auction_id IN (SELECT id FROM auctions WHERE status = 'draft')
+      AND catalog_item_id IN (
+        SELECT al.catalog_item_id
+        FROM spins s
+        JOIN auction_lots al ON al.id = s.winner_lot_id
+      );
+  `);
+
+  // Idempotent column migrations for existing SQLite databases created before why_watch / IGDB game metadata
+  const titleCols = db.prepare('PRAGMA table_info(titles)').all() as Array<{ name: string }>;
+  if (!titleCols.some((c) => c.name === 'why_watch')) {
+    db.exec('ALTER TABLE titles ADD COLUMN why_watch TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'igdb_id')) {
+    db.exec('ALTER TABLE titles ADD COLUMN igdb_id INTEGER');
+  }
+  if (!titleCols.some((c) => c.name === 'igdb_url')) {
+    db.exec('ALTER TABLE titles ADD COLUMN igdb_url TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'steam_url')) {
+    db.exec('ALTER TABLE titles ADD COLUMN steam_url TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'platforms')) {
+    db.exec("ALTER TABLE titles ADD COLUMN platforms TEXT NOT NULL DEFAULT '[]'");
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_igdb_id ON titles(igdb_id) WHERE igdb_id IS NOT NULL'
+  );
+
+  // Idempotent migration for existing SQLite databases created before 'premium' role
+  const usersTableRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .get() as { sql: string } | undefined;
+
+  if (usersTableRow?.sql && !usersTableRow.sql.includes("'premium'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateUsers = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE users_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'premium', 'admin')),
+            coins_balance INTEGER NOT NULL DEFAULT 0 CHECK (coins_balance >= 0),
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO users_new (id, username, password_hash, role, coins_balance, is_active, created_at)
+          SELECT id, username, password_hash, role, coins_balance, is_active, created_at FROM users;
+          DROP TABLE users;
+          ALTER TABLE users_new RENAME TO users;
+        `);
+      });
+      migrateUsers.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Idempotent migration: allow multiple archived rounds per title_id in catalog_items
+  // while keeping at most one active lot per title_id via partial unique index.
+  const catalogSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'catalog_items'")
+    .get() as { sql: string } | undefined;
+  if (catalogSchemaRow && /title_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(catalogSchemaRow.sql)) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateCatalog = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE catalog_items_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
+            category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+            coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+            added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO catalog_items_new (id, title_id, category, coins_total, status, added_by_user_id, created_at)
+          SELECT id, title_id, category, coins_total, status, added_by_user_id, created_at FROM catalog_items;
+          DROP TABLE catalog_items;
+          ALTER TABLE catalog_items_new RENAME TO catalog_items;
+          CREATE INDEX IF NOT EXISTS idx_catalog_items_category ON catalog_items(category);
+          CREATE INDEX IF NOT EXISTS idx_catalog_items_status ON catalog_items(status);
+          CREATE INDEX IF NOT EXISTS idx_catalog_items_title_id ON catalog_items(title_id);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_items_active_title
+            ON catalog_items(title_id)
+            WHERE status = 'active';
+        `);
+      });
+      migrateCatalog.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Idempotent column migrations for existing SQLite databases created before premium_active / terms_accepted
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!userCols.some((c) => c.name === 'premium_active')) {
+    db.exec('ALTER TABLE users ADD COLUMN premium_active INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userCols.some((c) => c.name === 'terms_accepted')) {
+    db.exec('ALTER TABLE users ADD COLUMN terms_accepted INTEGER NOT NULL DEFAULT 1');
+  }
+
+  // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
+  const calendarCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
+  if (!calendarCols.some((c) => c.name === 'calendar_scope')) {
+    db.exec("ALTER TABLE calendar_events ADD COLUMN calendar_scope TEXT NOT NULL DEFAULT 'personal'");
+  }
+  if (!calendarCols.some((c) => c.name === 'source_kind')) {
+    db.exec('ALTER TABLE calendar_events ADD COLUMN source_kind TEXT');
+  }
+
+  // Idempotent column migrations for existing SQLite databases created before watch_status / episode progress
+  const watchedCols = db.prepare('PRAGMA table_info(watched_entries)').all() as Array<{ name: string }>;
+  if (!watchedCols.some((c) => c.name === 'watch_status')) {
+    db.exec("ALTER TABLE watched_entries ADD COLUMN watch_status TEXT NOT NULL DEFAULT 'watched'");
+  }
+  if (!watchedCols.some((c) => c.name === 'watched_season')) {
+    db.exec('ALTER TABLE watched_entries ADD COLUMN watched_season INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!watchedCols.some((c) => c.name === 'watched_episode')) {
+    db.exec('ALTER TABLE watched_entries ADD COLUMN watched_episode INTEGER NOT NULL DEFAULT 0');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_watched_entries_status ON watched_entries(watch_status)');
+
+  // Idempotent backfill: ensure every watched entry belongs to the shared `titles` catalog
+  const unlinkedWatched = db
+    .prepare(
+      `SELECT id, custom_name, category
+       FROM watched_entries
+       WHERE title_id IS NULL AND custom_name IS NOT NULL AND TRIM(custom_name) != ''`
+    )
+    .all() as Array<{ id: number; custom_name: string; category: string }>;
+
+  if (unlinkedWatched.length > 0) {
+    const backfillTx = db.transaction(() => {
+      const findTitle = db.prepare(
+        'SELECT id FROM titles WHERE LOWER(name) = LOWER(?) AND tmdb_id IS NULL LIMIT 1'
+      );
+      const insertTitle = db.prepare(
+        `INSERT INTO titles (
+          tmdb_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, genres, raw_payload
+        ) VALUES (NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '{}')`
+      );
+      const linkWatched = db.prepare('UPDATE watched_entries SET title_id = ? WHERE id = ?');
+
+      for (const row of unlinkedWatched) {
+        const cleanName = row.custom_name.trim().slice(0, 200);
+        const existing = findTitle.get(cleanName) as { id: number } | undefined;
+        const resolvedId = existing
+          ? existing.id
+          : Number(insertTitle.run(row.category || 'movie', cleanName).lastInsertRowid);
+        linkWatched.run(resolvedId, row.id);
+      }
+    });
+    backfillTx.immediate();
+  }
+}

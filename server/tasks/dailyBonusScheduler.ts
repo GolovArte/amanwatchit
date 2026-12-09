@@ -1,0 +1,31 @@
+import type { AppDatabase } from '../db/database.ts';
+import { grantDailyBonusToAllActiveUsers } from '../services/coinService.ts';
+
+const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Every 15 minutes (idempotent per UTC calendar day)
+
+/**
+ * Starts a lightweight background worker that idempotently grants daily coins
+ * to all active users once per calendar day.
+ */
+export function startDailyBonusScheduler(db: AppDatabase): () => void {
+  const runTick = () => {
+    try {
+      const result = grantDailyBonusToAllActiveUsers(db);
+      if (result.grantedCount > 0) {
+        console.log(
+          `[daily-bonus] Начислен ежедневный бонус ${result.grantedCount} из ${result.processedUsers} активных пользователей.`
+        );
+      }
+    } catch (err) {
+      console.error('[daily-bonus] Ошибка ежедневного начисления:', err);
+    }
+  };
+
+  runTick();
+  const timer = setInterval(runTick, CHECK_INTERVAL_MS);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  return () => clearInterval(timer);
+}

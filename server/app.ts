@@ -1,0 +1,904 @@
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type { UserDTO } from '../src/types/index.ts';
+import { AppError, isAppError } from './core/errors.ts';
+import {
+  SESSION_COOKIE_NAME,
+  clearSessionCookie,
+  createRateLimiter,
+  setSessionCookie,
+  verifyCsrfProtection,
+} from './core/security.ts';
+import type { AppDatabase } from './db/database.ts';
+import { IgdbClient } from './integrations/igdbClient.ts';
+import { TmdbClient } from './integrations/tmdbClient.ts';
+import {
+  addAllMandatoryLots,
+  addAuctionLot,
+  addCoinsToAuctionLot,
+  createAuction,
+  getAuctionById,
+  getAuctionResult,
+  getOrCreateCurrentTemplateAuction,
+  launchAndSpinAuction,
+  listAuctions,
+  listSpins,
+  listWinners,
+  removeAuctionLot,
+  spinAuction,
+  startAuction,
+  updateAuctionMeta,
+} from './services/auctionService.ts';
+import {
+  acceptUserTerms,
+  bootstrapFirstAdmin,
+  deleteSession,
+  getUserBySessionToken,
+  hasAnyAdmin,
+  isEnvAdminConfigured,
+  listUsersForAdmin,
+  loginUser,
+  registerUser,
+  updateUserStatusForAdmin,
+} from './services/authService.ts';
+import {
+  adminGrantCoins,
+  getDailyCoinsAmount,
+  listAllTransactions,
+  listUserTransactions,
+} from './services/coinService.ts';
+import {
+  addTitleDirectlyToCatalog,
+  approveTitleRequest,
+  createTitleRequest,
+  getTitleById,
+  listCatalogItemBets,
+  listCatalogItems,
+  listSiteCatalogTitles,
+  listTitleRequests,
+  listUserBets,
+  placeCatalogBet,
+  refundCatalogItemBets,
+  rejectTitleRequest,
+  updateCatalogItem,
+} from './services/titleCatalogService.ts';
+import {
+  assertValidWatchStatus,
+  createCalendarEvent,
+  createWatchedEntry,
+  deleteCalendarEvent,
+  deleteWatchedEntry,
+  getSiteAppearanceSettings,
+  listCalendarEvents,
+  listWatchedEntries,
+  listWatchedReviewsForEntry,
+  listWatchedUsers,
+  promoteWatchedEntryToLot,
+  updateSiteAppearanceSettings,
+  updateWatchedEntry,
+} from './services/clubScheduleService.ts';
+
+export interface AuthenticatedRequest extends Request {
+  currentUser?: UserDTO;
+}
+
+export interface CreateAppOptions {
+  tmdbClient?: TmdbClient;
+  igdbClient?: IgdbClient;
+}
+
+function parsePositiveIntParam(raw: string | string[] | undefined, label: string): number {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num <= 0) {
+    throw new AppError(400, `Некорректный идентификатор (${label}).`);
+  }
+  return num;
+}
+
+/**
+ * Builds the Express API application with `/api/v1` endpoints, RBAC guards,
+ * strict origin/CSRF checks, and unified `{ detail }` error responses.
+ */
+export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): express.Express {
+  const app = express();
+  const tmdbClient = options.tmdbClient ?? new TmdbClient();
+  const igdbClient = options.igdbClient ?? new IgdbClient();
+
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+  app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+
+  const authRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много попыток авторизации. Повторите через минуту.',
+  });
+
+  const metadataRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Превышен лимит поисковых запросов. Подождите немного.',
+  });
+
+  // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
+  app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const allowedOrigins = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
+      if (process.env.APP_URL) {
+        try {
+          allowedOrigins.add(new URL(process.env.APP_URL).origin);
+        } catch {
+          // ignore invalid APP_URL
+        }
+      }
+      const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
+      const host = forwardedHost || req.headers.host;
+      let isSameHost = false;
+      try {
+        isSameHost = Boolean(host && new URL(origin).host === host);
+      } catch {
+        isSameHost = false;
+      }
+
+      if (allowedOrigins.has(origin) || isSameHost) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    if (!verifyCsrfProtection(req)) {
+      res.status(403).json({ detail: 'Запрос отклонён политикой безопасности (CSRF/Origin).' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Attach authenticated user from HttpOnly session cookie
+  const attachUser = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    req.currentUser = getUserBySessionToken(db, token) ?? undefined;
+    next();
+  };
+
+  const requireAuth = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.currentUser) {
+      next(new AppError(401, 'Требуется авторизация. Войдите в аккаунт.'));
+      return;
+    }
+    next();
+  };
+
+  const requireAdmin = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.currentUser) {
+      next(new AppError(401, 'Требуется авторизация.'));
+      return;
+    }
+    if (req.currentUser.role !== 'admin') {
+      next(new AppError(403, 'Недостаточно прав. Действие доступно только администратору.'));
+      return;
+    }
+    next();
+  };
+
+  const requirePremiumOrAdmin = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.currentUser) {
+      next(new AppError(401, 'Требуется авторизация.'));
+      return;
+    }
+    if (req.currentUser.role === 'admin') {
+      next();
+      return;
+    }
+    if (req.currentUser.role === 'premium') {
+      if (!req.currentUser.premium_active) {
+        next(
+          new AppError(
+            403,
+            'Привилегии статуса «Премиум» сейчас неактивны. Обратитесь к администратору.'
+          )
+        );
+        return;
+      }
+      next();
+      return;
+    }
+    next(
+      new AppError(
+        403,
+        'Недостаточно прав. Управлять аукционом и запускать колесо могут только премиум-пользователи и администратор.'
+      )
+    );
+  };
+
+  const router = express.Router();
+  router.use(attachUser);
+
+  // Healthcheck
+  router.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      tmdb_configured: tmdbClient.isConfigured(),
+      igdb_configured: igdbClient.isConfigured(),
+      daily_coins_amount: getDailyCoinsAmount(),
+    });
+  });
+
+  // Setup status for first-run admin bootstrap
+  router.get('/auth/setup-status', (_req, res) => {
+    const needsAdminSetup = !hasAnyAdmin(db) && !isEnvAdminConfigured();
+    res.json({
+      needs_admin_setup: needsAdminSetup,
+      tmdb_configured: tmdbClient.isConfigured(),
+      igdb_configured: igdbClient.isConfigured(),
+      daily_coins_amount: getDailyCoinsAmount(),
+    });
+  });
+
+  router.post('/auth/setup-admin', authRateLimiter, (req, res, next) => {
+    try {
+      const { username, password } = req.body ?? {};
+      const { user, token } = bootstrapFirstAdmin(db, String(username ?? ''), String(password ?? ''));
+      setSessionCookie(res, token, req);
+      res.status(201).json(user);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Authentication
+  router.post('/auth/register', authRateLimiter, (req, res, next) => {
+    try {
+      const { username, password } = req.body ?? {};
+      const { user, token } = registerUser(db, String(username ?? ''), String(password ?? ''), 'user');
+      setSessionCookie(res, token, req);
+      res.status(201).json(user);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auth/register-premium', authRateLimiter, (req, res, next) => {
+    try {
+      const { username, password } = req.body ?? {};
+      const { user, token } = registerUser(
+        db,
+        String(username ?? ''),
+        String(password ?? ''),
+        'premium'
+      );
+      setSessionCookie(res, token, req);
+      res.status(201).json(user);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auth/login', authRateLimiter, (req, res, next) => {
+    try {
+      const { username, password } = req.body ?? {};
+      const { user, token } = loginUser(db, String(username ?? ''), String(password ?? ''));
+      setSessionCookie(res, token, req);
+      res.json(user);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auth/logout', (req: AuthenticatedRequest, res) => {
+    const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (token) {
+      deleteSession(db, token);
+    }
+    clearSessionCookie(res, req);
+    res.json({ ok: true });
+  });
+
+  router.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json(req.currentUser);
+  });
+
+  router.post('/me/accept-terms', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = acceptUserTerms(db, req.currentUser!.id);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/me/transactions', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json(listUserTransactions(db, req.currentUser!.id));
+  });
+
+  router.get('/me/bets', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json(listUserBets(db, req.currentUser!.id));
+  });
+
+  // TMDB Metadata proxy (stateless server-side proxy keeping TMDB credentials strictly on server)
+  router.get('/metadata/search', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const results = await tmdbClient.searchMulti(q);
+      res.json({ results });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/metadata/tmdb/:mediaType/:tmdbId', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const mediaTypeRaw = String(req.params.mediaType ?? '');
+      if (mediaTypeRaw !== 'movie' && mediaTypeRaw !== 'tv') {
+        throw new AppError(400, 'Неверный media_type. Допустимы: movie или tv.');
+      }
+      const tmdbId = parsePositiveIntParam(req.params.tmdbId, 'tmdb_id');
+      const details = await tmdbClient.fetchTitleDetails(tmdbId, mediaTypeRaw);
+      const rawSeasons = Array.isArray((details.raw_payload as { seasons?: unknown[] })?.seasons)
+        ? ((details.raw_payload as { seasons: Array<Record<string, unknown>> }).seasons)
+            .map((s) => {
+              const seasonNum = Number(s?.season_number);
+              const epCount = Number(s?.episode_count);
+              if (
+                !Number.isInteger(seasonNum) ||
+                seasonNum < 1 ||
+                seasonNum > 200 ||
+                !Number.isInteger(epCount) ||
+                epCount < 1 ||
+                epCount > 2000
+              ) {
+                return null;
+              }
+              const rawName = typeof s?.name === 'string' && s.name.trim() ? s.name.trim() : '';
+              return {
+                season_number: seasonNum,
+                name: rawName || `Сезон ${seasonNum}`,
+                episode_count: epCount,
+              };
+            })
+            .filter((s): s is { season_number: number; name: string; episode_count: number } => s !== null)
+            .sort((a, b) => a.season_number - b.season_number)
+        : [];
+      res.json({
+        tmdb_id: details.tmdb_id,
+        media_type: details.media_type,
+        name: details.name,
+        original_name: details.original_name,
+        overview: details.overview,
+        poster_url: details.poster_url,
+        backdrop_url: details.backdrop_url,
+        release_date: details.release_date,
+        tmdb_rating: details.tmdb_rating,
+        imdb_id: details.imdb_id,
+        genres: details.genres,
+        seasons: rawSeasons,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // IGDB Metadata proxy (stateless server-side proxy keeping Twitch/IGDB credentials strictly on server)
+  router.get('/metadata/igdb/search', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const results = await igdbClient.searchGames(q);
+      res.json({ results });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/metadata/igdb/:igdbId', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const igdbId = parsePositiveIntParam(req.params.igdbId, 'igdb_id');
+      const details = await igdbClient.fetchGameDetails(igdbId);
+      res.json(details);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/metadata/titles/:titleId', requireAuth, (req, res, next) => {
+    try {
+      const titleId = parsePositiveIntParam(req.params.titleId, 'title_id');
+      res.json(getTitleById(db, titleId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Site-wide title catalog (all titles from lots, winners, requests, and watched lists)
+  router.get('/titles', requireAuth, (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    res.json(listSiteCatalogTitles(db, q));
+  });
+
+  // Title requests
+  router.get('/requests', requireAuth, (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    res.json(listTitleRequests(db, status));
+  });
+
+  router.post('/requests', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = await createTitleRequest(
+        db,
+        tmdbClient,
+        req.currentUser!.id,
+        req.body ?? {},
+        igdbClient
+      );
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/requests/:requestId/approve', requireAdmin, (req, res, next) => {
+    try {
+      const requestId = parsePositiveIntParam(req.params.requestId, 'request_id');
+      const result = approveTitleRequest(db, requestId, req.body?.category);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/requests/:requestId/reject', requireAdmin, (req, res, next) => {
+    try {
+      const requestId = parsePositiveIntParam(req.params.requestId, 'request_id');
+      const result = rejectTitleRequest(db, requestId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Catalog & betting
+  router.get('/catalog', requireAuth, (req: AuthenticatedRequest, res) => {
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const includeArchived =
+      req.query.include_archived === 'true' && req.currentUser?.role === 'admin';
+    res.json(listCatalogItems(db, req.currentUser!.id, category, includeArchived));
+  });
+
+  router.post('/catalog', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = await addTitleDirectlyToCatalog(
+        db,
+        tmdbClient,
+        req.currentUser!.id,
+        req.body ?? {},
+        igdbClient
+      );
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/catalog/:itemId', requireAdmin, (req, res, next) => {
+    try {
+      const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
+      const updated = updateCatalogItem(db, itemId, req.body ?? {});
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/catalog/:itemId/bet', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
+      const result = placeCatalogBet(db, req.currentUser!.id, itemId, req.body?.amount);
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/catalog/:itemId/bets', requireAuth, (req, res, next) => {
+    try {
+      const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
+      res.json(listCatalogItemBets(db, itemId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/catalog/:itemId/refund', requireAdmin, (req, res, next) => {
+    try {
+      const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
+      res.json(refundCatalogItemBets(db, itemId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Auctions & wheel spins (Premium & Admin can manage lots and launch wheel)
+  router.post('/auctions', requirePremiumOrAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = createAuction(db, req.currentUser!.id, req.body?.name, req.body?.categories);
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/auctions', requireAuth, (_req, res) => {
+    res.json(listAuctions(db));
+  });
+
+  router.get('/auctions/current', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getOrCreateCurrentTemplateAuction(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/auctions/:auctionId', requireAuth, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      res.json(getAuctionById(db, auctionId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/auctions/:auctionId', requirePremiumOrAdmin, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      res.json(updateAuctionMeta(db, auctionId, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/auctions/:auctionId/launch-and-spin',
+    requirePremiumOrAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+        const result = launchAndSpinAuction(db, auctionId, req.currentUser!.id);
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/auctions/:auctionId/lots',
+    requirePremiumOrAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+        const requestedBonus = Number(req.body?.admin_bonus_weight ?? 0);
+        if (req.currentUser!.role !== 'admin' && requestedBonus !== 0) {
+          throw new AppError(
+            403,
+            'Премиум-пользователи могут добавлять в лоты только е-баллы со своего баланса.'
+          );
+        }
+        const updated = addAuctionLot(
+          db,
+          auctionId,
+          req.body?.catalog_item_id,
+          req.currentUser!.role === 'admin' ? requestedBonus : 0
+        );
+        res.status(201).json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/auctions/:auctionId/lots/:lotId/coins',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+        const lotId = parsePositiveIntParam(req.params.lotId, 'lot_id');
+        const result = addCoinsToAuctionLot(
+          db,
+          auctionId,
+          lotId,
+          req.currentUser!.id,
+          req.body?.amount
+        );
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post('/auctions/:auctionId/lots/mandatory', requirePremiumOrAdmin, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      const updated = addAllMandatoryLots(db, auctionId);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/auctions/:auctionId/lots/:lotId', requirePremiumOrAdmin, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      const lotId = parsePositiveIntParam(req.params.lotId, 'lot_id');
+      res.json(removeAuctionLot(db, auctionId, lotId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auctions/:auctionId/start', requirePremiumOrAdmin, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      res.json(startAuction(db, auctionId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/auctions/:auctionId/spin',
+    requirePremiumOrAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+        const result = spinAuction(db, auctionId, req.currentUser!.id);
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/auctions/:auctionId/result', requireAuth, (req, res, next) => {
+    try {
+      const auctionId = parsePositiveIntParam(req.params.auctionId, 'auction_id');
+      res.json(getAuctionResult(db, auctionId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/spins', requireAuth, (_req, res) => {
+    res.json(listSpins(db));
+  });
+
+  router.get('/winners', requireAuth, (_req, res) => {
+    res.json(listWinners(db));
+  });
+
+  router.post(
+    '/winners/:titleId/return',
+    requireAuth,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const titleId = parsePositiveIntParam(req.params.titleId, 'title_id');
+        const created = await addTitleDirectlyToCatalog(
+          db,
+          tmdbClient,
+          req.currentUser!.id,
+          {
+            title_id: titleId,
+            category: req.body?.category,
+          },
+          igdbClient
+        );
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Watched list (per-user lists + club user summaries + multi-user reviews)
+  router.get('/watched/users', requireAuth, (_req, res) => {
+    res.json(listWatchedUsers(db));
+  });
+
+  router.get('/watched', requireAuth, (req, res, next) => {
+    try {
+      const rawUserId = typeof req.query.user_id === 'string' ? req.query.user_id.trim() : '';
+      const filterUserId = rawUserId ? parsePositiveIntParam(rawUserId, 'user_id') : undefined;
+      const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+      const filterStatus = rawStatus ? assertValidWatchStatus(rawStatus) : undefined;
+      res.json(listWatchedEntries(db, filterUserId, filterStatus));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/watched/:entryId/reviews', requireAuth, (req, res, next) => {
+    try {
+      const entryId = parsePositiveIntParam(req.params.entryId, 'entry_id');
+      res.json(listWatchedReviewsForEntry(db, entryId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/watched', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = await createWatchedEntry(
+        db,
+        tmdbClient,
+        req.currentUser!.id,
+        req.body ?? {},
+        igdbClient
+      );
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/watched/:entryId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const entryId = parsePositiveIntParam(req.params.entryId, 'entry_id');
+      const updated = updateWatchedEntry(
+        db,
+        entryId,
+        req.currentUser!.id,
+        req.currentUser!.role,
+        req.body ?? {}
+      );
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/watched/:entryId/add-lot', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const entryId = parsePositiveIntParam(req.params.entryId, 'entry_id');
+      const result = promoteWatchedEntryToLot(db, entryId, req.currentUser!.id);
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/watched/:entryId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const entryId = parsePositiveIntParam(req.params.entryId, 'entry_id');
+      res.json(deleteWatchedEntry(db, entryId, req.currentUser!.id, req.currentUser!.role));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Watch calendar
+  router.get('/calendar', requireAuth, (_req, res) => {
+    res.json(listCalendarEvents(db));
+  });
+
+  router.post('/calendar', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = await createCalendarEvent(db, req.currentUser!.id, req.body ?? {}, {
+        tmdbClient,
+        igdbClient,
+        actorRole: req.currentUser!.role,
+        actorPremiumActive: req.currentUser!.premium_active,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/calendar/:eventId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const eventId = parsePositiveIntParam(req.params.eventId, 'event_id');
+      res.json(
+        deleteCalendarEvent(
+          db,
+          eventId,
+          req.currentUser!.id,
+          req.currentUser!.role,
+          req.currentUser!.premium_active
+        )
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Global site appearance settings (e.g. New Year theme toggle)
+  router.get('/settings/appearance', (_req, res) => {
+    res.json(getSiteAppearanceSettings(db));
+  });
+
+  router.patch('/settings/appearance', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = updateSiteAppearanceSettings(
+        db,
+        req.currentUser!.id,
+        req.currentUser!.username,
+        req.body?.new_year_theme_enabled
+      );
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin audit & user management
+  router.get('/admin/transactions', requireAdmin, (_req, res) => {
+    res.json(listAllTransactions(db));
+  });
+
+  router.get('/admin/users', requireAdmin, (_req, res) => {
+    res.json(listUsersForAdmin(db));
+  });
+
+  router.patch('/admin/users/:userId', requireAdmin, (req, res, next) => {
+    try {
+      const userId = parsePositiveIntParam(req.params.userId, 'user_id');
+      const updated = updateUserStatusForAdmin(db, userId, {
+        role: req.body?.role,
+        premium_active: req.body?.premium_active,
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/grant-coins', requireAdmin, (req, res, next) => {
+    try {
+      const userId = Number(req.body?.user_id);
+      const amount = Number(req.body?.amount);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        throw new AppError(400, 'Укажите корректный user_id.');
+      }
+      res.status(201).json(adminGrantCoins(db, userId, amount));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.use('/api/v1', router);
+
+  // Fallback for unknown API routes
+  app.use('/api/v1', (_req, res) => {
+    res.status(404).json({ detail: 'Запрошенный API endpoint не найден.' });
+  });
+
+  // Unified error handler returning { detail: string }
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (isAppError(err)) {
+      res.status(err.statusCode).json({ detail: err.detail });
+      return;
+    }
+    console.error('[api-error]', err);
+    res.status(500).json({ detail: 'Внутренняя ошибка сервера. Попробуйте позже.' });
+  });
+
+  return app;
+}

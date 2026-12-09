@@ -1,0 +1,175 @@
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApiApp } from '../server/app.ts';
+import { createDatabase, type AppDatabase } from '../server/db/database.ts';
+import type { IgdbClient } from '../server/integrations/igdbClient.ts';
+import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
+
+function createStubTmdbClient(): TmdbClient {
+  return {
+    isConfigured: () => false,
+    searchMulti: async () => [],
+    fetchTitleDetails: async () => {
+      throw new Error('TMDB not configured in test');
+    },
+  } as unknown as TmdbClient;
+}
+
+function createStubIgdbClient(): IgdbClient {
+  return {
+    isConfigured: () => true,
+    searchGames: async () => [
+      {
+        igdb_id: 1942,
+        media_type: 'game',
+        name: 'The Witcher 3: Wild Hunt',
+        original_name: null,
+        overview: 'Action RPG',
+        poster_url: 'https://images.igdb.com/igdb/image/upload/t_cover_big/co1wyy.jpg',
+        backdrop_url: 'https://images.igdb.com/igdb/image/upload/t_720p/sc6p00.jpg',
+        release_date: '2015-05-19',
+        igdb_rating: 9.3,
+        genres: ['RPG'],
+        platforms: ['PC', 'PS5'],
+        igdb_url: 'https://www.igdb.com/games/the-witcher-3-wild-hunt',
+        steam_url: 'https://store.steampowered.com/app/292030',
+      },
+    ],
+    fetchGameDetails: async (igdbId: number) => ({
+      igdb_id: igdbId,
+      media_type: 'game',
+      name: 'The Witcher 3: Wild Hunt',
+      original_name: null,
+      overview: 'Action RPG',
+      poster_url: 'https://images.igdb.com/igdb/image/upload/t_cover_big/co1wyy.jpg',
+      backdrop_url: 'https://images.igdb.com/igdb/image/upload/t_720p/sc6p00.jpg',
+      release_date: '2015-05-19',
+      igdb_rating: 9.3,
+      genres: ['RPG'],
+      platforms: ['PC', 'PS5'],
+      igdb_url: 'https://www.igdb.com/games/the-witcher-3-wild-hunt',
+      steam_url: 'https://store.steampowered.com/app/292030',
+    }),
+  } as unknown as IgdbClient;
+}
+
+describe('Локальный SQLite бэкенд — соглашение, игры IGDB, календарь и тема', () => {
+  let db: AppDatabase | null = null;
+
+  afterEach(() => {
+    if (db) {
+      db.close();
+      db = null;
+    }
+  });
+
+  it('поддерживает terms_accepted, IGDB игры, YYYY-MM даты, аукционный календарь и настройки темы', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const userAgent = request.agent(app);
+
+    // 1. Admin bootstrap starts with terms_accepted: true
+    const adminRes = await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'LocalAdmin', password: 'password123' });
+    expect(adminRes.status).toBe(201);
+    expect(adminRes.body.terms_accepted).toBe(true);
+
+    // 2. New regular user starts with terms_accepted: false until accepted
+    const regRes = await userAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'RegularMember', password: 'password123' });
+    expect(regRes.status).toBe(201);
+    expect(regRes.body.terms_accepted).toBe(false);
+
+    const acceptRes = await userAgent
+      .post('/api/v1/me/accept-terms')
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(acceptRes.status).toBe(200);
+    expect(acceptRes.body.terms_accepted).toBe(true);
+
+    const meRes = await userAgent.get('/api/v1/me');
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.terms_accepted).toBe(true);
+
+    // 3. IGDB game added directly to catalog with full game metadata
+    const catRes = await userAgent
+      .post('/api/v1/catalog')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ igdb_id: 1942 });
+    expect(catRes.status).toBe(201);
+    expect(catRes.body.catalog_item.category).toBe('game');
+    expect(catRes.body.catalog_item.title.igdb_id).toBe(1942);
+    expect(catRes.body.catalog_item.title.platforms).toEqual(['PC', 'PS5']);
+    expect(catRes.body.catalog_item.title.steam_url).toBe('https://store.steampowered.com/app/292030');
+
+    // 4. Watched entry supports IGDB game + YYYY-MM month-only date
+    const watchedRes = await userAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        igdb_id: 1942,
+        watch_status: 'watched',
+        watched_date: '2026-05',
+        rating: 10,
+      });
+    expect(watchedRes.status).toBe(201);
+    expect(watchedRes.body.category).toBe('game');
+    expect(watchedRes.body.watched_date).toBe('2026-05');
+
+    // 5. Calendar scopes: auction scope restricted to active premium/admin, personal allowed to all
+    const forbiddenCal = await userAgent
+      .post('/api/v1/calendar')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        calendar_scope: 'auction',
+        source_kind: 'lot',
+        event_date: '2026-12-20',
+        igdb_id: 1942,
+      });
+    expect(forbiddenCal.status).toBe(403);
+
+    const adminCal = await adminAgent
+      .post('/api/v1/calendar')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        calendar_scope: 'auction',
+        source_kind: 'lot',
+        event_date: '2026-12-20',
+        igdb_id: 1942,
+      });
+    expect(adminCal.status).toBe(201);
+    expect(adminCal.body.calendar_scope).toBe('auction');
+    expect(adminCal.body.source_kind).toBe('lot');
+    expect(adminCal.body.linked_title?.igdb_id).toBe(1942);
+
+    // 6. Site appearance settings persisted in SQLite, editable only by admin
+    const initialAppearance = await userAgent.get('/api/v1/settings/appearance');
+    expect(initialAppearance.status).toBe(200);
+    expect(initialAppearance.body.new_year_theme_enabled).toBe(true);
+
+    const forbiddenTheme = await userAgent
+      .patch('/api/v1/settings/appearance')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ new_year_theme_enabled: false });
+    expect(forbiddenTheme.status).toBe(403);
+
+    const updatedTheme = await adminAgent
+      .patch('/api/v1/settings/appearance')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ new_year_theme_enabled: false });
+    expect(updatedTheme.status).toBe(200);
+    expect(updatedTheme.body.new_year_theme_enabled).toBe(false);
+    expect(updatedTheme.body.updated_by_username).toBe('LocalAdmin');
+
+    const persistedTheme = await userAgent.get('/api/v1/settings/appearance');
+    expect(persistedTheme.body.new_year_theme_enabled).toBe(false);
+  });
+});

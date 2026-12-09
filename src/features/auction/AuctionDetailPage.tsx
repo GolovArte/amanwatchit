@@ -1,0 +1,375 @@
+import { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, ArrowLeft, Lock, ShieldCheck, Timer } from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
+import { useToast } from '../../components/Layout';
+import {
+  DEFAULT_SPIN_DURATION_SEC,
+  MAX_SPIN_DURATION_SEC,
+  MIN_SPIN_DURATION_SEC,
+  WheelCanvas,
+  clampSpinDurationSec,
+  readSavedSpinDurationSec,
+  saveSpinDurationSec,
+} from '../../components/WheelCanvas';
+import {
+  AUCTION_STATUS_LABELS,
+  CATEGORY_LABELS,
+  formatAuctionCategoriesLabel,
+  hasActivePremiumPrivileges,
+  type SpinResultDTO,
+} from '../../types';
+
+export function AuctionDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const auctionId = Number(id);
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const [isWheelAnimating, setIsWheelAnimating] = useState(false);
+  const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
+    String(readSavedSpinDurationSec())
+  );
+
+  const effectiveSpinDurationSec = clampSpinDurationSec(
+    spinDurationDraft.trim() === '' ? DEFAULT_SPIN_DURATION_SEC : Number(spinDurationDraft)
+  );
+
+  const auctionQuery = useQuery({
+    queryKey: ['auction', auctionId],
+    queryFn: () => api.getAuction(auctionId),
+    enabled: Number.isInteger(auctionId) && auctionId > 0,
+  });
+
+  const startMutation = useMutation({
+    mutationFn: () => api.startAuction(auctionId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['auction', auctionId], updated);
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      notify('Аукцион зафиксирован! Ставки заблокированы, колесо готово к запуску.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось запустить аукцион.', 'error');
+    },
+  });
+
+  const spinMutation = useMutation({
+    mutationFn: () => api.spinAuction(auctionId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['auction', auctionId] });
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['auctions'] });
+      queryClient.invalidateQueries({ queryKey: ['spins'] });
+      queryClient.invalidateQueries({ queryKey: ['winners'] });
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось выполнить розыгрыш.', 'error');
+    },
+  });
+
+  if (auctionQuery.isLoading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-12 w-72 rounded-lg bg-[#141419] animate-pulse" />
+        <div className="h-[520px] rounded-xl bg-[#141419] animate-pulse" />
+      </div>
+    );
+  }
+
+  if (auctionQuery.isError || !auctionQuery.data) {
+    return (
+      <div className="p-8 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5] space-y-3">
+        <p>Не удалось загрузить данные аукциона.</p>
+        <Link to="/catalog#auctions" className="inline-block text-[#F5F3EE] underline">
+          Вернуться на Главное
+        </Link>
+      </div>
+    );
+  }
+
+  const auction = auctionQuery.data;
+  const lots = auction.lots ?? [];
+  const missingMandatoryCount = auction.mandatory_missing_catalog_item_ids?.length ?? 0;
+
+  const wheelSectors = lots.map((lot) => ({
+    lot_id: lot.id,
+    title_name: lot.title.name,
+    effective_weight: lot.effective_weight,
+    probability: lot.probability,
+  }));
+
+  const canManageAuction = hasActivePremiumPrivileges(user);
+  const canSpin =
+    canManageAuction &&
+    auction.status === 'active' &&
+    !auction.spin &&
+    auction.total_effective_weight > 0;
+
+  const handleSpin = async (): Promise<SpinResultDTO> => {
+    setSpinDurationDraft(String(effectiveSpinDurationSec));
+    saveSpinDurationSec(effectiveSpinDurationSec);
+    setIsWheelAnimating(true);
+    try {
+      return await spinMutation.mutateAsync();
+    } catch (err) {
+      setIsWheelAnimating(false);
+      throw err;
+    }
+  };
+
+  const isWinnerRevealed = Boolean(auction.spin) && !isWheelAnimating && !spinMutation.isPending;
+
+  return (
+    <div className="space-y-8">
+      {/* Breadcrumb & title */}
+      <div className="space-y-3 border-b border-white/[0.08] pb-6">
+        <Link
+          to="/catalog#auctions"
+          className="inline-flex items-center gap-1.5 text-xs text-[#9A968E] hover:text-[#F5F3EE] transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Назад на Главное</span>
+        </Link>
+
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div>
+            <div className="text-xs text-[#9A968E] flex flex-wrap items-center gap-2 mb-1">
+              <span>{formatAuctionCategoriesLabel(auction.categories)}</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  auction.status === 'completed'
+                    ? 'text-[#22C55E] font-semibold'
+                    : auction.status === 'active'
+                    ? 'text-[#D4A853] font-semibold'
+                    : 'text-[#9A968E]'
+                }
+              >
+                {AUCTION_STATUS_LABELS[auction.status]}
+              </span>
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+              {auction.name}
+            </h1>
+          </div>
+
+          {canManageAuction && auction.status === 'draft' && (
+            <div className="flex flex-wrap items-center gap-3">
+              {user?.role === 'admin' && (
+                <Link
+                  to="/admin"
+                  className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]"
+                >
+                  Редактировать лоты
+                </Link>
+              )}
+              <button
+                type="button"
+                disabled={
+                  startMutation.isPending ||
+                  missingMandatoryCount > 0 ||
+                  auction.total_effective_weight <= 0
+                }
+                onClick={() => startMutation.mutate()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Зафиксировать и открыть колесо</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Warning banner if draft is missing mandatory invested lots */}
+      {auction.status === 'draft' && missingMandatoryCount > 0 && (
+        <div className="p-4 rounded-xl border border-[#EAB308]/35 bg-[#EAB308]/[0.07] flex items-start gap-3 text-sm text-[#FDE68A]">
+          <AlertTriangle className="w-5 h-5 text-[#EAB308] shrink-0 mt-0.5" />
+          <div>
+            Перед запуском необходимо добавить все лоты с инвестированными е-баллами. Не хватает
+            позиций: <strong className="font-mono tabular-nums">{missingMandatoryCount}</strong>.
+            Лоты без е-баллов добавляются по желанию.
+          </div>
+        </div>
+      )}
+
+      {/* Main 2-column stage: Wheel + Lot Weights */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Wheel primary anchor */}
+        <section className="lg:col-span-7 min-w-0 rounded-xl border border-white/[0.08] bg-[#141419] p-6 sm:p-8 space-y-4">
+          {canManageAuction && (
+            <div className="flex justify-end">
+              <label
+                title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs text-[#9A968E]"
+              >
+                <Timer className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                <span>Длительность</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_SPIN_DURATION_SEC}
+                  max={MAX_SPIN_DURATION_SEC}
+                  step={1}
+                  aria-label="Длительность прокрутки колеса в секундах"
+                  disabled={isWheelAnimating || spinMutation.isPending}
+                  value={spinDurationDraft}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSpinDurationDraft(next);
+                    const parsed = Number(next);
+                    if (
+                      next.trim() !== '' &&
+                      Number.isFinite(parsed) &&
+                      parsed >= MIN_SPIN_DURATION_SEC
+                    ) {
+                      saveSpinDurationSec(parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = clampSpinDurationSec(
+                      spinDurationDraft.trim() === ''
+                        ? DEFAULT_SPIN_DURATION_SEC
+                        : Number(spinDurationDraft)
+                    );
+                    setSpinDurationDraft(String(clamped));
+                    saveSpinDurationSec(clamped);
+                  }}
+                  className="w-14 px-1.5 py-0.5 rounded bg-[#141419] border border-white/12 font-mono text-xs tabular-nums text-center text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none disabled:opacity-50"
+                />
+                <span className="text-[11px] text-[#9A968E]">сек</span>
+              </label>
+            </div>
+          )}
+          <WheelCanvas
+            sectors={wheelSectors}
+            spinResult={auction.spin ?? null}
+            canSpin={canSpin}
+            isRequestingSpin={spinMutation.isPending}
+            onSpin={handleSpin}
+            spinDurationSec={effectiveSpinDurationSec}
+            onAnimationStateChange={setIsWheelAnimating}
+          />
+        </section>
+
+        {/* Lots & probabilities */}
+        <section className="lg:col-span-5 space-y-5">
+          <div className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+            <div className="p-5 border-b border-white/[0.08] flex items-center justify-between">
+              <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                Лоты и вероятности
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-[#D4A853]">
+                Всего вес: {auction.total_effective_weight}
+              </span>
+            </div>
+
+            {lots.length === 0 ? (
+              <div className="p-6 text-sm text-[#9A968E]">
+                В аукцион ещё не добавлены лоты.
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {lots.map((lot) => {
+                  const isWinner = isWinnerRevealed && auction.spin?.winner_lot_id === lot.id;
+                  return (
+                    <div
+                      key={lot.id}
+                      className={`p-4 flex items-center justify-between gap-4 ${
+                        isWinner ? 'bg-[#D4A853]/12' : ''
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p
+                            className={`text-sm font-semibold truncate ${
+                              isWinner ? 'text-[#D4A853]' : 'text-[#F5F3EE]'
+                            }`}
+                          >
+                            {lot.title.name}
+                          </p>
+                        </div>
+                        <div className="mt-1 text-xs text-[#9A968E] flex flex-wrap items-center gap-1.5">
+                          <span>{CATEGORY_LABELS[lot.category]}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            {lot.coins_total === 0 && lot.admin_bonus_weight === 0
+                              ? `0 е-баллов (баз. вес ${lot.effective_weight})`
+                              : `${lot.coins_total} е-баллов`}
+                          </span>
+                          {lot.admin_bonus_weight > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-[#D4A853]">
+                                +{lot.admin_bonus_weight} бонус
+                              </span>
+                            </>
+                          )}
+                          {lot.is_mandatory_min && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Обязательный</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono text-sm font-semibold tabular-nums text-[#F5F3EE]">
+                          {(lot.probability * 100).toFixed(1)}%
+                        </p>
+                        <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                          вес {lot.effective_weight}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Cryptographic Spin Audit Box */}
+          {isWinnerRevealed && auction.spin && (
+            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
+                <ShieldCheck className="w-4 h-4 text-[#22C55E]" />
+                <span>Протокол честности розыгрыша</span>
+              </div>
+              <dl className="space-y-2 text-xs">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9A968E]">Запустил розыгрыш</dt>
+                  <dd className="text-[#F5F3EE] font-medium">
+                    {auction.spin.created_by_admin_username}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9A968E]">Выпавшее число (roll)</dt>
+                  <dd className="font-mono tabular-nums text-[#D4A853]">
+                    {auction.spin.result_payload.roll_value} / {auction.spin.total_weight - 1}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#9A968E]">SHA-256 хеш (seed_hash)</dt>
+                  <dd className="mt-0.5 font-mono text-[11px] text-[#D4D0C8] break-all">
+                    {auction.spin.seed_hash}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[#9A968E]">Серверный seed</dt>
+                  <dd className="mt-0.5 font-mono text-[11px] text-[#9A968E] break-all">
+                    {auction.spin.seed}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

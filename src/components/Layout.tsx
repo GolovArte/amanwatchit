@@ -1,0 +1,310 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Coins, LogOut, Menu, X } from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
+import { useSiteTheme } from '../hooks/useSiteTheme';
+import {
+  NewYearAmbientBackdrop,
+  NewYearHeaderGarland,
+  NewYearSnowOverlay,
+  NewYearSnowflakeIcon,
+  SantaHatLogoAccent,
+} from './NewYearDecorations';
+import { USER_ROLE_LABELS } from '../types';
+
+interface ToastMessage {
+  id: number;
+  kind: 'success' | 'error' | 'info';
+  text: string;
+}
+
+interface ToastContextValue {
+  notify: (text: string, kind?: ToastMessage['kind']) => void;
+}
+
+const ToastContext = createContext<ToastContextValue | null>(null);
+
+export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const notify = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev, { id, kind, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{ notify }}>
+      {children}
+      <div
+        aria-live="polite"
+        className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
+      >
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={`pointer-events-auto px-4 py-3 rounded-lg border text-sm shadow-xl transition-all duration-200 ${
+              toast.kind === 'error'
+                ? 'bg-[#1D1214] border-[#EF4444]/40 text-[#FCA5A5]'
+                : toast.kind === 'success'
+                ? 'bg-[#111B15] border-[#22C55E]/40 text-[#86EFAC]'
+                : 'bg-[#1D1D24] border-white/12 text-[#F5F3EE]'
+            }`}
+          >
+            {toast.text}
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    throw new Error('useToast должен использоваться внутри ToastProvider');
+  }
+  return ctx;
+}
+
+export function Layout() {
+  const { user, logout } = useAuth();
+  const { newYearThemeEnabled } = useSiteTheme();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [headerHidden, setHeaderHidden] = useState(false);
+  const lastScrollYRef = useRef(0);
+
+  useEffect(() => {
+    setHeaderHidden(false);
+    setMobileMenuOpen(false);
+    lastScrollYRef.current = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (mobileMenuOpen) {
+      setHeaderHidden(false);
+    }
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    lastScrollYRef.current = window.scrollY || 0;
+
+    const handleScroll = () => {
+      // Ignore synthetic scrollY jumps caused by modal body-scroll-lock
+      if (document.body.style.position === 'fixed') return;
+
+      const currentY = Math.max(0, window.scrollY || 0);
+      const delta = currentY - lastScrollYRef.current;
+
+      if (mobileMenuOpen || currentY <= 72) {
+        setHeaderHidden(false);
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      if (delta > 8) {
+        setHeaderHidden(true);
+        lastScrollYRef.current = currentY;
+      } else if (delta < -8) {
+        setHeaderHidden(false);
+        lastScrollYRef.current = currentY;
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [mobileMenuOpen]);
+
+  const handleLogout = async () => {
+    await logout();
+    setMobileMenuOpen(false);
+    navigate('/login');
+  };
+
+  const navItems = [
+    { to: '/catalog', label: 'Главное' },
+    { to: '/winners', label: 'Победители' },
+    { to: '/watched', label: 'Просмотр' },
+    { to: '/calendar', label: 'Календарь' },
+    { to: '/profile', label: 'Профиль' },
+    ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
+  ];
+
+  return (
+    <div className="relative min-h-screen flex flex-col bg-[#0B0B0E] text-[#F5F3EE]">
+      {newYearThemeEnabled && (
+        <>
+          <NewYearAmbientBackdrop />
+          <NewYearSnowOverlay />
+        </>
+      )}
+
+      {/* Strict 3-zone top bar contract */}
+      <header
+        className={`sticky top-0 z-40 border-b backdrop-blur-md transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
+          headerHidden && !mobileMenuOpen
+            ? '-translate-y-[calc(100%+16px)] opacity-0 pointer-events-none'
+            : 'translate-y-0 opacity-100'
+        } ${
+          newYearThemeEnabled
+            ? 'border-[#D4A853]/25 bg-[#0B0D14]/92'
+            : 'border-white/[0.08] bg-[#0B0B0E]/92'
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <Link
+            to={user ? '/catalog' : '/login'}
+            className="relative font-display text-xl font-semibold tracking-tight text-[#F5F3EE] hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0"
+          >
+            {newYearThemeEnabled && <SantaHatLogoAccent />}
+            Aman Watch It
+          </Link>
+
+          {/* Zone 2: Concise single-line nav links */}
+          {user && (
+            <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium">
+              {navItems.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    `py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'text-[#F5F3EE] border-[#D4A853]'
+                        : 'text-[#9A968E] border-transparent hover:text-[#F5F3EE]'
+                    }`
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              ))}
+            </nav>
+          )}
+
+          {/* Zone 3: Single compact action / account balance zone */}
+          <div className="flex items-center gap-4 shrink-0">
+            {user ? (
+              <>
+                <Link
+                  to="/profile"
+                  className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"
+                  title="Баланс е-баллов и история операций"
+                >
+                  <Coins className="w-4 h-4 shrink-0" />
+                  <span className="font-mono font-semibold tabular-nums">
+                    {user.coins_balance.toLocaleString('ru-RU')}
+                  </span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Выйти</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((v) => !v)}
+                  aria-label="Открыть меню навигации"
+                  className="md:hidden p-2 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                >
+                  {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                </button>
+              </>
+            ) : location.pathname !== '/login' ? (
+              <Link
+                to="/login"
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#D4A853] text-[#0B0B0E] hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"
+              >
+                Войти
+              </Link>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Mobile navigation drawer */}
+        {user && mobileMenuOpen && (
+          <div className="md:hidden border-t border-white/[0.08] bg-[#141419] px-4 py-3 flex flex-col gap-1">
+            {navItems.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                onClick={() => setMobileMenuOpen(false)}
+                className={({ isActive }) =>
+                  `px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    isActive ? 'bg-[#1D1D24] text-[#D4A853]' : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                  }`
+                }
+              >
+                {item.label}
+              </NavLink>
+            ))}
+            <div className="pt-2 mt-2 border-t border-white/[0.08] flex items-center justify-between px-3">
+              <span className="text-xs text-[#9A968E]">
+                {user.username} · {USER_ROLE_LABELS[user.role]}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="text-xs font-medium text-[#EF4444] py-1.5 cursor-pointer"
+              >
+                Выйти
+              </button>
+            </div>
+          </div>
+        )}
+        {newYearThemeEnabled && <NewYearHeaderGarland />}
+      </header>
+
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <Outlet />
+      </main>
+
+      <footer
+        className={`relative z-10 border-t mt-12 transition-colors ${
+          newYearThemeEnabled
+            ? 'border-[#D4A853]/20 bg-gradient-to-t from-[#0D1320]/60 to-transparent'
+            : 'border-white/[0.08]'
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col md:flex-row items-center justify-between gap-3 md:gap-6 text-xs text-[#9A968E] text-center md:text-left">
+          <div className="flex flex-col sm:flex-row items-center justify-center md:justify-start gap-1.5 sm:gap-3 min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-display text-sm leading-none text-[#F5F3EE] whitespace-nowrap shrink-0">
+              {newYearThemeEnabled && (
+                <NewYearSnowflakeIcon className="w-3.5 h-3.5 text-[#93C5FD]/85 shrink-0" />
+              )}
+              <span>Aman Watch It</span>
+            </span>
+            <span aria-hidden="true" className="hidden sm:inline text-[#68655F] leading-none">
+              ·
+            </span>
+            <span className="leading-snug">
+              Данные и изображения предоставлены TMDB и IGDB. Идея Admin, Дизайн и реализация Gemini
+              Neon and Hydrogen
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-center md:justify-end gap-x-5 gap-y-2 shrink-0">
+            <Link
+              to="/terms"
+              className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
+            >
+              Пользовательское соглашение
+            </Link>
+            <Link
+              to="/about"
+              className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
+            >
+              О проекте и TMDB
+            </Link>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

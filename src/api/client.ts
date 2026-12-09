@@ -1,0 +1,577 @@
+import type {
+  AuctionDTO,
+  CalendarEventDTO,
+  CalendarScope,
+  CalendarSourceKind,
+  CatalogItemDTO,
+  CoinTransactionDTO,
+  IgdbSearchResultDTO,
+  LotBetDTO,
+  SiteAppearanceSettingsDTO,
+  SiteCatalogTitleDTO,
+  SpinResultDTO,
+  TitleCategory,
+  TitleRequestDTO,
+  TmdbSearchResultDTO,
+  UserDTO,
+  WatchedEntryDTO,
+  WatchedUserSummaryDTO,
+  WatchStatus,
+  WinnerDTO,
+} from '../types';
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export interface SetupStatusResponse {
+  needs_admin_setup: boolean;
+  tmdb_configured: boolean;
+  igdb_configured?: boolean;
+  daily_coins_amount: number;
+}
+
+const API_BASE = '/api/v1';
+
+async function requestJson<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    body?: unknown;
+  } = {}
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (method !== 'GET') {
+    headers['X-Requested-With'] = 'XMLHttpRequest';
+  }
+
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.body);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(0, 'Не удалось подключиться к серверу. Проверьте соединение и повторите попытку.');
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  let parsed: unknown = null;
+  if (contentType.includes('application/json')) {
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    const detail =
+      parsed &&
+      typeof parsed === 'object' &&
+      'detail' in parsed &&
+      typeof (parsed as { detail?: unknown }).detail === 'string'
+        ? (parsed as { detail: string }).detail
+        : `Ошибка запроса (HTTP ${response.status}).`;
+    throw new ApiError(response.status, detail);
+  }
+
+  return parsed as T;
+}
+
+export const api = {
+  getSetupStatus(): Promise<SetupStatusResponse> {
+    return requestJson<SetupStatusResponse>('/auth/setup-status');
+  },
+
+  setupFirstAdmin(username: string, password: string): Promise<UserDTO> {
+    return requestJson<UserDTO>('/auth/setup-admin', {
+      method: 'POST',
+      body: { username, password },
+    });
+  },
+
+  register(username: string, password: string): Promise<UserDTO> {
+    return requestJson<UserDTO>('/auth/register', {
+      method: 'POST',
+      body: { username, password },
+    });
+  },
+
+  registerPremium(username: string, password: string): Promise<UserDTO> {
+    return requestJson<UserDTO>('/auth/register-premium', {
+      method: 'POST',
+      body: { username, password },
+    });
+  },
+
+  login(username: string, password: string): Promise<UserDTO> {
+    return requestJson<UserDTO>('/auth/login', {
+      method: 'POST',
+      body: { username, password },
+    });
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+  },
+
+  getMe(): Promise<UserDTO> {
+    return requestJson<UserDTO>('/me');
+  },
+
+  async acceptTerms(): Promise<void> {
+    await requestJson<UserDTO>('/me/accept-terms', { method: 'POST' });
+  },
+
+  getMyTransactions(): Promise<CoinTransactionDTO[]> {
+    return requestJson<CoinTransactionDTO[]>('/me/transactions');
+  },
+
+  getMyBets(): Promise<LotBetDTO[]> {
+    return requestJson<LotBetDTO[]>('/me/bets');
+  },
+
+  searchTmdb(query: string): Promise<{ results: TmdbSearchResultDTO[] }> {
+    const params = new URLSearchParams({ q: query });
+    return requestJson<{ results: TmdbSearchResultDTO[] }>(`/metadata/search?${params.toString()}`);
+  },
+
+  searchIgdb(query: string): Promise<{ results: IgdbSearchResultDTO[] }> {
+    const params = new URLSearchParams({ q: query });
+    return requestJson<{ results: IgdbSearchResultDTO[] }>(
+      `/metadata/igdb/search?${params.toString()}`
+    );
+  },
+
+  listSiteTitles(searchQuery?: string): Promise<SiteCatalogTitleDTO[]> {
+    const q = searchQuery?.trim();
+    const qs = q ? `?${new URLSearchParams({ q }).toString()}` : '';
+    return requestJson<SiteCatalogTitleDTO[]>(`/titles${qs}`);
+  },
+
+  listRequests(status?: string): Promise<TitleRequestDTO[]> {
+    const qs = status ? `?${new URLSearchParams({ status }).toString()}` : '';
+    return requestJson<TitleRequestDTO[]>(`/requests${qs}`);
+  },
+
+  createRequest(payload: {
+    title_id?: number;
+    tmdb_id?: number;
+    igdb_id?: number;
+    media_type?: string;
+    name?: string;
+    original_name?: string;
+    overview?: string;
+    why_watch?: string;
+    release_date?: string;
+    poster_url?: string;
+    genres?: string[];
+    platforms?: string[];
+  }): Promise<TitleRequestDTO> {
+    return requestJson<TitleRequestDTO>('/requests', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  approveRequest(
+    requestId: number,
+    category: TitleCategory
+  ): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
+    return requestJson<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }>(
+      `/requests/${requestId}/approve`,
+      {
+        method: 'POST',
+        body: { category },
+      }
+    );
+  },
+
+  rejectRequest(requestId: number): Promise<TitleRequestDTO> {
+    return requestJson<TitleRequestDTO>(`/requests/${requestId}/reject`, {
+      method: 'POST',
+    });
+  },
+
+  listCatalog(
+    category?: TitleCategory | 'all',
+    includeArchived = false
+  ): Promise<CatalogItemDTO[]> {
+    const params = new URLSearchParams();
+    if (category && category !== 'all') {
+      params.set('category', category);
+    }
+    if (includeArchived) {
+      params.set('include_archived', 'true');
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson<CatalogItemDTO[]>(`/catalog${qs}`);
+  },
+
+  addCatalogItem(payload: {
+    title_id?: number;
+    tmdb_id?: number;
+    igdb_id?: number;
+    media_type?: string;
+    category?: TitleCategory;
+    name?: string;
+    original_name?: string;
+    overview?: string;
+    why_watch?: string;
+    release_date?: string;
+    poster_url?: string;
+    genres?: string[];
+    platforms?: string[];
+  }): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
+    return requestJson<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }>('/catalog', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateCatalogItem(
+    itemId: number,
+    updates: { category?: TitleCategory; status?: 'active' | 'archived' }
+  ): Promise<CatalogItemDTO> {
+    return requestJson<CatalogItemDTO>(`/catalog/${itemId}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  placeBet(
+    itemId: number,
+    amount: number
+  ): Promise<{ catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO }> {
+    return requestJson<{ catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO }>(
+      `/catalog/${itemId}/bet`,
+      {
+        method: 'POST',
+        body: { amount },
+      }
+    );
+  },
+
+  listCatalogBets(itemId: number): Promise<LotBetDTO[]> {
+    return requestJson<LotBetDTO[]>(`/catalog/${itemId}/bets`);
+  },
+
+  refundCatalogBets(
+    itemId: number
+  ): Promise<{ refunded_users: number; refunded_total: number; catalog_item: CatalogItemDTO }> {
+    return requestJson<{
+      refunded_users: number;
+      refunded_total: number;
+      catalog_item: CatalogItemDTO;
+    }>(`/catalog/${itemId}/refund`, {
+      method: 'POST',
+    });
+  },
+
+  listAuctions(): Promise<AuctionDTO[]> {
+    return requestJson<AuctionDTO[]>('/auctions');
+  },
+
+  getCurrentAuction(): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>('/auctions/current');
+  },
+
+  getAuction(auctionId: number): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}`);
+  },
+
+  createAuction(name: string, categories: TitleCategory[]): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>('/auctions', {
+      method: 'POST',
+      body: { name, categories },
+    });
+  },
+
+  updateAuction(
+    auctionId: number,
+    updates: { name?: string; categories?: TitleCategory[] }
+  ): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  launchAndSpinAuction(auctionId: number): Promise<SpinResultDTO> {
+    return requestJson<SpinResultDTO>(`/auctions/${auctionId}/launch-and-spin`, {
+      method: 'POST',
+    });
+  },
+
+  addAuctionLot(
+    auctionId: number,
+    catalogItemId: number,
+    adminBonusWeight = 0
+  ): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}/lots`, {
+      method: 'POST',
+      body: {
+        catalog_item_id: catalogItemId,
+        admin_bonus_weight: adminBonusWeight,
+      },
+    });
+  },
+
+  addMandatoryLots(auctionId: number): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}/lots/mandatory`, {
+      method: 'POST',
+    });
+  },
+
+  removeAuctionLot(auctionId: number, lotId: number): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}/lots/${lotId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  addCoinsToAuctionLot(
+    auctionId: number,
+    lotId: number,
+    amount: number
+  ): Promise<{ auction: AuctionDTO; coins_balance: number }> {
+    return requestJson<{ auction: AuctionDTO; coins_balance: number }>(
+      `/auctions/${auctionId}/lots/${lotId}/coins`,
+      {
+        method: 'POST',
+        body: { amount },
+      }
+    );
+  },
+
+  startAuction(auctionId: number): Promise<AuctionDTO> {
+    return requestJson<AuctionDTO>(`/auctions/${auctionId}/start`, {
+      method: 'POST',
+    });
+  },
+
+  spinAuction(auctionId: number): Promise<SpinResultDTO> {
+    return requestJson<SpinResultDTO>(`/auctions/${auctionId}/spin`, {
+      method: 'POST',
+    });
+  },
+
+  getAuctionResult(auctionId: number): Promise<SpinResultDTO> {
+    return requestJson<SpinResultDTO>(`/auctions/${auctionId}/result`);
+  },
+
+  listSpins(): Promise<SpinResultDTO[]> {
+    return requestJson<SpinResultDTO[]>('/spins');
+  },
+
+  listWinners(): Promise<WinnerDTO[]> {
+    return requestJson<WinnerDTO[]>('/winners');
+  },
+
+  returnWinnerToLots(
+    titleId: number,
+    category?: TitleCategory
+  ): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
+    return requestJson<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }>(
+      `/winners/${titleId}/return`,
+      {
+        method: 'POST',
+        body: category ? { category } : {},
+      }
+    );
+  },
+
+  listWatchedUsers(): Promise<WatchedUserSummaryDTO[]> {
+    return requestJson<WatchedUserSummaryDTO[]>('/watched/users');
+  },
+
+  listWatched(userId?: number, status?: WatchStatus): Promise<WatchedEntryDTO[]> {
+    const params = new URLSearchParams();
+    if (userId !== undefined) {
+      params.set('user_id', String(userId));
+    }
+    if (status) {
+      params.set('status', status);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson<WatchedEntryDTO[]>(`/watched${qs}`);
+  },
+
+  listWatchedReviews(entryId: number): Promise<WatchedEntryDTO[]> {
+    return requestJson<WatchedEntryDTO[]>(`/watched/${entryId}/reviews`);
+  },
+
+  createWatched(payload: {
+    title_id?: number;
+    tmdb_id?: number;
+    igdb_id?: number;
+    media_type?: 'movie' | 'tv' | 'game';
+    name?: string;
+    category?: TitleCategory;
+    watch_status?: WatchStatus;
+    watched_season?: number;
+    watched_episode?: number;
+    seasons?: Array<{ season_number: number; episode_count: number; name?: string }>;
+    watched_date?: string;
+    rating?: number | null;
+    notes?: string;
+  }): Promise<WatchedEntryDTO> {
+    return requestJson<WatchedEntryDTO>('/watched', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateWatched(
+    entryId: number,
+    payload: {
+      watch_status?: WatchStatus;
+      category?: TitleCategory;
+      watched_season?: number;
+      watched_episode?: number;
+      watched_date?: string;
+      rating?: number | null;
+      notes?: string | null;
+    }
+  ): Promise<WatchedEntryDTO> {
+    return requestJson<WatchedEntryDTO>(`/watched/${entryId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  promoteWatchedToLot(
+    entryId: number
+  ): Promise<{ catalog_item: CatalogItemDTO; entry: WatchedEntryDTO }> {
+    return requestJson<{ catalog_item: CatalogItemDTO; entry: WatchedEntryDTO }>(
+      `/watched/${entryId}/add-lot`,
+      {
+        method: 'POST',
+      }
+    );
+  },
+
+  deleteWatched(entryId: number): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/watched/${entryId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listCalendarEvents(): Promise<CalendarEventDTO[]> {
+    return requestJson<CalendarEventDTO[]>('/calendar');
+  },
+
+  createCalendarEvent(payload: {
+    calendar_scope?: CalendarScope;
+    source_kind?: CalendarSourceKind;
+    event_date: string;
+    event_time?: string;
+    title?: string;
+    title_id?: number;
+    tmdb_id?: number;
+    igdb_id?: number;
+    media_type?: 'movie' | 'tv' | 'game';
+    description?: string;
+  }): Promise<CalendarEventDTO> {
+    return requestJson<CalendarEventDTO>('/calendar', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  deleteCalendarEvent(eventId: number): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/calendar/${eventId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listAdminTransactions(): Promise<CoinTransactionDTO[]> {
+    return requestJson<CoinTransactionDTO[]>('/admin/transactions');
+  },
+
+  listAdminUsers(): Promise<UserDTO[]> {
+    return requestJson<UserDTO[]>('/admin/users');
+  },
+
+  updateAdminUser(
+    userId: number,
+    updates: { role?: 'user' | 'premium'; premium_active?: boolean }
+  ): Promise<UserDTO> {
+    return requestJson<UserDTO>(`/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  adminGrantCoins(
+    userId: number,
+    amount: number
+  ): Promise<{ user_id: number; coins_balance: number; amount: number }> {
+    return requestJson<{ user_id: number; coins_balance: number; amount: number }>(
+      '/admin/grant-coins',
+      {
+        method: 'POST',
+        body: { user_id: userId, amount },
+      }
+    );
+  },
+
+  getSiteAppearanceSettings(): Promise<SiteAppearanceSettingsDTO> {
+    return requestJson<SiteAppearanceSettingsDTO>('/settings/appearance');
+  },
+
+  subscribeSiteAppearanceSettings(
+    onChange: (settings: SiteAppearanceSettingsDTO) => void
+  ): () => void {
+    let active = true;
+
+    const sync = () => {
+      api
+        .getSiteAppearanceSettings()
+        .then((settings) => {
+          if (active) onChange(settings);
+        })
+        .catch(() => {
+          // Ignore transient network errors while polling theme settings
+        });
+    };
+
+    sync();
+    const intervalId = window.setInterval(sync, 30_000);
+    const handleFocus = () => sync();
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+    };
+  },
+
+  updateSiteAppearanceSettings(newYearThemeEnabled: boolean): Promise<SiteAppearanceSettingsDTO> {
+    return requestJson<SiteAppearanceSettingsDTO>('/settings/appearance', {
+      method: 'PATCH',
+      body: { new_year_theme_enabled: newYearThemeEnabled },
+    });
+  },
+};

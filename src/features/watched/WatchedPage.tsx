@@ -1,0 +1,4175 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowUp,
+  Bookmark,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Film,
+  Gamepad2,
+  Gavel,
+  MessageSquare,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Search,
+  Star,
+  Trash2,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
+import { PosterImage } from '../../components/PosterImage';
+import { WatchRezkaButton } from '../../components/WatchRezkaButton';
+import { useToast } from '../../components/Layout';
+import { useAuth } from '../../hooks/useAuth';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import {
+  CATEGORY_LABELS,
+  getWatchStatusLabel,
+  isGameEntry,
+  normalizeTitleCategory,
+  type IgdbSearchResultDTO,
+  type SiteCatalogTitleDTO,
+  type TitleCategory,
+  type TmdbSearchResultDTO,
+  type WatchedEntryDTO,
+  type WatchedUserSummaryDTO,
+  type WatchStatus,
+} from '../../types';
+
+type MediaDomain = 'video' | 'game';
+
+const CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: string }> = [
+  { value: 'all', label: 'Все категории' },
+  { value: 'movie', label: 'Фильмы' },
+  { value: 'series', label: 'Сериалы' },
+  { value: 'cartoon', label: 'Мультфильмы / Аниме' },
+  { value: 'other', label: 'Другое' },
+];
+
+const CAROUSEL_ORDER: WatchStatus[] = ['watched', 'watching', 'plan_to_watch'];
+const WATCHED_PAGE_BG_URL = '/assets/aistudio/wmc-swr-ed194d544_1_fdb6a73b.webp';
+const COMPLETED_GAMES_BG_URL = '/assets/aistudio/HY8rzJHXsAADcTb_76eacc35.jpg';
+const PLAYING_GAMES_BG_URL = '/assets/aistudio/e28b0602-15bd-4b75-bd3c-929674abbae5_fabba8a3.png';
+const PLANNED_GAMES_BG_URL =
+  '/assets/aistudio/in-ace-combat-8-wings-of-theve-every-time-she-is-on-the-v0-qrnp3vpvby6g1_479c118e.webp';
+const TAB_BG_URLS: Record<WatchStatus, string> = {
+  watched: '/assets/aistudio/images__1__9ec27a64.jpg',
+  watching: '/assets/aistudio/images__3__5fdaa34c.jpg',
+  plan_to_watch: '/assets/aistudio/Peacemaker_-_Title_Card_36da1911.webp',
+};
+
+function getTabBgUrl(status: WatchStatus, isGames: boolean): string {
+  if (isGames) {
+    if (status === 'watched') return COMPLETED_GAMES_BG_URL;
+    if (status === 'watching') return PLAYING_GAMES_BG_URL;
+    if (status === 'plan_to_watch') return PLANNED_GAMES_BG_URL;
+  }
+  return TAB_BG_URLS[status];
+}
+
+function parseWatchTabParam(raw: string | null): WatchStatus {
+  if (raw === 'watching' || raw === 'plan_to_watch' || raw === 'watched') {
+    return raw;
+  }
+  return 'watched';
+}
+
+function parseMediaDomainParam(raw: string | null): MediaDomain {
+  return raw === 'games' || raw === 'game' ? 'game' : 'video';
+}
+
+function getStatusIcon(status: WatchStatus) {
+  if (status === 'watching') return Play;
+  if (status === 'plan_to_watch') return Bookmark;
+  return CheckCircle2;
+}
+
+const SHORT_MONTHS_GENITIVE_RU = [
+  'янв',
+  'фев',
+  'мар',
+  'апр',
+  'мая',
+  'июн',
+  'июл',
+  'авг',
+  'сен',
+  'окт',
+  'ноя',
+  'дек',
+];
+
+const SHORT_MONTHS_NOMINATIVE_RU = [
+  'янв',
+  'фев',
+  'мар',
+  'апр',
+  'май',
+  'июн',
+  'июл',
+  'авг',
+  'сен',
+  'окт',
+  'ноя',
+  'дек',
+];
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getCurrentMonthIso(): string {
+  return getTodayIso().slice(0, 7);
+}
+
+function formatDateRu(isoDate: string): string {
+  const trimmed = isoDate.trim();
+  const monthOnlyMatch = /^(\d{4})-(\d{2})$/.exec(trimmed);
+  if (monthOnlyMatch) {
+    const year = monthOnlyMatch[1];
+    const monthIndex = Number(monthOnlyMatch[2]) - 1;
+    const monthLabel = SHORT_MONTHS_NOMINATIVE_RU[monthIndex];
+    if (monthLabel) {
+      return `${monthLabel} ${year}`;
+    }
+  }
+
+  const fullDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (fullDateMatch) {
+    const year = fullDateMatch[1];
+    const monthIndex = Number(fullDateMatch[2]) - 1;
+    const day = Number(fullDateMatch[3]);
+    const monthLabel = SHORT_MONTHS_GENITIVE_RU[monthIndex];
+    if (monthLabel && day >= 1 && day <= 31) {
+      return `${day} ${monthLabel} ${year}`;
+    }
+  }
+
+  return trimmed;
+}
+
+/** Backend stores 1..10 half-star steps (1 = 0.5★, 10 = 5★). */
+function formatStars(halfSteps: number): string {
+  const stars = halfSteps / 2;
+  return Number.isInteger(stars) ? `${stars}` : stars.toFixed(1);
+}
+
+interface StarRatingInputProps {
+  id?: string;
+  value: number | null;
+  onChange: (next: number | null) => void;
+}
+
+function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
+  const [hoverValue, setHoverValue] = useState<number | null>(null);
+  const displayValue = hoverValue ?? value ?? 0;
+
+  return (
+    <div
+      id={id}
+      role="radiogroup"
+      aria-label="Оценка от 0.5 до 5 звёзд"
+      onMouseLeave={() => setHoverValue(null)}
+      className="w-full px-3 py-1.5 min-h-[38px] rounded-lg bg-[#0B0B0E] border border-white/12 focus-within:border-[#D4A853] transition-colors flex items-center justify-between gap-2"
+    >
+      <div className="flex items-center gap-1">
+        {[1, 2, 3, 4, 5].map((starIndex) => {
+          const fullStep = starIndex * 2;
+          const halfStep = fullStep - 1;
+          const fillState =
+            displayValue >= fullStep ? 'full' : displayValue >= halfStep ? 'half' : 'empty';
+          const isHoveredTarget = hoverValue === halfStep || hoverValue === fullStep;
+          const isHoveredTrail = hoverValue !== null && displayValue >= halfStep && !isHoveredTarget;
+
+          return (
+            <div
+              key={starIndex}
+              className={`relative w-6 h-6 shrink-0 transition-transform duration-150 ease-out ${
+                isHoveredTarget
+                  ? 'scale-125 -translate-y-0.5 drop-shadow-[0_0_8px_rgba(212,168,83,0.65)]'
+                  : isHoveredTrail
+                    ? 'scale-110 drop-shadow-[0_0_4px_rgba(212,168,83,0.3)]'
+                    : 'scale-100'
+              }`}
+            >
+              {/* Base empty star */}
+              <Star
+                aria-hidden="true"
+                className="w-6 h-6 text-white/20 transition-colors duration-150"
+              />
+
+              {/* Filled gold overlay (0%, 50%, or 100%) */}
+              <span
+                aria-hidden="true"
+                className={`absolute inset-y-0 left-0 overflow-hidden pointer-events-none transition-all duration-150 ease-out ${
+                  fillState === 'full' ? 'w-full' : fillState === 'half' ? 'w-1/2' : 'w-0'
+                }`}
+              >
+                <Star className="w-6 h-6 shrink-0 text-[#D4A853] fill-[#D4A853]" />
+              </span>
+
+              {/* Left half-star interactive hit target */}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={value === halfStep}
+                aria-label={`${formatStars(halfStep)} из 5 звёзд`}
+                onMouseEnter={() => setHoverValue(halfStep)}
+                onFocus={() => setHoverValue(halfStep)}
+                onBlur={() => setHoverValue(null)}
+                onClick={() => onChange(value === halfStep ? null : halfStep)}
+                className="absolute inset-y-0 left-0 w-1/2 cursor-pointer focus:outline-none"
+              />
+
+              {/* Right full-star interactive hit target */}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={value === fullStep}
+                aria-label={`${formatStars(fullStep)} из 5 звёзд`}
+                onMouseEnter={() => setHoverValue(fullStep)}
+                onFocus={() => setHoverValue(fullStep)}
+                onBlur={() => setHoverValue(null)}
+                onClick={() => onChange(value === fullStep ? null : fullStep)}
+                className="absolute inset-y-0 right-0 w-1/2 cursor-pointer focus:outline-none"
+              />
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        <span
+          className={`font-mono text-xs tabular-nums transition-colors duration-150 ${
+            displayValue > 0 ? 'font-semibold text-[#D4A853]' : 'text-[#68655F]'
+          }`}
+        >
+          {displayValue > 0 ? `${formatStars(displayValue)} / 5` : 'Без оценки'}
+        </span>
+        {value !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              setHoverValue(null);
+              onChange(null);
+            }}
+            aria-label="Сбросить оценку"
+            className="p-0.5 rounded text-[#68655F] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StarRatingDisplay({ rating }: { rating: number }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5"
+      aria-label={`Оценка ${formatStars(rating)} из 5`}
+    >
+      <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+        {[1, 2, 3, 4, 5].map((starIndex) => {
+          const fullStep = starIndex * 2;
+          const halfStep = fullStep - 1;
+          const fillState =
+            rating >= fullStep ? 'full' : rating >= halfStep ? 'half' : 'empty';
+          return (
+            <span key={starIndex} className="relative w-3.5 h-3.5 shrink-0">
+              <Star className="w-3.5 h-3.5 text-white/15" />
+              <span
+                className={`absolute inset-y-0 left-0 overflow-hidden ${
+                  fillState === 'full' ? 'w-full' : fillState === 'half' ? 'w-1/2' : 'w-0'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5 shrink-0 text-[#D4A853] fill-[#D4A853]" />
+              </span>
+            </span>
+          );
+        })}
+      </span>
+      <span className="font-mono text-xs font-semibold tabular-nums text-[#D4A853]">
+        {formatStars(rating)}/5
+      </span>
+    </span>
+  );
+}
+
+const QUICK_ADD_STATUS_KEYS: WatchStatus[] = ['watched', 'watching', 'plan_to_watch'];
+
+interface QuickAddToListMenuProps {
+  titleName: string;
+  currentOwnStatus: WatchStatus | null;
+  isPending: boolean;
+  pendingStatus: WatchStatus | null;
+  onSelectStatus: (status: WatchStatus) => void;
+  showListOptions?: boolean;
+  lotStatus?: WatchedEntryDTO['lot_status'];
+  isPromotingLot?: boolean;
+  onPromoteLot?: () => void;
+  fullWidth?: boolean;
+  compactFullWidth?: boolean;
+  isGame?: boolean;
+}
+
+function QuickAddToListMenu({
+  titleName,
+  currentOwnStatus,
+  isPending,
+  pendingStatus,
+  onSelectStatus,
+  showListOptions = true,
+  lotStatus,
+  isPromotingLot = false,
+  onPromoteLot,
+  fullWidth = false,
+  compactFullWidth = false,
+  isGame = false,
+}: QuickAddToListMenuProps) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const canPromoteLot = Boolean(onPromoteLot && lotStatus && lotStatus !== 'in_lots');
+  const isBusy = isPending || isPromotingLot;
+  const buttonLabel = isPromotingLot
+    ? lotStatus === 'winner'
+      ? 'Возвращаем...'
+      : 'Добавляем...'
+    : isPending
+      ? 'Добавляем...'
+      : 'Добавить в';
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  if (!showListOptions && !canPromoteLot) {
+    return null;
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      className={`relative ${fullWidth || compactFullWidth ? 'w-full' : 'inline-block'}`}
+    >
+      <button
+        type="button"
+        disabled={isBusy}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Добавить «${titleName}»`}
+        onClick={() => setOpen((prev) => !prev)}
+        className={`${
+          fullWidth
+            ? 'w-full justify-center py-2 px-3 text-xs rounded-lg'
+            : compactFullWidth
+              ? 'w-full justify-center px-2.5 py-1 text-[11px] rounded-md'
+              : 'px-2.5 py-1 text-[11px] rounded-md'
+        } inline-flex items-center gap-1.5 border border-[#D4A853]/45 bg-[#D4A853]/12 font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/60 disabled:opacity-45 transition-colors duration-150 whitespace-nowrap cursor-pointer`}
+      >
+        <Plus className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0`} />
+        <span>{buttonLabel}</span>
+        <ChevronDown
+          className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 transition-transform duration-150 ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {/* Upward popover with seamless hover bridge (pb-1.5) so cursor never drops hover */}
+      <div
+        role="menu"
+        aria-label={`Выбор назначения для «${titleName}»`}
+        className={`absolute ${
+          fullWidth
+            ? 'left-0 right-0'
+            : compactFullWidth
+              ? 'left-0 right-0 min-w-[180px] max-w-[calc(100vw-2rem)]'
+              : 'left-0 sm:left-auto sm:right-0 w-48 sm:w-52 max-w-[calc(100vw-2rem)]'
+        } bottom-full pb-1.5 z-50 transition-all duration-150 ease-out origin-bottom-left sm:origin-bottom-right ${
+          open
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 translate-y-1 pointer-events-none'
+        }`}
+      >
+        <div className="rounded-lg border border-[#D4A853]/30 bg-[#141419]/98 backdrop-blur-md shadow-[0_14px_36px_rgba(0,0,0,0.8)] py-1">
+          {showListOptions &&
+            QUICK_ADD_STATUS_KEYS.map((statusKey) => {
+              const Icon = getStatusIcon(statusKey);
+              const isAlreadyHere = currentOwnStatus === statusKey;
+              const isSavingThis = isPending && pendingStatus === statusKey;
+              const label = getWatchStatusLabel(statusKey, isGame);
+              return (
+                <button
+                  key={statusKey}
+                  type="button"
+                  role="menuitem"
+                  disabled={isBusy || isAlreadyHere}
+                  onClick={() => {
+                    setOpen(false);
+                    onSelectStatus(statusKey);
+                  }}
+                  className={`w-full px-3 py-2 text-left text-xs font-medium flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+                    isAlreadyHere
+                      ? 'text-[#9A968E] bg-white/[0.03] cursor-default'
+                      : 'text-[#F5F3EE] hover:bg-[#D4A853]/15 hover:text-[#D4A853] focus-visible:bg-[#D4A853]/15 focus-visible:text-[#D4A853] focus-visible:outline-none cursor-pointer disabled:opacity-50'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isAlreadyHere ? 'text-[#22C55E]' : 'text-[#D4A853]/80'
+                      }`}
+                    />
+                    <span className="truncate">
+                      {isSavingThis ? 'Сохраняем...' : label}
+                    </span>
+                  </span>
+                  {isAlreadyHere && (
+                    <Check
+                      aria-label="Уже в этом разделе"
+                      className="w-3.5 h-3.5 text-[#22C55E] shrink-0"
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+          {canPromoteLot && onPromoteLot && (
+            <>
+              {showListOptions && <hr className="border-0 h-px bg-white/10 my-1" />}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onPromoteLot();
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-medium flex items-center gap-2 text-[#F5F3EE] hover:bg-[#D4A853]/15 hover:text-[#D4A853] focus-visible:bg-[#D4A853]/15 focus-visible:text-[#D4A853] focus-visible:outline-none transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {lotStatus === 'winner' ? (
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0 text-[#D4A853]/80" />
+                ) : (
+                  <Gavel className="w-3.5 h-3.5 shrink-0 text-[#D4A853]/80" />
+                )}
+                <span className="truncate">
+                  {isPromotingLot
+                    ? lotStatus === 'winner'
+                      ? 'Возвращаем...'
+                      : 'Добавляем...'
+                    : lotStatus === 'winner'
+                      ? 'Вернуть в лоты'
+                      : 'Добавить лот'}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function WatchedPage() {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [mediaDomain, setMediaDomain] = useState<MediaDomain>(() =>
+    parseMediaDomainParam(searchParams.get('mode'))
+  );
+  const isGamesDomain = mediaDomain === 'game';
+  const [activeStatus, setActiveStatus] = useState<WatchStatus>(() =>
+    parseWatchTabParam(searchParams.get('tab'))
+  );
+  const [exitingStatus, setExitingStatus] = useState<WatchStatus | null>(null);
+  const [carouselAnimKey, setCarouselAnimKey] = useState(0);
+  const carouselTimerRef = useRef<number | null>(null);
+  const [selectedUserFilter, setSelectedUserFilter] = useState<'all' | number>('all');
+  const [searchText, setSearchText] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<TitleCategory | 'all'>('all');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [formTargetStatus, setFormTargetStatus] = useState<WatchStatus>(() =>
+    parseWatchTabParam(searchParams.get('tab'))
+  );
+  const [movingEntry, setMovingEntry] = useState<WatchedEntryDTO | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<WatchedEntryDTO | null>(null);
+  const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
+  const [editNotesDraft, setEditNotesDraft] = useState('');
+  const [editRatingDraft, setEditRatingDraft] = useState<number | null>(null);
+
+  const switchWatchStatus = useCallback(
+    (nextStatus: WatchStatus) => {
+      if (nextStatus === activeStatus) return;
+      if (carouselTimerRef.current !== null) {
+        window.clearTimeout(carouselTimerRef.current);
+      }
+      setExitingStatus(activeStatus);
+      setActiveStatus(nextStatus);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextStatus === 'watched') {
+            next.delete('tab');
+          } else {
+            next.set('tab', nextStatus);
+          }
+          return next;
+        },
+        { replace: true }
+      );
+      setCarouselAnimKey((k) => k + 1);
+      if (showAddForm && !movingEntry) {
+        setFormTargetStatus(nextStatus);
+      }
+      carouselTimerRef.current = window.setTimeout(() => {
+        setExitingStatus(null);
+        carouselTimerRef.current = null;
+      }, 420);
+    },
+    [activeStatus, setSearchParams, showAddForm, movingEntry]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (carouselTimerRef.current !== null) {
+        window.clearTimeout(carouselTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Unified title picker & add form state
+  const [titleQuery, setTitleQuery] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [selectedSiteTitle, setSelectedSiteTitle] = useState<SiteCatalogTitleDTO | null>(null);
+  const [selectedTmdbItem, setSelectedTmdbItem] = useState<TmdbSearchResultDTO | null>(null);
+  const [tmdbResults, setTmdbResults] = useState<TmdbSearchResultDTO[]>([]);
+  const [tmdbSearching, setTmdbSearching] = useState(false);
+  const [tmdbError, setTmdbError] = useState<string | null>(null);
+  const [tmdbHasSearched, setTmdbHasSearched] = useState(false);
+  const tmdbReqSeqRef = useRef(0);
+  const [selectedIgdbItem, setSelectedIgdbItem] = useState<IgdbSearchResultDTO | null>(null);
+  const [igdbResults, setIgdbResults] = useState<IgdbSearchResultDTO[]>([]);
+  const [igdbSearching, setIgdbSearching] = useState(false);
+  const [igdbError, setIgdbError] = useState<string | null>(null);
+  const [igdbHasSearched, setIgdbHasSearched] = useState(false);
+  const igdbReqSeqRef = useRef(0);
+  const titlePickerRef = useRef<HTMLDivElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const addFormRef = useRef<HTMLFormElement | null>(null);
+  const [category, setCategory] = useState<TitleCategory>(() =>
+    parseMediaDomainParam(searchParams.get('mode')) === 'game' ? 'game' : 'movie'
+  );
+  const [manualSeasonsCount, setManualSeasonsCount] = useState('');
+  const [manualEpisodesCount, setManualEpisodesCount] = useState('');
+  const [watchedDate, setWatchedDate] = useState(getCurrentMonthIso);
+  const [includeWatchedDay, setIncludeWatchedDay] = useState(false);
+  const [rating, setRating] = useState<number | null>(null);
+  const [notes, setNotes] = useState('');
+
+  const switchMediaDomain = useCallback(
+    (nextDomain: MediaDomain) => {
+      if (nextDomain === mediaDomain) return;
+      setMediaDomain(nextDomain);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextDomain === 'game') {
+            next.set('mode', 'games');
+          } else {
+            next.delete('mode');
+          }
+          return next;
+        },
+        { replace: true }
+      );
+      setSearchText('');
+      setCategoryFilter('all');
+      setMovingEntry(null);
+      setSelectedSiteTitle(null);
+      setSelectedTmdbItem(null);
+      setSelectedIgdbItem(null);
+      setTitleQuery('');
+      setPickerOpen(false);
+      setTmdbResults([]);
+      setTmdbError(null);
+      setTmdbHasSearched(false);
+      setIgdbResults([]);
+      setIgdbError(null);
+      setIgdbHasSearched(false);
+      setCategory(nextDomain === 'game' ? 'game' : 'movie');
+      setManualSeasonsCount('');
+      setManualEpisodesCount('');
+    },
+    [mediaDomain, setSearchParams]
+  );
+
+  const runTmdbSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      setTmdbResults([]);
+      setTmdbError(null);
+      setTmdbHasSearched(false);
+      setTmdbSearching(false);
+      return;
+    }
+    const reqId = ++tmdbReqSeqRef.current;
+    setTmdbSearching(true);
+    setTmdbError(null);
+    setTmdbHasSearched(true);
+    try {
+      const res = await api.searchTmdb(q);
+      if (reqId !== tmdbReqSeqRef.current) return;
+      setTmdbResults(res.results);
+    } catch (err) {
+      if (reqId !== tmdbReqSeqRef.current) return;
+      setTmdbResults([]);
+      setTmdbError(err instanceof ApiError ? err.detail : 'Ошибка поиска в TMDB.');
+    } finally {
+      if (reqId === tmdbReqSeqRef.current) {
+        setTmdbSearching(false);
+      }
+    }
+  }, []);
+
+  const runIgdbSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      setIgdbResults([]);
+      setIgdbError(null);
+      setIgdbHasSearched(false);
+      setIgdbSearching(false);
+      return;
+    }
+    const reqId = ++igdbReqSeqRef.current;
+    setIgdbSearching(true);
+    setIgdbError(null);
+    setIgdbHasSearched(true);
+    try {
+      const res = await api.searchIgdb(q);
+      if (reqId !== igdbReqSeqRef.current) return;
+      setIgdbResults(res.results);
+    } catch (err) {
+      if (reqId !== igdbReqSeqRef.current) return;
+      setIgdbResults([]);
+      setIgdbError(err instanceof ApiError ? err.detail : 'Ошибка поиска в IGDB.');
+    } finally {
+      if (reqId === igdbReqSeqRef.current) {
+        setIgdbSearching(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showAddForm || selectedSiteTitle || selectedTmdbItem || selectedIgdbItem) {
+      return;
+    }
+    const q = titleQuery.trim();
+    if (q.length < 2) {
+      tmdbReqSeqRef.current += 1;
+      igdbReqSeqRef.current += 1;
+      setTmdbResults([]);
+      setTmdbError(null);
+      setTmdbHasSearched(false);
+      setTmdbSearching(false);
+      setIgdbResults([]);
+      setIgdbError(null);
+      setIgdbHasSearched(false);
+      setIgdbSearching(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (isGamesDomain) {
+        void runIgdbSearch(q);
+      } else {
+        void runTmdbSearch(q);
+      }
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [
+    showAddForm,
+    selectedSiteTitle,
+    selectedTmdbItem,
+    selectedIgdbItem,
+    titleQuery,
+    isGamesDomain,
+    runTmdbSearch,
+    runIgdbSearch,
+  ]);
+
+  // Close unified title picker dropdown on outside click
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (titlePickerRef.current && !titlePickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [pickerOpen]);
+
+  const isViewingAll = selectedUserFilter === 'all';
+  const isViewingOwnList = !isViewingAll && user?.id === selectedUserFilter;
+
+  const watchedUsersQuery = useQuery({
+    queryKey: ['watched-users'],
+    queryFn: api.listWatchedUsers,
+  });
+
+  const watchedQuery = useQuery({
+    queryKey: ['watched', 'all-statuses', selectedUserFilter],
+    queryFn: () =>
+      api.listWatched(selectedUserFilter === 'all' ? undefined : selectedUserFilter),
+  });
+
+  const allWatchedForDomainCountsQuery = useQuery({
+    queryKey: ['watched', 'all-for-domain-counts'],
+    queryFn: () => api.listWatched(),
+    enabled: !isViewingAll,
+  });
+
+  const myAllWatchedQuery = useQuery({
+    queryKey: ['watched', 'my-all', user?.id],
+    queryFn: () => api.listWatched(user?.id),
+    enabled: Boolean(user?.id) && !isViewingOwnList && !isViewingAll,
+  });
+
+  const siteTitlesQuery = useQuery({
+    queryKey: ['site-titles'],
+    queryFn: () => api.listSiteTitles(),
+    refetchOnMount: 'always',
+  });
+
+  const reviewsQuery = useQuery({
+    queryKey: ['watched-reviews', selectedEntry?.id],
+    queryFn: () => api.listWatchedReviews(selectedEntry!.id),
+    enabled: Boolean(selectedEntry),
+  });
+
+  useBodyScrollLock(Boolean(selectedEntry));
+
+  // Reset inline note/review editor when switching or closing the modal
+  useEffect(() => {
+    setEditingEntryId(null);
+    setEditNotesDraft('');
+    setEditRatingDraft(null);
+  }, [selectedEntry?.id]);
+
+  // Close expanded card modal on Escape
+  useEffect(() => {
+    if (!selectedEntry) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedEntry(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedEntry]);
+
+  const domainWatchedData = useMemo(
+    () => (watchedQuery.data ?? []).filter((e) => isGameEntry(e.category, e.title) === isGamesDomain),
+    [watchedQuery.data, isGamesDomain]
+  );
+
+  const allDomainWatchedEntries = useMemo(() => {
+    const raw = isViewingAll
+      ? (watchedQuery.data ?? [])
+      : (allWatchedForDomainCountsQuery.data ?? watchedQuery.data ?? []);
+    return raw.filter((e) => isGameEntry(e.category, e.title) === isGamesDomain);
+  }, [isViewingAll, watchedQuery.data, allWatchedForDomainCountsQuery.data, isGamesDomain]);
+
+  const domainCountsByUser = useMemo(() => {
+    const map = new Map<number, { watched: number; watching: number; plan_to_watch: number }>();
+    for (const item of allDomainWatchedEntries) {
+      let bucket = map.get(item.added_by_user_id);
+      if (!bucket) {
+        bucket = { watched: 0, watching: 0, plan_to_watch: 0 };
+        map.set(item.added_by_user_id, bucket);
+      }
+      if (item.watch_status === 'watching') {
+        bucket.watching += 1;
+      } else if (item.watch_status === 'plan_to_watch') {
+        bucket.plan_to_watch += 1;
+      } else {
+        bucket.watched += 1;
+      }
+    }
+    return map;
+  }, [allDomainWatchedEntries]);
+
+  const getUserStatusCount = useCallback(
+    (u: WatchedUserSummaryDTO, status: WatchStatus) => {
+      const bucket = domainCountsByUser.get(u.id);
+      if (!bucket) return 0;
+      if (status === 'watching') return bucket.watching;
+      if (status === 'plan_to_watch') return bucket.plan_to_watch;
+      return bucket.watched;
+    },
+    [domainCountsByUser]
+  );
+
+  const selectedUser = useMemo(
+    () =>
+      selectedUserFilter === 'all'
+        ? null
+        : ((watchedUsersQuery.data ?? []).find((u) => u.id === selectedUserFilter) ?? null),
+    [watchedUsersQuery.data, selectedUserFilter]
+  );
+
+  const tabCounts = useMemo(() => {
+    const targetUserId = selectedUserFilter === 'all' ? user?.id : selectedUserFilter;
+    if (!targetUserId) {
+      return { watched: 0, watching: 0, plan_to_watch: 0 };
+    }
+    const bucket = domainCountsByUser.get(targetUserId);
+    if (bucket) return bucket;
+    return {
+      watched: domainWatchedData.filter(
+        (e) => e.added_by_user_id === targetUserId && e.watch_status === 'watched'
+      ).length,
+      watching: domainWatchedData.filter(
+        (e) => e.added_by_user_id === targetUserId && e.watch_status === 'watching'
+      ).length,
+      plan_to_watch: domainWatchedData.filter(
+        (e) => e.added_by_user_id === targetUserId && e.watch_status === 'plan_to_watch'
+      ).length,
+    };
+  }, [selectedUserFilter, user?.id, domainCountsByUser, domainWatchedData]);
+
+  const totalAllActiveStatusCount = useMemo(
+    () =>
+      allDomainWatchedEntries.filter((e) => {
+        const key: WatchStatus =
+          e.watch_status === 'watching' || e.watch_status === 'plan_to_watch'
+            ? e.watch_status
+            : 'watched';
+        return key === activeStatus;
+      }).length,
+    [allDomainWatchedEntries, activeStatus]
+  );
+
+  const entriesByStatus = useMemo(() => {
+    const grouped: Record<WatchStatus, WatchedEntryDTO[]> = {
+      watched: [],
+      watching: [],
+      plan_to_watch: [],
+    };
+    for (const item of domainWatchedData) {
+      const key: WatchStatus =
+        item.watch_status === 'watching' || item.watch_status === 'plan_to_watch'
+          ? item.watch_status
+          : 'watched';
+      grouped[key].push(item);
+    }
+    return grouped;
+  }, [domainWatchedData]);
+
+  // Track current logged-in user's existing watch status per title across all 3 categories
+  const myStatusLookup = useMemo(() => {
+    const byTitleId = new Map<number, WatchStatus>();
+    const byName = new Map<string, WatchStatus>();
+    const source =
+      isViewingOwnList || isViewingAll
+        ? domainWatchedData.filter((e) => e.added_by_user_id === user?.id)
+        : (myAllWatchedQuery.data ?? []).filter(
+            (e) => isGameEntry(e.category, e.title) === isGamesDomain
+          );
+
+    for (const item of source) {
+      const status: WatchStatus =
+        item.watch_status === 'watching' || item.watch_status === 'plan_to_watch'
+          ? item.watch_status
+          : 'watched';
+      if (item.title_id) {
+        byTitleId.set(item.title_id, status);
+      }
+      byName.set(item.name.trim().toLowerCase(), status);
+    }
+    return { byTitleId, byName };
+  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, isGamesDomain]);
+
+  const getMyStatusForEntry = useCallback(
+    (entry: WatchedEntryDTO): WatchStatus | null => {
+      if (entry.title_id && myStatusLookup.byTitleId.has(entry.title_id)) {
+        return myStatusLookup.byTitleId.get(entry.title_id) ?? null;
+      }
+      return myStatusLookup.byName.get(entry.name.trim().toLowerCase()) ?? null;
+    },
+    [myStatusLookup]
+  );
+
+  // Collect all titles the current logged-in user already has in ANY of the 3 categories on Watched page
+  const myAnyListIds = useMemo(() => {
+    const titleIds = new Set<number>();
+    const tmdbIds = new Set<number>();
+    const igdbIds = new Set<number>();
+    const source =
+      isViewingOwnList || isViewingAll
+        ? domainWatchedData.filter((e) => e.added_by_user_id === user?.id)
+        : (myAllWatchedQuery.data ?? []).filter(
+            (e) => isGameEntry(e.category, e.title) === isGamesDomain
+          );
+
+    for (const item of source) {
+      if (item.title_id) titleIds.add(item.title_id);
+      if (item.title?.tmdb_id) tmdbIds.add(item.title.tmdb_id);
+      if (item.title?.igdb_id) igdbIds.add(item.title.igdb_id);
+    }
+    return { titleIds, tmdbIds, igdbIds };
+  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, isGamesDomain]);
+
+  const isSiteTitleInMyAnyList = useCallback(
+    (item: SiteCatalogTitleDTO): boolean => {
+      if (myAnyListIds.titleIds.has(item.id)) return true;
+      if (item.title.tmdb_id && myAnyListIds.tmdbIds.has(item.title.tmdb_id)) return true;
+      if (item.title.igdb_id && myAnyListIds.igdbIds.has(item.title.igdb_id)) return true;
+      return false;
+    },
+    [myAnyListIds]
+  );
+
+  const siteTitles = siteTitlesQuery.data ?? [];
+  const domainSiteTitles = useMemo(
+    () => siteTitles.filter((item) => isGameEntry(item.category, item.title) === isGamesDomain),
+    [siteTitles, isGamesDomain]
+  );
+  const trimmedTitleQuery = titleQuery.trim();
+  const normalizedTitleQuery = trimmedTitleQuery.toLowerCase();
+
+  // Unified site catalog list on empty focus (exclude titles already in ANY of user's 3 lists)
+  const siteCatalogForPicker = useMemo(() => {
+    const statusRank = { in_lots: 0, winner: 1, none: 2 } as const;
+    return domainSiteTitles
+      .filter((item) => !isSiteTitleInMyAnyList(item))
+      .sort((a, b) => {
+        if (statusRank[a.lot_status] !== statusRank[b.lot_status]) {
+          return statusRank[a.lot_status] - statusRank[b.lot_status];
+        }
+        if (b.coins_total !== a.coins_total) return b.coins_total - a.coins_total;
+        return b.id - a.id;
+      });
+  }, [domainSiteTitles, isSiteTitleInMyAnyList]);
+
+  // When typing: search across site catalog titles NOT already in ANY of user's 3 lists
+  const matchingSiteTitles = useMemo(() => {
+    if (!normalizedTitleQuery) return [];
+    const matches = domainSiteTitles.filter(
+      (item) =>
+        !isSiteTitleInMyAnyList(item) &&
+        (item.title.name.toLowerCase().includes(normalizedTitleQuery) ||
+          (item.title.original_name ?? '').toLowerCase().includes(normalizedTitleQuery))
+    );
+    const statusRank = { in_lots: 0, winner: 1, none: 2 } as const;
+    return matches.sort((a, b) => {
+      const aStarts = a.title.name.toLowerCase().startsWith(normalizedTitleQuery) ? 0 : 1;
+      const bStarts = b.title.name.toLowerCase().startsWith(normalizedTitleQuery) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      if (statusRank[a.lot_status] !== statusRank[b.lot_status]) {
+        return statusRank[a.lot_status] - statusRank[b.lot_status];
+      }
+      return b.id - a.id;
+    });
+  }, [domainSiteTitles, normalizedTitleQuery, isSiteTitleInMyAnyList]);
+
+  // Deduplicate TMDB / IGDB results already shown in the matching site catalog section above
+  const matchedCatalogTmdbIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.tmdb_id) {
+        ids.add(item.title.tmdb_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredTmdbResults = useMemo(
+    () => tmdbResults.filter((item) => !matchedCatalogTmdbIds.has(item.tmdb_id)),
+    [tmdbResults, matchedCatalogTmdbIds]
+  );
+
+  const matchedCatalogIgdbIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.igdb_id) {
+        ids.add(item.title.igdb_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredIgdbResults = useMemo(
+    () => igdbResults.filter((item) => !matchedCatalogIgdbIds.has(item.igdb_id)),
+    [igdbResults, matchedCatalogIgdbIds]
+  );
+
+  const resetFormState = useCallback(() => {
+    setMovingEntry(null);
+    setTitleQuery('');
+    setPickerOpen(false);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+    setRating(null);
+    setNotes('');
+    setCategory(isGamesDomain ? 'game' : 'movie');
+    setManualSeasonsCount('');
+    setManualEpisodesCount('');
+    setWatchedDate(getCurrentMonthIso());
+    setIncludeWatchedDay(false);
+    setShowAddForm(false);
+  }, [isGamesDomain]);
+
+  const createMutation = useMutation({
+    mutationFn: api.createWatched,
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      void queryClient.refetchQueries({ queryKey: ['site-titles'] });
+      if (!isViewingAll && user?.id) {
+        setSelectedUserFilter(user.id);
+      }
+      switchWatchStatus(created.watch_status);
+      resetFormState();
+      const createdIsGame = isGameEntry(created.category, created.title);
+      notify(
+        `«${created.name}» ${createdIsGame ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdIsGame)}».`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось сохранить запись.', 'error');
+    },
+  });
+
+  const moveStatusMutation = useMutation({
+    mutationFn: (vars: {
+      entryId: number;
+      payload: {
+        watch_status: WatchStatus;
+        category?: TitleCategory;
+        watched_date?: string;
+        rating?: number | null;
+        notes?: string | null;
+      };
+      switchTab?: boolean;
+      fromForm?: boolean;
+    }) => api.updateWatched(vars.entryId, vars.payload),
+    onSuccess: (updated, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
+      void queryClient.refetchQueries({ queryKey: ['site-titles'] });
+
+      if (vars.fromForm) {
+        resetFormState();
+      }
+      if (vars.switchTab) {
+        switchWatchStatus(updated.watch_status);
+      }
+      setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
+      const updatedIsGame = isGameEntry(updated.category, updated.title);
+      notify(
+        `«${updated.name}» ${updatedIsGame ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedIsGame)}».`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось перенести тайтл.', 'error');
+    },
+  });
+
+  const startEditingEntryNotes = (target: WatchedEntryDTO) => {
+    setEditingEntryId(target.id);
+    setEditNotesDraft(target.notes ?? '');
+    setEditRatingDraft(target.rating ?? null);
+  };
+
+  const cancelEditingEntryNotes = () => {
+    setEditingEntryId(null);
+    setEditNotesDraft('');
+    setEditRatingDraft(null);
+  };
+
+  const updateNotesMutation = useMutation({
+    mutationFn: (vars: {
+      entryId: number;
+      notes: string | null;
+      rating?: number | null;
+      isReview: boolean;
+    }) =>
+      api.updateWatched(vars.entryId, {
+        notes: vars.notes,
+        ...(vars.isReview ? { rating: vars.rating ?? null } : {}),
+      }),
+    onSuccess: (updated, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
+      cancelEditingEntryNotes();
+      notify(vars.isReview ? 'Отзыв сохранён.' : 'Заметка сохранена.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось сохранить изменения.', 'error');
+    },
+  });
+
+  const updateProgressMutation = useMutation({
+    mutationFn: (vars: {
+      entryId: number;
+      watched_season: number;
+      watched_episode: number;
+    }) =>
+      api.updateWatched(vars.entryId, {
+        watched_season: vars.watched_season,
+        watched_episode: vars.watched_episode,
+      }),
+    onMutate: async (vars) => {
+      const listKey = ['watched', 'all-statuses', selectedUserFilter] as const;
+      await queryClient.cancelQueries({ queryKey: listKey });
+      const previousList = queryClient.getQueryData<WatchedEntryDTO[]>(listKey);
+      const previousSelected = selectedEntry;
+
+      queryClient.setQueryData<WatchedEntryDTO[]>(listKey, (old) =>
+        old?.map((item) =>
+          item.id === vars.entryId
+            ? {
+                ...item,
+                watched_season: vars.watched_season,
+                watched_episode: vars.watched_episode,
+              }
+            : item
+        )
+      );
+      setSelectedEntry((prev) =>
+        prev && prev.id === vars.entryId
+          ? {
+              ...prev,
+              watched_season: vars.watched_season,
+              watched_episode: vars.watched_episode,
+            }
+          : prev
+      );
+
+      return { listKey, previousList, previousSelected };
+    },
+    onSuccess: (updated) => {
+      const listKey = ['watched', 'all-statuses', selectedUserFilter] as const;
+      queryClient.setQueryData<WatchedEntryDTO[]>(listKey, (old) =>
+        old?.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousList) {
+        queryClient.setQueryData(context.listKey, context.previousList);
+      }
+      if (context?.previousSelected) {
+        setSelectedEntry(context.previousSelected);
+      }
+      notify(err instanceof ApiError ? err.detail : 'Не удалось сохранить прогресс просмотра.', 'error');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: api.deleteWatched,
+    onSuccess: (_data, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      if (selectedEntry?.id === deletedId) {
+        setSelectedEntry(null);
+      }
+      if (movingEntry?.id === deletedId) {
+        resetFormState();
+      }
+      notify('Запись удалена.', 'info');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить запись.', 'error');
+    },
+  });
+
+  const promoteLotMutation = useMutation({
+    mutationFn: api.promoteWatchedToLot,
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['requests'] });
+      queryClient.invalidateQueries({ queryKey: ['winners'] });
+      setSelectedEntry((prev) => {
+        if (!prev) return prev;
+        if (prev.id === res.entry.id || (prev.title_id && prev.title_id === res.entry.title_id)) {
+          return { ...prev, lot_status: 'in_lots' };
+        }
+        return prev;
+      });
+      notify(
+        `«${res.catalog_item.title.name}» добавлен в лоты (${CATEGORY_LABELS[res.catalog_item.category]}).`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить лот.', 'error');
+    },
+  });
+
+  const quickAddToMyListMutation = useMutation({
+    mutationFn: (vars: {
+      entry: WatchedEntryDTO;
+      watch_status: WatchStatus;
+      previousOwnStatus: WatchStatus | null;
+    }) => {
+      const { entry, watch_status } = vars;
+      const basePayload = {
+        category: entry.category,
+        watch_status,
+        watched_date: getCurrentMonthIso(),
+      };
+      if (entry.title_id) {
+        return api.createWatched({
+          title_id: entry.title_id,
+          ...basePayload,
+        });
+      }
+      return api.createWatched({
+        name: entry.name,
+        ...basePayload,
+      });
+    },
+    onSuccess: (created, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
+      void queryClient.refetchQueries({ queryKey: ['site-titles'] });
+      const createdIsGame = isGameEntry(created.category, created.title);
+      const actionVerb = vars.previousOwnStatus
+        ? createdIsGame
+          ? 'перенесена в ваш список'
+          : 'перенесён в ваш список'
+        : createdIsGame
+          ? 'добавлена в ваш список'
+          : 'добавлен в ваш список';
+      notify(
+        `«${created.name}» ${actionVerb} «${getWatchStatusLabel(vars.watch_status, createdIsGame)}».`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось добавить тайтл в ваш список.',
+        'error'
+      );
+    },
+  });
+
+  const handleOpenAddFormForStatus = (status: WatchStatus) => {
+    setMovingEntry(null);
+    setFormTargetStatus(status);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery('');
+    setPickerOpen(false);
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+    setRating(null);
+    setNotes('');
+    setCategory(isGamesDomain ? 'game' : 'movie');
+    setManualSeasonsCount('');
+    setManualEpisodesCount('');
+    setWatchedDate(getCurrentMonthIso());
+    setIncludeWatchedDay(false);
+    setShowAddForm(true);
+  };
+
+  /**
+   * Opens the "Добавить в мой список просмотренного / пройденного" form pre-filled with the title
+   * being transferred from «Запланировано» or «Смотрю» / «Играю».
+   */
+  const handleStartMoveToWatched = (entry: WatchedEntryDTO) => {
+    setSelectedEntry(null);
+    setMovingEntry(entry);
+    setFormTargetStatus('watched');
+
+    const matchedSite = entry.title_id
+      ? siteTitles.find((t) => t.id === entry.title_id)
+      : undefined;
+
+    if (matchedSite) {
+      setSelectedSiteTitle(matchedSite);
+    } else if (entry.title) {
+      setSelectedSiteTitle({
+        id: entry.title.id,
+        title: entry.title,
+        category: entry.category,
+        lot_status: entry.lot_status,
+        win_count: entry.lot_status === 'winner' ? 1 : 0,
+        coins_total: 0,
+        catalog_item_id: null,
+      });
+    } else {
+      setSelectedSiteTitle(null);
+    }
+
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery(entry.name);
+    setCategory(
+      isGameEntry(entry.category, entry.title) ? 'game' : normalizeTitleCategory(entry.category)
+    );
+    setWatchedDate(getCurrentMonthIso());
+    setIncludeWatchedDay(false);
+    setRating(entry.rating ?? null);
+    setNotes(entry.notes ?? '');
+    setPickerOpen(false);
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+    setShowAddForm(true);
+
+    window.setTimeout(() => {
+      addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
+  const handleSelectSiteTitle = (item: SiteCatalogTitleDTO) => {
+    setSelectedSiteTitle(item);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery(item.title.name);
+    setCategory(
+      isGameEntry(item.category, item.title) ? 'game' : normalizeTitleCategory(item.category)
+    );
+    setPickerOpen(false);
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+  };
+
+  const handleSelectTmdbItem = (item: TmdbSearchResultDTO) => {
+    const existingSiteTitle = domainSiteTitles.find((t) => t.title.tmdb_id === item.tmdb_id);
+    if (existingSiteTitle) {
+      handleSelectSiteTitle(existingSiteTitle);
+      return;
+    }
+    setSelectedTmdbItem(item);
+    setSelectedSiteTitle(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery(item.name);
+    setPickerOpen(false);
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    const lowerGenres = item.genres.map((g) => g.toLowerCase());
+    if (lowerGenres.some((g) => g.includes('мультфильм') || g.includes('animation'))) {
+      setCategory('cartoon');
+    } else if (item.media_type === 'tv') {
+      setCategory('series');
+    } else {
+      setCategory('movie');
+    }
+  };
+
+  const handleSelectIgdbItem = (item: IgdbSearchResultDTO) => {
+    const existingSiteTitle = domainSiteTitles.find((t) => t.title.igdb_id === item.igdb_id);
+    if (existingSiteTitle) {
+      handleSelectSiteTitle(existingSiteTitle);
+      return;
+    }
+    setSelectedIgdbItem(item);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setTitleQuery(item.name);
+    setCategory('game');
+    setPickerOpen(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+  };
+
+  const handleClearTitleSelection = (focusInput = true) => {
+    setMovingEntry(null);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery('');
+    setTmdbResults([]);
+    setTmdbError(null);
+    setTmdbHasSearched(false);
+    setIgdbResults([]);
+    setIgdbError(null);
+    setIgdbHasSearched(false);
+    if (focusInput) {
+      setPickerOpen(true);
+      window.setTimeout(() => titleInputRef.current?.focus(), 0);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ratingVal = formTargetStatus === 'watched' ? rating : null;
+    const effectiveDate = formTargetStatus === 'watched' ? watchedDate : getCurrentMonthIso();
+    const cleanedNotes = notes.trim() || undefined;
+    const effectiveCategory: TitleCategory = isGamesDomain ? 'game' : category;
+
+    // Transferring an existing entry from «Запланировано» or «Смотрю»/«Играю» -> «Просмотрено»/«Пройдено»
+    if (movingEntry) {
+      moveStatusMutation.mutate({
+        entryId: movingEntry.id,
+        payload: {
+          watch_status: 'watched',
+          category: isGameEntry(movingEntry.category, movingEntry.title) ? 'game' : effectiveCategory,
+          watched_date: watchedDate,
+          rating: ratingVal,
+          notes: cleanedNotes ?? null,
+        },
+        switchTab: true,
+        fromForm: true,
+      });
+      return;
+    }
+
+    const commonPayload = {
+      category: effectiveCategory,
+      watch_status: formTargetStatus,
+      watched_date: effectiveDate,
+      rating: ratingVal,
+      notes: cleanedNotes,
+    };
+
+    if (selectedSiteTitle) {
+      createMutation.mutate({
+        title_id: selectedSiteTitle.id,
+        ...commonPayload,
+      });
+      return;
+    }
+
+    if (selectedIgdbItem) {
+      createMutation.mutate({
+        igdb_id: selectedIgdbItem.igdb_id,
+        media_type: 'game',
+        ...commonPayload,
+        category: 'game',
+      });
+      return;
+    }
+
+    if (selectedTmdbItem) {
+      createMutation.mutate({
+        tmdb_id: selectedTmdbItem.tmdb_id,
+        media_type: selectedTmdbItem.media_type,
+        ...commonPayload,
+      });
+      return;
+    }
+
+    if (!trimmedTitleQuery) {
+      notify(
+        isGamesDomain
+          ? 'Выберите игру из каталога или IGDB либо введите название.'
+          : 'Выберите тайтл из каталога или TMDB либо введите название.',
+        'error'
+      );
+      return;
+    }
+
+    if (isGamesDomain) {
+      createMutation.mutate({
+        name: trimmedTitleQuery,
+        media_type: 'game',
+        ...commonPayload,
+        category: 'game',
+      });
+      return;
+    }
+
+    let manualSeasons: Array<{ season_number: number; episode_count: number }> | undefined;
+    const parsedEpCount = Number(manualEpisodesCount);
+    if (
+      (effectiveCategory === 'series' ||
+        effectiveCategory === 'anime' ||
+        effectiveCategory === 'cartoon') &&
+      manualEpisodesCount.trim() !== '' &&
+      Number.isInteger(parsedEpCount) &&
+      parsedEpCount >= 1
+    ) {
+      const parsedSeasonCount =
+        manualSeasonsCount.trim() !== '' &&
+        Number.isInteger(Number(manualSeasonsCount)) &&
+        Number(manualSeasonsCount) >= 1
+          ? Math.min(50, Number(manualSeasonsCount))
+          : 1;
+      const clampedEps = Math.min(1000, parsedEpCount);
+      manualSeasons = Array.from({ length: parsedSeasonCount }, (_, i) => ({
+        season_number: i + 1,
+        episode_count: clampedEps,
+      }));
+    }
+
+    createMutation.mutate({
+      name: trimmedTitleQuery,
+      seasons: manualSeasons,
+      ...commonPayload,
+    });
+  };
+
+  const entries = entriesByStatus[activeStatus];
+
+  const filterEntriesForStatus = useCallback(
+    (status: WatchStatus) => {
+      const q = searchText.trim().toLowerCase();
+      return entriesByStatus[status].filter((item) => {
+        if (
+          categoryFilter !== 'all' &&
+          normalizeTitleCategory(item.category) !== categoryFilter
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          (item.title?.original_name ?? '').toLowerCase().includes(q) ||
+          (item.notes ?? '').toLowerCase().includes(q)
+        );
+      });
+    },
+    [entriesByStatus, searchText, categoryFilter]
+  );
+
+  const filteredEntries = useMemo(
+    () => filterEntriesForStatus(activeStatus),
+    [filterEntriesForStatus, activeStatus]
+  );
+
+  const groupEntriesByUser = useCallback(
+    (items: WatchedEntryDTO[]) => {
+      if (!isViewingAll) return [];
+      const byUser = new Map<
+        number,
+        { userId: number; username: string; items: WatchedEntryDTO[] }
+      >();
+      for (const item of items) {
+        const existing = byUser.get(item.added_by_user_id);
+        if (existing) {
+          existing.items.push(item);
+        } else {
+          byUser.set(item.added_by_user_id, {
+            userId: item.added_by_user_id,
+            username: item.added_by_username,
+            items: [item],
+          });
+        }
+      }
+
+      const ordered: Array<{ userId: number; username: string; items: WatchedEntryDTO[] }> = [];
+      if (user?.id && byUser.has(user.id)) {
+        ordered.push(byUser.get(user.id)!);
+        byUser.delete(user.id);
+      }
+      for (const u of watchedUsersQuery.data ?? []) {
+        if (byUser.has(u.id)) {
+          ordered.push(byUser.get(u.id)!);
+          byUser.delete(u.id);
+        }
+      }
+      for (const remaining of byUser.values()) {
+        ordered.push(remaining);
+      }
+      return ordered;
+    },
+    [isViewingAll, user?.id, watchedUsersQuery.data]
+  );
+
+  const activeCarouselIndex = CAROUSEL_ORDER.indexOf(activeStatus);
+  const nextPeekStatus = CAROUSEL_ORDER[(activeCarouselIndex + 1) % CAROUSEL_ORDER.length];
+  const thirdPeekStatus = CAROUSEL_ORDER[(activeCarouselIndex + 2) % CAROUSEL_ORDER.length];
+
+  const modalReviews =
+    reviewsQuery.data ??
+    (selectedEntry && selectedEntry.watch_status === 'watched' ? [selectedEntry] : []);
+  const averageClubRating = useMemo(() => {
+    const rated = modalReviews.filter((r) => r.rating !== null);
+    if (rated.length === 0) return null;
+    const sum = rated.reduce((acc, r) => acc + (r.rating ?? 0) / 2, 0);
+    return sum / rated.length;
+  }, [modalReviews]);
+
+  const renderEntryCard = (entry: WatchedEntryDTO) => {
+    const entryIsGame = isGameEntry(entry.category, entry.title);
+    const formattedDate = formatDateRu(entry.watched_date);
+    const canManage =
+      user?.role === 'admin' || (user && user.id === entry.added_by_user_id);
+    const isOtherUsersEntry = Boolean(user && entry.added_by_user_id !== user.id);
+    const myOwnStatus = isOtherUsersEntry ? getMyStatusForEntry(entry) : null;
+    const isQuickAddingThis =
+      quickAddToMyListMutation.isPending &&
+      quickAddToMyListMutation.variables?.entry.id === entry.id;
+    const isMovingThis =
+      moveStatusMutation.isPending && moveStatusMutation.variables?.entryId === entry.id;
+    const platformsList = entry.title?.platforms ?? [];
+
+    return (
+      <article
+        key={entry.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => setSelectedEntry(entry)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSelectedEntry(entry);
+          }
+        }}
+        aria-label={`Открыть карточку «${entry.name}»`}
+        className={`relative min-w-0 max-w-full hover:z-30 focus-within:z-30 p-4 sm:p-5 rounded-xl border border-white/[0.08] ${
+          getTabBgUrl(entry.watch_status, entryIsGame)
+            ? 'bg-[#14141B]/82 backdrop-blur-[2px]'
+            : 'bg-[#16161D]'
+        } hover:border-[#D4A853]/45 focus:outline-none focus:border-[#D4A853] transition-colors flex gap-3.5 sm:gap-4 cursor-pointer text-left`}
+      >
+        <div className="w-20 sm:w-24 aspect-[2/3] rounded-lg overflow-hidden bg-[#0B0B0E] shrink-0">
+          <PosterImage
+            src={entry.title?.poster_url ?? null}
+            alt={entry.name}
+            compact
+            isGame={entryIsGame}
+          />
+        </div>
+
+        <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5 sm:gap-2 mb-1.5 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-y-0.5 sm:gap-x-1.5 text-xs text-[#9A968E] min-w-0 flex-1">
+                <span className="leading-tight">{CATEGORY_LABELS[entry.category]}</span>
+                {entry.watch_status === 'watched' && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:contents">
+                    <span aria-hidden="true" className="hidden sm:inline">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums whitespace-nowrap">
+                      {formattedDate}
+                    </span>
+                    {entry.rating !== null && (
+                      <>
+                        <span aria-hidden="true" className="hidden sm:inline">
+                          ·
+                        </span>
+                        <StarRatingDisplay rating={entry.rating} />
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0 self-start">
+                <WatchRezkaButton
+                  titleName={entry.name}
+                  category={entry.category}
+                  title={entry.title}
+                  compact
+                />
+              </div>
+            </div>
+
+            <h3 className="font-display text-xl font-semibold text-[#F5F3EE] leading-snug">
+              {entry.name}
+            </h3>
+
+            {entry.title?.original_name && entry.title.original_name !== entry.name && (
+              <p className="text-xs text-[#68655F] truncate mt-0.5">
+                {entry.title.original_name}
+              </p>
+            )}
+
+            {entryIsGame && platformsList.length > 0 && (
+              <p className="mt-1 text-[11px] text-[#9A968E] truncate">
+                {platformsList.slice(0, 4).join(' · ')}
+                {platformsList.length > 4 ? ` +${platformsList.length - 4}` : ''}
+              </p>
+            )}
+
+            {entry.notes && (
+              <p className="mt-2 text-xs text-[#D4D0C8] leading-relaxed line-clamp-3 whitespace-pre-line">
+                {entry.notes}
+              </p>
+            )}
+
+            {!entryIsGame &&
+              entry.watch_status !== 'watched' &&
+              entry.title?.seasons &&
+              entry.title.seasons.length > 0 && (
+                <EpisodeProgressGrid
+                  seasons={entry.title.seasons}
+                  watchedSeason={entry.watched_season}
+                  watchedEpisode={entry.watched_episode}
+                  interactive={Boolean(canManage)}
+                  isUpdating={
+                    updateProgressMutation.isPending &&
+                    updateProgressMutation.variables?.entryId === entry.id
+                  }
+                  compact
+                  onSelectProgress={(watched_season, watched_episode) =>
+                    updateProgressMutation.mutate({
+                      entryId: entry.id,
+                      watched_season,
+                      watched_episode,
+                    })
+                  }
+                />
+              )}
+          </div>
+
+          <div className="space-y-2">
+            {/* Quick status transfer controls */}
+            {canManage && entry.watch_status !== 'watched' && (
+              <div
+                className="flex flex-wrap items-center gap-2 pt-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {entry.watch_status === 'plan_to_watch' && (
+                  <button
+                    type="button"
+                    disabled={isMovingThis}
+                    onClick={() =>
+                      moveStatusMutation.mutate({
+                        entryId: entry.id,
+                        payload: { watch_status: 'watching' },
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#D4A853]/40 bg-[#D4A853]/12 text-[11px] font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <Play className="w-3 h-3 shrink-0" />
+                    <span>{getWatchStatusLabel('watching', entryIsGame)}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isMovingThis}
+                  onClick={() => handleStartMoveToWatched(entry)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#D4A853] text-[#0B0B0E] text-[11px] font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>{getWatchStatusLabel('watched', entryIsGame)}</span>
+                </button>
+
+                {entry.watch_status === 'watching' && (
+                  <button
+                    type="button"
+                    disabled={isMovingThis}
+                    onClick={() =>
+                      moveStatusMutation.mutate({
+                        entryId: entry.id,
+                        payload: { watch_status: 'plan_to_watch' },
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 bg-[#0B0B0E]/60 text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <Bookmark className="w-3 h-3 shrink-0" />
+                    <span>{getWatchStatusLabel('plan_to_watch', entryIsGame)}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="pt-2.5 border-t border-white/[0.06] flex flex-col gap-2 text-[11px] text-[#9A968E] min-w-0">
+              {(() => {
+                const showReviewsBadge =
+                  entry.reviews_count > 1 ||
+                  (entry.reviews_count === 1 && entry.watch_status !== 'watched');
+                const releaseYear = entry.title?.release_date
+                  ? entry.title.release_date.slice(0, 4)
+                  : null;
+                if (!showReviewsBadge && !releaseYear) return null;
+                return (
+                  <div className="flex items-center gap-2 min-w-0">
+                    {showReviewsBadge && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <MessageSquare className="w-3 h-3 text-[#D4A853]/80 shrink-0" />
+                        <span className="text-[#D4A853] font-medium">
+                          Отзывов: {entry.reviews_count}
+                        </span>
+                      </span>
+                    )}
+                    {showReviewsBadge && releaseYear && (
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                    )}
+                    {releaseYear && (
+                      <span className="font-mono tabular-nums text-[#68655F]">{releaseYear}</span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 w-full min-w-0">
+                {(isOtherUsersEntry || entry.lot_status !== 'in_lots') && (
+                  <QuickAddToListMenu
+                    titleName={entry.name}
+                    currentOwnStatus={myOwnStatus}
+                    isPending={isQuickAddingThis}
+                    isGame={entryIsGame}
+                    compactFullWidth
+                    showListOptions={isOtherUsersEntry}
+                    lotStatus={entry.lot_status}
+                    isPromotingLot={
+                      promoteLotMutation.isPending && promoteLotMutation.variables === entry.id
+                    }
+                    onPromoteLot={() => promoteLotMutation.mutate(entry.id)}
+                    pendingStatus={
+                      isQuickAddingThis
+                        ? (quickAddToMyListMutation.variables?.watch_status ?? null)
+                        : null
+                    }
+                    onSelectStatus={(watch_status) =>
+                      quickAddToMyListMutation.mutate({
+                        entry,
+                        watch_status,
+                        previousOwnStatus: myOwnStatus,
+                      })
+                    }
+                  />
+                )}
+
+                {entry.lot_status === 'winner' ? (
+                  <span
+                    aria-label="Статус: победитель аукциона"
+                    className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md border border-[#22C55E]/30 bg-[#22C55E]/10 text-[11px] font-medium text-[#86EFAC] select-none cursor-default whitespace-nowrap"
+                  >
+                    <Trophy className="w-3 h-3 shrink-0" />
+                    <span>Победитель</span>
+                  </span>
+                ) : entry.lot_status === 'in_lots' ? (
+                  <span
+                    aria-label="Статус: участвует в аукционе"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-[11px] font-medium text-[#D4A853] select-none cursor-default whitespace-nowrap"
+                  >
+                    <Gavel className="w-3 h-3 shrink-0" />
+                    <span>В аукционе</span>
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const primaryAddButtonLabel = isGamesDomain
+    ? activeStatus === 'watched'
+      ? 'Отметить пройденной'
+      : activeStatus === 'watching'
+        ? 'Добавить в «Играю»'
+        : 'Добавить в «Запланировано»'
+    : activeStatus === 'watched'
+      ? 'Отметить просмотренным'
+      : activeStatus === 'watching'
+        ? 'Добавить в «Смотрю»'
+        : 'Добавить в список';
+
+  return (
+    <>
+      {/* Full-viewport atmospheric backdrop for the Watch («Просмотр») page */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+      >
+        <img
+          src={WATCHED_PAGE_BG_URL}
+          alt=""
+          className="w-full h-full object-cover object-[center_22%] opacity-50"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/65 via-[#0B0B0E]/45 to-[#0B0B0E]/86" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_24%,rgba(11,11,14,0.65)_100%)]" />
+      </div>
+
+      <div className="relative z-10 space-y-7">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
+        <div>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+            Просмотр
+          </h1>
+          <p className="mt-1.5 text-sm text-[#9A968E] max-w-2xl">
+            {isGamesDomain
+              ? activeStatus === 'watched'
+                ? isViewingAll
+                  ? 'Списки пройденных игр всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                  : isViewingOwnList
+                    ? 'Ваш личный архив пройденных игр. Нажмите на карточку, чтобы читать все отзывы участников.'
+                    : `Список пройденных игр участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                : activeStatus === 'watching'
+                  ? 'Игры, которые участники проходят прямо сейчас. Переносите завершённые игры в «Пройдено» с оценкой и отзывом.'
+                  : 'Игры в планах. В один клик переносите игры в «Играю» или сразу в «Пройдено» с оценкой и отзывом.'
+              : activeStatus === 'watched'
+                ? isViewingAll
+                  ? 'Списки просмотренных тайтлов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                  : isViewingOwnList
+                    ? 'Ваш личный архив просмотренных тайтлов. Нажмите на карточку, чтобы читать все отзывы участников.'
+                    : `Список просмотренного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                : activeStatus === 'watching'
+                  ? 'Тайтлы, которые участники смотрят прямо сейчас. Переносите завершённые тайтлы в «Просмотрено» с оценкой и отзывом.'
+                  : 'Планы на просмотр. В один клик переносите тайтлы в «Смотрю» или сразу в «Просмотрено» с оценкой и отзывом.'}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 sm:gap-5 w-full md:w-[376px] shrink-0">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-[#9A968E] truncate">
+              {isViewingAll || isViewingOwnList
+                ? 'В моём списке'
+                : `У ${selectedUser?.username ?? 'участника'}`}
+            </p>
+            <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#D4A853] leading-7">
+              {tabCounts[activeStatus]}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (showAddForm) {
+                resetFormState();
+              } else {
+                handleOpenAddFormForStatus(activeStatus);
+              }
+            }}
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 w-[224px] sm:w-[236px] h-10 px-2.5 sm:px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {showAddForm ? (
+              <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            ) : (
+              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            )}
+            <span className="truncate">{showAddForm ? 'Скрыть форму' : primaryAddButtonLabel}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Top-Level Domain Switcher (Фильмы / Игры) + 3-Tab Status Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Тип контента"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141419] border border-[#D4A853]/30 w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isGamesDomain}
+            onClick={() => switchMediaDomain('video')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              !isGamesDomain
+                ? 'bg-[#D4A853] text-[#0B0B0E]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5 shrink-0" />
+            <span>Фильмы</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isGamesDomain}
+            onClick={() => switchMediaDomain('game')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              isGamesDomain
+                ? 'bg-[#D4A853] text-[#0B0B0E]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+            }`}
+          >
+            <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Игры</span>
+          </button>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label={isGamesDomain ? 'Раздел списка игр' : 'Раздел списка просмотра'}
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419] border border-white/[0.08] w-full sm:w-auto"
+        >
+          {(
+            [
+              { key: 'watched' as const, icon: CheckCircle2 },
+              { key: 'watching' as const, icon: Play },
+              { key: 'plan_to_watch' as const, icon: Bookmark },
+            ] as const
+          ).map(({ key, icon: Icon }) => {
+            const isActive = activeStatus === key;
+            const count = tabCounts[key];
+            const label = getWatchStatusLabel(key, isGamesDomain);
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => switchWatchStatus(key)}
+                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-[#D4A853] text-[#0B0B0E]'
+                    : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    isActive ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Add / Move Entry Form */}
+      {showAddForm && (
+        <form
+          ref={addFormRef}
+          onSubmit={handleSubmit}
+          className="p-5 sm:p-6 rounded-xl border border-white/[0.08] bg-[#141419] space-y-4 scroll-mt-24"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                {isGamesDomain
+                  ? formTargetStatus === 'watched'
+                    ? 'Добавить в мой список пройденных игр'
+                    : formTargetStatus === 'watching'
+                      ? 'Добавить в «Играю»'
+                      : 'Добавить в «Запланировано»'
+                  : formTargetStatus === 'watched'
+                    ? 'Добавить в мой список просмотренного'
+                    : formTargetStatus === 'watching'
+                      ? 'Добавить в «Смотрю»'
+                      : 'Добавить в «Запланировано»'}
+              </h2>
+              {movingEntry && (
+                <span className="text-xs font-medium text-[#D4A853]">
+                  Перенос из «
+                  {getWatchStatusLabel(
+                    movingEntry.watch_status,
+                    isGameEntry(movingEntry.category, movingEntry.title)
+                  )}
+                  »
+                </span>
+              )}
+            </div>
+            {!isViewingOwnList && (
+              <span className="text-xs text-[#9A968E]">
+                Запись сохранится в ваш профиль ({user?.username})
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div ref={titlePickerRef} className="md:col-span-12 space-y-2">
+              <label
+                htmlFor="watched-title-search"
+                className="block text-xs font-medium text-[#9A968E]"
+              >
+                {isGamesDomain
+                  ? 'Игра — выберите из каталога сайта или найдите в IGDB'
+                  : 'Тайтл — выберите из каталога сайта или найдите в TMDB'}
+              </label>
+
+              <div className="flex gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-[#9A968E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={titleInputRef}
+                    id="watched-title-search"
+                    type="text"
+                    autoComplete="off"
+                    maxLength={200}
+                    value={titleQuery}
+                    onFocus={() => {
+                      if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                        setPickerOpen(true);
+                      }
+                    }}
+                    onClick={() => {
+                      if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                        setPickerOpen(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setTitleQuery(e.target.value);
+                      if (movingEntry) setMovingEntry(null);
+                      if (selectedSiteTitle) setSelectedSiteTitle(null);
+                      if (selectedTmdbItem) setSelectedTmdbItem(null);
+                      if (selectedIgdbItem) setSelectedIgdbItem(null);
+                      setPickerOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setPickerOpen(false);
+                        return;
+                      }
+                      if (
+                        e.key === 'Enter' &&
+                        !selectedSiteTitle &&
+                        !selectedTmdbItem &&
+                        !selectedIgdbItem
+                      ) {
+                        e.preventDefault();
+                        setPickerOpen(true);
+                        if (titleQuery.trim().length >= 2) {
+                          if (isGamesDomain) {
+                            void runIgdbSearch(titleQuery);
+                          } else {
+                            void runTmdbSearch(titleQuery);
+                          }
+                        }
+                      }
+                    }}
+                    placeholder={
+                      isGamesDomain
+                        ? 'Нажмите, чтобы открыть каталог игр сайта, или введите название для поиска в IGDB...'
+                        : 'Нажмите, чтобы открыть каталог сайта, или введите название для поиска...'
+                    }
+                    className="w-full pl-9 pr-9 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                  />
+
+                  {titleQuery || selectedSiteTitle || selectedTmdbItem || selectedIgdbItem ? (
+                    <button
+                      type="button"
+                      onClick={() => handleClearTitleSelection(true)}
+                      aria-label="Очистить выбор тайтла"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickerOpen((prev) => !prev);
+                        titleInputRef.current?.focus();
+                      }}
+                      aria-label="Показать каталог сайта"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform duration-150 ${
+                          pickerOpen ? 'rotate-180 text-[#D4A853]' : ''
+                        }`}
+                      />
+                    </button>
+                  )}
+                </div>
+
+                {!selectedSiteTitle &&
+                  !selectedTmdbItem &&
+                  !selectedIgdbItem &&
+                  trimmedTitleQuery.length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={isGamesDomain ? igdbSearching : tmdbSearching}
+                      onClick={() => {
+                        setPickerOpen(true);
+                        if (isGamesDomain) {
+                          void runIgdbSearch(titleQuery);
+                        } else {
+                          void runTmdbSearch(titleQuery);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-lg border border-white/12 bg-[#1D1D24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isGamesDomain
+                        ? igdbSearching
+                          ? 'Ищем...'
+                          : 'IGDB'
+                        : tmdbSearching
+                          ? 'Ищем...'
+                          : 'TMDB'}
+                    </button>
+                  )}
+              </div>
+
+              {/* Selected Site Catalog Title Info Card */}
+              {selectedSiteTitle && (
+                <div className="p-3.5 sm:p-4 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3.5 items-start">
+                  <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                    <PosterImage
+                      src={selectedSiteTitle.title.poster_url}
+                      alt={selectedSiteTitle.title.name}
+                      compact
+                      isGame={isGameEntry(selectedSiteTitle.category, selectedSiteTitle.title)}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#D4A853]">Из каталога сайта</span>
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                      {selectedSiteTitle.lot_status === 'winner' ? (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#86EFAC]">
+                          <Trophy className="w-3 h-3 shrink-0" />
+                          <span>Победитель</span>
+                        </span>
+                      ) : selectedSiteTitle.lot_status === 'in_lots' ? (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#D4A853]">
+                          <Gavel className="w-3 h-3 shrink-0" />
+                          <span>
+                            В аукционе
+                            {selectedSiteTitle.coins_total > 0
+                              ? ` · ${selectedSiteTitle.coins_total} Е`
+                              : ''}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[#9A968E]">В каталоге</span>
+                      )}
+                      {selectedSiteTitle.title.release_date && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            {selectedSiteTitle.title.release_date.slice(0, 4)}
+                          </span>
+                        </>
+                      )}
+                      {selectedSiteTitle.title.tmdb_rating !== null && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#D4A853] font-medium">
+                            ★ {selectedSiteTitle.title.tmdb_rating.toFixed(1)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                      {selectedSiteTitle.title.name}
+                    </p>
+
+                    {selectedSiteTitle.title.original_name &&
+                      selectedSiteTitle.title.original_name !== selectedSiteTitle.title.name && (
+                        <p className="text-xs text-[#68655F] truncate">
+                          {selectedSiteTitle.title.original_name}
+                        </p>
+                      )}
+
+                    {selectedSiteTitle.title.platforms &&
+                      selectedSiteTitle.title.platforms.length > 0 && (
+                        <p className="text-[11px] text-[#D4A853]/85 truncate">
+                          Платформы: {selectedSiteTitle.title.platforms.slice(0, 5).join(' · ')}
+                        </p>
+                      )}
+
+                    {selectedSiteTitle.title.genres.length > 0 && (
+                      <p className="text-[11px] text-[#9A968E] truncate">
+                        {selectedSiteTitle.title.genres.join(', ')}
+                      </p>
+                    )}
+
+                    {selectedSiteTitle.title.overview && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedSiteTitle.title.overview}
+                      </p>
+                    )}
+
+                    {!selectedSiteTitle.title.overview && selectedSiteTitle.title.why_watch && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedSiteTitle.title.why_watch}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleClearTitleSelection(true)}
+                    aria-label="Выбрать другой тайтл"
+                    className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Selected TMDB Title Info Card */}
+              {!selectedSiteTitle && selectedTmdbItem && (
+                <div className="p-3.5 sm:p-4 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3.5 items-start">
+                  <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                    <PosterImage
+                      src={selectedTmdbItem.poster_url}
+                      alt={selectedTmdbItem.name}
+                      compact
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#D4A853]">Из базы TMDB</span>
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#9A968E]">
+                        {selectedTmdbItem.media_type === 'tv' ? 'Сериал' : 'Фильм'}
+                      </span>
+                      {selectedTmdbItem.release_date && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            {selectedTmdbItem.release_date.slice(0, 4)}
+                          </span>
+                        </>
+                      )}
+                      {selectedTmdbItem.tmdb_rating !== null && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#D4A853] font-medium">
+                            ★ {selectedTmdbItem.tmdb_rating.toFixed(1)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                      {selectedTmdbItem.name}
+                    </p>
+
+                    {selectedTmdbItem.original_name &&
+                      selectedTmdbItem.original_name !== selectedTmdbItem.name && (
+                        <p className="text-xs text-[#68655F] truncate">
+                          {selectedTmdbItem.original_name}
+                        </p>
+                      )}
+
+                    {selectedTmdbItem.genres.length > 0 && (
+                      <p className="text-[11px] text-[#9A968E] truncate">
+                        {selectedTmdbItem.genres.join(', ')}
+                      </p>
+                    )}
+
+                    {selectedTmdbItem.overview && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedTmdbItem.overview}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleClearTitleSelection(true)}
+                    aria-label="Снять выбор из TMDB"
+                    className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Selected IGDB Game Info Card */}
+              {!selectedSiteTitle && selectedIgdbItem && (
+                <div className="p-3.5 sm:p-4 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3.5 items-start">
+                  <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                    <PosterImage
+                      src={selectedIgdbItem.poster_url}
+                      alt={selectedIgdbItem.name}
+                      compact
+                      isGame
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#D4A853]">Из базы IGDB</span>
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#9A968E]">Игра</span>
+                      {selectedIgdbItem.release_date && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            {selectedIgdbItem.release_date.slice(0, 4)}
+                          </span>
+                        </>
+                      )}
+                      {selectedIgdbItem.igdb_rating !== null && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#D4A853] font-medium">
+                            ★ {selectedIgdbItem.igdb_rating.toFixed(1)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                      {selectedIgdbItem.name}
+                    </p>
+
+                    {selectedIgdbItem.platforms.length > 0 && (
+                      <p className="text-[11px] text-[#D4A853]/85 truncate">
+                        Платформы: {selectedIgdbItem.platforms.slice(0, 5).join(' · ')}
+                      </p>
+                    )}
+
+                    {selectedIgdbItem.genres.length > 0 && (
+                      <p className="text-[11px] text-[#9A968E] truncate">
+                        {selectedIgdbItem.genres.join(', ')}
+                      </p>
+                    )}
+
+                    {selectedIgdbItem.overview && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedIgdbItem.overview}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleClearTitleSelection(true)}
+                    aria-label="Снять выбор из IGDB"
+                    className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Unified Dropdown: Site Catalog on click, or Site Catalog + TMDB/IGDB when typing */}
+              {pickerOpen && !selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem && (
+                <div className="rounded-xl border border-white/12 bg-[#0B0B0E] shadow-2xl overflow-hidden">
+                  {trimmedTitleQuery.length === 0 ? (
+                    <>
+                      <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                          {isGamesDomain ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
+                          {siteCatalogForPicker.length}
+                        </span>
+                      </div>
+
+                      {siteTitlesQuery.isLoading ? (
+                        <div className="px-3.5 py-3 text-xs text-[#9A968E]">
+                          Загружаем каталог сайта...
+                        </div>
+                      ) : siteCatalogForPicker.length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-[#9A968E]">
+                          {domainSiteTitles.length > 0
+                            ? isGamesDomain
+                              ? 'Все игры из каталога сайта уже добавлены в ваши списки. Введите название для поиска в IGDB или добавления вручную.'
+                              : 'Все тайтлы из каталога сайта уже добавлены в ваши списки. Введите название для поиска в TMDB или добавления вручную.'
+                            : isGamesDomain
+                              ? 'В каталоге сайта пока нет игр. Начните вводить название для поиска в IGDB или добавления вручную.'
+                              : 'Каталог сайта пока пуст. Начните вводить название для поиска в TMDB или добавления вручную.'}
+                        </div>
+                      ) : (
+                        <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.06]">
+                          {siteCatalogForPicker.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectSiteTitle(item)}
+                              className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                            >
+                              <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                <PosterImage
+                                  src={item.title.poster_url}
+                                  alt={item.title.name}
+                                  compact
+                                  isGame={isGamesDomain}
+                                />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-semibold text-[#F5F3EE] truncate">
+                                  {item.title.name}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                  <span>{CATEGORY_LABELS[item.category]}</span>
+                                  {item.title.release_date && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums">
+                                        {item.title.release_date.slice(0, 4)}
+                                      </span>
+                                    </>
+                                  )}
+                                  {item.title.tmdb_rating !== null && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums text-[#D4A853]">
+                                        ★ {item.title.tmdb_rating.toFixed(1)}
+                                      </span>
+                                    </>
+                                  )}
+                                  {isGamesDomain &&
+                                    item.title.platforms &&
+                                    item.title.platforms.length > 0 && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="truncate">
+                                          {item.title.platforms.slice(0, 2).join(', ')}
+                                        </span>
+                                      </>
+                                    )}
+                                  {item.lot_status === 'in_lots' && item.coins_total > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums text-[#D4A853]">
+                                        {item.coins_total} Е
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              {item.lot_status === 'winner' ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#86EFAC] whitespace-nowrap shrink-0">
+                                  <Trophy className="w-3 h-3 shrink-0" />
+                                  <span>Победитель</span>
+                                </span>
+                              ) : item.lot_status === 'in_lots' ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D4A853] whitespace-nowrap shrink-0">
+                                  <Gavel className="w-3 h-3 shrink-0" />
+                                  <span>В лотах</span>
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-[#9A968E] whitespace-nowrap shrink-0">
+                                  В каталоге
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
+                        {isGamesDomain
+                          ? 'Нажмите на игру из списка или начните вводить название для поиска по каталогу сайта и в базе IGDB.'
+                          : 'Нажмите на тайтл из списка или начните вводить буквы для поиска по каталогу сайта и в базе TMDB.'}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Typing Mode — Part 1: Site Catalog Search */}
+                      <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                          {isGamesDomain ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
+                          {matchingSiteTitles.length}
+                        </span>
+                      </div>
+
+                      {siteTitlesQuery.isLoading ? (
+                        <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                          Поиск по каталогу сайта...
+                        </div>
+                      ) : matchingSiteTitles.length === 0 ? (
+                        <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                          В каталоге сайта совпадений не найдено.
+                        </div>
+                      ) : (
+                        <div className="max-h-52 overflow-y-auto divide-y divide-white/[0.06]">
+                          {matchingSiteTitles.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectSiteTitle(item)}
+                              className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                            >
+                              <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                <PosterImage
+                                  src={item.title.poster_url}
+                                  alt={item.title.name}
+                                  compact
+                                  isGame={isGamesDomain}
+                                />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-semibold text-[#F5F3EE] truncate">
+                                  {item.title.name}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                  <span>{CATEGORY_LABELS[item.category]}</span>
+                                  {item.title.release_date && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums">
+                                        {item.title.release_date.slice(0, 4)}
+                                      </span>
+                                    </>
+                                  )}
+                                  {item.title.tmdb_rating !== null && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums text-[#D4A853]">
+                                        ★ {item.title.tmdb_rating.toFixed(1)}
+                                      </span>
+                                    </>
+                                  )}
+                                  {isGamesDomain &&
+                                    item.title.platforms &&
+                                    item.title.platforms.length > 0 && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="truncate">
+                                          {item.title.platforms.slice(0, 2).join(', ')}
+                                        </span>
+                                      </>
+                                    )}
+                                </div>
+                              </div>
+                              {item.lot_status === 'winner' ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#86EFAC] whitespace-nowrap shrink-0">
+                                  <Trophy className="w-3 h-3 shrink-0" />
+                                  <span>Победитель</span>
+                                </span>
+                              ) : item.lot_status === 'in_lots' ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D4A853] whitespace-nowrap shrink-0">
+                                  <Gavel className="w-3 h-3 shrink-0" />
+                                  <span>В лотах</span>
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-[#9A968E] whitespace-nowrap shrink-0">
+                                  В каталоге
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Typing Mode — Part 2: External Search (IGDB for Games, TMDB for Films) */}
+                      {isGamesDomain ? (
+                        <>
+                          <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                              Поиск в IGDB
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                              {igdbSearching
+                                ? 'Поиск...'
+                                : trimmedTitleQuery.length < 2
+                                  ? 'от 2 символов'
+                                  : filteredIgdbResults.length}
+                            </span>
+                          </div>
+
+                          {trimmedTitleQuery.length < 2 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              Введите минимум 2 символа для поиска в базе IGDB.
+                            </div>
+                          ) : igdbSearching ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                              Ищем в базе IGDB...
+                            </div>
+                          ) : igdbError ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                              {igdbError} Можно сохранить название игры без привязки к IGDB.
+                            </div>
+                          ) : igdbHasSearched && filteredIgdbResults.length === 0 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              {igdbResults.length > 0
+                                ? 'Все найденные в IGDB игры уже показаны в каталоге сайта выше.'
+                                : 'В IGDB ничего не найдено — при сохранении игра добавится без привязки к базе.'}
+                            </div>
+                          ) : (
+                            <div className="max-h-56 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredIgdbResults.slice(0, 6).map((item) => (
+                                <button
+                                  key={`igdb-${item.igdb_id}`}
+                                  type="button"
+                                  onClick={() => handleSelectIgdbItem(item)}
+                                  className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                >
+                                  <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                    <PosterImage
+                                      src={item.poster_url}
+                                      alt={item.name}
+                                      compact
+                                      isGame
+                                    />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                      {item.name}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                      {item.release_date && (
+                                        <span className="font-mono tabular-nums">
+                                          {item.release_date.slice(0, 4)}
+                                        </span>
+                                      )}
+                                      {item.igdb_rating !== null && (
+                                        <>
+                                          {item.release_date && <span aria-hidden="true">·</span>}
+                                          <span className="font-mono tabular-nums text-[#D4A853]">
+                                            ★ {item.igdb_rating.toFixed(1)}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.platforms.length > 0 && (
+                                        <>
+                                          {(item.release_date || item.igdb_rating !== null) && (
+                                            <span aria-hidden="true">·</span>
+                                          )}
+                                          <span className="truncate">
+                                            {item.platforms.slice(0, 3).join(', ')}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
+                            Выберите игру из каталога сайта или из IGDB, либо нажмите «Сохранить»,
+                            чтобы добавить вручную.
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                              Поиск в TMDB
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                              {tmdbSearching
+                                ? 'Поиск...'
+                                : trimmedTitleQuery.length < 2
+                                  ? 'от 2 символов'
+                                  : filteredTmdbResults.length}
+                            </span>
+                          </div>
+
+                          {trimmedTitleQuery.length < 2 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              Введите минимум 2 символа для поиска в базе TMDB.
+                            </div>
+                          ) : tmdbSearching ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                              Ищем в базе TMDB...
+                            </div>
+                          ) : tmdbError ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                              {tmdbError} Можно сохранить название без привязки к базе фильмов.
+                            </div>
+                          ) : tmdbHasSearched && filteredTmdbResults.length === 0 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              {tmdbResults.length > 0
+                                ? 'Все найденные в TMDB тайтлы уже показаны в каталоге сайта выше.'
+                                : 'В TMDB ничего не найдено — при сохранении добавится без привязки к базе фильмов.'}
+                            </div>
+                          ) : (
+                            <div className="max-h-56 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredTmdbResults.slice(0, 6).map((item) => (
+                                <button
+                                  key={`${item.media_type}-${item.tmdb_id}`}
+                                  type="button"
+                                  onClick={() => handleSelectTmdbItem(item)}
+                                  className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                >
+                                  <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                    <PosterImage src={item.poster_url} alt={item.name} compact />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                      {item.name}
+                                    </p>
+                                    <div className="flex items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                      <span>{item.media_type === 'tv' ? 'Сериал' : 'Фильм'}</span>
+                                      {item.release_date && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">
+                                            {item.release_date.slice(0, 4)}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.tmdb_rating !== null && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums text-[#D4A853]">
+                                            ★ {item.tmdb_rating.toFixed(1)}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
+                            Выберите тайтл из каталога сайта или из TMDB, либо нажмите «Сохранить»,
+                            чтобы добавить без привязки к базе фильмов.
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {!isGamesDomain && (
+              <div className="md:col-span-4">
+                <label
+                  htmlFor="watched-cat"
+                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                >
+                  Категория
+                </label>
+                <select
+                  id="watched-cat"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as TitleCategory)}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                >
+                  {CATEGORY_OPTIONS.filter((o) => o.value !== 'all').map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {!isGamesDomain &&
+              formTargetStatus !== 'watched' &&
+              !selectedSiteTitle &&
+              !selectedTmdbItem &&
+              (category === 'series' || category === 'anime' || category === 'cartoon') && (
+                <>
+                  <div className="md:col-span-4">
+                    <label
+                      htmlFor="watched-manual-seasons"
+                      className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                    >
+                      Сезонов (необязательно)
+                    </label>
+                    <input
+                      id="watched-manual-seasons"
+                      type="number"
+                      min={1}
+                      max={50}
+                      inputMode="numeric"
+                      value={manualSeasonsCount}
+                      onChange={(e) => setManualSeasonsCount(e.target.value)}
+                      placeholder="Например, 2"
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <label
+                      htmlFor="watched-manual-episodes"
+                      className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                    >
+                      Эпизодов в сезоне (необязательно)
+                    </label>
+                    <input
+                      id="watched-manual-episodes"
+                      type="number"
+                      min={1}
+                      max={1000}
+                      inputMode="numeric"
+                      value={manualEpisodesCount}
+                      onChange={(e) => setManualEpisodesCount(e.target.value)}
+                      placeholder="Например, 12"
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                </>
+              )}
+
+            {formTargetStatus === 'watched' && (
+              <>
+                <div className={isGamesDomain ? 'md:col-span-6' : 'md:col-span-4'}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="watched-date"
+                      className="block text-xs font-medium text-[#9A968E]"
+                    >
+                      {isGamesDomain
+                        ? includeWatchedDay
+                          ? 'Дата прохождения'
+                          : 'Месяц прохождения'
+                        : includeWatchedDay
+                          ? 'Дата просмотра'
+                          : 'Месяц просмотра'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (includeWatchedDay) {
+                          setIncludeWatchedDay(false);
+                          setWatchedDate((prev) => prev.slice(0, 7) || getCurrentMonthIso());
+                        } else {
+                          setIncludeWatchedDay(true);
+                          setWatchedDate((prev) => {
+                            if (/^\d{4}-\d{2}-\d{2}$/.test(prev)) return prev;
+                            const monthPart = /^\d{4}-\d{2}$/.test(prev)
+                              ? prev
+                              : getCurrentMonthIso();
+                            const today = getTodayIso();
+                            return monthPart === today.slice(0, 7) ? today : `${monthPart}-01`;
+                          });
+                        }
+                      }}
+                      className="text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+                    >
+                      {includeWatchedDay ? 'Только месяц' : '+ Указать день'}
+                    </button>
+                  </div>
+                  <input
+                    id="watched-date"
+                    type={includeWatchedDay ? 'date' : 'month'}
+                    required
+                    value={watchedDate}
+                    onChange={(e) => setWatchedDate(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                  />
+                </div>
+
+                <div className={isGamesDomain ? 'md:col-span-6' : 'md:col-span-4'}>
+                  <label
+                    htmlFor="watched-rating"
+                    className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                  >
+                    Оценка (необязательно)
+                  </label>
+                  <StarRatingInput id="watched-rating" value={rating} onChange={setRating} />
+                </div>
+              </>
+            )}
+
+            <div className="md:col-span-12">
+              <label
+                htmlFor="watched-notes"
+                className="block text-xs font-medium text-[#9A968E] mb-1.5"
+              >
+                {formTargetStatus === 'watched'
+                  ? 'Отзыв или впечатления (необязательно)'
+                  : formTargetStatus === 'watching'
+                    ? isGamesDomain
+                      ? 'Заметка о прохождении (необязательно)'
+                      : 'Заметка о просмотре (необязательно)'
+                    : 'Заметка (необязательно)'}
+              </label>
+              <textarea
+                id="watched-notes"
+                rows={formTargetStatus === 'watched' ? 3 : 2}
+                maxLength={1000}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder={
+                  isGamesDomain
+                    ? formTargetStatus === 'watched'
+                      ? 'Поделитесь впечатлениями после прохождения...'
+                      : formTargetStatus === 'watching'
+                        ? 'На каком этапе остановились или первые впечатления...'
+                        : 'Почему хотите сыграть в эту игру...'
+                    : formTargetStatus === 'watched'
+                      ? 'Поделитесь впечатлениями после просмотра...'
+                      : formTargetStatus === 'watching'
+                        ? 'На какой серии остановились или первые впечатления...'
+                        : 'Почему хотите посмотреть этот тайтл...'
+                }
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="button"
+              onClick={resetFormState}
+              className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              disabled={
+                createMutation.isPending ||
+                moveStatusMutation.isPending ||
+                (!movingEntry &&
+                  !selectedSiteTitle &&
+                  !selectedTmdbItem &&
+                  !selectedIgdbItem &&
+                  !trimmedTitleQuery)
+              }
+              className="px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 cursor-pointer"
+            >
+              {moveStatusMutation.isPending || createMutation.isPending
+                ? 'Сохраняем...'
+                : movingEntry
+                  ? isGamesDomain
+                    ? 'Перенести в пройдено'
+                    : 'Перенести в просмотрено'
+                  : 'Сохранить'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* User selector & Filters Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {/* User list selector dropdown */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <label
+              htmlFor="watched-user-select"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9A968E] whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5 text-[#D4A853]" />
+              <span>Пользователь:</span>
+            </label>
+            <select
+              id="watched-user-select"
+              aria-label="Выбрать список пользователя"
+              value={selectedUserFilter === 'all' ? 'all' : String(selectedUserFilter)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === 'all') {
+                  setSelectedUserFilter('all');
+                } else {
+                  const nextId = Number(val);
+                  if (Number.isInteger(nextId) && nextId > 0) {
+                    setSelectedUserFilter(nextId);
+                  }
+                }
+                setSearchText('');
+                setCategoryFilter('all');
+              }}
+              className="min-w-[210px] px-3 py-2 rounded-lg bg-[#141419] border border-[#D4A853]/35 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none cursor-pointer"
+            >
+              <option value="all">
+                Все{totalAllActiveStatusCount > 0 ? ` · ${totalAllActiveStatusCount}` : ''}
+              </option>
+              {(watchedUsersQuery.data ?? []).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.username}
+                  {u.id === user?.id ? ' (Мой список)' : ''} · {getUserStatusCount(u, activeStatus)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {entries.length > 0 && (
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 text-[#9A968E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Поиск по названию или отзыву..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#141419] border border-white/10 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
+
+        {entries.length > 0 && (
+          <div className="flex items-center gap-4">
+            <span className="text-xs text-[#9A968E] font-mono tabular-nums whitespace-nowrap">
+              Показано: {filteredEntries.length}
+            </span>
+            {!isGamesDomain && (
+              <select
+                aria-label="Фильтр по категории"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as TitleCategory | 'all')}
+                className="px-3 py-2 rounded-lg bg-[#141419] border border-white/10 text-xs text-[#F5F3EE] focus:border-[#D4A853]"
+              >
+                {CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Layered Vertical Carousel Deck: inactive sub-sections peek behind the open panel */}
+      <div className="relative pt-[84px] sm:pt-[92px]">
+        {/* Background Layer 2 (furthest behind) */}
+        {(() => {
+          const Back2Icon = getStatusIcon(thirdPeekStatus);
+          const bgUrl = getTabBgUrl(thirdPeekStatus, isGamesDomain);
+          const thirdLabel = getWatchStatusLabel(thirdPeekStatus, isGamesDomain);
+          return (
+            <button
+              key={`peek2-${thirdPeekStatus}-${carouselAnimKey}`}
+              type="button"
+              onClick={() => switchWatchStatus(thirdPeekStatus)}
+              aria-label={`Открыть раздел «${thirdLabel}»`}
+              className={`absolute inset-x-6 sm:inset-x-10 top-0 h-[150px] z-10 rounded-2xl border border-white/[0.08] bg-[#121218]/85 px-4 sm:px-6 pt-2.5 text-left transition-all duration-300 hover:bg-[#171721] hover:border-white/20 hover:-translate-y-1 cursor-pointer overflow-hidden ${
+                carouselAnimKey > 0 ? 'animate-carousel-peek-shift' : ''
+              }`}
+            >
+              {bgUrl && (
+                <div aria-hidden="true" className="pointer-events-none select-none absolute inset-0 z-0">
+                  <img
+                    src={bgUrl}
+                    alt=""
+                    className="w-full h-full object-cover object-center opacity-35"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/70 via-[#121218]/60 to-[#0B0B0E]/85" />
+                </div>
+              )}
+              <div className="relative z-10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Back2Icon className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+                  <span className="text-xs font-semibold text-[#9A968E] truncate">
+                    {thirdLabel}
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-[#68655F] shrink-0">
+                    {tabCounts[thirdPeekStatus]}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] text-[#68655F] whitespace-nowrap shrink-0">
+                  <span>Открыть</span>
+                  <ArrowUp className="w-3 h-3" />
+                </span>
+              </div>
+            </button>
+          );
+        })()}
+
+        {/* Background Layer 1 (directly behind open section) */}
+        {(() => {
+          const Back1Icon = getStatusIcon(nextPeekStatus);
+          const back1Items = entriesByStatus[nextPeekStatus];
+          const previewNames = back1Items.slice(0, 3).map((item) => item.name);
+          const bgUrl = getTabBgUrl(nextPeekStatus, isGamesDomain);
+          const nextLabel = getWatchStatusLabel(nextPeekStatus, isGamesDomain);
+          return (
+            <button
+              key={`peek1-${nextPeekStatus}-${carouselAnimKey}`}
+              type="button"
+              onClick={() => switchWatchStatus(nextPeekStatus)}
+              aria-label={`Поднять раздел «${nextLabel}»`}
+              className={`absolute inset-x-3 sm:inset-x-5 top-[40px] sm:top-[44px] h-[175px] z-20 rounded-2xl border border-white/[0.14] bg-[#15151E]/95 shadow-[0_-10px_30px_rgba(0,0,0,0.45)] px-4 sm:px-6 pt-3 text-left transition-all duration-300 hover:border-[#D4A853]/45 hover:bg-[#1A1A25] hover:-translate-y-1 cursor-pointer overflow-hidden group ${
+                carouselAnimKey > 0 ? 'animate-carousel-peek-shift' : ''
+              }`}
+            >
+              {bgUrl && (
+                <div aria-hidden="true" className="pointer-events-none select-none absolute inset-0 z-0">
+                  <img
+                    src={bgUrl}
+                    alt=""
+                    className="w-full h-full object-cover object-center opacity-40"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/68 via-[#15151E]/58 to-[#0B0B0E]/85" />
+                </div>
+              )}
+              <div className="relative z-10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Back1Icon className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                  <span className="text-xs sm:text-sm font-semibold text-[#E8E4DC] group-hover:text-[#F5F3EE] whitespace-nowrap">
+                    {nextLabel}
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-[#D4A853] shrink-0">
+                    {tabCounts[nextPeekStatus]}
+                  </span>
+                  {previewNames.length > 0 && (
+                    <span className="hidden md:inline text-xs text-[#68655F] truncate">
+                      · {previewNames.join(', ')}
+                    </span>
+                  )}
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D4A853]/85 group-hover:text-[#D4A853] whitespace-nowrap shrink-0">
+                  <span>Поднять</span>
+                  <ArrowUp className="w-3 h-3 transition-transform duration-200 group-hover:-translate-y-0.5" />
+                </span>
+              </div>
+
+              {/* Subtle blurred preview strip of the next section's cards behind the open panel */}
+              {back1Items.length > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="relative z-10 mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 opacity-35 pointer-events-none"
+                >
+                  {back1Items.slice(0, 4).map((preview) => (
+                    <div
+                      key={preview.id}
+                      className="flex items-center gap-2.5 p-2 rounded-lg bg-[#0B0B0E]/60 border border-white/[0.05]"
+                    >
+                      <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#0B0B0E] shrink-0">
+                        <PosterImage
+                          src={preview.title?.poster_url ?? null}
+                          alt=""
+                          compact
+                          isGame={isGamesDomain}
+                        />
+                      </div>
+                      <span className="text-[11px] text-[#9A968E] truncate">{preview.name}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </button>
+          );
+        })()}
+
+        {/* Exiting Foreground Section (animates DOWN and fades as the next rises up) */}
+        {exitingStatus &&
+          (() => {
+            const ExitIcon = getStatusIcon(exitingStatus);
+            const exitEntries = filterEntriesForStatus(exitingStatus);
+            const bgUrl = getTabBgUrl(exitingStatus, isGamesDomain);
+            return (
+              <div
+                key={`exit-${exitingStatus}-${carouselAnimKey}`}
+                aria-hidden="true"
+                className="absolute inset-x-0 top-[84px] sm:top-[92px] z-[25] rounded-2xl border border-white/10 bg-[#111116] p-4 sm:p-6 max-h-[520px] overflow-hidden pointer-events-none animate-carousel-drop-down"
+              >
+                {bgUrl && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-x-0 top-0 z-0 overflow-hidden md:inset-0"
+                  >
+                    <img
+                      src={bgUrl}
+                      alt=""
+                      className="w-full h-auto min-h-[220px] sm:min-h-[250px] max-h-[420px] object-cover object-center opacity-45 md:opacity-40 md:h-full md:min-h-0 md:max-h-none"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/55 via-[#111116]/25 to-[#111116] md:from-[#0B0B0E]/70 md:via-[#111116]/55 md:to-[#0B0B0E]/86" />
+                  </div>
+                )}
+                <div className="relative z-10 space-y-5">
+                  <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <ExitIcon className="w-4 h-4 text-[#D4A853]" />
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE]">
+                        {getWatchStatusLabel(exitingStatus, isGamesDomain)}
+                      </h2>
+                      <span className="font-mono text-xs tabular-nums text-[#9A968E]">
+                        {tabCounts[exitingStatus]}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={bgUrl ? 'pt-24 sm:pt-28 md:pt-0' : ''}>
+                    {exitEntries.length > 0 ? (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 opacity-80">
+                        {exitEntries.slice(0, 4).map((entry) => renderEntryCard(entry))}
+                      </div>
+                    ) : (
+                      <div className="py-10 text-center text-sm text-[#68655F]">
+                        Список пуст
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* Active Foreground Section (rises UP smoothly into top layer) */}
+        {(() => {
+          const ActiveIcon = getStatusIcon(activeStatus);
+          const groupedUserSections = groupEntriesByUser(filteredEntries);
+          const bgUrl = getTabBgUrl(activeStatus, isGamesDomain);
+          const activeStatusLabel = getWatchStatusLabel(activeStatus, isGamesDomain);
+          return (
+            <div
+              key={`active-${activeStatus}-${carouselAnimKey}`}
+              role="tabpanel"
+              aria-label={activeStatusLabel}
+              className={`relative z-30 rounded-2xl border border-[#D4A853]/25 bg-[#111116] shadow-[0_-18px_48px_rgba(0,0,0,0.72)] p-4 sm:p-6 overflow-hidden ${
+                carouselAnimKey > 0 ? 'animate-carousel-rise-up' : ''
+              }`}
+            >
+              {bgUrl && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-x-0 top-0 z-0 overflow-hidden md:inset-0"
+                >
+                  <img
+                    src={bgUrl}
+                    alt=""
+                    className={`w-full h-auto min-h-[220px] sm:min-h-[250px] max-h-[420px] object-cover md:h-full md:min-h-0 md:max-h-none ${
+                      activeStatus === 'watching' && isGamesDomain
+                        ? 'object-[center_22%] opacity-50 md:opacity-40'
+                        : activeStatus === 'watched' && isGamesDomain
+                          ? 'object-[center_32%] opacity-55 md:opacity-45'
+                          : activeStatus === 'plan_to_watch' && isGamesDomain
+                            ? 'object-[center_25%] opacity-55 md:opacity-45'
+                            : activeStatus === 'watching'
+                              ? 'object-center opacity-50 md:opacity-40'
+                              : 'object-center opacity-55 md:opacity-45'
+                    }`}
+                  />
+                  <div
+                    className={`absolute inset-0 bg-gradient-to-b ${
+                      activeStatus === 'watching'
+                        ? 'from-[#0B0B0E]/50 via-[#111116]/25 to-[#111116] md:from-[#0B0B0E]/70 md:via-[#111116]/55 md:to-[#0B0B0E]/86'
+                        : 'from-[#0B0B0E]/45 via-[#111116]/20 to-[#111116] md:from-[#0B0B0E]/60 md:via-[#111116]/45 md:to-[#0B0B0E]/82'
+                    }`}
+                  />
+                </div>
+              )}
+
+              <div className="relative z-10 space-y-5">
+                {/* Active Deck Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ActiveIcon className="w-4 h-4 text-[#D4A853] shrink-0" />
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] truncate">
+                      {activeStatusLabel}
+                    </h2>
+                    <span className="font-mono text-xs tabular-nums text-[#D4A853] shrink-0">
+                      {tabCounts[activeStatus]}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Active List Content */}
+                <div className={bgUrl ? 'pt-24 sm:pt-28 md:pt-0' : ''}>
+                {watchedQuery.isLoading ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    {[1, 2, 3, 4].map((n) => (
+                      <div
+                        key={n}
+                        className="h-40 rounded-xl bg-[#16161D]/80 animate-pulse border border-white/[0.06]"
+                      />
+                    ))}
+                  </div>
+                ) : watchedQuery.isError ? (
+                  <div className="p-6 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5]">
+                    Не удалось загрузить список тайтлов. Обновите страницу.
+                  </div>
+                ) : entries.length === 0 ? (
+                  <div className="p-10 sm:p-12 rounded-xl border border-white/[0.06] bg-[#16161D]/70 backdrop-blur-[2px] text-center space-y-3">
+                    <ActiveIcon className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
+                    <p className="font-display text-xl text-[#F5F3EE]">
+                      {isViewingAll
+                        ? isGamesDomain
+                          ? activeStatus === 'watched'
+                            ? 'Список пройденных игр пока пуст'
+                            : activeStatus === 'watching'
+                              ? 'В разделе «Играю» пока нет игр'
+                              : 'В разделе «Запланировано» пока нет игр'
+                          : activeStatus === 'watched'
+                            ? 'Список просмотренного пока пуст'
+                            : activeStatus === 'watching'
+                              ? 'В разделе «Смотрю» пока нет тайтлов'
+                              : 'В разделе «Запланировано» пока нет тайтлов'
+                        : isViewingOwnList
+                          ? isGamesDomain
+                            ? activeStatus === 'watched'
+                              ? 'Ваш список пройденных игр пока пуст'
+                              : activeStatus === 'watching'
+                                ? 'Вы пока не отметили игры в «Играю»'
+                                : 'В вашем разделе «Запланировано» пока нет игр'
+                            : activeStatus === 'watched'
+                              ? 'Ваш список просмотренного пока пуст'
+                              : activeStatus === 'watching'
+                                ? 'Вы пока не отметили тайтлы в «Смотрю»'
+                                : 'В вашем разделе «Запланировано» пока пусто'
+                          : `У пользователя ${selectedUser?.username ?? ''} в разделе «${activeStatusLabel}» пока пусто`}
+                    </p>
+                    <p className="text-sm text-[#9A968E] max-w-md mx-auto">
+                      {isGamesDomain
+                        ? activeStatus === 'watched'
+                          ? isViewingAll || isViewingOwnList
+                            ? 'Отмечайте пройденные игры из каталога сайта или IGDB, выставляйте оценки и оставляйте отзывы.'
+                            : 'Выберите другого участника из списка выше или добавьте пройденную игру в свой профиль.'
+                          : activeStatus === 'watching'
+                            ? 'Добавляйте сюда игры, которые проходите сейчас, или переносите их из «Запланировано».'
+                            : 'Сохраняйте интересные игры на будущее и в один клик переносите их в «Играю» или «Пройдено».'
+                        : activeStatus === 'watched'
+                          ? isViewingAll || isViewingOwnList
+                            ? 'Отмечайте фильмы, сериалы и аниме после просмотра, выставляйте оценки и оставляйте отзывы.'
+                            : 'Выберите другого участника из списка выше или добавьте просмотренный тайтл в свой профиль.'
+                          : activeStatus === 'watching'
+                            ? 'Добавляйте сюда то, что смотрите сейчас, или переносите тайтлы из «Запланировано».'
+                            : 'Сохраняйте интересные тайтлы на будущее и в один клик переносите их в «Смотрю» или «Просмотрено».'}
+                    </p>
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddFormForStatus(activeStatus)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {isViewingAll || isViewingOwnList
+                            ? activeStatus === 'watched'
+                              ? isGamesDomain
+                                ? 'Добавить первую игру'
+                                : 'Добавить первый тайтл'
+                              : `Добавить в «${activeStatusLabel}»`
+                            : 'Добавить в свой список'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : filteredEntries.length === 0 ? (
+                  <div className="p-10 rounded-xl border border-white/[0.06] bg-[#16161D]/70 text-center text-sm text-[#9A968E]">
+                    По заданному фильтру ничего не найдено.
+                  </div>
+                ) : isViewingAll ? (
+                  <div className="space-y-8">
+                    {groupedUserSections.map((section, idx) => (
+                      <React.Fragment key={section.userId}>
+                        {idx > 0 && (
+                          <div className="py-1" role="separator" aria-orientation="horizontal">
+                            <hr className="border-0 h-px bg-white/15" />
+                          </div>
+                        )}
+                        <section
+                          aria-label={`Список пользователя ${section.username}`}
+                          className="space-y-4"
+                        >
+                          <div className="flex items-baseline justify-between gap-3">
+                            <div className="flex items-baseline gap-2.5 min-w-0">
+                              <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
+                                {section.username}
+                              </h3>
+                              {section.userId === user?.id && (
+                                <span className="text-xs font-medium text-[#D4A853] shrink-0">
+                                  (Мой список)
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-mono tabular-nums text-[#9A968E] shrink-0">
+                              {isGamesDomain ? 'Игр' : 'Тайтлов'}: {section.items.length}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            {section.items.map((entry) => renderEntryCard(entry))}
+                          </div>
+                        </section>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    {filteredEntries.map((entry) => renderEntryCard(entry))}
+                  </div>
+                )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Expanded Watched Title Modal (~67% viewport) with stacked multi-user reviews */}
+      {selectedEntry && (() => {
+        const selectedIsGame = isGameEntry(selectedEntry.category, selectedEntry.title);
+        const selectedPlatforms = selectedEntry.title?.platforms ?? [];
+        const ratingProvider = selectedIsGame || selectedEntry.title?.igdb_id ? 'IGDB' : 'TMDB';
+        const canManageSelected = Boolean(
+          user?.role === 'admin' || (user && user.id === selectedEntry.added_by_user_id)
+        );
+        return (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="watched-detail-modal-heading"
+          onClick={() => setSelectedEntry(null)}
+        >
+          <div
+            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Cinema backdrop banner */}
+            {selectedEntry.title?.backdrop_url && (
+              <div className="relative h-36 sm:h-48 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
+                <img
+                  src={selectedEntry.title.backdrop_url}
+                  alt=""
+                  aria-hidden="true"
+                  className="w-full h-full object-cover object-center opacity-85"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[#141419]/35 via-60% to-[#141419]" />
+              </div>
+            )}
+
+            {/* Top-left action: Delete */}
+            {canManageSelected && (
+              <div className="absolute top-4 left-4 z-10">
+                <button
+                  type="button"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => deleteMutation.mutate(selectedEntry.id)}
+                  title={`Удалить «${selectedEntry.name}»`}
+                  aria-label={`Удалить ${selectedEntry.name}`}
+                  className="p-2 rounded-lg bg-[#0B0B0E]/75 backdrop-blur-sm border border-white/12 text-[#9A968E] hover:text-[#EF4444] hover:border-[#EF4444]/40 disabled:opacity-45 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-5 h-5" />
+                </button>
+              </div>
+            )}
+
+            {/* Top-right actions: Watch/Steam/IGDB + Close */}
+            <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+              <WatchRezkaButton
+                titleName={selectedEntry.name}
+                category={selectedEntry.category}
+                title={selectedEntry.title}
+                className="bg-[#0B0B0E]/80 backdrop-blur-sm py-2 px-3"
+              />
+              <button
+                type="button"
+                onClick={() => setSelectedEntry(null)}
+                aria-label="Закрыть карточку тайтла"
+                className="p-2 rounded-lg bg-[#0B0B0E]/75 backdrop-blur-sm border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable body */}
+            <div
+              className={`flex-1 overflow-y-auto overscroll-contain px-6 sm:px-8 pb-7 ${
+                selectedEntry.title?.backdrop_url ? '-mt-16 sm:-mt-20 relative z-[1]' : 'pt-16'
+              }`}
+            >
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
+                {/* Left column: Poster + Club Rating Summary */}
+                <div className="md:col-span-4 space-y-4">
+                  <div className="w-40 sm:w-48 md:w-full mx-auto md:mx-0 aspect-[2/3] rounded-xl overflow-hidden bg-[#0B0B0E] border border-white/10 shadow-xl">
+                    <PosterImage
+                      src={selectedEntry.title?.poster_url ?? null}
+                      alt={selectedEntry.name}
+                      isGame={selectedIsGame}
+                    />
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                      <span className="text-[#9A968E]">Раздел</span>
+                      <span className="font-medium text-[#F5F3EE]">
+                        {getWatchStatusLabel(selectedEntry.watch_status, selectedIsGame)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                      <span className="text-[#9A968E]">
+                        {selectedIsGame ? 'Прошли' : 'Посмотрели'}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+                        {modalReviews.length}
+                      </span>
+                    </div>
+                    {averageClubRating !== null && (
+                      <div className="flex items-baseline justify-between gap-2 text-xs">
+                        <span className="text-[#9A968E]">Средняя оценка</span>
+                        <span className="inline-flex items-center gap-1 font-mono font-semibold tabular-nums text-[#D4A853]">
+                          <Star className="w-3.5 h-3.5 fill-current" />
+                          <span>{averageClubRating.toFixed(1)}/5</span>
+                        </span>
+                      </div>
+                    )}
+
+                    {(user?.role === 'admin' || user?.id === selectedEntry.added_by_user_id) &&
+                      selectedEntry.watch_status !== 'watched' && (
+                        <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                          <span className="block text-[11px] font-medium text-[#9A968E]">
+                            {selectedIsGame ? 'Перенести игру' : 'Перенести тайтл'}
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            {selectedEntry.watch_status === 'plan_to_watch' && (
+                              <button
+                                type="button"
+                                disabled={moveStatusMutation.isPending}
+                                onClick={() =>
+                                  moveStatusMutation.mutate({
+                                    entryId: selectedEntry.id,
+                                    payload: { watch_status: 'watching' },
+                                  })
+                                }
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
+                              >
+                                <Play className="w-3.5 h-3.5 shrink-0" />
+                                <span>{getWatchStatusLabel('watching', selectedIsGame)}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={moveStatusMutation.isPending}
+                              onClick={() => handleStartMoveToWatched(selectedEntry)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{getWatchStatusLabel('watched', selectedIsGame)}</span>
+                            </button>
+                            {selectedEntry.watch_status === 'watching' && (
+                              <button
+                                type="button"
+                                disabled={moveStatusMutation.isPending}
+                                onClick={() =>
+                                  moveStatusMutation.mutate({
+                                    entryId: selectedEntry.id,
+                                    payload: { watch_status: 'plan_to_watch' },
+                                  })
+                                }
+                                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer"
+                              >
+                                <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                                <span>В «Запланировано»</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                    {user && selectedEntry.added_by_user_id !== user.id && (
+                      <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                        <span className="block text-[11px] font-medium text-[#9A968E]">
+                          В свой список
+                        </span>
+                        <QuickAddToListMenu
+                          titleName={selectedEntry.name}
+                          currentOwnStatus={getMyStatusForEntry(selectedEntry)}
+                          isGame={selectedIsGame}
+                          isPending={
+                            quickAddToMyListMutation.isPending &&
+                            quickAddToMyListMutation.variables?.entry.id === selectedEntry.id
+                          }
+                          pendingStatus={
+                            quickAddToMyListMutation.isPending &&
+                            quickAddToMyListMutation.variables?.entry.id === selectedEntry.id
+                              ? (quickAddToMyListMutation.variables?.watch_status ?? null)
+                              : null
+                          }
+                          onSelectStatus={(watch_status) =>
+                            quickAddToMyListMutation.mutate({
+                              entry: selectedEntry,
+                              watch_status,
+                              previousOwnStatus: getMyStatusForEntry(selectedEntry),
+                            })
+                          }
+                          fullWidth
+                        />
+                      </div>
+                    )}
+
+                    <div className="pt-2.5 border-t border-white/[0.08] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-[#9A968E]">Статус в аукционе</span>
+                        {selectedEntry.lot_status === 'winner' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#86EFAC]">
+                            <Trophy className="w-3.5 h-3.5 shrink-0" />
+                            <span>Победитель</span>
+                          </span>
+                        ) : selectedEntry.lot_status === 'in_lots' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
+                            <Gavel className="w-3.5 h-3.5 shrink-0" />
+                            <span>В аукционе</span>
+                          </span>
+                        ) : (
+                          <span className="text-[#68655F]">Не в аукционе</span>
+                        )}
+                      </div>
+
+                      {selectedEntry.lot_status === 'winner' ? (
+                        <div className="space-y-2">
+                          <p className="text-[11px] text-[#86EFAC]/80 leading-relaxed">
+                            {selectedIsGame
+                              ? 'Эта игра уже побеждала в аукционе. Можно вернуть её в активные лоты для нового раунда с 0 е-баллов.'
+                              : 'Этот тайтл уже побеждал в аукционе. Можно вернуть его в активные лоты для нового раунда с 0 е-баллов.'}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={
+                              promoteLotMutation.isPending &&
+                              promoteLotMutation.variables === selectedEntry.id
+                            }
+                            onClick={() => promoteLotMutation.mutate(selectedEntry.id)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-[#D4A853]/50 bg-[#D4A853]/12 text-[#D4A853] text-xs font-semibold hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {promoteLotMutation.isPending &&
+                              promoteLotMutation.variables === selectedEntry.id
+                                ? 'Возвращаем...'
+                                : 'Вернуть в лоты'}
+                            </span>
+                          </button>
+                        </div>
+                      ) : selectedEntry.lot_status === 'in_lots' ? (
+                        <p className="text-[11px] text-[#D4A853]/85 leading-relaxed">
+                          {selectedIsGame
+                            ? 'Игра уже добавлена в лоты и участвует в аукционе на главной странице.'
+                            : 'Тайтл уже добавлен в лоты и участвует в аукционе на главной странице.'}
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={
+                            promoteLotMutation.isPending &&
+                            promoteLotMutation.variables === selectedEntry.id
+                          }
+                          onClick={() => promoteLotMutation.mutate(selectedEntry.id)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {promoteLotMutation.isPending &&
+                            promoteLotMutation.variables === selectedEntry.id
+                              ? 'Добавляем...'
+                              : 'Добавить лот'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right column: Full title metadata & description */}
+                <div className="md:col-span-8 flex flex-col min-w-0 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E] mb-2">
+                    <span className="text-[#D4A853] font-medium">
+                      {CATEGORY_LABELS[selectedEntry.category]}
+                    </span>
+                    {selectedEntry.lot_status === 'winner' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#86EFAC]">
+                          <Trophy className="w-3 h-3 shrink-0" />
+                          <span>Победитель</span>
+                        </span>
+                      </>
+                    )}
+                    {selectedEntry.lot_status === 'in_lots' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
+                          <Gavel className="w-3 h-3 shrink-0" />
+                          <span>В аукционе</span>
+                        </span>
+                      </>
+                    )}
+                    {selectedEntry.title?.release_date && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {selectedEntry.title.release_date}
+                        </span>
+                      </>
+                    )}
+                    {selectedEntry.title?.tmdb_rating !== null &&
+                      selectedEntry.title?.tmdb_rating !== undefined && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums text-[#D4A853] font-semibold">
+                            ★ {selectedEntry.title.tmdb_rating.toFixed(1)} {ratingProvider}
+                          </span>
+                        </>
+                      )}
+                  </div>
+
+                  <h2
+                    id="watched-detail-modal-heading"
+                    className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] leading-tight pr-8"
+                  >
+                    {selectedEntry.name}
+                  </h2>
+
+                  {selectedEntry.title?.original_name &&
+                    selectedEntry.title.original_name !== selectedEntry.name && (
+                      <p className="mt-1 text-sm text-[#68655F]">
+                        {selectedEntry.title.original_name}
+                      </p>
+                    )}
+
+                  {selectedPlatforms.length > 0 && (
+                    <p className="mt-2.5 text-xs text-[#D4A853]/90">
+                      Платформы: {selectedPlatforms.join(' · ')}
+                    </p>
+                  )}
+
+                  {selectedEntry.title && selectedEntry.title.genres.length > 0 && (
+                    <p className="mt-2 text-xs text-[#9A968E]">
+                      {selectedEntry.title.genres.join(' · ')}
+                    </p>
+                  )}
+
+                  <div className="mt-4">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A968E] mb-1.5">
+                      Описание
+                    </h3>
+                    {selectedEntry.title?.overview ? (
+                      <p className="text-sm text-[#D4D0C8] leading-relaxed whitespace-pre-line">
+                        {selectedEntry.title.overview}
+                      </p>
+                    ) : (
+                      <p className="text-sm text-[#68655F] italic">
+                        {selectedIsGame
+                          ? 'Описание для этой игры не указано.'
+                          : 'Описание для этого тайтла не указано.'}
+                      </p>
+                    )}
+                  </div>
+
+                  {!selectedIsGame &&
+                    selectedEntry.watch_status !== 'watched' &&
+                    selectedEntry.title?.seasons &&
+                    selectedEntry.title.seasons.length > 0 && (
+                      <div className="mt-5 pt-4 border-t border-white/[0.08]">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A968E] mb-3">
+                          Сезоны и эпизоды
+                        </h3>
+                        <EpisodeProgressGrid
+                          seasons={selectedEntry.title.seasons}
+                          watchedSeason={selectedEntry.watched_season}
+                          watchedEpisode={selectedEntry.watched_episode}
+                          interactive={Boolean(
+                            user?.role === 'admin' || user?.id === selectedEntry.added_by_user_id
+                          )}
+                          isUpdating={
+                            updateProgressMutation.isPending &&
+                            updateProgressMutation.variables?.entryId === selectedEntry.id
+                          }
+                          onSelectProgress={(watched_season, watched_episode) =>
+                            updateProgressMutation.mutate({
+                              entryId: selectedEntry.id,
+                              watched_season,
+                              watched_episode,
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+
+                  {/* Note section for «Смотрю» / «Играю» / «Запланировано» entries */}
+                  {selectedEntry.watch_status !== 'watched' &&
+                    (Boolean(selectedEntry.notes) || canManageSelected) && (
+                      <div className="mt-5 pt-4 border-t border-white/[0.08] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A968E]">
+                            {selectedEntry.added_by_user_id === user?.id
+                              ? selectedEntry.watch_status === 'watching'
+                                ? selectedIsGame
+                                  ? 'Заметка о прохождении'
+                                  : 'Заметка о просмотре'
+                                : 'Моя заметка'
+                              : `Заметка · ${selectedEntry.added_by_username}`}
+                          </h3>
+
+                          {canManageSelected && editingEntryId !== selectedEntry.id && (
+                            <button
+                              type="button"
+                              onClick={() => startEditingEntryNotes(selectedEntry)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/12 bg-[#0B0B0E]/70 text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 shrink-0" />
+                              <span>{selectedEntry.notes ? 'Изменить' : 'Добавить заметку'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {editingEntryId === selectedEntry.id ? (
+                          <div className="p-3.5 rounded-xl bg-[#0B0B0E]/80 border border-[#D4A853]/35 space-y-3">
+                            <textarea
+                              rows={3}
+                              maxLength={1000}
+                              value={editNotesDraft}
+                              onChange={(e) => setEditNotesDraft(e.target.value)}
+                              placeholder={
+                                selectedIsGame
+                                  ? selectedEntry.watch_status === 'watching'
+                                    ? 'На каком этапе остановились или первые впечатления...'
+                                    : 'Почему хотите сыграть в эту игру...'
+                                  : selectedEntry.watch_status === 'watching'
+                                    ? 'На какой серии остановились или первые впечатления...'
+                                    : 'Почему хотите посмотреть этот тайтл...'
+                              }
+                              className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                {editNotesDraft.length}/1000
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={updateNotesMutation.isPending}
+                                  onClick={cancelEditingEntryNotes}
+                                  className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
+                                >
+                                  Отмена
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updateNotesMutation.isPending}
+                                  onClick={() =>
+                                    updateNotesMutation.mutate({
+                                      entryId: selectedEntry.id,
+                                      notes: editNotesDraft.trim() || null,
+                                      isReview: false,
+                                    })
+                                  }
+                                  className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                                >
+                                  {updateNotesMutation.isPending ? 'Сохраняем...' : 'Сохранить'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : selectedEntry.notes ? (
+                          <p className="p-3.5 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
+                            {selectedEntry.notes}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[#68655F] italic">
+                            Заметка пока не добавлена.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                </div>
+              </div>
+
+              {/* Horizontal divider above stacked reviews */}
+              <hr className="border-0 h-px bg-white/10 my-6" />
+
+              {/* Stacked multi-user reviews */}
+              <section aria-label="Отзывы пользователей" className="space-y-4">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h3 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                    Отзывы пользователей
+                  </h3>
+                  <span className="text-xs font-mono tabular-nums text-[#9A968E]">
+                    {reviewsQuery.isLoading ? '...' : `Всего записей: ${modalReviews.length}`}
+                  </span>
+                </div>
+
+                {reviewsQuery.isLoading ? (
+                  <div className="space-y-3">
+                    <div className="h-20 rounded-xl bg-[#0B0B0E]/70 animate-pulse border border-white/[0.06]" />
+                    <div className="h-20 rounded-xl bg-[#0B0B0E]/70 animate-pulse border border-white/[0.06]" />
+                  </div>
+                ) : reviewsQuery.isError ? (
+                  <div className="p-4 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+                    Не удалось загрузить отзывы пользователей.
+                  </div>
+                ) : modalReviews.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[#0B0B0E]/60 border border-white/[0.08] text-xs text-[#9A968E]">
+                    {selectedIsGame
+                      ? 'Пока никто из участников не отметил эту игру пройденной.'
+                      : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {modalReviews.map((review) => {
+                      const isOwnReview = user?.id === review.added_by_user_id;
+                      const canEditReview = Boolean(
+                        user && (user.role === 'admin' || user.id === review.added_by_user_id)
+                      );
+                      const isEditingThisReview = editingEntryId === review.id;
+                      const reviewDate = formatDateRu(review.watched_date);
+
+                      return (
+                        <div
+                          key={review.id}
+                          className={`p-4 rounded-xl bg-[#0B0B0E]/75 border space-y-2.5 ${
+                            isEditingThisReview ? 'border-[#D4A853]/40' : 'border-white/[0.08]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-semibold text-[#F5F3EE]">
+                                {review.added_by_username}
+                              </span>
+                              {isOwnReview && (
+                                <span className="text-[#D4A853] font-medium">(Вы)</span>
+                              )}
+                              <span className="text-[#68655F]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#9A968E]">
+                                {reviewDate}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!isEditingThisReview && review.rating !== null && (
+                                <StarRatingDisplay rating={review.rating} />
+                              )}
+                              {canEditReview && !isEditingThisReview && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingEntryNotes(review)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/12 bg-[#141419] text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3 shrink-0" />
+                                  <span>{review.notes ? 'Изменить' : 'Добавить отзыв'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isEditingThisReview ? (
+                            <div className="space-y-3 pt-1">
+                              <div className="space-y-1">
+                                <span className="block text-[11px] font-medium text-[#9A968E]">
+                                  Оценка (необязательно)
+                                </span>
+                                <StarRatingInput
+                                  id={`edit-review-rating-${review.id}`}
+                                  value={editRatingDraft}
+                                  onChange={setEditRatingDraft}
+                                />
+                              </div>
+
+                              <textarea
+                                rows={3}
+                                maxLength={1000}
+                                value={editNotesDraft}
+                                onChange={(e) => setEditNotesDraft(e.target.value)}
+                                placeholder={
+                                  selectedIsGame
+                                    ? 'Поделитесь впечатлениями после прохождения...'
+                                    : 'Поделитесь впечатлениями после просмотра...'
+                                }
+                                className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                              />
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                  {editNotesDraft.length}/1000
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={updateNotesMutation.isPending}
+                                    onClick={cancelEditingEntryNotes}
+                                    className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
+                                  >
+                                    Отмена
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={updateNotesMutation.isPending}
+                                    onClick={() =>
+                                      updateNotesMutation.mutate({
+                                        entryId: review.id,
+                                        notes: editNotesDraft.trim() || null,
+                                        rating: editRatingDraft,
+                                        isReview: true,
+                                      })
+                                    }
+                                    className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                                  >
+                                    {updateNotesMutation.isPending ? 'Сохраняем...' : 'Сохранить'}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : review.notes ? (
+                            <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
+                              {review.notes}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-[#68655F] italic">
+                              {selectedIsGame
+                                ? 'Отмечено пройденной без текстового отзыва.'
+                                : 'Отмечено просмотренным без текстового отзыва.'}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+      </div>
+    </>
+  );
+}

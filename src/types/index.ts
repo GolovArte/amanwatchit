@@ -1,0 +1,417 @@
+export type UserRole = 'user' | 'premium' | 'admin';
+
+export type TitleCategory = 'movie' | 'series' | 'cartoon' | 'anime' | 'game' | 'other';
+
+export type RequestStatus = 'pending' | 'approved' | 'rejected';
+
+export type CatalogStatus = 'active' | 'archived';
+
+export type AuctionStatus = 'draft' | 'active' | 'completed';
+
+export type TransactionReason = 'daily_bonus' | 'bet' | 'refund' | 'admin_grant';
+
+export type SpinStatus = 'pending' | 'completed';
+
+export interface UserDTO {
+  id: number;
+  username: string;
+  role: UserRole;
+  premium_active: boolean;
+  coins_balance: number;
+  is_active: boolean;
+  created_at: string;
+  daily_bonus_claimed_today?: boolean;
+  terms_accepted?: boolean;
+}
+
+export function hasActivePremiumPrivileges(user: UserDTO | null | undefined): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  return user.role === 'premium' && user.premium_active;
+}
+
+export interface TitleSeasonDTO {
+  season_number: number;
+  name: string;
+  episode_count: number;
+}
+
+export interface TitleDTO {
+  id: number;
+  tmdb_id: number | null;
+  igdb_id?: number | null;
+  media_type: string;
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  why_watch: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  tmdb_rating: number | null;
+  imdb_id: string | null;
+  igdb_url?: string | null;
+  steam_url?: string | null;
+  genres: string[];
+  platforms?: string[];
+  seasons: TitleSeasonDTO[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TmdbSearchResultDTO {
+  tmdb_id: number;
+  media_type: 'movie' | 'tv';
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  tmdb_rating: number | null;
+  genre_ids: number[];
+  genres: string[];
+}
+
+export interface IgdbSearchResultDTO {
+  igdb_id: number;
+  media_type: 'game';
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  igdb_rating: number | null;
+  genres: string[];
+  platforms: string[];
+  igdb_url: string | null;
+  steam_url: string | null;
+}
+
+export function isGameEntry(
+  category?: TitleCategory | string | null,
+  title?: Pick<TitleDTO, 'media_type' | 'igdb_id'> | null
+): boolean {
+  if (category === 'game') return true;
+  if (title?.media_type === 'game') return true;
+  if (typeof title?.igdb_id === 'number' && title.igdb_id > 0) return true;
+  return false;
+}
+
+export interface TitleRequestDTO {
+  id: number;
+  title_id: number;
+  proposed_by_user_id: number;
+  proposed_by_username: string;
+  status: RequestStatus;
+  created_at: string;
+  title: TitleDTO;
+}
+
+export interface CatalogItemDTO {
+  id: number;
+  title_id: number;
+  category: TitleCategory;
+  coins_total: number;
+  status: CatalogStatus;
+  added_by_user_id: number;
+  added_by_username: string;
+  created_at: string;
+  my_bet_total: number;
+  locked_in_auction_id: number | null;
+  has_won?: boolean;
+  win_count?: number;
+  title: TitleDTO;
+}
+
+export interface WinnerDTO {
+  spin_id: number;
+  auction_id: number;
+  auction_name: string;
+  catalog_item_id: number;
+  category: TitleCategory;
+  coins_total: number;
+  admin_bonus_weight: number;
+  effective_weight: number;
+  total_weight: number;
+  probability: number;
+  won_at: string;
+  created_by_admin_username: string;
+  seed_hash: string;
+  is_currently_in_lots: boolean;
+  active_catalog_item_id: number | null;
+  title_win_count: number;
+  title: TitleDTO;
+}
+
+export type TitleLotStatus = 'none' | 'in_lots' | 'winner';
+
+export interface SiteCatalogTitleDTO {
+  id: number;
+  title: TitleDTO;
+  category: TitleCategory;
+  lot_status: TitleLotStatus;
+  coins_total: number;
+  catalog_item_id: number | null;
+  win_count: number;
+}
+
+export type WatchStatus = 'watched' | 'watching' | 'plan_to_watch';
+
+export const WATCH_STATUS_LABELS: Record<WatchStatus, string> = {
+  watched: 'Просмотрено',
+  watching: 'Смотрю',
+  plan_to_watch: 'Запланировано',
+};
+
+export const GAME_STATUS_LABELS: Record<WatchStatus, string> = {
+  watched: 'Пройдено',
+  watching: 'Играю',
+  plan_to_watch: 'Запланировано',
+};
+
+export function getWatchStatusLabel(status: WatchStatus, isGame = false): string {
+  return isGame ? GAME_STATUS_LABELS[status] : WATCH_STATUS_LABELS[status];
+}
+
+export interface WatchedEntryDTO {
+  id: number;
+  title_id: number | null;
+  name: string;
+  category: TitleCategory;
+  watch_status: WatchStatus;
+  watched_season: number;
+  watched_episode: number;
+  watched_date: string;
+  rating: number | null;
+  notes: string | null;
+  added_by_user_id: number;
+  added_by_username: string;
+  created_at: string;
+  reviews_count: number;
+  lot_status: TitleLotStatus;
+  title: TitleDTO | null;
+}
+
+export interface WatchedUserSummaryDTO {
+  id: number;
+  username: string;
+  role: UserRole;
+  watched_count: number;
+  watching_count: number;
+  plan_to_watch_count: number;
+}
+
+export type CalendarScope = 'personal' | 'auction';
+
+export type CalendarSourceKind = 'personal' | 'winner' | 'lot';
+
+export interface CalendarEventDTO {
+  id: number;
+  calendar_scope: CalendarScope;
+  source_kind: CalendarSourceKind | null;
+  event_date: string;
+  event_time: string | null;
+  title: string;
+  title_id: number | null;
+  description: string | null;
+  created_by_user_id: number;
+  created_by_username: string;
+  created_at: string;
+  linked_title: TitleDTO | null;
+}
+
+export interface LotBetDTO {
+  id: number;
+  auction_id: number | null;
+  catalog_item_id: number;
+  lot_id: number | null;
+  user_id: number;
+  username: string;
+  amount: number;
+  created_at: string;
+  title_name?: string;
+}
+
+export interface CoinTransactionDTO {
+  id: number;
+  user_id: number;
+  username?: string;
+  amount: number;
+  reason: TransactionReason;
+  related_lot_id: number | null;
+  related_catalog_item_id: number | null;
+  related_title_name?: string | null;
+  granted_date: string | null;
+  created_at: string;
+}
+
+export interface AuctionLotDTO {
+  id: number;
+  auction_id: number;
+  catalog_item_id: number;
+  category: TitleCategory;
+  coins_total: number;
+  admin_bonus_weight: number;
+  effective_weight: number;
+  probability: number;
+  is_active: boolean;
+  is_mandatory_min: boolean;
+  created_at: string;
+  title: TitleDTO;
+}
+
+export interface SpinSectorSnapshot {
+  lot_id: number;
+  catalog_item_id: number;
+  title_id: number;
+  title_name: string;
+  poster_url: string | null;
+  category: TitleCategory;
+  coins_total: number;
+  admin_bonus_weight: number;
+  effective_weight: number;
+  probability: number;
+  start_angle: number;
+  end_angle: number;
+}
+
+export interface SpinResultDTO {
+  id: number;
+  auction_id: number;
+  auction_name?: string;
+  created_by_admin_id: number;
+  created_by_admin_username?: string;
+  status: SpinStatus;
+  total_weight: number;
+  seed_hash: string;
+  seed: string;
+  winner_lot_id: number;
+  winner_title_name: string;
+  winner_poster_url: string | null;
+  winner_category: TitleCategory;
+  result_payload: {
+    sectors: SpinSectorSnapshot[];
+    roll_value: number;
+    target_angle: number;
+    winner: SpinSectorSnapshot;
+  };
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface AuctionDTO {
+  id: number;
+  name: string;
+  categories: TitleCategory[];
+  status: AuctionStatus;
+  created_by_admin_id: number;
+  created_by_admin_username: string;
+  created_at: string;
+  completed_at: string | null;
+  total_effective_weight: number;
+  lots_count: number;
+  lots?: AuctionLotDTO[];
+  mandatory_missing_catalog_item_ids?: number[];
+  min_coins_threshold?: number | null;
+  spin?: SpinResultDTO | null;
+}
+
+export function normalizeTitleCategory(category: TitleCategory): TitleCategory {
+  return category === 'anime' ? 'cartoon' : category;
+}
+
+export const CATEGORY_LABELS: Record<TitleCategory, string> = {
+  movie: 'Фильмы',
+  series: 'Сериалы',
+  cartoon: 'Мультфильмы / Аниме',
+  anime: 'Мультфильмы / Аниме',
+  game: 'Игры',
+  other: 'Другое',
+};
+
+export const REQUEST_STATUS_LABELS: Record<RequestStatus, string> = {
+  pending: 'На рассмотрении',
+  approved: 'В лотах',
+  rejected: 'Отклонена',
+};
+
+export const AUCTION_STATUS_LABELS: Record<AuctionStatus, string> = {
+  draft: 'Черновик',
+  active: 'Готов к запуску',
+  completed: 'Завершён',
+};
+
+export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
+  daily_bonus: 'Ежедневный бонус',
+  bet: 'Инвестиция в лот',
+  refund: 'Возврат е-баллов',
+  admin_grant: 'Начисление админа',
+};
+
+export const USER_ROLE_LABELS: Record<UserRole, string> = {
+  user: 'Обычный',
+  premium: 'Премиум',
+  admin: 'Администратор',
+};
+
+export const VIDEO_AUCTION_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'anime'];
+export const GAME_AUCTION_CATEGORIES: TitleCategory[] = ['game'];
+export const ALL_AUCTION_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'anime', 'game'];
+
+export function getAuctionContentFlags(categories: TitleCategory[]): {
+  video: boolean;
+  games: boolean;
+} {
+  if (!Array.isArray(categories) || categories.length === 0) {
+    return { video: true, games: true };
+  }
+  const set = new Set(categories);
+  const video = VIDEO_AUCTION_CATEGORIES.some((c) => set.has(c));
+  const games = set.has('game');
+  return { video, games };
+}
+
+export function buildAuctionCategoriesFromFlags(video: boolean, games: boolean): TitleCategory[] {
+  const result: TitleCategory[] = [];
+  if (video) result.push(...VIDEO_AUCTION_CATEGORIES);
+  if (games) result.push(...GAME_AUCTION_CATEGORIES);
+  return result;
+}
+
+export function isCategoryAllowedInAuction(
+  category: TitleCategory,
+  auctionCategories: TitleCategory[]
+): boolean {
+  if (!Array.isArray(auctionCategories) || auctionCategories.length === 0) {
+    return true;
+  }
+  const flags = getAuctionContentFlags(auctionCategories);
+  if (flags.video && flags.games) {
+    return true;
+  }
+  return auctionCategories.includes(category);
+}
+
+export function formatAuctionCategoriesLabel(categories: TitleCategory[]): string {
+  if (!Array.isArray(categories) || categories.length === 0) {
+    return 'Видео и Игры';
+  }
+  const set = new Set(categories);
+  const hasAllVideo = VIDEO_AUCTION_CATEGORIES.every((c) => set.has(c));
+  const hasGames = set.has('game');
+
+  if (hasAllVideo && hasGames) return 'Видео и Игры';
+  if (hasAllVideo && !hasGames && set.size === VIDEO_AUCTION_CATEGORIES.length) {
+    return 'Видео (Фильмы · Сериалы · Мультфильмы / Аниме)';
+  }
+  if (hasGames && set.size === 1) return 'Игры';
+  return Array.from(new Set(categories.map((c) => CATEGORY_LABELS[c]))).join(' · ');
+}
+
+export interface SiteAppearanceSettingsDTO {
+  new_year_theme_enabled: boolean;
+  updated_by_username: string | null;
+}
+

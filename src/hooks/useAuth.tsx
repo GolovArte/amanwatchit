@@ -1,0 +1,184 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError, api, type SetupStatusResponse } from '../api/client';
+import type { UserDTO } from '../types';
+
+interface AuthContextValue {
+  user: UserDTO | null;
+  setupStatus: SetupStatusResponse | null;
+  isLoading: boolean;
+  login: (username: string, password: string) => Promise<UserDTO>;
+  register: (username: string, password: string) => Promise<UserDTO>;
+  registerPremium: (username: string, password: string) => Promise<UserDTO>;
+  setupFirstAdmin: (username: string, password: string) => Promise<UserDTO>;
+  logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
+  updateBalanceLocal: (newBalance: number) => void;
+  acceptTerms: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<UserDTO | null>(null);
+
+  const setupQuery = useQuery({
+    queryKey: ['setup-status'],
+    queryFn: api.getSetupStatus,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    let active = true;
+
+    api
+      .getMe()
+      .then((profile) => {
+        if (!active) return;
+        setUser(profile);
+        queryClient.setQueryData(['me'], profile);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (!(err instanceof ApiError && err.status === 401)) {
+          console.error('[auth-session]', err);
+        }
+        setUser(null);
+        queryClient.setQueryData(['me'], null);
+      })
+      .finally(() => {
+        if (active) {
+          setAuthReady(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [queryClient]);
+
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const profile = await api.login(username, password);
+      setUser(profile);
+      queryClient.setQueryData(['me'], profile);
+      return profile;
+    },
+    [queryClient]
+  );
+
+  const register = useCallback(
+    async (username: string, password: string) => {
+      const profile = await api.register(username, password);
+      setUser(profile);
+      queryClient.setQueryData(['me'], profile);
+      return profile;
+    },
+    [queryClient]
+  );
+
+  const registerPremium = useCallback(
+    async (username: string, password: string) => {
+      const profile = await api.registerPremium(username, password);
+      setUser(profile);
+      queryClient.setQueryData(['me'], profile);
+      return profile;
+    },
+    [queryClient]
+  );
+
+  const setupFirstAdmin = useCallback(
+    async (username: string, password: string) => {
+      const profile = await api.setupFirstAdmin(username, password);
+      setUser(profile);
+      queryClient.setQueryData(['me'], profile);
+      queryClient.invalidateQueries({ queryKey: ['setup-status'] });
+      return profile;
+    },
+    [queryClient]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session state even if network logout fails
+    }
+    setUser(null);
+    queryClient.setQueryData(['me'], null);
+    queryClient.clear();
+  }, [queryClient]);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const profile = await api.getMe();
+      setUser(profile);
+      queryClient.setQueryData(['me'], profile);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+        queryClient.setQueryData(['me'], null);
+      }
+    }
+  }, [queryClient]);
+
+  const updateBalanceLocal = useCallback(
+    (newBalance: number) => {
+      setUser((prev) => (prev ? { ...prev, coins_balance: newBalance } : prev));
+      queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
+        prev ? { ...prev, coins_balance: newBalance } : prev
+      );
+    },
+    [queryClient]
+  );
+
+  const acceptTerms = useCallback(async () => {
+    await api.acceptTerms();
+    setUser((prev) => (prev ? { ...prev, terms_accepted: true } : prev));
+    queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
+      prev ? { ...prev, terms_accepted: true } : prev
+    );
+  }, [queryClient]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      setupStatus: setupQuery.data ?? null,
+      isLoading: !authReady,
+      login,
+      register,
+      registerPremium,
+      setupFirstAdmin,
+      logout,
+      refreshUser,
+      updateBalanceLocal,
+      acceptTerms,
+    }),
+    [
+      user,
+      setupQuery.data,
+      authReady,
+      login,
+      register,
+      registerPremium,
+      setupFirstAdmin,
+      logout,
+      refreshUser,
+      updateBalanceLocal,
+      acceptTerms,
+    ]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth должен использоваться внутри AuthProvider');
+  }
+  return ctx;
+}
