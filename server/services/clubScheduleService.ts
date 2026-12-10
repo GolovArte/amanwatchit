@@ -28,6 +28,7 @@ import {
   resolveOrCreateManualTitle,
   resolveOrCreateTmdbTitle,
 } from './titleCatalogService.ts';
+import { evaluateWatchedReviewReward } from './watchedRewardService.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -518,7 +519,18 @@ export async function createWatchedEntry(
     ).run(watchStatus, category, nextSeason, nextEpisode, watchedDate, rating, notes, existingEntry.id);
 
     const movedRow = getWatchedRowById(db, existingEntry.id)!;
-    return hydrateWatchedRow(db, movedRow);
+    const reward = evaluateWatchedReviewReward(
+      db,
+      userId,
+      movedRow.title_id,
+      movedRow.id,
+      movedRow.watch_status,
+      movedRow.notes
+    );
+    return {
+      ...hydrateWatchedRow(db, movedRow),
+      reward,
+    };
   }
 
   const info = db
@@ -543,7 +555,18 @@ export async function createWatchedEntry(
     );
 
   const row = getWatchedRowById(db, Number(info.lastInsertRowid))!;
-  return hydrateWatchedRow(db, row);
+  const reward = evaluateWatchedReviewReward(
+    db,
+    userId,
+    row.title_id,
+    row.id,
+    row.watch_status,
+    row.notes
+  );
+  return {
+    ...hydrateWatchedRow(db, row),
+    reward,
+  };
 }
 
 export function updateWatchedEntry(
@@ -637,7 +660,21 @@ export function updateWatchedEntry(
   }
 
   const updated = getWatchedRowById(db, entryId)!;
-  return hydrateWatchedRow(db, updated);
+  const reward =
+    actorUserId === existing.added_by_user_id
+      ? evaluateWatchedReviewReward(
+          db,
+          existing.added_by_user_id,
+          updated.title_id,
+          updated.id,
+          updated.watch_status,
+          updated.notes
+        )
+      : null;
+  return {
+    ...hydrateWatchedRow(db, updated),
+    reward,
+  };
 }
 
 export function deleteWatchedEntry(

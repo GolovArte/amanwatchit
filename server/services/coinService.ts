@@ -1,5 +1,5 @@
 import type { AppDatabase } from '../db/database.ts';
-import type { CoinTransactionDTO } from '../../src/types/index.ts';
+import { getMiniGameMetadata, type CoinTransactionDTO } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 
 export function getDailyCoinsAmount(): number {
@@ -139,6 +139,21 @@ export function adminGrantCoins(
   return tx.immediate();
 }
 
+function enrichTransactionRow(row: CoinTransactionDTO): CoinTransactionDTO {
+  if (!row.related_game_id) {
+    return {
+      ...row,
+      related_game_id: null,
+      related_game_title: null,
+    };
+  }
+  const meta = getMiniGameMetadata(row.related_game_id);
+  return {
+    ...row,
+    related_game_title: meta?.title ?? row.related_game_id,
+  };
+}
+
 export function listUserTransactions(db: AppDatabase, userId: number, limit = 100): CoinTransactionDTO[] {
   const rows = db
     .prepare(
@@ -150,23 +165,116 @@ export function listUserTransactions(db: AppDatabase, userId: number, limit = 10
          ct.reason,
          ct.related_lot_id,
          ct.related_catalog_item_id,
-         t.name AS related_title_name,
+         ct.related_game_id,
+         ct.related_shop_item_id,
+         si.name AS related_shop_item_name,
+         COALESCE(t.name, t_direct.name) AS related_title_name,
          ct.granted_date,
          ct.created_at
        FROM coin_transactions ct
        JOIN users u ON u.id = ct.user_id
        LEFT JOIN catalog_items ci ON ci.id = ct.related_catalog_item_id
        LEFT JOIN titles t ON t.id = ci.title_id
+       LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
+       LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
        WHERE ct.user_id = ?
        ORDER BY ct.id DESC
        LIMIT ?`
     )
     .all(userId, limit) as CoinTransactionDTO[];
 
-  return rows;
+  return rows.map(enrichTransactionRow);
 }
 
-export function listAllTransactions(db: AppDatabase, limit = 200): CoinTransactionDTO[] {
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function toSqliteUtcTimestamp(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function resolveDayUtcBounds(
+  dateStr: string,
+  tzOffsetMinutes: number
+): { startUtc: string; endUtc: string } {
+  const match = ISO_DATE_RE.exec(dateStr.trim());
+  if (!match) {
+    throw new AppError(400, 'Некорректный формат даты. Используйте ГГГГ-ММ-ДД.');
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    throw new AppError(400, 'Указана несуществующая календарная дата.');
+  }
+  if (!Number.isInteger(tzOffsetMinutes) || tzOffsetMinutes < -840 || tzOffsetMinutes > 840) {
+    throw new AppError(400, 'Некорректное смещение часового пояса.');
+  }
+
+  const startMs = Date.UTC(year, month - 1, day, 0, 0, 0) + tzOffsetMinutes * 60_000;
+  const endMs = startMs + 24 * 60 * 60 * 1000;
+  return {
+    startUtc: toSqliteUtcTimestamp(startMs),
+    endUtc: toSqliteUtcTimestamp(endMs),
+  };
+}
+
+export interface ListAllTransactionsOptions {
+  limit?: number;
+  date?: string;
+  tzOffsetMinutes?: number;
+}
+
+export function listAllTransactions(
+  db: AppDatabase,
+  limitOrOptions: number | ListAllTransactionsOptions = 500
+): CoinTransactionDTO[] {
+  const options: ListAllTransactionsOptions =
+    typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions;
+
+  const hasDate = typeof options.date === 'string' && options.date.trim().length > 0;
+  const limit = options.limit ?? (hasDate ? 1000 : 500);
+
+  if (hasDate) {
+    const { startUtc, endUtc } = resolveDayUtcBounds(
+      options.date!,
+      options.tzOffsetMinutes ?? 0
+    );
+    const rows = db
+      .prepare(
+        `SELECT
+           ct.id,
+           ct.user_id,
+           u.username,
+           ct.amount,
+           ct.reason,
+           ct.related_lot_id,
+           ct.related_catalog_item_id,
+           ct.related_game_id,
+           ct.related_shop_item_id,
+           si.name AS related_shop_item_name,
+           COALESCE(t.name, t_direct.name) AS related_title_name,
+           ct.granted_date,
+           ct.created_at
+         FROM coin_transactions ct
+         JOIN users u ON u.id = ct.user_id
+         LEFT JOIN catalog_items ci ON ci.id = ct.related_catalog_item_id
+         LEFT JOIN titles t ON t.id = ci.title_id
+         LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
+         LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
+         WHERE ct.created_at >= ? AND ct.created_at < ?
+         ORDER BY ct.id DESC
+         LIMIT ?`
+      )
+      .all(startUtc, endUtc, limit) as CoinTransactionDTO[];
+
+    return rows.map(enrichTransactionRow);
+  }
+
   const rows = db
     .prepare(
       `SELECT
@@ -177,17 +285,22 @@ export function listAllTransactions(db: AppDatabase, limit = 200): CoinTransacti
          ct.reason,
          ct.related_lot_id,
          ct.related_catalog_item_id,
-         t.name AS related_title_name,
+         ct.related_game_id,
+         ct.related_shop_item_id,
+         si.name AS related_shop_item_name,
+         COALESCE(t.name, t_direct.name) AS related_title_name,
          ct.granted_date,
          ct.created_at
        FROM coin_transactions ct
        JOIN users u ON u.id = ct.user_id
        LEFT JOIN catalog_items ci ON ci.id = ct.related_catalog_item_id
        LEFT JOIN titles t ON t.id = ci.title_id
+       LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
+       LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
        ORDER BY ct.id DESC
        LIMIT ?`
     )
     .all(limit) as CoinTransactionDTO[];
 
-  return rows;
+  return rows.map(enrichTransactionRow);
 }

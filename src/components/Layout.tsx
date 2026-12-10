@@ -131,6 +131,7 @@ export function Layout() {
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
     { to: '/earn', label: 'Заработать' },
+    { to: '/shop', label: 'Магазин' },
     { to: '/profile', label: 'Профиль' },
     ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
   ];

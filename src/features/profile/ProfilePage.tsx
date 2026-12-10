@@ -138,10 +138,14 @@ export function ProfilePage() {
                 {transactions.map((tx) => (
                   <tr key={tx.id} className="hover:bg-white/[0.02]">
                     <td className="py-3.5 px-4 font-medium text-[#F5F3EE]">
-                      {TRANSACTION_REASON_LABELS[tx.reason]}
+                      {tx.reason === 'minigame_reward' && tx.related_game_title
+                        ? `Награда за игру: ${tx.related_game_title}`
+                        : TRANSACTION_REASON_LABELS[tx.reason]}
                     </td>
                     <td className="py-3.5 px-4 text-xs text-[#9A968E]">
-                      {tx.related_title_name
+                      {tx.related_shop_item_name
+                        ? `Предмет: ${tx.related_shop_item_name}`
+                        : tx.related_title_name
                         ? `Тайтл: ${tx.related_title_name}`
                         : tx.granted_date
                         ? `За дату ${tx.granted_date}`

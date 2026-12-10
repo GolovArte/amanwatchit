@@ -21,13 +21,15 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
+import { AdminShopPanel } from './AdminShopPanel';
+import { AdminTransactionsLedger } from './AdminTransactionsLedger';
+import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
 import {
   AUCTION_STATUS_LABELS,
   CATEGORY_LABELS,
   DEFAULT_AUCTION_TYPE,
-  TRANSACTION_REASON_LABELS,
   USER_ROLE_LABELS,
   getAuctionModeDefinition,
   isCategoryAllowedInAuction,
@@ -66,8 +68,8 @@ export function AdminPage() {
   };
 
   const [activeTab, setActiveTab] = useState<
-    'requests' | 'catalog' | 'auctions' | 'minigames' | 'users' | 'audit'
-  >('requests');
+    'audit' | 'users' | 'minigames' | 'shop' | 'auctions' | 'catalog' | 'requests'
+  >('audit');
 
   // Users tab filter & per-user inline coin grant amounts
   const [userSearch, setUserSearch] = useState('');
@@ -112,12 +114,6 @@ export function AdminPage() {
     queryKey: ['auction', effectiveAuctionId],
     queryFn: () => api.getAuction(effectiveAuctionId!),
     enabled: Boolean(effectiveAuctionId),
-  });
-
-  const transactionsQuery = useQuery({
-    queryKey: ['admin-transactions'],
-    queryFn: api.listAdminTransactions,
-    enabled: activeTab === 'audit',
   });
 
   const usersQuery = useQuery({
@@ -339,32 +335,33 @@ export function AdminPage() {
   return (
     <div className="space-y-8">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
-        <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+      <div className="flex flex-col gap-4 border-b border-white/[0.08] pb-5">
+        <div className="max-w-2xl">
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] leading-tight">
             Панель администратора
           </h1>
-          <p className="mt-2 text-sm text-[#9A968E]">
+          <p className="mt-1 text-xs sm:text-sm text-[#9A968E] leading-snug">
             Модерация заявок, управление категориями и ставками, сборка аукционов и аудит е-баллов.
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-lg bg-[#141419] border border-white/[0.08] overflow-x-auto max-w-full">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 w-full p-1 rounded-lg bg-[#141419] border border-white/[0.08]">
           {(
             [
-              ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
-              ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
-              ['auctions', 'Аукционы'],
-              ['minigames', 'Мини-игры'],
-              ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
               ['audit', 'Аудит и е-баллы'],
+              ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
+              ['minigames', 'Мини-игры'],
+              ['shop', 'Магазин'],
+              ['auctions', 'Аукционы'],
+              ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
+              ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
             ] as const
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setActiveTab(key)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex-1 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center cursor-pointer ${
                 activeTab === key
                   ? 'bg-[#D4A853] text-[#0B0B0E]'
                   : 'text-[#9A968E] hover:text-[#F5F3EE]'
@@ -1263,6 +1260,9 @@ export function AdminPage() {
             </button>
           </form>
 
+          {/* Watched review rewards settings */}
+          <AdminWatchedRewardsPanel />
+
           {/* Spins audit summary */}
           <div className="space-y-3">
             <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
@@ -1310,50 +1310,11 @@ export function AdminPage() {
           </div>
 
           {/* All Coin Transactions Ledger */}
-          <div className="space-y-3">
-            <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-              Журнал транзакций е-баллов
-            </h2>
-            <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">
-                    <th className="py-3 px-4 font-medium">Участник</th>
-                    <th className="py-3 px-4 font-medium">Причина</th>
-                    <th className="py-3 px-4 font-medium">Контекст</th>
-                    <th className="py-3 px-4 font-medium text-right">Сумма</th>
-                    <th className="py-3 px-4 font-medium text-right">Время</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.06]">
-                  {(transactionsQuery.data ?? []).map((tx) => (
-                    <tr key={tx.id}>
-                      <td className="py-3 px-4 font-medium text-[#F5F3EE]">{tx.username}</td>
-                      <td className="py-3 px-4 text-xs text-[#D4D0C8]">
-                        {TRANSACTION_REASON_LABELS[tx.reason]}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-[#9A968E]">
-                        {tx.related_title_name ?? tx.granted_date ?? '—'}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${
-                          tx.amount >= 0 ? 'text-[#22C55E]' : 'text-[#EF4444]'
-                        }`}
-                      >
-                        {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                        {new Date(`${tx.created_at}Z`).toLocaleString('ru-RU')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <AdminTransactionsLedger />
         </div>
       )}
       {activeTab === 'minigames' && <AdminMiniGamesPanel />}
+      {activeTab === 'shop' && <AdminShopPanel />}
     </div>
   );
 }

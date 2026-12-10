@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Coins,
+  Flag,
   Play,
   RotateCcw,
   Trophy,
@@ -357,6 +358,7 @@ export function ZumaGame({
   const [submittingRun, setSubmittingRun] = useState(false);
   const [lastResult, setLastResult] = useState<MiniGameRunResultDTO | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [endedByUser, setEndedByUser] = useState(false);
 
   const configRef = useRef<MiniGameConfigDTO>(config);
   const progressRef = useRef<MiniGameUserProgressDTO>(progress);
@@ -497,9 +499,25 @@ export function ZumaGame({
 
     setLastResult(null);
     setSubmitError(null);
+    setEndedByUser(false);
     setLiveScore(0);
     setPhase('PLAYING');
   }, [onStartSession]);
+
+  const finishRunEarly = useCallback(() => {
+    const sim = simRef.current;
+    if (sim.phase !== 'PLAYING') return;
+    sim.phase = 'GAME_OVER';
+    sim.shots = [];
+    sim.gameOverAtMs = performance.now();
+    setEndedByUser(true);
+    setPhase('GAME_OVER');
+    if (!sim.runSubmitted) {
+      sim.runSubmitted = true;
+      const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
+      void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+    }
+  }, [finalizeRun]);
 
   const swapMarbles = useCallback(() => {
     const sim = simRef.current;
@@ -1192,16 +1210,26 @@ export function ZumaGame({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {phase === 'PLAYING' && (
-            <button
-              type="button"
-              onClick={swapMarbles}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#D4D0C8] hover:text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5 text-[#D4A853]" />
-              <span>След.: {nextStyle.name}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={swapMarbles}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#D4D0C8] hover:text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 text-[#D4A853]" />
+                <span>След.: {nextStyle.name}</span>
+              </button>
+              <button
+                type="button"
+                onClick={finishRunEarly}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 hover:border-[#D4A853]/70 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>Закончить</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1284,7 +1312,7 @@ export function ZumaGame({
           <div className="absolute inset-0 bg-[#0B0B0E]/78 backdrop-blur-[2px] flex flex-col items-center justify-center p-5 text-center space-y-3.5">
             <div className="space-y-1">
               <p className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE]">
-                Цепочка дошла до портала
+                {endedByUser ? 'Игра завершена' : 'Цепочка дошла до портала'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm font-mono tabular-nums">
                 <span className="text-[#C8C4BC]">

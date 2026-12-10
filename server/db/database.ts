@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
+import { syncShopCatalog } from '../services/shopService.ts';
 
 export type AppDatabase = Database.Database;
 
@@ -154,9 +155,21 @@ export function runMigrations(db: AppDatabase): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       amount INTEGER NOT NULL,
-      reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant', 'minigame_reward')),
+      reason TEXT NOT NULL CHECK (reason IN (
+        'daily_bonus',
+        'bet',
+        'refund',
+        'admin_grant',
+        'minigame_reward',
+        'watched_review_reward',
+        'watched_milestone_bonus',
+        'shop_purchase'
+      )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
+      related_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+      related_game_id TEXT,
+      related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL,
       granted_date TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -164,6 +177,29 @@ export function runMigrations(db: AppDatabase): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_daily_unique
       ON coin_transactions(user_id, reason, granted_date)
       WHERE reason = 'daily_bonus' AND granted_date IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS watched_review_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+      watched_entry_id INTEGER REFERENCES watched_entries(id) ON DELETE SET NULL,
+      review_coins INTEGER NOT NULL DEFAULT 0 CHECK (review_coins >= 0),
+      milestone_bonus_coins INTEGER NOT NULL DEFAULT 0 CHECK (milestone_bonus_coins >= 0),
+      counts_for_milestone INTEGER NOT NULL DEFAULT 1 CHECK (counts_for_milestone IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, title_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_review_rewards_user ON watched_review_rewards(user_id);
+
+    CREATE TABLE IF NOT EXISTS watched_review_milestones (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      milestone_count INTEGER NOT NULL CHECK (milestone_count > 0),
+      coins_awarded INTEGER NOT NULL CHECK (coins_awarded >= 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, milestone_count)
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_review_milestones_user ON watched_review_milestones(user_id);
 
     CREATE TABLE IF NOT EXISTS spins (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -298,6 +334,48 @@ export function runMigrations(db: AppDatabase): void {
       ON minigame_runs(user_id, game_id, played_date);
     CREATE INDEX IF NOT EXISTS idx_minigame_runs_game_score
       ON minigame_runs(game_id, score DESC);
+
+    CREATE TABLE IF NOT EXISTS shop_items (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      price INTEGER NOT NULL CHECK (price >= 0),
+      category TEXT NOT NULL DEFAULT 'collectible',
+      icon_key TEXT NOT NULL,
+      icon_url TEXT,
+      stackable INTEGER NOT NULL DEFAULT 1 CHECK (stackable IN (0, 1)),
+      max_per_user INTEGER CHECK (max_per_user IS NULL OR max_per_user >= 1),
+      effect_type TEXT NOT NULL DEFAULT 'none',
+      effect_payload TEXT NOT NULL DEFAULT '{}',
+      usable INTEGER NOT NULL DEFAULT 0 CHECK (usable IN (0, 1)),
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1)),
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_inventory (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE RESTRICT,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      acquired_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_inventory_user_id ON user_inventory(user_id);
+
+    CREATE TABLE IF NOT EXISTS shop_purchases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE RESTRICT,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      unit_price INTEGER NOT NULL CHECK (unit_price >= 0),
+      total_price INTEGER NOT NULL CHECK (total_price >= 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_purchases_user_id ON shop_purchases(user_id);
 
     UPDATE catalog_items
     SET status = 'archived'
@@ -503,12 +581,28 @@ export function runMigrations(db: AppDatabase): void {
     }
   }
 
-  // Idempotent migration for existing SQLite databases created before 'minigame_reward' in coin_transactions
+  // Idempotent migration for existing SQLite databases created before 'minigame_reward',
+  // 'watched_review_reward', 'watched_milestone_bonus', and 'shop_purchase' in coin_transactions
   const coinTxSchemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'coin_transactions'")
     .get() as { sql: string } | undefined;
 
-  if (coinTxSchemaRow?.sql && !coinTxSchemaRow.sql.includes("'minigame_reward'")) {
+  if (
+    coinTxSchemaRow?.sql &&
+    (!coinTxSchemaRow.sql.includes("'minigame_reward'") ||
+      !coinTxSchemaRow.sql.includes("'watched_review_reward'") ||
+      !coinTxSchemaRow.sql.includes("'watched_milestone_bonus'") ||
+      !coinTxSchemaRow.sql.includes("'shop_purchase'"))
+  ) {
+    const existingCoinTxCols = db
+      .prepare('PRAGMA table_info(coin_transactions)')
+      .all() as Array<{ name: string }>;
+    const hasRelatedGameCol = existingCoinTxCols.some((c) => c.name === 'related_game_id');
+    const hasRelatedTitleCol = existingCoinTxCols.some((c) => c.name === 'related_title_id');
+    const hasRelatedShopItemCol = existingCoinTxCols.some(
+      (c) => c.name === 'related_shop_item_id'
+    );
+
     db.pragma('foreign_keys = OFF');
     try {
       const migrateCoinTx = db.transaction(() => {
@@ -517,17 +611,40 @@ export function runMigrations(db: AppDatabase): void {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             amount INTEGER NOT NULL,
-            reason TEXT NOT NULL CHECK (reason IN ('daily_bonus', 'bet', 'refund', 'admin_grant', 'minigame_reward')),
+            reason TEXT NOT NULL CHECK (reason IN (
+              'daily_bonus',
+              'bet',
+              'refund',
+              'admin_grant',
+              'minigame_reward',
+              'watched_review_reward',
+              'watched_milestone_bonus',
+              'shop_purchase'
+            )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
+            related_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+            related_game_id TEXT,
+            related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL,
             granted_date TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
           );
           INSERT INTO coin_transactions_new (
-            id, user_id, amount, reason, related_lot_id, related_catalog_item_id, granted_date, created_at
+            id, user_id, amount, reason, related_lot_id, related_catalog_item_id,
+            related_title_id, related_game_id, related_shop_item_id, granted_date, created_at
           )
           SELECT
-            id, user_id, amount, reason, related_lot_id, related_catalog_item_id, granted_date, created_at
+            id,
+            user_id,
+            amount,
+            reason,
+            related_lot_id,
+            related_catalog_item_id,
+            ${hasRelatedTitleCol ? 'related_title_id' : 'NULL'},
+            ${hasRelatedGameCol ? 'related_game_id' : 'NULL'},
+            ${hasRelatedShopItemCol ? 'related_shop_item_id' : 'NULL'},
+            granted_date,
+            created_at
           FROM coin_transactions;
           DROP TABLE coin_transactions;
           ALTER TABLE coin_transactions_new RENAME TO coin_transactions;
@@ -542,6 +659,53 @@ export function runMigrations(db: AppDatabase): void {
       db.pragma('foreign_keys = ON');
     }
   }
+
+  // Idempotent column migrations for coin_transactions
+  const coinTxCols = db
+    .prepare('PRAGMA table_info(coin_transactions)')
+    .all() as Array<{ name: string }>;
+  if (!coinTxCols.some((c) => c.name === 'related_game_id')) {
+    db.exec('ALTER TABLE coin_transactions ADD COLUMN related_game_id TEXT');
+  }
+  if (!coinTxCols.some((c) => c.name === 'related_title_id')) {
+    db.exec('ALTER TABLE coin_transactions ADD COLUMN related_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL');
+  }
+  if (!coinTxCols.some((c) => c.name === 'related_shop_item_id')) {
+    db.exec('ALTER TABLE coin_transactions ADD COLUMN related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL');
+  }
+
+  // Idempotent column migration for watched_review_rewards (separate milestone credit for 'watched' tab only)
+  const watchedRewardCols = db
+    .prepare('PRAGMA table_info(watched_review_rewards)')
+    .all() as Array<{ name: string }>;
+  if (!watchedRewardCols.some((c) => c.name === 'counts_for_milestone')) {
+    db.exec(
+      'ALTER TABLE watched_review_rewards ADD COLUMN counts_for_milestone INTEGER NOT NULL DEFAULT 1'
+    );
+    db.exec(`
+      UPDATE watched_review_rewards
+      SET counts_for_milestone = 0
+      WHERE watched_entry_id IN (
+        SELECT id FROM watched_entries WHERE watch_status != 'watched'
+      )
+    `);
+  }
+
+  // Idempotent backfill of related_game_id for historical minigame_reward transactions
+  db.exec(`
+    UPDATE coin_transactions
+    SET related_game_id = (
+      SELECT mr.game_id
+      FROM minigame_runs mr
+      WHERE mr.user_id = coin_transactions.user_id
+        AND mr.coins_awarded = coin_transactions.amount
+        AND mr.played_date = coin_transactions.granted_date
+        AND ABS(strftime('%s', mr.created_at) - strftime('%s', coin_transactions.created_at)) <= 2
+      ORDER BY ABS(strftime('%s', mr.created_at) - strftime('%s', coin_transactions.created_at)) ASC, mr.id DESC
+      LIMIT 1
+    )
+    WHERE reason = 'minigame_reward' AND related_game_id IS NULL;
+  `);
 
   // Idempotent backfill: ensure every watched entry belongs to the shared `titles` catalog
   const unlinkedWatched = db
@@ -577,4 +741,17 @@ export function runMigrations(db: AppDatabase): void {
     });
     backfillTx.immediate();
   }
+
+  // Idempotent column migration for shop_items.admin_customized
+  const shopItemCols = db
+    .prepare('PRAGMA table_info(shop_items)')
+    .all() as Array<{ name: string }>;
+  if (!shopItemCols.some((c) => c.name === 'admin_customized')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1))'
+    );
+  }
+
+  // Idempotent sync of built-in declarative shop items (e.g., 'pepega')
+  syncShopCatalog(db);
 }

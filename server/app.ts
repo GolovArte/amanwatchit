@@ -89,6 +89,19 @@ import {
   submitMiniGameRun,
   updateMiniGameConfigForAdmin,
 } from './services/minigameService.ts';
+import {
+  getUserWatchedRewardProgress,
+  getWatchedReviewRewardSettings,
+  updateWatchedReviewRewardSettings,
+} from './services/watchedRewardService.ts';
+import {
+  listShopItemsForAdmin,
+  listShopItemsForUser,
+  listUserInventory,
+  purchaseShopItem,
+  updateShopItemForAdmin,
+  useInventoryItem,
+} from './services/shopService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -738,7 +751,11 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
-  // Watched list (per-user lists + club user summaries + multi-user reviews)
+  // Watched list (per-user lists + club user summaries + multi-user reviews + review rewards)
+  router.get('/watched/reward-status', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json(getUserWatchedRewardProgress(db, req.currentUser!.id));
+  });
+
   router.get('/watched/users', requireAuth, (_req, res) => {
     res.json(listWatchedUsers(db));
   });
@@ -927,8 +944,23 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // Admin audit & user management
-  router.get('/admin/transactions', requireAdmin, (_req, res) => {
-    res.json(listAllTransactions(db));
+  router.get('/admin/transactions', requireAdmin, (req, res, next) => {
+    try {
+      const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const rawTz = typeof req.query.tz_offset === 'string' ? req.query.tz_offset.trim() : '';
+      const tzOffsetMinutes = rawTz !== '' ? Number(rawTz) : 0;
+      if (rawTz !== '' && !Number.isInteger(tzOffsetMinutes)) {
+        throw new AppError(400, 'Некорректное смещение часового пояса.');
+      }
+      res.json(
+        listAllTransactions(db, {
+          date: rawDate || undefined,
+          tzOffsetMinutes,
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.get('/admin/users', requireAdmin, (_req, res) => {
@@ -1009,6 +1041,82 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         req.body ?? {}
       );
       res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Watched review rewards configuration (admin only)
+  router.get('/admin/watched-rewards', requireAdmin, (_req, res) => {
+    res.json(getWatchedReviewRewardSettings(db));
+  });
+
+  router.patch('/admin/watched-rewards', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = updateWatchedReviewRewardSettings(
+        db,
+        req.currentUser!.id,
+        req.currentUser!.username,
+        req.body ?? {}
+      );
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Shop & user inventory
+  router.get('/shop/items', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listShopItemsForUser(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/shop/inventory', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listUserInventory(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/purchase', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res
+        .status(201)
+        .json(
+          purchaseShopItem(
+            db,
+            req.currentUser!.id,
+            req.body?.item_id,
+            req.body?.quantity
+          )
+        );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/inventory/:itemId/use', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const itemId = Array.isArray(req.params.itemId) ? req.params.itemId[0] : req.params.itemId;
+      res.json(useInventoryItem(db, req.currentUser!.id, itemId, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin shop item availability & pricing management
+  router.get('/admin/shop/items', requireAdmin, (_req, res) => {
+    res.json(listShopItemsForAdmin(db));
+  });
+
+  router.patch('/admin/shop/items/:itemId', requireAdmin, (req, res, next) => {
+    try {
+      const itemId = Array.isArray(req.params.itemId) ? req.params.itemId[0] : req.params.itemId;
+      res.json(updateShopItemForAdmin(db, itemId, req.body ?? {}));
     } catch (err) {
       next(err);
     }

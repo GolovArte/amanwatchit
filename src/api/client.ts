@@ -1,4 +1,5 @@
 import type {
+  AdminShopItemDTO,
   AuctionDTO,
   AuctionType,
   CalendarEventDTO,
@@ -12,6 +13,9 @@ import type {
   MiniGameRunResultDTO,
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
+  ShopItemDTO,
+  ShopPurchaseResponseDTO,
+  ShopUseItemResponseDTO,
   SiteAppearanceSettingsDTO,
   SiteCatalogTitleDTO,
   SpinResultDTO,
@@ -20,9 +24,12 @@ import type {
   TitleRequestDTO,
   TmdbSearchResultDTO,
   UserDTO,
+  UserInventoryItemDTO,
   WatchedCollectionDTO,
   WatchedEntryDTO,
   WatchedMediaDomain,
+  WatchedReviewRewardProgressDTO,
+  WatchedReviewRewardSettingsDTO,
   WatchedUserSummaryDTO,
   WatchStatus,
   WinnerDTO,
@@ -566,8 +573,19 @@ export const api = {
     });
   },
 
-  listAdminTransactions(): Promise<CoinTransactionDTO[]> {
-    return requestJson<CoinTransactionDTO[]>('/admin/transactions');
+  listAdminTransactions(options?: {
+    date?: string;
+    tzOffsetMinutes?: number;
+  }): Promise<CoinTransactionDTO[]> {
+    const params = new URLSearchParams();
+    if (options?.date) {
+      params.set('date', options.date);
+      if (typeof options.tzOffsetMinutes === 'number') {
+        params.set('tz_offset', String(options.tzOffsetMinutes));
+      }
+    }
+    const qs = params.toString();
+    return requestJson<CoinTransactionDTO[]>(`/admin/transactions${qs ? `?${qs}` : ''}`);
   },
 
   listAdminUsers(): Promise<UserDTO[]> {
@@ -672,6 +690,73 @@ export const api = {
     }
   ): Promise<MiniGameConfigDTO> {
     return requestJson<MiniGameConfigDTO>(`/admin/minigames/${encodeURIComponent(gameId)}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  getWatchedRewardStatus(): Promise<WatchedReviewRewardProgressDTO> {
+    return requestJson<WatchedReviewRewardProgressDTO>('/watched/reward-status');
+  },
+
+  getAdminWatchedRewards(): Promise<WatchedReviewRewardSettingsDTO> {
+    return requestJson<WatchedReviewRewardSettingsDTO>('/admin/watched-rewards');
+  },
+
+  updateAdminWatchedRewards(updates: {
+    enabled?: boolean;
+    min_review_length?: number;
+    coins_per_review?: number;
+    milestone_every?: number;
+    milestone_bonus_coins?: number;
+  }): Promise<WatchedReviewRewardSettingsDTO> {
+    return requestJson<WatchedReviewRewardSettingsDTO>('/admin/watched-rewards', {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  listShopItems(): Promise<ShopItemDTO[]> {
+    return requestJson<ShopItemDTO[]>('/shop/items');
+  },
+
+  listUserInventory(): Promise<UserInventoryItemDTO[]> {
+    return requestJson<UserInventoryItemDTO[]>('/shop/inventory');
+  },
+
+  purchaseShopItem(itemId: string, quantity = 1): Promise<ShopPurchaseResponseDTO> {
+    return requestJson<ShopPurchaseResponseDTO>('/shop/purchase', {
+      method: 'POST',
+      body: { item_id: itemId, quantity },
+    });
+  },
+
+  useInventoryItem(
+    itemId: string,
+    payload?: Record<string, unknown>
+  ): Promise<ShopUseItemResponseDTO> {
+    return requestJson<ShopUseItemResponseDTO>(
+      `/shop/inventory/${encodeURIComponent(itemId)}/use`,
+      {
+        method: 'POST',
+        body: payload ?? {},
+      }
+    );
+  },
+
+  listAdminShopItems(): Promise<AdminShopItemDTO[]> {
+    return requestJson<AdminShopItemDTO[]>('/admin/shop/items');
+  },
+
+  updateAdminShopItem(
+    itemId: string,
+    updates: {
+      is_active?: boolean;
+      price?: number;
+      max_per_user?: number | null;
+    }
+  ): Promise<AdminShopItemDTO> {
+    return requestJson<AdminShopItemDTO>(`/admin/shop/items/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
       body: updates,
     });

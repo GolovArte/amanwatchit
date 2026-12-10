@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Coins, Lock, Pencil, Search, Trophy, X } from 'lucide-react';
+import { CheckCircle2, Coins, Lock, Pencil, Search, Trophy, X } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -9,6 +9,7 @@ import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
+import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { AuctionSection } from '../auction/AuctionListPage';
 import {
   CATEGORY_LABELS,
@@ -36,17 +37,25 @@ export function CatalogPage() {
   const [sortBy, setSortBy] = useState<'coins' | 'newest' | 'title'>('coins');
   const [selectedDetailItemId, setSelectedDetailItemId] = useState<number | null>(null);
   const [activeBetItem, setActiveBetItem] = useState<CatalogItemDTO | null>(null);
+  const [watchedModalItem, setWatchedModalItem] = useState<CatalogItemDTO | null>(null);
   const [betAmount, setBetAmount] = useState<string>('25');
   const [editingWhyWatchItemId, setEditingWhyWatchItemId] = useState<number | null>(null);
   const [whyWatchDraft, setWhyWatchDraft] = useState('');
 
-  useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem));
+  useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem || watchedModalItem));
   useModalBackNavigation(selectedDetailItemId !== null, () => setSelectedDetailItemId(null));
   useModalBackNavigation(Boolean(activeBetItem), () => setActiveBetItem(null));
+  useModalBackNavigation(Boolean(watchedModalItem), () => setWatchedModalItem(null));
 
   const catalogQuery = useQuery({
     queryKey: ['catalog', 'all'],
     queryFn: () => api.listCatalog('all'),
+  });
+
+  const myWatchedQuery = useQuery({
+    queryKey: ['watched', user?.id, 'watched'],
+    queryFn: () => api.listWatched(user!.id, 'watched'),
+    enabled: Boolean(user && (selectedDetailItemId !== null || watchedModalItem !== null)),
   });
 
   const itemBetsQuery = useQuery({
@@ -153,16 +162,34 @@ export function CatalogPage() {
     [catalogQuery.data, selectedDetailItemId]
   );
 
+  const existingWatchedEntryForDetail = useMemo(() => {
+    if (!selectedDetailItem) return null;
+    return (
+      (myWatchedQuery.data ?? []).find((entry) => entry.title_id === selectedDetailItem.title.id) ??
+      null
+    );
+  }, [myWatchedQuery.data, selectedDetailItem]);
+
+  const existingWatchedEntryForModal = useMemo(() => {
+    if (!watchedModalItem) return null;
+    return (
+      (myWatchedQuery.data ?? []).find((entry) => entry.title_id === watchedModalItem.title.id) ??
+      null
+    );
+  }, [myWatchedQuery.data, watchedModalItem]);
+
   useEffect(() => {
     setEditingWhyWatchItemId(null);
     setWhyWatchDraft('');
   }, [selectedDetailItemId]);
 
   useEffect(() => {
-    if (!selectedDetailItemId && !activeBetItem) return;
+    if (!selectedDetailItemId && !activeBetItem && !watchedModalItem) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (activeBetItem) {
+        if (watchedModalItem) {
+          setWatchedModalItem(null);
+        } else if (activeBetItem) {
           setActiveBetItem(null);
         } else if (editingWhyWatchItemId !== null) {
           setEditingWhyWatchItemId(null);
@@ -174,7 +201,7 @@ export function CatalogPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedDetailItemId, activeBetItem, editingWhyWatchItemId]);
+  }, [selectedDetailItemId, activeBetItem, watchedModalItem, editingWhyWatchItemId]);
 
   const handleOpenBetModal = (item: CatalogItemDTO) => {
     setActiveBetItem(item);
@@ -590,6 +617,29 @@ export function CatalogPage() {
                         <span>Инвестировать</span>
                       </button>
                     )}
+
+                    {user && (
+                      <button
+                        type="button"
+                        onClick={() => setWatchedModalItem(selectedDetailItem)}
+                        className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          existingWatchedEntryForDetail
+                            ? 'border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
+                            : 'border-white/15 bg-[#1D1D24] text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {existingWatchedEntryForDetail
+                            ? isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                              ? 'В «Пройдено» · Изменить'
+                              : 'В «Просмотрено» · Изменить'
+                            : isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                              ? 'Добавить в пройдено'
+                              : 'Добавить в просмотрено'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -919,6 +969,15 @@ export function CatalogPage() {
             </div>
           </div>
         </div>
+      )}
+      {/* Add to Watched Modal (pre-selected title) */}
+      {watchedModalItem && (
+        <AddToWatchedModal
+          title={watchedModalItem.title}
+          category={watchedModalItem.category}
+          existingEntry={existingWatchedEntryForModal}
+          onClose={() => setWatchedModalItem(null)}
+        />
       )}
       </div>
     </>

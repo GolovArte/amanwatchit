@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRightLeft,
   ArrowUp,
   Bookmark,
   Check,
@@ -24,11 +25,18 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
+import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchedCollectionCard } from '../../components/WatchedCollectionCard';
 import { WatchedCollectionModal } from '../../components/WatchedCollectionModal';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
+import {
+  WatchedRewardProgressBanner,
+  WatchedReviewCharHint,
+  WatchedReviewShortNudge,
+  formatWatchedRewardToast,
+} from '../../components/WatchedRewardHint';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -321,6 +329,8 @@ interface QuickAddToListMenuProps {
   isPending: boolean;
   pendingStatus: WatchStatus | null;
   onSelectStatus: (status: WatchStatus) => void;
+  onPrimaryClick?: () => void;
+  mode?: 'add' | 'move';
   showListOptions?: boolean;
   lotStatus?: WatchedEntryDTO['lot_status'];
   isPromotingLot?: boolean;
@@ -336,6 +346,8 @@ function QuickAddToListMenu({
   isPending,
   pendingStatus,
   onSelectStatus,
+  onPrimaryClick,
+  mode = 'add',
   showListOptions = true,
   lotStatus,
   isPromotingLot = false,
@@ -347,15 +359,21 @@ function QuickAddToListMenu({
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const isMoveMode = mode === 'move';
   const canPromoteLot = Boolean(onPromoteLot && lotStatus && lotStatus !== 'in_lots');
+  const showMoveLabel = isMoveMode && !canPromoteLot;
   const isBusy = isPending || isPromotingLot;
   const buttonLabel = isPromotingLot
     ? lotStatus === 'winner'
       ? 'Возвращаем...'
       : 'Добавляем...'
     : isPending
-      ? 'Добавляем...'
-      : 'Добавить в';
+      ? isMoveMode
+        ? 'Переносим...'
+        : 'Добавляем...'
+      : showMoveLabel
+        ? 'Перенести в'
+        : 'Добавить в';
 
   useEffect(() => {
     if (!open) return;
@@ -395,8 +413,15 @@ function QuickAddToListMenu({
         disabled={isBusy}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Добавить «${titleName}»`}
-        onClick={() => setOpen((prev) => !prev)}
+        aria-label={showMoveLabel ? `Перенести «${titleName}»` : `Добавить «${titleName}»`}
+        onClick={() => {
+          if (onPrimaryClick) {
+            setOpen(false);
+            onPrimaryClick();
+          } else {
+            setOpen((prev) => !prev);
+          }
+        }}
         className={`${
           fullWidth
             ? 'w-full justify-center py-2 px-3 text-xs rounded-lg'
@@ -405,7 +430,11 @@ function QuickAddToListMenu({
               : 'px-2.5 py-1 text-[11px] rounded-md'
         } inline-flex items-center gap-1.5 border border-[#D4A853]/45 bg-[#D4A853]/12 font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/60 disabled:opacity-45 transition-colors duration-150 whitespace-nowrap cursor-pointer`}
       >
-        <Plus className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0`} />
+        {showMoveLabel ? (
+          <ArrowRightLeft className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0`} />
+        ) : (
+          <Plus className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0`} />
+        )}
         <span>{buttonLabel}</span>
         <ChevronDown
           className={`${fullWidth ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 transition-transform duration-150 ${
@@ -510,7 +539,7 @@ function QuickAddToListMenu({
 }
 
 export function WatchedPage() {
-  const { user } = useAuth();
+  const { user, updateBalanceLocal } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -543,6 +572,12 @@ export function WatchedPage() {
     mode: 'create' | 'edit';
     collection: WatchedCollectionDTO | null;
   }>({ open: false, mode: 'create', collection: null });
+  const [quickAddModalState, setQuickAddModalState] = useState<{
+    entry: WatchedEntryDTO;
+    initialStatus: WatchStatus;
+    existingEntry?: WatchedEntryDTO | null;
+    allowStatusSelect?: boolean;
+  } | null>(null);
 
   const toggleCollectionExpanded = useCallback((collectionId: number) => {
     setExpandedCollectionIds((prev) => {
@@ -775,6 +810,33 @@ export function WatchedPage() {
     queryFn: api.listWatchedUsers,
   });
 
+  const rewardStatusQuery = useQuery({
+    queryKey: ['watched-reward-status'],
+    queryFn: api.getWatchedRewardStatus,
+  });
+
+  useEffect(() => {
+    const data = rewardStatusQuery.data;
+    if (data && data.newly_awarded_coins && data.newly_awarded_coins > 0) {
+      if (typeof data.coins_balance === 'number') {
+        updateBalanceLocal(data.coins_balance);
+      }
+      queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+      notify(
+        `За ранее написанные отзывы (${data.newly_awarded_reviews ?? 1}) начислено +${data.newly_awarded_coins} Е!`,
+        'success'
+      );
+    }
+  }, [
+    rewardStatusQuery.data?.newly_awarded_coins,
+    rewardStatusQuery.data?.newly_awarded_reviews,
+    rewardStatusQuery.data?.coins_balance,
+    updateBalanceLocal,
+    queryClient,
+    notify,
+  ]);
+
   const watchedQuery = useQuery({
     queryKey: ['watched', 'all-statuses', selectedUserFilter],
     queryFn: () =>
@@ -967,10 +1029,10 @@ export function WatchedPage() {
     return grouped;
   }, [domainWatchedData]);
 
-  // Track current logged-in user's existing watch status per title across all 3 categories
-  const myStatusLookup = useMemo(() => {
-    const byTitleId = new Map<number, WatchStatus>();
-    const byName = new Map<string, WatchStatus>();
+  // Track current logged-in user's existing entry & watch status per title across all 3 categories
+  const myEntryLookup = useMemo(() => {
+    const byTitleId = new Map<number, WatchedEntryDTO>();
+    const byName = new Map<string, WatchedEntryDTO>();
     const source =
       isViewingOwnList || isViewingAll
         ? domainWatchedData.filter((e) => e.added_by_user_id === user?.id)
@@ -979,26 +1041,33 @@ export function WatchedPage() {
           );
 
     for (const item of source) {
-      const status: WatchStatus =
-        item.watch_status === 'watching' || item.watch_status === 'plan_to_watch'
-          ? item.watch_status
-          : 'watched';
       if (item.title_id) {
-        byTitleId.set(item.title_id, status);
+        byTitleId.set(item.title_id, item);
       }
-      byName.set(item.name.trim().toLowerCase(), status);
+      byName.set(item.name.trim().toLowerCase(), item);
     }
     return { byTitleId, byName };
   }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, isGamesDomain]);
 
+  const getMyEntryForEntry = useCallback(
+    (entry: WatchedEntryDTO): WatchedEntryDTO | null => {
+      if (entry.title_id && myEntryLookup.byTitleId.has(entry.title_id)) {
+        return myEntryLookup.byTitleId.get(entry.title_id) ?? null;
+      }
+      return myEntryLookup.byName.get(entry.name.trim().toLowerCase()) ?? null;
+    },
+    [myEntryLookup]
+  );
+
   const getMyStatusForEntry = useCallback(
     (entry: WatchedEntryDTO): WatchStatus | null => {
-      if (entry.title_id && myStatusLookup.byTitleId.has(entry.title_id)) {
-        return myStatusLookup.byTitleId.get(entry.title_id) ?? null;
-      }
-      return myStatusLookup.byName.get(entry.name.trim().toLowerCase()) ?? null;
+      const own = getMyEntryForEntry(entry);
+      if (!own) return null;
+      return own.watch_status === 'watching' || own.watch_status === 'plan_to_watch'
+        ? own.watch_status
+        : 'watched';
     },
-    [myStatusLookup]
+    [getMyEntryForEntry]
   );
 
   // Collect all titles the current logged-in user already has in ANY of the 3 categories on Watched page
@@ -1137,16 +1206,20 @@ export function WatchedPage() {
       queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
       queryClient.invalidateQueries({ queryKey: ['catalog'] });
       void queryClient.refetchQueries({ queryKey: ['site-titles'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reward-status'] });
+      if (created.reward && created.reward.coins_awarded > 0) {
+        updateBalanceLocal(created.reward.coins_balance);
+        queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+      }
       if (!isViewingAll && user?.id) {
         setSelectedUserFilter(user.id);
       }
       switchWatchStatus(created.watch_status);
       resetFormState();
       const createdIsGame = isGameEntry(created.category, created.title);
-      notify(
-        `«${created.name}» ${createdIsGame ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdIsGame)}».`,
-        'success'
-      );
+      const baseMsg = `«${created.name}» ${createdIsGame ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdIsGame)}».`;
+      notify(formatWatchedRewardToast(baseMsg, created.reward), 'success');
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось сохранить запись.', 'error');
@@ -1173,6 +1246,12 @@ export function WatchedPage() {
       queryClient.invalidateQueries({ queryKey: ['watched-collections'] });
       queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
       void queryClient.refetchQueries({ queryKey: ['site-titles'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reward-status'] });
+      if (updated.reward && updated.reward.coins_awarded > 0) {
+        updateBalanceLocal(updated.reward.coins_balance);
+        queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+      }
 
       if (vars.fromForm) {
         resetFormState();
@@ -1182,10 +1261,8 @@ export function WatchedPage() {
       }
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
       const updatedIsGame = isGameEntry(updated.category, updated.title);
-      notify(
-        `«${updated.name}» ${updatedIsGame ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedIsGame)}».`,
-        'success'
-      );
+      const baseMsg = `«${updated.name}» ${updatedIsGame ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedIsGame)}».`;
+      notify(formatWatchedRewardToast(baseMsg, updated.reward), 'success');
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось перенести тайтл.', 'error');
@@ -1219,9 +1296,16 @@ export function WatchedPage() {
       queryClient.invalidateQueries({ queryKey: ['watched'] });
       queryClient.invalidateQueries({ queryKey: ['watched-users'] });
       queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
+      queryClient.invalidateQueries({ queryKey: ['watched-reward-status'] });
+      if (updated.reward && updated.reward.coins_awarded > 0) {
+        updateBalanceLocal(updated.reward.coins_balance);
+        queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+      }
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
       cancelEditingEntryNotes();
-      notify(vars.isReview ? 'Отзыв сохранён.' : 'Заметка сохранена.', 'success');
+      const baseMsg = vars.isReview ? 'Отзыв сохранён.' : 'Заметка сохранена.';
+      notify(formatWatchedRewardToast(baseMsg, updated.reward), 'success');
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось сохранить изменения.', 'error');
@@ -1426,56 +1510,6 @@ export function WatchedPage() {
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось добавить лот.', 'error');
-    },
-  });
-
-  const quickAddToMyListMutation = useMutation({
-    mutationFn: (vars: {
-      entry: WatchedEntryDTO;
-      watch_status: WatchStatus;
-      previousOwnStatus: WatchStatus | null;
-    }) => {
-      const { entry, watch_status } = vars;
-      const basePayload = {
-        category: entry.category,
-        watch_status,
-        watched_date: getCurrentMonthIso(),
-      };
-      if (entry.title_id) {
-        return api.createWatched({
-          title_id: entry.title_id,
-          ...basePayload,
-        });
-      }
-      return api.createWatched({
-        name: entry.name,
-        ...basePayload,
-      });
-    },
-    onSuccess: (created, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['watched'] });
-      queryClient.invalidateQueries({ queryKey: ['watched-users'] });
-      queryClient.invalidateQueries({ queryKey: ['watched-reviews'] });
-      queryClient.invalidateQueries({ queryKey: ['site-titles'], refetchType: 'all' });
-      void queryClient.refetchQueries({ queryKey: ['site-titles'] });
-      const createdIsGame = isGameEntry(created.category, created.title);
-      const actionVerb = vars.previousOwnStatus
-        ? createdIsGame
-          ? 'перенесена в ваш список'
-          : 'перенесён в ваш список'
-        : createdIsGame
-          ? 'добавлена в ваш список'
-          : 'добавлен в ваш список';
-      notify(
-        `«${created.name}» ${actionVerb} «${getWatchStatusLabel(vars.watch_status, createdIsGame)}».`,
-        'success'
-      );
-    },
-    onError: (err) => {
-      notify(
-        err instanceof ApiError ? err.detail : 'Не удалось добавить тайтл в ваш список.',
-        'error'
-      );
     },
   });
 
@@ -1886,11 +1920,9 @@ export function WatchedPage() {
     const formattedDate = formatDateRu(entry.watched_date);
     const canManage =
       user?.role === 'admin' || (user && user.id === entry.added_by_user_id);
+    const isOwnEntry = Boolean(user && entry.added_by_user_id === user.id);
     const isOtherUsersEntry = Boolean(user && entry.added_by_user_id !== user.id);
     const myOwnStatus = isOtherUsersEntry ? getMyStatusForEntry(entry) : null;
-    const isQuickAddingThis =
-      quickAddToMyListMutation.isPending &&
-      quickAddToMyListMutation.variables?.entry.id === entry.id;
     const isMovingThis =
       moveStatusMutation.isPending && moveStatusMutation.variables?.entryId === entry.id;
     const platformsList = entry.title?.platforms ?? [];
@@ -2091,31 +2123,56 @@ export function WatchedPage() {
               })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 w-full min-w-0">
-                {(isOtherUsersEntry || entry.lot_status !== 'in_lots') && (
+                {(isOwnEntry || isOtherUsersEntry || entry.lot_status !== 'in_lots') && (
                   <QuickAddToListMenu
                     titleName={entry.name}
-                    currentOwnStatus={myOwnStatus}
-                    isPending={isQuickAddingThis}
+                    mode={isOwnEntry ? 'move' : 'add'}
+                    currentOwnStatus={isOwnEntry ? entry.watch_status : myOwnStatus}
+                    isPending={isOwnEntry ? isMovingThis : false}
                     isGame={entryIsGame}
                     compactFullWidth
-                    showListOptions={isOtherUsersEntry}
+                    showListOptions={isOwnEntry || isOtherUsersEntry}
                     lotStatus={entry.lot_status}
                     isPromotingLot={
                       promoteLotMutation.isPending && promoteLotMutation.variables === entry.id
                     }
                     onPromoteLot={() => promoteLotMutation.mutate(entry.id)}
+                    onPrimaryClick={
+                      isOtherUsersEntry
+                        ? () =>
+                            setQuickAddModalState({
+                              entry,
+                              initialStatus: entry.watch_status,
+                            })
+                        : undefined
+                    }
                     pendingStatus={
-                      isQuickAddingThis
-                        ? (quickAddToMyListMutation.variables?.watch_status ?? null)
+                      isOwnEntry && isMovingThis
+                        ? (moveStatusMutation.variables?.payload.watch_status ?? null)
                         : null
                     }
-                    onSelectStatus={(watch_status) =>
-                      quickAddToMyListMutation.mutate({
-                        entry,
-                        watch_status,
-                        previousOwnStatus: myOwnStatus,
-                      })
-                    }
+                    onSelectStatus={(watch_status) => {
+                      if (isOwnEntry) {
+                        if (watch_status === 'watched' && entry.watch_status !== 'watched') {
+                          setQuickAddModalState({
+                            entry,
+                            initialStatus: 'watched',
+                            existingEntry: entry,
+                            allowStatusSelect: false,
+                          });
+                        } else {
+                          moveStatusMutation.mutate({
+                            entryId: entry.id,
+                            payload: { watch_status },
+                          });
+                        }
+                      } else {
+                        setQuickAddModalState({
+                          entry,
+                          initialStatus: watch_status,
+                        });
+                      }
+                    }}
                   />
                 )}
 
@@ -2233,6 +2290,9 @@ export function WatchedPage() {
           </button>
         </div>
       </div>
+
+      {/* Watched Review Reward Progress Banner */}
+      <WatchedRewardProgressBanner progress={rewardStatusQuery.data} />
 
       {/* Top-Level Domain Switcher (Фильмы / Игры) + 3-Tab Status Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3249,18 +3309,23 @@ export function WatchedPage() {
             )}
 
             <div className="md:col-span-12">
-              <label
-                htmlFor="watched-notes"
-                className="block text-xs font-medium text-[#9A968E] mb-1.5"
-              >
-                {formTargetStatus === 'watched'
-                  ? 'Отзыв или впечатления (необязательно)'
-                  : formTargetStatus === 'watching'
-                    ? isGamesDomain
-                      ? 'Заметка о прохождении (необязательно)'
-                      : 'Заметка о просмотре (необязательно)'
-                    : 'Заметка (необязательно)'}
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="watched-notes"
+                  className="block text-xs font-medium text-[#9A968E]"
+                >
+                  {formTargetStatus === 'watched'
+                    ? 'Отзыв или впечатления (необязательно)'
+                    : formTargetStatus === 'watching'
+                      ? isGamesDomain
+                        ? 'Заметка о прохождении (необязательно)'
+                        : 'Заметка о просмотре (необязательно)'
+                      : 'Заметка (необязательно)'}
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                  {notes.length}/1000
+                </span>
+              </div>
               <textarea
                 id="watched-notes"
                 rows={formTargetStatus === 'watched' ? 3 : 2}
@@ -3282,6 +3347,14 @@ export function WatchedPage() {
                 }
                 className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
               />
+              <div className="mt-1.5">
+                <WatchedReviewCharHint
+                  text={notes}
+                  progress={rewardStatusQuery.data}
+                  titleId={movingEntry?.title_id ?? selectedSiteTitle?.id ?? null}
+                  kind={formTargetStatus === 'watched' ? 'review' : 'note'}
+                />
+              </div>
             </div>
           </div>
 
@@ -4005,6 +4078,39 @@ export function WatchedPage() {
                         </div>
                       )}
 
+                    {user &&
+                      selectedEntry.added_by_user_id === user.id &&
+                      selectedEntry.watch_status === 'watched' && (
+                        <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                          <span className="block text-[11px] font-medium text-[#9A968E]">
+                            {selectedIsGame ? 'Перенести игру' : 'Перенести тайтл'}
+                          </span>
+                          <QuickAddToListMenu
+                            titleName={selectedEntry.name}
+                            mode="move"
+                            currentOwnStatus={selectedEntry.watch_status}
+                            isGame={selectedIsGame}
+                            isPending={
+                              moveStatusMutation.isPending &&
+                              moveStatusMutation.variables?.entryId === selectedEntry.id
+                            }
+                            pendingStatus={
+                              moveStatusMutation.isPending &&
+                              moveStatusMutation.variables?.entryId === selectedEntry.id
+                                ? (moveStatusMutation.variables?.payload.watch_status ?? null)
+                                : null
+                            }
+                            onSelectStatus={(watch_status) =>
+                              moveStatusMutation.mutate({
+                                entryId: selectedEntry.id,
+                                payload: { watch_status },
+                              })
+                            }
+                            fullWidth
+                          />
+                        </div>
+                      )}
+
                     {user && selectedEntry.added_by_user_id !== user.id && (
                       <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
                         <span className="block text-[11px] font-medium text-[#9A968E]">
@@ -4014,21 +4120,18 @@ export function WatchedPage() {
                           titleName={selectedEntry.name}
                           currentOwnStatus={getMyStatusForEntry(selectedEntry)}
                           isGame={selectedIsGame}
-                          isPending={
-                            quickAddToMyListMutation.isPending &&
-                            quickAddToMyListMutation.variables?.entry.id === selectedEntry.id
-                          }
-                          pendingStatus={
-                            quickAddToMyListMutation.isPending &&
-                            quickAddToMyListMutation.variables?.entry.id === selectedEntry.id
-                              ? (quickAddToMyListMutation.variables?.watch_status ?? null)
-                              : null
+                          isPending={false}
+                          pendingStatus={null}
+                          onPrimaryClick={() =>
+                            setQuickAddModalState({
+                              entry: selectedEntry,
+                              initialStatus: selectedEntry.watch_status,
+                            })
                           }
                           onSelectStatus={(watch_status) =>
-                            quickAddToMyListMutation.mutate({
+                            setQuickAddModalState({
                               entry: selectedEntry,
-                              watch_status,
-                              previousOwnStatus: getMyStatusForEntry(selectedEntry),
+                              initialStatus: watch_status,
                             })
                           }
                           fullWidth
@@ -4419,9 +4522,18 @@ export function WatchedPage() {
                               />
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
-                                  {editNotesDraft.length}/1000
-                                </span>
+                                <div className="flex flex-wrap items-center gap-3">
+                                  <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                    {editNotesDraft.length}/1000
+                                  </span>
+                                  {isOwnReview && (
+                                    <WatchedReviewCharHint
+                                      text={editNotesDraft}
+                                      progress={rewardStatusQuery.data}
+                                      titleId={review.title_id}
+                                    />
+                                  )}
+                                </div>
                                 <div className="flex items-center gap-2">
                                   <button
                                     type="button"
@@ -4450,15 +4562,35 @@ export function WatchedPage() {
                               </div>
                             </div>
                           ) : review.notes ? (
-                            <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
-                              {review.notes}
-                            </p>
+                            <div className="space-y-1.5">
+                              <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
+                                {review.notes}
+                              </p>
+                              {isOwnReview && (
+                                <WatchedReviewShortNudge
+                                  text={review.notes}
+                                  progress={rewardStatusQuery.data}
+                                  titleId={review.title_id}
+                                  onEdit={() => startEditingEntryNotes(review)}
+                                />
+                              )}
+                            </div>
                           ) : (
-                            <p className="text-xs text-[#68655F] italic">
-                              {selectedIsGame
-                                ? 'Отмечено пройденной без текстового отзыва.'
-                                : 'Отмечено просмотренным без текстового отзыва.'}
-                            </p>
+                            <div className="space-y-1.5">
+                              <p className="text-xs text-[#68655F] italic">
+                                {selectedIsGame
+                                  ? 'Отмечено пройденной без текстового отзыва.'
+                                  : 'Отмечено просмотренным без текстового отзыва.'}
+                              </p>
+                              {isOwnReview && (
+                                <WatchedReviewShortNudge
+                                  text={null}
+                                  progress={rewardStatusQuery.data}
+                                  titleId={review.title_id}
+                                  onEdit={() => startEditingEntryNotes(review)}
+                                />
+                              )}
+                            </div>
                           )}
                         </div>
                       );
@@ -4490,6 +4622,24 @@ export function WatchedPage() {
         onSave={handleSaveCollectionModal}
         onDelete={handleDeleteCollection}
       />
+      {quickAddModalState && (
+        <AddToWatchedModal
+          title={quickAddModalState.entry.title}
+          customName={quickAddModalState.entry.name}
+          category={quickAddModalState.entry.category}
+          initialStatus={quickAddModalState.initialStatus}
+          allowStatusSelect={quickAddModalState.allowStatusSelect ?? true}
+          existingEntry={
+            quickAddModalState.existingEntry !== undefined
+              ? quickAddModalState.existingEntry
+              : getMyEntryForEntry(quickAddModalState.entry)
+          }
+          onSaved={(saved) => {
+            setSelectedEntry((prev) => (prev && prev.id === saved.id ? saved : prev));
+          }}
+          onClose={() => setQuickAddModalState(null)}
+        />
+      )}
       </div>
     </>
   );

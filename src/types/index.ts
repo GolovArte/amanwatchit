@@ -2,6 +2,7 @@ import type { AuctionType } from './auctionModes';
 
 export * from './auctionModes';
 export * from './minigames';
+export * from './shop';
 
 export type UserRole = 'user' | 'premium' | 'admin';
 
@@ -13,7 +14,15 @@ export type CatalogStatus = 'active' | 'archived';
 
 export type AuctionStatus = 'draft' | 'active' | 'completed';
 
-export type TransactionReason = 'daily_bonus' | 'bet' | 'refund' | 'admin_grant' | 'minigame_reward';
+export type TransactionReason =
+  | 'daily_bonus'
+  | 'bet'
+  | 'refund'
+  | 'admin_grant'
+  | 'minigame_reward'
+  | 'watched_review_reward'
+  | 'watched_milestone_bonus'
+  | 'shop_purchase';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -180,6 +189,41 @@ export function getWatchStatusLabel(status: WatchStatus, isGame = false): string
   return isGame ? GAME_STATUS_LABELS[status] : WATCH_STATUS_LABELS[status];
 }
 
+export interface WatchedReviewRewardSettingsDTO {
+  enabled: boolean;
+  min_review_length: number;
+  coins_per_review: number;
+  milestone_every: number;
+  milestone_bonus_coins: number;
+  updated_by_username: string | null;
+  updated_at: string | null;
+}
+
+export interface WatchedReviewRewardAwardDTO {
+  coins_awarded: number;
+  review_coins: number;
+  milestone_bonus_coins: number;
+  milestone_reached: number | null;
+  rewarded_reviews_count: number;
+  next_milestone_at: number | null;
+  coins_balance: number;
+  watch_status?: WatchStatus;
+}
+
+export interface WatchedReviewRewardProgressDTO {
+  settings: WatchedReviewRewardSettingsDTO;
+  rewarded_reviews_count: number;
+  rewarded_title_ids: number[];
+  milestone_title_ids?: number[];
+  current_milestone_progress: number;
+  reviews_until_milestone: number;
+  next_milestone_at: number | null;
+  total_coins_earned: number;
+  coins_balance?: number;
+  newly_awarded_coins?: number;
+  newly_awarded_reviews?: number;
+}
+
 export interface WatchedEntryDTO {
   id: number;
   title_id: number | null;
@@ -197,6 +241,7 @@ export interface WatchedEntryDTO {
   reviews_count: number;
   lot_status: TitleLotStatus;
   title: TitleDTO | null;
+  reward?: WatchedReviewRewardAwardDTO | null;
 }
 
 export type WatchedMediaDomain = 'video' | 'game';
@@ -263,6 +308,10 @@ export interface CoinTransactionDTO {
   related_lot_id: number | null;
   related_catalog_item_id: number | null;
   related_title_name?: string | null;
+  related_game_id?: string | null;
+  related_game_title?: string | null;
+  related_shop_item_id?: string | null;
+  related_shop_item_name?: string | null;
   granted_date: string | null;
   created_at: string;
 }
@@ -465,6 +514,9 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   refund: 'Возврат е-баллов',
   admin_grant: 'Начисление админа',
   minigame_reward: 'Награда за мини-игру',
+  watched_review_reward: 'Награда за отзыв',
+  watched_milestone_bonus: 'Бонус за серию отзывов',
+  shop_purchase: 'Покупка в магазине',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {

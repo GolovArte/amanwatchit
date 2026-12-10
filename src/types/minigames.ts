@@ -1,4 +1,4 @@
-export type MiniGameId = 'dino' | 'stack' | 'zuma' | (string & {});
+export type MiniGameId = 'dino' | 'stack' | 'zuma' | 'tetris' | 'subway' | 'doom' | (string & {});
 
 export interface MiniGameCatalogMetadata {
   game_id: MiniGameId;
@@ -67,6 +67,54 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     // Generous ceiling covering rapid multi-combo chain reactions + wave clear bonuses while blocking instant fake scores.
     max_plausible_score_per_second: 220,
     plausible_score_grace: 500,
+  },
+  {
+    game_id: 'tetris',
+    title: 'Тетрис',
+    subtitle: 'Классическая головоломка с фигурами',
+    description:
+      'Собирайте полные горизонтальные линии из падающих фигур, используйте удержание (Hold) и очищайте по 4 линии сразу ради максимальных очков.',
+    controls_hint: '← → — сдвиг · ↑ — поворот · ↓ — ускорить · Пробел — сброс · C / Shift — удержать',
+    default_score_per_coin: 400,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 400,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering high-level back-to-back Tetrises while still blocking instant faked scores.
+    max_plausible_score_per_second: 1200,
+    plausible_score_grace: 2500,
+  },
+  {
+    game_id: 'subway',
+    title: 'Сабвей Сёрфер',
+    subtitle: 'Трёхполосный раннер по рельсам метро',
+    description:
+      'Мчитесь по трём путям, перепрыгивайте барьеры, заскакивайте по рампам на крыши поездов, собирайте золотые монеты, магнит, щит-скейт и множитель ×2.',
+    controls_hint: '← → / A D — полоса · ↑ / W / Пробел — прыжок · ↓ / S — кувырок · Свайпы на экране',
+    default_score_per_coin: 300,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 300,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering high-speed distance + magnet coin streams + x2 multiplier while blocking instant faked scores.
+    max_plausible_score_per_second: 500,
+    plausible_score_grace: 1200,
+  },
+  {
+    game_id: 'doom',
+    title: 'DOOM (1993)',
+    subtitle: 'Классический 3D-шутер от первого лица',
+    description:
+      'Зачищайте базы Фобоса (E1M1–E1M3) от зомби, импов, пинки и какодемонов, собирайте дробовик и пулемёт, находите красную ключ-карту и добирайтесь до выхода.',
+    controls_hint: 'WASD — движение · Q E / ← → / мышь — поворот · Клик / Пробел — огонь · F — дверь · 1–4 — оружие · Tab — карта',
+    default_score_per_coin: 300,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 300,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering chain barrel explosions + fast enemy kills + E1M1-E1M3 level clear bonuses while blocking instant fake scores.
+    max_plausible_score_per_second: 350,
+    plausible_score_grace: 1200,
   },
 ];
 

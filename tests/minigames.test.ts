@@ -125,13 +125,16 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (dino + stack + zuma)
+    // 1. List mini-games (dino + stack + zuma + tetris + subway + doom)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(3);
+    expect(listRes.body).toHaveLength(6);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
       'dino',
       'stack',
       'zuma',
+      'tetris',
+      'subway',
+      'doom',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -199,11 +202,19 @@ describe('Мини-игры и заработок е-баллов', () => {
       })
       .expect(400);
 
-    // 6. Transaction recorded with reason = 'minigame_reward'
+    // 6. Transaction recorded with reason = 'minigame_reward' and specific game metadata
     const txRes = await playerAgent.get('/api/v1/me/transactions').expect(200);
     const mgTx = txRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
     expect(mgTx).toBeDefined();
     expect(mgTx.amount).toBe(4);
+    expect(mgTx.related_game_id).toBe('dino');
+    expect(mgTx.related_game_title).toBe('Динозаврик');
+
+    const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
+    const adminMgTx = adminTxRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
+    expect(adminMgTx).toBeDefined();
+    expect(adminMgTx.related_game_id).toBe('dino');
+    expect(adminMgTx.related_game_title).toBe('Динозаврик');
 
     // 7. Admin updates reward rules: +3 coins per 50 score, min 50, max 10/run, daily limit 12
     const adminUpdate = await adminAgent
@@ -320,12 +331,15 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. Admin sees all three games in /api/v1/admin/minigames
+    // 1. Admin sees all six games in /api/v1/admin/minigames
     const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
     expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
       'dino',
       'stack',
       'zuma',
+      'tetris',
+      'subway',
+      'doom',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
@@ -488,6 +502,306 @@ describe('Мини-игры и заработок е-баллов', () => {
     });
   });
 
+  it('поддерживает мини-игру Тетрис с начислением наград, защитой от накрутки и настройкой в админке', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'TetrisAce', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Plausible 2400-point Tetris run over 60s earns 6 coins (default: +1 coin per 400 points)
+    const tetrisSession = await playerAgent
+      .post('/api/v1/minigames/tetris/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 60_000,
+      tetrisSession.body.session_token
+    );
+
+    const tetrisRun = await playerAgent
+      .post('/api/v1/minigames/tetris/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: tetrisSession.body.session_token,
+        score: 2400,
+        duration_ms: 60_000,
+      })
+      .expect(201);
+
+    expect(tetrisRun.body.game_id).toBe('tetris');
+    expect(tetrisRun.body.coins_awarded).toBe(6);
+    expect(tetrisRun.body.coins_balance).toBe(initialBalance + 6);
+    expect(tetrisRun.body.is_new_best).toBe(true);
+    expect(tetrisRun.body.best_score).toBe(2400);
+
+    // Admin ledger includes specific game title for Tetris
+    const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
+    const tetrisTx = adminTxRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
+    expect(tetrisTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 6,
+      related_game_id: 'tetris',
+      related_game_title: 'Тетрис',
+    });
+
+    // 2. Instant fake 500000-point submission rejected by anti-cheat
+    const fakeSession = await playerAgent
+      .post('/api/v1/minigames/tetris/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/tetris/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: fakeSession.body.session_token,
+        score: 500000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 3. Admin customizes Tetris rewards independently
+    await adminAgent
+      .patch('/api/v1/admin/minigames/tetris')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 250,
+        coins_per_step: 2,
+        min_score_for_reward: 250,
+      })
+      .expect(200);
+
+    const afterGames = await playerAgent.get('/api/v1/minigames').expect(200);
+    const tetrisSummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'tetris'
+    );
+    expect(tetrisSummary.config.coins_per_step).toBe(2);
+    expect(tetrisSummary.config.score_per_coin).toBe(250);
+    expect(tetrisSummary.leaderboard[0]).toMatchObject({
+      username: 'TetrisAce',
+      best_score: 2400,
+    });
+  });
+
+  it('поддерживает мини-игру Сабвей Сёрфер с начислением наград, защитой от накрутки и отображением в журнале админа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'SubwayRunner', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Plausible 1800-point run over 45s earns 6 coins (default: +1 coin per 300 points)
+    const subwaySession = await playerAgent
+      .post('/api/v1/minigames/subway/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 45_000,
+      subwaySession.body.session_token
+    );
+
+    const subwayRun = await playerAgent
+      .post('/api/v1/minigames/subway/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: subwaySession.body.session_token,
+        score: 1800,
+        duration_ms: 45_000,
+      })
+      .expect(201);
+
+    expect(subwayRun.body.game_id).toBe('subway');
+    expect(subwayRun.body.coins_awarded).toBe(6);
+    expect(subwayRun.body.coins_balance).toBe(initialBalance + 6);
+    expect(subwayRun.body.is_new_best).toBe(true);
+    expect(subwayRun.body.best_score).toBe(1800);
+
+    // 2. Admin transaction ledger records specific game title 'Сабвей Сёрфер'
+    const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
+    const subwayTx = adminTxRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
+    expect(subwayTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 6,
+      related_game_id: 'subway',
+      related_game_title: 'Сабвей Сёрфер',
+    });
+
+    // 3. Instant fake 200000-point submission rejected by anti-cheat
+    const fakeSession = await playerAgent
+      .post('/api/v1/minigames/subway/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/subway/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: fakeSession.body.session_token,
+        score: 200000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 4. Admin customizes Subway Surfers rewards independently
+    await adminAgent
+      .patch('/api/v1/admin/minigames/subway')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 200,
+        coins_per_step: 2,
+        min_score_for_reward: 200,
+      })
+      .expect(200);
+
+    const afterGames = await playerAgent.get('/api/v1/minigames').expect(200);
+    const subwaySummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'subway'
+    );
+    expect(subwaySummary.config.coins_per_step).toBe(2);
+    expect(subwaySummary.config.score_per_coin).toBe(200);
+    expect(subwaySummary.leaderboard[0]).toMatchObject({
+      username: 'SubwayRunner',
+      best_score: 1800,
+    });
+  });
+
+  it('поддерживает мини-игру DOOM (1993) с начислением наград, защитой от накрутки и отображением в журнале админа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'DoomSlayer', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Plausible 2100-point E1M1 run over 55s earns 7 coins (default: +1 coin per 300 points)
+    const doomSession = await playerAgent
+      .post('/api/v1/minigames/doom/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 55_000,
+      doomSession.body.session_token
+    );
+
+    const doomRun = await playerAgent
+      .post('/api/v1/minigames/doom/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: doomSession.body.session_token,
+        score: 2100,
+        duration_ms: 55_000,
+      })
+      .expect(201);
+
+    expect(doomRun.body.game_id).toBe('doom');
+    expect(doomRun.body.coins_awarded).toBe(7);
+    expect(doomRun.body.coins_balance).toBe(initialBalance + 7);
+    expect(doomRun.body.is_new_best).toBe(true);
+    expect(doomRun.body.best_score).toBe(2100);
+
+    // 2. Admin transaction ledger records specific game title 'DOOM (1993)'
+    const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
+    const doomTx = adminTxRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
+    expect(doomTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 7,
+      related_game_id: 'doom',
+      related_game_title: 'DOOM (1993)',
+    });
+
+    // 3. Instant fake 150000-point submission rejected by anti-cheat
+    const fakeSession = await playerAgent
+      .post('/api/v1/minigames/doom/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/doom/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: fakeSession.body.session_token,
+        score: 150000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 4. Admin customizes DOOM (1993) rewards independently
+    await adminAgent
+      .patch('/api/v1/admin/minigames/doom')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        score_per_coin: 250,
+        coins_per_step: 2,
+        min_score_for_reward: 250,
+      })
+      .expect(200);
+
+    const afterGames = await playerAgent.get('/api/v1/minigames').expect(200);
+    const doomSummary = afterGames.body.find(
+      (g: { config: { game_id: string } }) => g.config.game_id === 'doom'
+    );
+    expect(doomSummary.config.coins_per_step).toBe(2);
+    expect(doomSummary.config.score_per_coin).toBe(250);
+    expect(doomSummary.leaderboard[0]).toMatchObject({
+      username: 'DoomSlayer',
+      best_score: 2100,
+    });
+  });
+
   it('мигрирует старую таблицу coin_transactions без minigame_reward в CHECK constraint без потери данных', () => {
     const legacyDb = new Database(':memory:');
     try {
@@ -527,12 +841,12 @@ describe('Мини-игры и заработок е-баллов', () => {
         .get() as { cnt: number };
       expect(countBefore.cnt).toBe(1);
 
-      // New minigame_reward reason now accepted
+      // New minigame_reward reason with related_game_id now accepted
       expect(() =>
         legacyDb
           .prepare(
-            `INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
-             VALUES (1, 5, 'minigame_reward', '2026-12-09')`
+            `INSERT INTO coin_transactions (user_id, amount, reason, related_game_id, granted_date)
+             VALUES (1, 5, 'minigame_reward', 'zuma', '2026-12-09')`
           )
           .run()
       ).not.toThrow();
@@ -541,6 +855,29 @@ describe('Мини-игры и заработок е-баллов', () => {
         .prepare('SELECT COUNT(*) AS cnt FROM coin_transactions')
         .get() as { cnt: number };
       expect(countAfter.cnt).toBe(2);
+
+      // Historical minigame_reward rows without related_game_id get backfilled from minigame_runs
+      legacyDb
+        .prepare(
+          `INSERT INTO minigame_runs (user_id, game_id, score, duration_ms, coins_awarded, played_date, created_at)
+           VALUES (1, 'stack', 20, 15000, 4, '2026-12-09', '2026-12-09 12:00:00')`
+        )
+        .run();
+      legacyDb
+        .prepare(
+          `INSERT INTO coin_transactions (user_id, amount, reason, related_game_id, granted_date, created_at)
+           VALUES (1, 4, 'minigame_reward', NULL, '2026-12-09', '2026-12-09 12:00:00')`
+        )
+        .run();
+
+      runMigrations(legacyDb);
+
+      const backfilled = legacyDb
+        .prepare(
+          `SELECT related_game_id FROM coin_transactions WHERE amount = 4 AND reason = 'minigame_reward'`
+        )
+        .get() as { related_game_id: string | null };
+      expect(backfilled.related_game_id).toBe('stack');
     } finally {
       legacyDb.close();
     }

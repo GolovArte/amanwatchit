@@ -415,9 +415,9 @@ export function submitMiniGameRun(
 
     if (reward.coins_awarded > 0) {
       db.prepare(
-        `INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
-         VALUES (?, ?, 'minigame_reward', ?)`
-      ).run(userId, reward.coins_awarded, todayKey);
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_game_id, granted_date)
+         VALUES (?, ?, 'minigame_reward', ?, ?)`
+      ).run(userId, reward.coins_awarded, meta.game_id, todayKey);
 
       db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
         reward.coins_awarded,
