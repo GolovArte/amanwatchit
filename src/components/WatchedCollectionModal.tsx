@@ -12,6 +12,7 @@ import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import {
   getWatchStatusLabel,
   type WatchedCollectionDTO,
+  type WatchedCollectionSortOrder,
   type WatchedEntryDTO,
   type WatchedMediaDomain,
 } from '../types';
@@ -32,6 +33,7 @@ interface WatchedCollectionModalProps {
     name: string;
     rating: number | null;
     notes: string | null;
+    sort_order: WatchedCollectionSortOrder;
     entry_ids: number[];
   }) => Promise<void>;
   onDelete?: (collectionId: number) => Promise<void>;
@@ -60,6 +62,7 @@ export function WatchedCollectionModal({
   const [rating, setRating] = useState<number | null>(null);
   const [hoverRating, setHoverRating] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
+  const [sortOrder, setSortOrder] = useState<WatchedCollectionSortOrder>('release_asc');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [entrySearch, setEntrySearch] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -74,11 +77,13 @@ export function WatchedCollectionModal({
       setName(initialCollection.name);
       setRating(initialCollection.rating);
       setNotes(initialCollection.notes ?? '');
+      setSortOrder(initialCollection.sort_order ?? 'release_asc');
       setSelectedIds(initialCollection.entry_ids);
     } else {
       setName('');
       setRating(null);
       setNotes('');
+      setSortOrder('release_asc');
       setSelectedIds([]);
     }
     setEntrySearch('');
@@ -122,18 +127,37 @@ export function WatchedCollectionModal({
         (entry.title?.original_name ?? '').toLowerCase().includes(q)
       );
     });
-    // Sort selected entries first so user sees what's in the collection immediately
+    const compareReleaseDate = (a: WatchedEntryDTO, b: WatchedEntryDTO): number => {
+      const aDate = a.title?.release_date?.trim() ?? '';
+      const bDate = b.title?.release_date?.trim() ?? '';
+      if (aDate && bDate) {
+        const cmp = sortOrder === 'release_desc' ? bDate.localeCompare(aDate) : aDate.localeCompare(bDate);
+        if (cmp !== 0) return cmp;
+      } else if (aDate && !bDate) {
+        return -1;
+      } else if (!aDate && bDate) {
+        return 1;
+      }
+      return a.name.localeCompare(b.name, 'ru');
+    };
+    // Sort selected first, then available, then already in another collection (each group by selected release order)
     return [...list].sort((a, b) => {
       const aSelected = selectedSet.has(a.id) ? 0 : 1;
       const bSelected = selectedSet.has(b.id) ? 0 : 1;
       if (aSelected !== bSelected) return aSelected - bSelected;
-      return 0;
+      const aLocked = otherCollectionByEntryId.has(a.id) ? 1 : 0;
+      const bLocked = otherCollectionByEntryId.has(b.id) ? 1 : 0;
+      if (aLocked !== bLocked) return aLocked - bLocked;
+      return compareReleaseDate(a, b);
     });
-  }, [availableEntries, entrySearch, selectedSet]);
+  }, [availableEntries, entrySearch, selectedSet, otherCollectionByEntryId, sortOrder]);
 
   if (!isOpen) return null;
 
   const toggleEntry = (entryId: number) => {
+    if (otherCollectionByEntryId.has(entryId) && !selectedSet.has(entryId)) {
+      return;
+    }
     setValidationError(null);
     setSelectedIds((prev) =>
       prev.includes(entryId) ? prev.filter((id) => id !== entryId) : [...prev, entryId]
@@ -147,7 +171,8 @@ export function WatchedCollectionModal({
       setValidationError('Укажите название коллекции.');
       return;
     }
-    if (selectedIds.length === 0) {
+    const allowedIds = selectedIds.filter((id) => !otherCollectionByEntryId.has(id));
+    if (allowedIds.length === 0) {
       setValidationError(
         isGamesDomain
           ? 'Выберите хотя бы одну игру для коллекции.'
@@ -161,7 +186,8 @@ export function WatchedCollectionModal({
       name: trimmedName,
       rating,
       notes: notes.trim() ? notes.trim() : null,
-      entry_ids: selectedIds,
+      sort_order: sortOrder,
+      entry_ids: allowedIds,
     });
   };
 
@@ -319,6 +345,45 @@ export function WatchedCollectionModal({
             />
           </div>
 
+          {/* Release Date Sort Order Setting */}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-[#9A968E]">
+              Порядок тайтлов по дате выхода
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Порядок тайтлов по дате выхода"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sortOrder === 'release_asc'}
+                onClick={() => setSortOrder('release_asc')}
+                className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer text-left ${
+                  sortOrder === 'release_asc'
+                    ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
+                    : 'border-white/10 bg-[#0E0E13] text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE]'
+                }`}
+              >
+                От старых к новым
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sortOrder === 'release_desc'}
+                onClick={() => setSortOrder('release_desc')}
+                className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer text-left ${
+                  sortOrder === 'release_desc'
+                    ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
+                    : 'border-white/10 bg-[#0E0E13] text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE]'
+                }`}
+              >
+                От новых к старым
+              </button>
+            </div>
+          </div>
+
           {/* Member Entries Picker */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -360,22 +425,31 @@ export function WatchedCollectionModal({
                 {filteredEntries.map((entry) => {
                   const isSelected = selectedSet.has(entry.id);
                   const otherColName = otherCollectionByEntryId.get(entry.id);
+                  const isLockedByOtherCollection = Boolean(otherColName && !isSelected);
+                  const releaseYear = entry.title?.release_date
+                    ? entry.title.release_date.slice(0, 4)
+                    : null;
                   return (
                     <button
                       key={entry.id}
                       type="button"
+                      disabled={isLockedByOtherCollection}
                       onClick={() => toggleEntry(entry.id)}
-                      className={`w-full flex items-center gap-3 p-2.5 text-left transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#D4A853]/12 hover:bg-[#D4A853]/16'
-                          : 'hover:bg-white/[0.04]'
+                      className={`w-full flex items-center gap-3 p-2.5 text-left transition-colors ${
+                        isLockedByOtherCollection
+                          ? 'opacity-50 cursor-not-allowed bg-white/[0.01]'
+                          : isSelected
+                            ? 'bg-[#D4A853]/12 hover:bg-[#D4A853]/16 cursor-pointer'
+                            : 'hover:bg-white/[0.04] cursor-pointer'
                       }`}
                     >
                       <div
                         className={`w-5 h-5 rounded flex items-center justify-center border shrink-0 transition-colors ${
                           isSelected
                             ? 'bg-[#D4A853] border-[#D4A853] text-[#0B0B0E]'
-                            : 'border-white/20 bg-transparent'
+                            : isLockedByOtherCollection
+                              ? 'border-white/10 bg-white/[0.03]'
+                              : 'border-white/20 bg-transparent'
                         }`}
                       >
                         {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
@@ -393,6 +467,12 @@ export function WatchedCollectionModal({
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium text-[#F5F3EE] truncate">{entry.name}</p>
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#9A968E]">
+                          {releaseYear && (
+                            <>
+                              <span className="font-mono tabular-nums">{releaseYear}</span>
+                              <span className="text-white/20">·</span>
+                            </>
+                          )}
                           <span>{getWatchStatusLabel(entry.watch_status, isGamesDomain)}</span>
                           {entry.rating !== null && (
                             <>
@@ -405,8 +485,8 @@ export function WatchedCollectionModal({
                           {otherColName && (
                             <>
                               <span className="text-white/20">·</span>
-                              <span className="text-[#E5BC6B]/85 truncate">
-                                Сейчас в «{otherColName}»
+                              <span className="text-[#E5BC6B]/90 truncate">
+                                Уже в «{otherColName}»
                               </span>
                             </>
                           )}

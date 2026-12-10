@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useAuth } from './useAuth';
-import type { SiteAppearanceSettingsDTO } from '../types';
+import type { SiteAppearanceSettingsDTO, UserDTO } from '../types';
 
 const STORAGE_KEY = 'aman_new_year_theme';
 
@@ -25,23 +25,34 @@ function writeCachedNewYearTheme(enabled: boolean): void {
 }
 
 interface SiteThemeContextValue {
+  /** Effective New Year theme state for the current user (global AND personal). */
   newYearThemeEnabled: boolean;
+  /** Global site-wide New Year theme setting controlled by admin. */
+  globalNewYearThemeEnabled: boolean;
+  /** Per-user New Year theme preference controlled by the signed-in user in Profile. */
+  personalNewYearThemeEnabled: boolean;
   updatedByUsername: string | null;
   isUpdating: boolean;
+  isPersonalUpdating: boolean;
   setNewYearThemeEnabled: (enabled: boolean) => Promise<SiteAppearanceSettingsDTO>;
+  setPersonalNewYearThemeEnabled: (enabled: boolean) => Promise<UserDTO>;
 }
 
 const SiteThemeContext = createContext<SiteThemeContextValue | null>(null);
 
 export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
-  const { user, isLoading: authLoading } = useAuth();
-  const [newYearThemeEnabled, setNewYearThemeState] = useState<boolean>(() =>
+  const { user, isLoading: authLoading, updatePersonalNewYearThemeLocal } = useAuth();
+  const [globalNewYearThemeEnabled, setGlobalNewYearThemeState] = useState<boolean>(() =>
     readCachedNewYearTheme()
   );
   const [updatedByUsername, setUpdatedByUsername] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isPersonalUpdating, setIsPersonalUpdating] = useState(false);
 
-  // Sync root document class so global festive accents apply seamlessly
+  const personalNewYearThemeEnabled = user ? user.new_year_theme_enabled !== false : true;
+  const newYearThemeEnabled = globalNewYearThemeEnabled && personalNewYearThemeEnabled;
+
+  // Sync root document class so global/personal festive accents apply seamlessly
   useEffect(() => {
     const root = document.documentElement;
     if (newYearThemeEnabled) {
@@ -54,12 +65,12 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
     };
   }, [newYearThemeEnabled]);
 
-  // Real-time Firestore subscription once authenticated
+  // Sync global appearance setting once authenticated
   useEffect(() => {
     if (authLoading || !user) return;
 
     const unsubscribe = api.subscribeSiteAppearanceSettings((settings) => {
-      setNewYearThemeState(settings.new_year_theme_enabled);
+      setGlobalNewYearThemeState(settings.new_year_theme_enabled);
       setUpdatedByUsername(settings.updated_by_username);
       writeCachedNewYearTheme(settings.new_year_theme_enabled);
     });
@@ -73,7 +84,7 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
     setIsUpdating(true);
     try {
       const updated = await api.updateSiteAppearanceSettings(enabled);
-      setNewYearThemeState(updated.new_year_theme_enabled);
+      setGlobalNewYearThemeState(updated.new_year_theme_enabled);
       setUpdatedByUsername(updated.updated_by_username);
       writeCachedNewYearTheme(updated.new_year_theme_enabled);
       return updated;
@@ -82,13 +93,31 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const setPersonalNewYearThemeEnabled = useCallback(
+    async (enabled: boolean) => {
+      setIsPersonalUpdating(true);
+      try {
+        const updatedUser = await api.updatePersonalAppearance(enabled);
+        updatePersonalNewYearThemeLocal(updatedUser.new_year_theme_enabled !== false);
+        return updatedUser;
+      } finally {
+        setIsPersonalUpdating(false);
+      }
+    },
+    [updatePersonalNewYearThemeLocal]
+  );
+
   return (
     <SiteThemeContext.Provider
       value={{
         newYearThemeEnabled,
+        globalNewYearThemeEnabled,
+        personalNewYearThemeEnabled,
         updatedByUsername,
         isUpdating,
+        isPersonalUpdating,
         setNewYearThemeEnabled,
+        setPersonalNewYearThemeEnabled,
       }}
     >
       {children}

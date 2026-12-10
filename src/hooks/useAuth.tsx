@@ -14,6 +14,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   updateBalanceLocal: (newBalance: number) => void;
+  updatePersonalNewYearThemeLocal: (enabled: boolean) => void;
   acceptTerms: () => Promise<void>;
 }
 
@@ -135,6 +136,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [queryClient]
   );
 
+  const updatePersonalNewYearThemeLocal = useCallback(
+    (enabled: boolean) => {
+      setUser((prev) => (prev ? { ...prev, new_year_theme_enabled: enabled } : prev));
+      queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
+        prev ? { ...prev, new_year_theme_enabled: enabled } : prev
+      );
+    },
+    [queryClient]
+  );
+
   const isLoggedIn = Boolean(user);
 
   useEffect(() => {
@@ -177,6 +188,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       refreshUser,
       updateBalanceLocal,
+      updatePersonalNewYearThemeLocal,
       acceptTerms,
     }),
     [
@@ -190,6 +202,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       refreshUser,
       updateBalanceLocal,
+      updatePersonalNewYearThemeLocal,
       acceptTerms,
     ]
   );

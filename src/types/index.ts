@@ -36,6 +36,7 @@ export interface UserDTO {
   created_at: string;
   daily_bonus_claimed_today?: boolean;
   terms_accepted?: boolean;
+  new_year_theme_enabled?: boolean;
 }
 
 export function hasActivePremiumPrivileges(user: UserDTO | null | undefined): boolean {
@@ -246,6 +247,8 @@ export interface WatchedEntryDTO {
 
 export type WatchedMediaDomain = 'video' | 'game';
 
+export type WatchedCollectionSortOrder = 'release_asc' | 'release_desc';
+
 export interface WatchedCollectionDTO {
   id: number;
   user_id: number;
@@ -254,6 +257,7 @@ export interface WatchedCollectionDTO {
   name: string;
   rating: number | null;
   notes: string | null;
+  sort_order: WatchedCollectionSortOrder;
   entry_ids: number[];
   created_at: string;
   updated_at: string;

@@ -268,10 +268,10 @@ function CardSurface({
           onSelectDetail(entry);
         }
       }}
-      className={`winner-timeline-card overflow-hidden rounded-xl border bg-[#141419]/88 backdrop-blur-sm transition-all duration-300 cursor-pointer group-hover/item:-translate-y-0.5 ${
+      className={`winner-timeline-card overflow-hidden rounded-xl border bg-[#141419]/30 backdrop-blur-md transition-all duration-300 cursor-pointer group-hover/item:-translate-y-0.5 ${
         isLatest
-          ? 'border-[#D4A853]/45 shadow-[0_14px_40px_rgba(0,0,0,0.5),0_0_28px_rgba(212,168,83,0.08)] hover:border-[#D4A853]/75'
-          : 'border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.42)] hover:border-[#D4A853]/50'
+          ? 'border-[#D4A853]/45 shadow-[0_14px_40px_rgba(0,0,0,0.45),0_0_28px_rgba(212,168,83,0.08)] hover:bg-[#141419]/40 hover:border-[#D4A853]/75'
+          : 'border-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.38)] hover:bg-[#141419]/40 hover:border-[#D4A853]/50'
       }`}
     >
       {/* Subtle atmospheric cinema backdrop inside the card when available */}
@@ -286,8 +286,8 @@ function CardSurface({
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover opacity-[0.13] group-hover/item:opacity-[0.2] group-hover/item:scale-[1.03] transition-all duration-700 ease-out"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#141419] via-[#141419]/88 to-[#141419]/75" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#141419] via-transparent to-[#141419]/50" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#141419]/55 via-[#141419]/35 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#141419]/55 via-transparent to-[#141419]/25" />
         </div>
       )}
 

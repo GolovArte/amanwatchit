@@ -264,4 +264,186 @@ describe('Коллекции на странице Просмотр (Watched Col
     expect(remainingIds).toContain(hp2.body.id);
     expect(remainingIds).toContain(game1.body.id);
   });
+
+  it('сортирует тайтлы в коллекции по дате выхода, запрещает добавлять тайтл во вторую коллекцию и позволяет менять дату просмотра в отзыве', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const aliceAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    await aliceAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'Alice', password: 'password123' })
+      .expect(201);
+
+    // Seed 3 titles with explicit release_date values out of order + 1 undated title
+    const insertTitle = db.prepare(
+      `INSERT INTO titles (tmdb_id, media_type, name, release_date, overview)
+       VALUES (?, 'movie', ?, ?, '')`
+    );
+    const t2004 = Number(insertTitle.run(90001, 'Часть 3 (2004)', '2004-05-31').lastInsertRowid);
+    const t2001 = Number(insertTitle.run(90002, 'Часть 1 (2001)', '2001-11-16').lastInsertRowid);
+    const t2002 = Number(insertTitle.run(90003, 'Часть 2 (2002)', '2002-11-15').lastInsertRowid);
+    const tUndated = Number(insertTitle.run(90004, 'Бонус без даты', null).lastInsertRowid);
+    const tFree = Number(insertTitle.run(90005, 'Свободный фильм', '2010-07-16').lastInsertRowid);
+
+    const e2004 = await aliceAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title_id: t2004, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .expect(201);
+    const e2001 = await aliceAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title_id: t2001, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .expect(201);
+    const e2002 = await aliceAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title_id: t2002, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .expect(201);
+    const eUndated = await aliceAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title_id: tUndated, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .expect(201);
+    const eFree = await aliceAgent
+      .post('/api/v1/watched')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title_id: tFree, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .expect(201);
+
+    // Create collection with intentionally scrambled entry_ids (default sort_order: release_asc)
+    const colA = await aliceAgent
+      .post('/api/v1/watched/collections')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Трилогия',
+        media_domain: 'video',
+        entry_ids: [eUndated.body.id, e2004.body.id, e2002.body.id, e2001.body.id],
+      })
+      .expect(201);
+
+    // Must be sorted chronologically by release_date ascending, with undated entries last
+    expect(colA.body.sort_order).toBe('release_asc');
+    expect(colA.body.entry_ids).toEqual([
+      e2001.body.id,
+      e2002.body.id,
+      e2004.body.id,
+      eUndated.body.id,
+    ]);
+
+    // Switching sort_order to 'release_desc' puts newest releases first while keeping undated last
+    const colADesc = await aliceAgent
+      .patch(`/api/v1/watched/collections/${colA.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        sort_order: 'release_desc',
+      })
+      .expect(200);
+    expect(colADesc.body.sort_order).toBe('release_desc');
+    expect(colADesc.body.entry_ids).toEqual([
+      e2004.body.id,
+      e2002.body.id,
+      e2001.body.id,
+      eUndated.body.id,
+    ]);
+
+    // Switch back to release_asc before testing single-collection enforcement
+    await aliceAgent
+      .patch(`/api/v1/watched/collections/${colA.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        sort_order: 'release_asc',
+      })
+      .expect(200);
+
+    // Attempting to create a second collection containing an entry already in colA must fail with 400
+    const dupCreateRes = await aliceAgent
+      .post('/api/v1/watched/collections')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Дубликат',
+        media_domain: 'video',
+        entry_ids: [e2001.body.id, eFree.body.id],
+      })
+      .expect(400);
+    expect(dupCreateRes.body.detail).toContain('Трилогия');
+
+    // Create a valid second collection with sort_order: 'release_desc' directly
+    const colB = await aliceAgent
+      .post('/api/v1/watched/collections')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Другая коллекция',
+        media_domain: 'video',
+        sort_order: 'release_desc',
+        entry_ids: [eFree.body.id],
+      })
+      .expect(201);
+    expect(colB.body.sort_order).toBe('release_desc');
+
+    // Attempting to PATCH colB to steal an entry from colA must also fail with 400
+    await aliceAgent
+      .patch(`/api/v1/watched/collections/${colB.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        entry_ids: [eFree.body.id, e2002.body.id],
+      })
+      .expect(400);
+
+    // Updating colA itself with its own entries still succeeds
+    await aliceAgent
+      .patch(`/api/v1/watched/collections/${colA.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        entry_ids: [e2004.body.id, e2001.body.id],
+      })
+      .expect(200);
+
+    // Now that e2002 was removed from colA, it CAN be added to colB (and sorted newest-first per colB.sort_order)
+    const updatedColB = await aliceAgent
+      .patch(`/api/v1/watched/collections/${colB.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        entry_ids: [e2002.body.id, eFree.body.id],
+      })
+      .expect(200);
+    expect(updatedColB.body.entry_ids).toEqual([eFree.body.id, e2002.body.id]);
+
+    // Updating a review allows changing watched_date (both full date and month-only)
+    const editedFullDate = await aliceAgent
+      .patch(`/api/v1/watched/${e2001.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        notes: 'Пересмотрел на выходных, отличное начало серии!',
+        rating: 10,
+        watched_date: '2024-12-25',
+      })
+      .expect(200);
+    expect(editedFullDate.body.watched_date).toBe('2024-12-25');
+    expect(editedFullDate.body.rating).toBe(10);
+
+    const editedMonthOnly = await aliceAgent
+      .patch(`/api/v1/watched/${e2001.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        notes: 'Уточнил дату до месяца.',
+        rating: 9,
+        watched_date: '2024-11',
+      })
+      .expect(200);
+    expect(editedMonthOnly.body.watched_date).toBe('2024-11');
+  });
 });

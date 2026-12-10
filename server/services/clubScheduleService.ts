@@ -10,6 +10,7 @@ import type {
   TitleSeasonDTO,
   UserRole,
   WatchedCollectionDTO,
+  WatchedCollectionSortOrder,
   WatchedEntryDTO,
   WatchedMediaDomain,
   WatchedUserSummaryDTO,
@@ -806,8 +807,19 @@ interface WatchedCollectionRow {
   name: string;
   rating: number | null;
   notes: string | null;
+  sort_order: string | null;
   created_at: string;
   updated_at: string;
+}
+
+function parseCollectionSortOrder(value: unknown): WatchedCollectionSortOrder {
+  if (value === undefined || value === null || value === '') {
+    return 'release_asc';
+  }
+  if (value === 'release_asc' || value === 'release_desc') {
+    return value;
+  }
+  throw new AppError(400, 'Некорректный порядок сортировки тайтлов в коллекции.');
 }
 
 export function assertValidMediaDomain(value: unknown): WatchedMediaDomain {
@@ -864,7 +876,8 @@ function validateCollectionEntries(
   db: AppDatabase,
   ownerUserId: number,
   mediaDomain: WatchedMediaDomain,
-  entryIds: number[]
+  entryIds: number[],
+  excludeCollectionId?: number
 ): void {
   if (entryIds.length === 0) return;
 
@@ -874,6 +887,23 @@ function validateCollectionEntries(
      LEFT JOIN titles t ON t.id = w.title_id
      WHERE w.id = ?`
   );
+
+  const conflictStmt =
+    excludeCollectionId !== undefined
+      ? db.prepare(
+          `SELECT c.id, c.name
+           FROM watched_collection_items wci
+           JOIN watched_collections c ON c.id = wci.collection_id
+           WHERE wci.watched_entry_id = ? AND wci.collection_id != ?
+           LIMIT 1`
+        )
+      : db.prepare(
+          `SELECT c.id, c.name
+           FROM watched_collection_items wci
+           JOIN watched_collections c ON c.id = wci.collection_id
+           WHERE wci.watched_entry_id = ?
+           LIMIT 1`
+        );
 
   for (const entryId of entryIds) {
     const row = stmt.get(entryId) as
@@ -907,6 +937,19 @@ function validateCollectionEntries(
     if (entryDomain !== mediaDomain) {
       throw new AppError(400, 'Нельзя смешивать фильмы/сериалы и игры в одной коллекции.');
     }
+
+    const conflict = (
+      excludeCollectionId !== undefined
+        ? conflictStmt.get(entryId, excludeCollectionId)
+        : conflictStmt.get(entryId)
+    ) as { id: number; name: string } | undefined;
+
+    if (conflict) {
+      throw new AppError(
+        400,
+        `Один из выбранных тайтлов уже добавлен в коллекцию «${conflict.name}». Сначала удалите его из той коллекции.`
+      );
+    }
   }
 }
 
@@ -914,13 +957,23 @@ function hydrateWatchedCollectionRow(
   db: AppDatabase,
   row: WatchedCollectionRow
 ): WatchedCollectionDTO {
+  const sortOrder: WatchedCollectionSortOrder =
+    row.sort_order === 'release_desc' ? 'release_desc' : 'release_asc';
+  const dateDir = sortOrder === 'release_desc' ? 'DESC' : 'ASC';
+
   const items = db
     .prepare(
       `SELECT wci.watched_entry_id
        FROM watched_collection_items wci
        JOIN watched_entries w ON w.id = wci.watched_entry_id
+       LEFT JOIN titles t ON t.id = w.title_id
        WHERE wci.collection_id = ? AND w.watch_status = 'watched'
-       ORDER BY wci.sort_order ASC, wci.added_at ASC, wci.watched_entry_id ASC`
+       ORDER BY
+         CASE WHEN t.release_date IS NULL OR TRIM(t.release_date) = '' THEN 1 ELSE 0 END ASC,
+         t.release_date ${dateDir},
+         wci.sort_order ASC,
+         wci.added_at ASC,
+         wci.watched_entry_id ASC`
     )
     .all(row.id) as Array<{ watched_entry_id: number }>;
 
@@ -932,6 +985,7 @@ function hydrateWatchedCollectionRow(
     name: row.name,
     rating: row.rating,
     notes: row.notes,
+    sort_order: sortOrder,
     entry_ids: items.map((i) => i.watched_entry_id),
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -942,7 +996,7 @@ function getWatchedCollectionById(db: AppDatabase, collectionId: number): Watche
   const row = db
     .prepare(
       `SELECT
-         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.created_at, c.updated_at
+         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.sort_order, c.created_at, c.updated_at
        FROM watched_collections c
        JOIN users u ON u.id = c.user_id
        WHERE c.id = ?`
@@ -973,7 +1027,7 @@ export function listWatchedCollections(
   const rows = db
     .prepare(
       `SELECT
-         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.created_at, c.updated_at
+         c.id, c.user_id, u.username, c.media_domain, c.name, c.rating, c.notes, c.sort_order, c.created_at, c.updated_at
        FROM watched_collections c
        JOIN users u ON u.id = c.user_id
        ${whereClause}
@@ -992,6 +1046,7 @@ export function createWatchedCollection(
     media_domain?: unknown;
     rating?: unknown;
     notes?: unknown;
+    sort_order?: unknown;
     entry_ids?: unknown;
   }
 ): WatchedCollectionDTO {
@@ -1002,6 +1057,7 @@ export function createWatchedCollection(
       : 'video';
   const rating = parseOptionalRating(payload.rating);
   const notes = parseCollectionNotes(payload.notes);
+  const sortOrder = parseCollectionSortOrder(payload.sort_order);
   const entryIds = parseCollectionEntryIds(payload.entry_ids);
 
   const tx = db.transaction(() => {
@@ -1009,22 +1065,18 @@ export function createWatchedCollection(
 
     const info = db
       .prepare(
-        `INSERT INTO watched_collections (user_id, media_domain, name, rating, notes)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO watched_collections (user_id, media_domain, name, rating, notes, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(actorUserId, mediaDomain, name, rating, notes);
+      .run(actorUserId, mediaDomain, name, rating, notes, sortOrder);
 
     const collectionId = Number(info.lastInsertRowid);
     if (entryIds.length > 0) {
-      const detachStmt = db.prepare(
-        'DELETE FROM watched_collection_items WHERE watched_entry_id = ?'
-      );
       const insertItemStmt = db.prepare(
         `INSERT INTO watched_collection_items (collection_id, watched_entry_id, sort_order)
          VALUES (?, ?, ?)`
       );
       entryIds.forEach((entryId, idx) => {
-        detachStmt.run(entryId);
         insertItemStmt.run(collectionId, entryId, idx);
       });
     }
@@ -1045,12 +1097,13 @@ export function updateWatchedCollection(
     name?: unknown;
     rating?: unknown;
     notes?: unknown;
+    sort_order?: unknown;
     entry_ids?: unknown;
   }
 ): WatchedCollectionDTO {
   const existing = db
     .prepare(
-      'SELECT id, user_id, media_domain, name, rating, notes FROM watched_collections WHERE id = ?'
+      'SELECT id, user_id, media_domain, name, rating, notes, sort_order FROM watched_collections WHERE id = ?'
     )
     .get(collectionId) as
     | {
@@ -1060,6 +1113,7 @@ export function updateWatchedCollection(
         name: string;
         rating: number | null;
         notes: string | null;
+        sort_order: string | null;
       }
     | undefined;
 
@@ -1075,33 +1129,35 @@ export function updateWatchedCollection(
     payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.rating;
   const nextNotes =
     payload.notes !== undefined ? parseCollectionNotes(payload.notes) : existing.notes;
+  const existingSortOrder: WatchedCollectionSortOrder =
+    existing.sort_order === 'release_desc' ? 'release_desc' : 'release_asc';
+  const nextSortOrder =
+    payload.sort_order !== undefined
+      ? parseCollectionSortOrder(payload.sort_order)
+      : existingSortOrder;
   const hasEntryIdsUpdate = payload.entry_ids !== undefined;
   const nextEntryIds = hasEntryIdsUpdate ? parseCollectionEntryIds(payload.entry_ids) : [];
   const mediaDomain: WatchedMediaDomain = existing.media_domain === 'game' ? 'game' : 'video';
 
   const tx = db.transaction(() => {
     if (hasEntryIdsUpdate) {
-      validateCollectionEntries(db, existing.user_id, mediaDomain, nextEntryIds);
+      validateCollectionEntries(db, existing.user_id, mediaDomain, nextEntryIds, collectionId);
     }
 
     db.prepare(
       `UPDATE watched_collections
-       SET name = ?, rating = ?, notes = ?, updated_at = datetime('now')
+       SET name = ?, rating = ?, notes = ?, sort_order = ?, updated_at = datetime('now')
        WHERE id = ?`
-    ).run(nextName, nextRating, nextNotes, collectionId);
+    ).run(nextName, nextRating, nextNotes, nextSortOrder, collectionId);
 
     if (hasEntryIdsUpdate) {
       db.prepare('DELETE FROM watched_collection_items WHERE collection_id = ?').run(collectionId);
       if (nextEntryIds.length > 0) {
-        const detachStmt = db.prepare(
-          'DELETE FROM watched_collection_items WHERE watched_entry_id = ?'
-        );
         const insertItemStmt = db.prepare(
           `INSERT INTO watched_collection_items (collection_id, watched_entry_id, sort_order)
            VALUES (?, ?, ?)`
         );
         nextEntryIds.forEach((entryId, idx) => {
-          detachStmt.run(entryId);
           insertItemStmt.run(collectionId, entryId, idx);
         });
       }

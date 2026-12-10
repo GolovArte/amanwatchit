@@ -39,6 +39,7 @@ import {
   listUsersForAdmin,
   loginUser,
   registerUser,
+  updateUserNewYearTheme,
   updateUserStatusForAdmin,
 } from './services/authService.ts';
 import {
@@ -343,6 +344,19 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/me/accept-terms', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const updated = acceptUserTerms(db, req.currentUser!.id);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/me/appearance', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = updateUserNewYearTheme(
+        db,
+        req.currentUser!.id,
+        req.body?.new_year_theme_enabled
+      );
       res.json(updated);
     } catch (err) {
       next(err);

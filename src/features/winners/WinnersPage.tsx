@@ -289,7 +289,7 @@ export function WinnersPage() {
                 aria-label="Фильтр по категории"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value as TitleCategory | 'all')}
-                className="order-1 flex-1 basis-0 min-w-0 sm:flex-none sm:basis-auto sm:w-36 h-9 px-2.5 sm:px-3 rounded-lg bg-[#141419]/90 border border-white/10 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none cursor-pointer truncate"
+                className="order-1 flex-1 basis-0 min-w-0 sm:flex-none sm:basis-auto sm:w-36 h-9 px-2.5 sm:px-3 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-white/15 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:bg-[#141419]/45 focus:outline-none cursor-pointer truncate"
               >
                 {CATEGORY_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -306,7 +306,7 @@ export function WinnersPage() {
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="Поиск по названию или аукциону..."
-                  className="w-full h-9 pl-9 pr-8 rounded-lg bg-[#141419]/90 border border-white/10 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                  className="w-full h-9 pl-9 pr-8 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-white/15 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:bg-[#141419]/45 focus:outline-none"
                 />
                 {searchText && (
                   <button
@@ -326,7 +326,7 @@ export function WinnersPage() {
                 onClick={() =>
                   setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
                 }
-                className="order-2 sm:order-3 flex-1 basis-0 min-w-0 sm:flex-none sm:basis-auto sm:w-44 h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 rounded-lg bg-[#141419]/90 border border-white/10 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors whitespace-nowrap cursor-pointer"
+                className="order-2 sm:order-3 flex-1 basis-0 min-w-0 sm:flex-none sm:basis-auto sm:w-44 h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-white/15 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ArrowDownUp className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
                 <span className="whitespace-nowrap">
@@ -348,7 +348,7 @@ export function WinnersPage() {
                       key={chapter.key}
                       type="button"
                       onClick={() => scrollToChapter(chapter.key)}
-                      className="px-2.5 py-1 rounded-md border border-white/[0.08] bg-[#141419]/75 text-xs text-[#9A968E] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="px-2.5 py-1 rounded-md border border-white/15 bg-[#141419]/30 backdrop-blur-md text-xs text-[#9A968E] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {chapter.label}{' '}
                       <span className="font-mono tabular-nums text-[#68655F]">
@@ -377,17 +377,17 @@ export function WinnersPage() {
                 <div
                   className={
                     n % 2 === 1
-                      ? 'h-48 rounded-xl bg-[#141419]/80 animate-pulse border border-white/[0.06]'
+                      ? 'h-48 rounded-xl bg-[#141419]/30 backdrop-blur-md animate-pulse border border-white/15'
                       : 'hidden lg:block'
                   }
                 />
                 <div className="hidden lg:flex justify-center">
-                  <div className="w-10 h-10 rounded-full bg-[#141419] border border-white/10" />
+                  <div className="w-10 h-10 rounded-full bg-[#141419]/40 border border-white/15" />
                 </div>
                 <div
                   className={
                     n % 2 === 0
-                      ? 'h-48 rounded-xl bg-[#141419]/80 animate-pulse border border-white/[0.06]'
+                      ? 'h-48 rounded-xl bg-[#141419]/30 backdrop-blur-md animate-pulse border border-white/15'
                       : 'hidden lg:block'
                   }
                 />
@@ -399,7 +399,7 @@ export function WinnersPage() {
             Не удалось загрузить хронику победителей. Обновите страницу.
           </div>
         ) : totalCount === 0 ? (
-          <div className="p-12 rounded-xl border border-white/[0.08] bg-[#141419]/90 text-center space-y-3">
+          <div className="p-12 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md text-center space-y-3">
             <Trophy className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
             <p className="font-display text-xl text-[#F5F3EE]">Победителей пока нет</p>
             <p className="text-sm text-[#9A968E] max-w-md mx-auto">
@@ -416,7 +416,7 @@ export function WinnersPage() {
             </div>
           </div>
         ) : filteredEntries.length === 0 ? (
-          <div className="p-10 rounded-xl border border-white/[0.08] bg-[#141419]/90 text-center space-y-3">
+          <div className="p-10 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md text-center space-y-3">
             <p className="text-sm text-[#9A968E]">По заданному фильтру победителей не найдено.</p>
             <button
               type="button"
@@ -467,7 +467,7 @@ export function WinnersPage() {
               exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.28, ease: EASE_OUT_EXPO }}
               onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-3xl max-h-[86vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"
+              className="relative w-full max-w-3xl max-h-[86vh] rounded-2xl border border-white/15 bg-[#141419]/75 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             >
               {selectedEntry.winner.title.backdrop_url && (
                 <div className="relative h-32 sm:h-40 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
@@ -519,7 +519,7 @@ export function WinnersPage() {
                       />
                     </div>
 
-                    <div className="p-4 rounded-xl bg-[#0B0B0E]/75 border border-white/[0.08] space-y-2.5 text-xs">
+                    <div className="p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-sm border border-white/10 space-y-2.5 text-xs">
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="text-[#9A968E]">Дата победы</span>
                         <span className="font-mono tabular-nums text-[#F5F3EE]">
@@ -779,7 +779,7 @@ function WinnersTimelineTrack({
                 aria-hidden="true"
                 className="lg:hidden absolute left-5 -translate-x-1/2 w-2.5 h-2.5 rotate-45 border border-[#D4A853] bg-[#0B0B0E]"
               />
-              <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-lg border border-[#D4A853]/30 bg-[#121217]/95 backdrop-blur-md shadow-[0_6px_24px_rgba(0,0,0,0.55)]">
+              <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-lg border border-[#D4A853]/30 bg-[#141419]/40 backdrop-blur-md shadow-[0_6px_24px_rgba(0,0,0,0.45)]">
                 <span className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE]">
                   {chapter.label}
                 </span>
@@ -828,7 +828,7 @@ function WinnersTimelineTrack({
           aria-hidden="true"
           className="lg:hidden absolute left-5 -translate-x-1/2 w-3 h-3 rounded-full border border-[#D4A853]/70 bg-[#141419]"
         />
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#141419]/90 text-xs text-[#9A968E]">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-white/15 bg-[#141419]/35 backdrop-blur-md text-xs text-[#9A968E]">
           <Trophy className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
           <span>
             Показано побед:{' '}

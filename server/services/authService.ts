@@ -19,6 +19,7 @@ interface UserRow {
   coins_balance: number;
   is_active: number;
   terms_accepted?: number;
+  new_year_theme_enabled?: number;
   created_at: string;
 }
 
@@ -55,6 +56,7 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     created_at: row.created_at,
     daily_bonus_claimed_today: Boolean(claimed),
     terms_accepted: row.terms_accepted !== 0,
+    new_year_theme_enabled: row.new_year_theme_enabled !== 0,
   };
 }
 
@@ -278,6 +280,28 @@ export function acceptUserTerms(db: AppDatabase, userId: number): UserDTO {
     throw new AppError(404, 'Пользователь не найден.');
   }
   db.prepare('UPDATE users SET terms_accepted = 1 WHERE id = ?').run(userId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  return toUserDTO(db, updated);
+}
+
+export function updateUserNewYearTheme(
+  db: AppDatabase,
+  userId: number,
+  enabled: unknown
+): UserDTO {
+  if (typeof enabled !== 'boolean') {
+    throw new AppError(400, 'Поле new_year_theme_enabled должно быть логическим значением.');
+  }
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
+    | { id: number }
+    | undefined;
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+  db.prepare('UPDATE users SET new_year_theme_enabled = ? WHERE id = ?').run(
+    enabled ? 1 : 0,
+    userId
+  );
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   return toUserDTO(db, updated);
 }

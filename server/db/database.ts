@@ -52,6 +52,7 @@ export function runMigrations(db: AppDatabase): void {
       coins_balance INTEGER NOT NULL DEFAULT 0 CHECK (coins_balance >= 0),
       is_active INTEGER NOT NULL DEFAULT 1,
       terms_accepted INTEGER NOT NULL DEFAULT 1,
+      new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -259,6 +260,7 @@ export function runMigrations(db: AppDatabase): void {
       name TEXT NOT NULL,
       rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
       notes TEXT,
+      sort_order TEXT NOT NULL DEFAULT 'release_asc' CHECK (sort_order IN ('release_asc', 'release_desc')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -512,6 +514,9 @@ export function runMigrations(db: AppDatabase): void {
   if (!userCols.some((c) => c.name === 'terms_accepted')) {
     db.exec('ALTER TABLE users ADD COLUMN terms_accepted INTEGER NOT NULL DEFAULT 1');
   }
+  if (!userCols.some((c) => c.name === 'new_year_theme_enabled')) {
+    db.exec('ALTER TABLE users ADD COLUMN new_year_theme_enabled INTEGER NOT NULL DEFAULT 1');
+  }
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
   const calendarCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
@@ -740,6 +745,16 @@ export function runMigrations(db: AppDatabase): void {
       }
     });
     backfillTx.immediate();
+  }
+
+  // Idempotent column migration for watched_collections.sort_order
+  const watchedCollectionCols = db
+    .prepare('PRAGMA table_info(watched_collections)')
+    .all() as Array<{ name: string }>;
+  if (!watchedCollectionCols.some((c) => c.name === 'sort_order')) {
+    db.exec(
+      "ALTER TABLE watched_collections ADD COLUMN sort_order TEXT NOT NULL DEFAULT 'release_asc'"
+    );
   }
 
   // Idempotent column migration for shop_items.admin_customized

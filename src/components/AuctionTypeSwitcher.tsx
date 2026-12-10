@@ -35,7 +35,7 @@ export function AuctionTypeSwitcher({
   const activeMode = getAuctionModeDefinition(value);
 
   return (
-    <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/60 p-3.5 space-y-3">
+    <div className="rounded-lg border border-white/12 bg-[#0B0B0E]/30 backdrop-blur-sm p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <span className="text-xs font-medium text-[#F5F3EE]">Тип колеса аукциона</span>
@@ -72,8 +72,8 @@ export function AuctionTypeSwitcher({
               }}
               className={`text-left px-3 py-2.5 rounded-lg border transition-colors ${
                 isSelected
-                  ? 'border-[#D4A853]/65 bg-[#D4A853]/12 text-[#F5F3EE]'
-                  : 'border-white/10 bg-[#141419] text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE]'
+                  ? 'border-[#D4A853]/65 bg-[#D4A853]/15 text-[#F5F3EE]'
+                  : 'border-white/10 bg-[#141419]/45 text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE]'
               } ${
                 disabled
                   ? 'opacity-75 cursor-not-allowed'

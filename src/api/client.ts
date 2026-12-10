@@ -159,6 +159,13 @@ export const api = {
     await requestJson<UserDTO>('/me/accept-terms', { method: 'POST' });
   },
 
+  updatePersonalAppearance(newYearThemeEnabled: boolean): Promise<UserDTO> {
+    return requestJson<UserDTO>('/me/appearance', {
+      method: 'PATCH',
+      body: { new_year_theme_enabled: newYearThemeEnabled },
+    });
+  },
+
   getMyTransactions(): Promise<CoinTransactionDTO[]> {
     return requestJson<CoinTransactionDTO[]>('/me/transactions');
   },
@@ -516,6 +523,7 @@ export const api = {
     media_domain: WatchedMediaDomain;
     rating?: number | null;
     notes?: string | null;
+    sort_order?: 'release_asc' | 'release_desc';
     entry_ids: number[];
   }): Promise<WatchedCollectionDTO> {
     return requestJson<WatchedCollectionDTO>('/watched/collections', {
@@ -530,6 +538,7 @@ export const api = {
       name?: string;
       rating?: number | null;
       notes?: string | null;
+      sort_order?: 'release_asc' | 'release_desc';
       entry_ids?: number[];
     }
   ): Promise<WatchedCollectionDTO> {

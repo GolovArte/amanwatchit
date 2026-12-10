@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Play, RotateCcw, Trophy, X } from 'lucide-react';
+import { Flame, Play, RotateCcw, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import {
   CATEGORY_LABELS,
   getAuctionModeDefinition,
@@ -9,6 +9,17 @@ import {
 } from '../types';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
+import {
+  installWheelAudioGestureUnlock,
+  playWheelEliminationSound,
+  playWheelSpinStartSound,
+  playWheelTickSound,
+  playWheelVictorySound,
+  readWheelSoundMuted,
+  saveWheelSoundMuted,
+  syncWheelMasterMute,
+  unlockWheelAudio,
+} from '../utils/wheelAudio';
 import { PosterImage } from './PosterImage';
 
 const SECTOR_PALETTE = [
@@ -135,6 +146,9 @@ interface WheelCanvasProps {
   isRequestingSpin?: boolean;
   onSpin?: () => Promise<SpinStepResultDTO>;
   hideControls?: boolean;
+  suppressOutcomeModal?: boolean;
+  maxWidthClassName?: string;
+  replayTrigger?: number;
   autoSpinResult?: SpinStepResultDTO | null;
   spinDurationSec?: number;
   auctionType?: AuctionType;
@@ -190,6 +204,28 @@ export function computeTargetRotation(targetAngle: number, currentRotation = 0, 
   return currentRotation + extraTurns * 360 + delta;
 }
 
+export function hasCrossedSectorBoundary(
+  boundaries: number[],
+  prevRotationDeg: number,
+  nextRotationDeg: number
+): boolean {
+  const delta = nextRotationDeg - prevRotationDeg;
+  if (delta <= 0 || boundaries.length === 0) return false;
+  if (delta >= 360) return true;
+
+  const prevAngle = (((270 - (prevRotationDeg % 360)) % 360) + 360) % 360;
+  const nextAngle = (((270 - (nextRotationDeg % 360)) % 360) + 360) % 360;
+
+  for (const boundary of boundaries) {
+    if (prevAngle > nextAngle) {
+      if (boundary >= nextAngle && boundary < prevAngle) return true;
+    } else if (prevAngle < nextAngle) {
+      if (boundary < prevAngle || boundary >= nextAngle) return true;
+    }
+  }
+  return false;
+}
+
 export function WheelCanvas({
   sectors,
   spinResult,
@@ -197,6 +233,9 @@ export function WheelCanvas({
   isRequestingSpin = false,
   onSpin,
   hideControls = false,
+  suppressOutcomeModal = false,
+  maxWidthClassName = 'max-w-[460px]',
+  replayTrigger,
   autoSpinResult = null,
   spinDurationSec = DEFAULT_SPIN_DURATION_SEC,
   auctionType = 'elimination',
@@ -208,6 +247,7 @@ export function WheelCanvas({
   const animFrameRef = useRef<number | null>(null);
   const rotationRef = useRef<number>(0);
   const lastAutoSpinKeyRef = useRef<string | null>(null);
+  const lastReplayTriggerRef = useRef<number>(replayTrigger ?? 0);
   const spinDurationSecRef = useRef<number>(clampSpinDurationSec(spinDurationSec));
 
   useEffect(() => {
@@ -219,6 +259,17 @@ export function WheelCanvas({
   const [activeLocalSpin, setActiveLocalSpin] = useState<SpinStepResultDTO | null>(null);
   const [modalSpin, setModalSpin] = useState<SpinStepResultDTO | null>(null);
   const [activePointerTitle, setActivePointerTitle] = useState<string>('');
+  const [isSoundMuted, setIsSoundMuted] = useState<boolean>(() => readWheelSoundMuted());
+  const isSoundMutedRef = useRef<boolean>(isSoundMuted);
+
+  useEffect(() => {
+    isSoundMutedRef.current = isSoundMuted;
+    syncWheelMasterMute(isSoundMuted);
+  }, [isSoundMuted]);
+
+  useEffect(() => {
+    return installWheelAudioGestureUnlock();
+  }, []);
 
   const effectiveSpin = autoSpinResult ?? activeLocalSpin ?? spinResult;
   const effectiveSpinKey = getSpinResultKey(effectiveSpin);
@@ -429,6 +480,8 @@ export function WheelCanvas({
         startRotation,
         reducedMotion ? 1 : plan.extraTurns
       );
+      const spinSectors = computeNormalizedSectors(sectors, result);
+      const sectorBoundaries = spinSectors.map((sector) => sector.start_angle);
 
       if (reducedMotion) {
         rotationRef.current = targetRotation;
@@ -436,13 +489,22 @@ export function WheelCanvas({
         setIsAnimating(false);
         onAnimationStateChange?.(false);
         drawWheel(targetRotation);
+        if (isFinalSpinResult(result)) {
+          playWheelVictorySound(isSoundMutedRef.current);
+        } else {
+          playWheelEliminationSound(isSoundMutedRef.current);
+        }
         if (openModalAtEnd) setModalSpin(result);
         return;
       }
 
       const startTime = performance.now();
+      let prevFrameTime = startTime;
+      let prevFrameRot = startRotation;
+
       setIsAnimating(true);
       onAnimationStateChange?.(true);
+      playWheelSpinStartSound(isSoundMutedRef.current);
 
       const step = (now: number) => {
         const elapsed = now - startTime;
@@ -452,6 +514,15 @@ export function WheelCanvas({
         rotationRef.current = currentRot;
         drawWheel(currentRot);
 
+        if (sectorBoundaries.length > 1 && hasCrossedSectorBoundary(sectorBoundaries, prevFrameRot, currentRot)) {
+          const dtMs = Math.max(1, now - prevFrameTime);
+          const degPerMs = (currentRot - prevFrameRot) / dtMs;
+          const speedRatio = Math.min(1, Math.max(0, degPerMs / 0.72));
+          playWheelTickSound(isSoundMutedRef.current, speedRatio);
+        }
+        prevFrameTime = now;
+        prevFrameRot = currentRot;
+
         if (progress < 1) {
           animFrameRef.current = requestAnimationFrame(step);
         } else {
@@ -460,6 +531,11 @@ export function WheelCanvas({
           setIsAnimating(false);
           onAnimationStateChange?.(false);
           drawWheel(targetRotation);
+          if (isFinalSpinResult(result)) {
+            playWheelVictorySound(isSoundMutedRef.current);
+          } else {
+            playWheelEliminationSound(isSoundMutedRef.current);
+          }
           if (openModalAtEnd) {
             setModalSpin(result);
           }
@@ -468,7 +544,7 @@ export function WheelCanvas({
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [drawWheel, onAnimationStateChange]
+    [drawWheel, onAnimationStateChange, sectors]
   );
 
   // Trigger animation automatically when parent supplies a fresh autoSpinResult
@@ -476,7 +552,7 @@ export function WheelCanvas({
     const autoKey = getSpinResultKey(autoSpinResult);
     if (autoSpinResult && autoKey !== lastAutoSpinKeyRef.current) {
       lastAutoSpinKeyRef.current = autoKey;
-      runSpinAnimation(autoSpinResult, true);
+      runSpinAnimation(autoSpinResult, !suppressOutcomeModal);
     }
     if (!autoSpinResult) {
       lastAutoSpinKeyRef.current = null;
@@ -484,18 +560,46 @@ export function WheelCanvas({
         setCompletedSpinKey(null);
       }
     }
-  }, [autoSpinResult, activeLocalSpin, runSpinAnimation]);
+  }, [autoSpinResult, activeLocalSpin, suppressOutcomeModal, runSpinAnimation]);
+
+  // Trigger replay when parent increments replayTrigger
+  useEffect(() => {
+    if (
+      replayTrigger !== undefined &&
+      replayTrigger > 0 &&
+      replayTrigger !== lastReplayTriggerRef.current &&
+      effectiveSpin &&
+      !isAnimating
+    ) {
+      lastReplayTriggerRef.current = replayTrigger;
+      unlockWheelAudio();
+      runSpinAnimation(effectiveSpin, !suppressOutcomeModal);
+    }
+  }, [replayTrigger, effectiveSpin, isAnimating, suppressOutcomeModal, runSpinAnimation]);
+
+  const handleToggleMute = () => {
+    const nextMuted = !isSoundMuted;
+    isSoundMutedRef.current = nextMuted;
+    setIsSoundMuted(nextMuted);
+    saveWheelSoundMuted(nextMuted);
+    syncWheelMasterMute(nextMuted);
+    if (!nextMuted) {
+      unlockWheelAudio();
+    }
+  };
 
   const handleSpinClick = async () => {
     if (!canSpin || !onSpin || isAnimating || isRequestingSpin) return;
+    unlockWheelAudio();
     const result = await onSpin();
     setActiveLocalSpin(result);
-    runSpinAnimation(result, true);
+    runSpinAnimation(result, !suppressOutcomeModal);
   };
 
   const handleReplayClick = () => {
     if (!effectiveSpin || isAnimating) return;
-    runSpinAnimation(effectiveSpin, true);
+    unlockWheelAudio();
+    runSpinAnimation(effectiveSpin, !suppressOutcomeModal);
   };
 
   const handleCloseModal = () => {
@@ -511,7 +615,7 @@ export function WheelCanvas({
   return (
     <div className="w-full min-w-0 flex flex-col items-center">
       {/* Live pointer indicator */}
-      <div className="mb-3 h-6 w-full max-w-[460px] min-w-0 flex items-center justify-center px-2">
+      <div className={`mb-3 h-6 w-full ${maxWidthClassName} min-w-0 flex items-center justify-center px-2`}>
         {activePointerTitle && (
           <p
             title={activePointerTitle}
@@ -523,7 +627,24 @@ export function WheelCanvas({
       </div>
 
       {/* Wheel frame + 12 o'clock brass pointer */}
-      <div className="relative w-full max-w-[460px] aspect-square flex items-center justify-center">
+      <div className={`relative w-full ${maxWidthClassName} aspect-square flex items-center justify-center`}>
+        {/* Sound mute/unmute toggle */}
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          aria-label={isSoundMuted ? 'Включить звук колеса' : 'Выключить звук колеса'}
+          aria-pressed={!isSoundMuted}
+          title={isSoundMuted ? 'Включить звук колеса' : 'Выключить звук колеса'}
+          className="absolute top-0 right-0 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/12 bg-[#141419]/85 backdrop-blur-sm text-[11px] font-medium text-[#9A968E] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors cursor-pointer"
+        >
+          {isSoundMuted ? (
+            <VolumeX className="w-3.5 h-3.5 text-[#9A968E]" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5 text-[#D4A853]" />
+          )}
+          <span className="hidden sm:inline">{isSoundMuted ? 'Звук выкл' : 'Звук'}</span>
+        </button>
+
         {/* Top pointer triangle */}
         <div
           aria-hidden="true"
@@ -614,14 +735,14 @@ export function WheelCanvas({
         </>
       )}
 
-      {winnerSector && isOutcomeRevealed && (
+      {!suppressOutcomeModal && winnerSector && isOutcomeRevealed && (
         <div className="mt-4 text-center">
           <p className="text-xs text-[#9A968E]">Зафиксированный победитель</p>
           <p className="font-display text-xl text-[#D4A853] mt-0.5">{winnerSector.title_name}</p>
         </div>
       )}
 
-      {!winnerSector && eliminatedSector && isOutcomeRevealed && (
+      {!suppressOutcomeModal && !winnerSector && eliminatedSector && isOutcomeRevealed && (
         <div className="mt-4 text-center">
           <p className="text-xs text-[#FCA5A5]">
             Выбыл в раунде #{effectiveSpin?.round_number ?? 1}
@@ -633,7 +754,7 @@ export function WheelCanvas({
       )}
 
       {/* Spin Outcome Modal (Elimination round OR Final Winner) */}
-      {modalSpin && (
+      {!suppressOutcomeModal && modalSpin && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overscroll-contain"
           role="dialog"

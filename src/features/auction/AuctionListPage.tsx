@@ -27,7 +27,10 @@ import {
   clampSpinDurationSec,
   readSavedSpinDurationSec,
   saveSpinDurationSec,
+  type WheelSectorInput,
 } from '../../components/WheelCanvas';
+import { AuctionWheelModal } from '../../components/AuctionWheelModal';
+import { unlockWheelAudio } from '../../utils/wheelAudio';
 import {
   AUCTION_STATUS_LABELS,
   CATEGORY_LABELS,
@@ -37,6 +40,7 @@ import {
   getAuctionModeDefinition,
   hasActivePremiumPrivileges,
   isCategoryAllowedInAuction,
+  isFinalSpinResult,
   type AuctionType,
   type SpinStepResultDTO,
   type TitleCategory,
@@ -54,6 +58,14 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const [coinDrafts, setCoinDrafts] = useState<Record<number, string>>({});
   const [activeSpinResult, setActiveSpinResult] = useState<SpinStepResultDTO | null>(null);
   const [isWheelAnimating, setIsWheelAnimating] = useState(false);
+  const [isWheelModalOpen, setIsWheelModalOpen] = useState(false);
+  const [modalAuctionSnapshot, setModalAuctionSnapshot] = useState<{
+    id: number;
+    name: string;
+    auctionType: AuctionType;
+    totalLotsCount: number;
+    sectors: WheelSectorInput[];
+  } | null>(null);
   const [showCompletedAuctions, setShowCompletedAuctions] = useState(false);
   const [showSpinHistory, setShowSpinHistory] = useState(false);
   const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
@@ -237,15 +249,34 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     onSuccess: (spinResult) => {
       setActiveSpinResult(spinResult);
       setIsWheelAnimating(true);
+      setIsWheelModalOpen(true);
       queryClient.invalidateQueries({ queryKey: ['winners'] });
     },
     onError: (err) => {
+      if (!activeSpinResult) {
+        setIsWheelModalOpen(false);
+      }
       notify(err instanceof ApiError ? err.detail : 'Не удалось запустить аукцион.', 'error');
     },
   });
 
+  useEffect(() => {
+    if (
+      isWheelModalOpen &&
+      !isWheelAnimating &&
+      !launchMutation.isPending &&
+      activeSpinResult &&
+      !isFinalSpinResult(activeSpinResult)
+    ) {
+      queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      queryClient.invalidateQueries({ queryKey: ['spins'] });
+    }
+  }, [isWheelModalOpen, isWheelAnimating, launchMutation.isPending, activeSpinResult, queryClient]);
+
   const handleWinnerModalClose = () => {
+    setIsWheelModalOpen(false);
     setActiveSpinResult(null);
+    setModalAuctionSnapshot(null);
     setCoinDrafts({});
     invalidateTemplateQueries();
   };
@@ -377,6 +408,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     (template?.status === 'draft' ? missingMandatoryCount === 0 : true) &&
     !launchMutation.isPending &&
     !isWheelAnimating &&
+    !isWheelModalOpen &&
     !activeSpinResult;
 
   return (
@@ -400,7 +432,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
       </div>
 
       {/* Always-Active New Auction Template + Launch Button + Live Wheel */}
-      <section className="rounded-xl border border-white/[0.1] bg-[#141419] p-5 sm:p-7">
+      <section className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 sm:p-7">
         {currentQuery.isLoading ? (
           <div className="h-72 rounded-lg bg-[#1D1D24]/60 animate-pulse" />
         ) : currentQuery.isError || !template ? (
@@ -513,7 +545,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
               />
 
               {/* Content Type Checkboxes: Video & Games (editable by Premium & Admin) */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-white/[0.08] bg-[#0B0B0E]/60">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-white/12 bg-[#0B0B0E]/30 backdrop-blur-sm">
                 <div className="space-y-0.5">
                   <span className="text-xs font-medium text-[#F5F3EE]">
                     Допуск к аукциону
@@ -654,10 +686,10 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                   return (
                     <div
                       key={lot.id}
-                      className={`px-3.5 py-3 sm:py-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 ${
+                      className={`px-3.5 py-3 sm:py-2.5 rounded-lg border backdrop-blur-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 ${
                         isEliminated
-                          ? 'bg-[#0B0B0E]/45 border-[#EF4444]/20 opacity-60'
-                          : 'bg-[#0B0B0E]/80 border-white/[0.08]'
+                          ? 'bg-[#0B0B0E]/25 border-[#EF4444]/20 opacity-60'
+                          : 'bg-[#0B0B0E]/35 border-white/10'
                       }`}
                     >
                       <div className="flex items-start sm:items-center justify-between gap-3 min-w-0 flex-1 w-full sm:w-auto">
@@ -821,7 +853,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
                 {/* Dynamic empty slot field for adding the next lot (Premium & Admin) */}
                 {canManageAuction && template.status === 'draft' && !activeSpinResult && (
-                  <div className="px-3.5 py-2.5 rounded-lg border border-dashed border-white/15 bg-[#0B0B0E]/40 flex items-center gap-3">
+                  <div className="px-3.5 py-2.5 rounded-lg border border-dashed border-white/15 bg-[#0B0B0E]/25 backdrop-blur-sm flex items-center gap-3">
                     <span className="font-mono text-xs tabular-nums text-[#68655F] w-6 shrink-0">
                       #{lots.length + 1}
                     </span>
@@ -831,7 +863,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                       value=""
                       disabled={addLotMutation.isPending || availableCatalogItems.length === 0}
                       onChange={(e) => handleSelectNewLot(e.target.value)}
-                      className="flex-1 min-w-0 bg-[#141419] border border-white/10 rounded-md px-3 py-1.5 text-xs text-[#F5F3EE] focus:border-[#D4A853] disabled:opacity-50"
+                      className="flex-1 min-w-0 bg-[#141419]/60 border border-white/12 rounded-md px-3 py-1.5 text-xs text-[#F5F3EE] focus:border-[#D4A853] disabled:opacity-50"
                     >
                       <option value="">
                         {availableCatalogItems.length === 0
@@ -871,7 +903,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                   <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto min-w-0">
                     <label
                       title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
-                      className="inline-flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto max-w-full px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs text-[#9A968E]"
+                      className="inline-flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto max-w-full px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E]/35 backdrop-blur-sm text-xs text-[#9A968E]"
                     >
                       <span className="inline-flex items-center gap-2 min-w-0">
                         <Timer className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
@@ -918,8 +950,18 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                       type="button"
                       disabled={!canLaunchTemplate}
                       onClick={() => {
+                        if (!template) return;
+                        unlockWheelAudio();
                         setSpinDurationDraft(String(effectiveSpinDurationSec));
                         saveSpinDurationSec(effectiveSpinDurationSec);
+                        setModalAuctionSnapshot({
+                          id: template.id,
+                          name: template.name,
+                          auctionType: template.auction_type,
+                          totalLotsCount: lots.length,
+                          sectors: templateWheelSectors,
+                        });
+                        setIsWheelModalOpen(true);
                         launchMutation.mutate(template.id);
                       }}
                       className="w-full sm:w-auto max-w-full inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
@@ -942,8 +984,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
               </div>
             </div>
 
-            {/* Right: Live Wheel synced with template & spinning immediately on launch */}
-            <div className="lg:col-span-5 min-w-0 flex flex-col items-center justify-center rounded-xl bg-[#0B0B0E]/60 border border-white/[0.07] p-4 sm:p-5">
+            {/* Right: Live Wheel synced with template (spins inside expanded modal on launch) */}
+            <div className="lg:col-span-5 min-w-0 flex flex-col items-center justify-center rounded-xl bg-[#0B0B0E]/25 backdrop-blur-sm border border-white/12 p-4 sm:p-5">
               <div className="mb-2 flex items-center gap-2 text-[11px] text-[#9A968E]">
                 <span className="font-medium text-[#D4A853]">{auctionMode.label}</span>
                 <span aria-hidden="true">·</span>
@@ -954,10 +996,10 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                 spinResult={null}
                 canSpin={false}
                 hideControls
-                autoSpinResult={activeSpinResult}
+                autoSpinResult={isWheelModalOpen ? null : activeSpinResult}
                 spinDurationSec={effectiveSpinDurationSec}
                 auctionType={template.auction_type}
-                onAnimationStateChange={setIsWheelAnimating}
+                onAnimationStateChange={isWheelModalOpen ? undefined : setIsWheelAnimating}
                 onWinnerModalClose={handleWinnerModalClose}
               />
             </div>
@@ -966,7 +1008,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
       </section>
 
       {/* Completed & Past Auctions list (collapsible) */}
-      <section className="rounded-xl border border-white/[0.08] bg-[#141419]/80 overflow-hidden">
+      <section className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
         <button
           type="button"
           aria-expanded={showCompletedAuctions}
@@ -1079,7 +1121,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
       </section>
 
       {/* Spin history (collapsible) */}
-      <section className="rounded-xl border border-white/[0.08] bg-[#141419]/80 overflow-hidden">
+      <section className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
         <button
           type="button"
           aria-expanded={showSpinHistory}
@@ -1166,6 +1208,37 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
       </section>
+
+      <AuctionWheelModal
+        isOpen={isWheelModalOpen}
+        auctionName={modalAuctionSnapshot?.name ?? template?.name ?? 'Аукцион'}
+        auctionType={modalAuctionSnapshot?.auctionType ?? template?.auction_type ?? 'elimination'}
+        sectors={modalAuctionSnapshot?.sectors ?? templateWheelSectors}
+        totalLotsCount={modalAuctionSnapshot?.totalLotsCount ?? lots.length}
+        activeSpinResult={activeSpinResult}
+        isRequestingSpin={launchMutation.isPending}
+        isWheelAnimating={isWheelAnimating}
+        spinDurationSec={effectiveSpinDurationSec}
+        spinDurationDraft={spinDurationDraft}
+        onSpinDurationDraftChange={setSpinDurationDraft}
+        onSpinDurationBlur={() => {
+          const clamped = clampSpinDurationSec(
+            spinDurationDraft.trim() === ''
+              ? DEFAULT_SPIN_DURATION_SEC
+              : Number(spinDurationDraft)
+          );
+          setSpinDurationDraft(String(clamped));
+          saveSpinDurationSec(clamped);
+        }}
+        onAnimationStateChange={setIsWheelAnimating}
+        onSpinNextRound={() => {
+          const targetAuctionId =
+            activeSpinResult?.auction_id ?? modalAuctionSnapshot?.id ?? template?.id;
+          if (!targetAuctionId || launchMutation.isPending || isWheelAnimating) return;
+          launchMutation.mutate(targetAuctionId);
+        }}
+        onClose={handleWinnerModalClose}
+      />
     </div>
   );
 }

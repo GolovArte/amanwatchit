@@ -51,6 +51,7 @@ import {
   type TitleCategory,
   type TmdbSearchResultDTO,
   type WatchedCollectionDTO,
+  type WatchedCollectionSortOrder,
   type WatchedEntryDTO,
   type WatchedUserSummaryDTO,
   type WatchStatus,
@@ -575,6 +576,8 @@ export function WatchedPage() {
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [editNotesDraft, setEditNotesDraft] = useState('');
   const [editRatingDraft, setEditRatingDraft] = useState<number | null>(null);
+  const [editWatchedDateDraft, setEditWatchedDateDraft] = useState('');
+  const [editIncludeWatchedDay, setEditIncludeWatchedDay] = useState(false);
   const [expandedCollectionIds, setExpandedCollectionIds] = useState<Set<number>>(() => new Set());
   const [collectionModalState, setCollectionModalState] = useState<{
     open: boolean;
@@ -1282,12 +1285,17 @@ export function WatchedPage() {
     setEditingEntryId(target.id);
     setEditNotesDraft(target.notes ?? '');
     setEditRatingDraft(target.rating ?? null);
+    const initialDate = target.watched_date || getCurrentMonthIso();
+    setEditWatchedDateDraft(initialDate);
+    setEditIncludeWatchedDay(/^\d{4}-\d{2}-\d{2}$/.test(initialDate));
   };
 
   const cancelEditingEntryNotes = () => {
     setEditingEntryId(null);
     setEditNotesDraft('');
     setEditRatingDraft(null);
+    setEditWatchedDateDraft('');
+    setEditIncludeWatchedDay(false);
   };
 
   const updateNotesMutation = useMutation({
@@ -1295,11 +1303,17 @@ export function WatchedPage() {
       entryId: number;
       notes: string | null;
       rating?: number | null;
+      watched_date?: string;
       isReview: boolean;
     }) =>
       api.updateWatched(vars.entryId, {
         notes: vars.notes,
-        ...(vars.isReview ? { rating: vars.rating ?? null } : {}),
+        ...(vars.isReview
+          ? {
+              rating: vars.rating ?? null,
+              ...(vars.watched_date ? { watched_date: vars.watched_date } : {}),
+            }
+          : {}),
       }),
     onSuccess: (updated, vars) => {
       queryClient.invalidateQueries({ queryKey: ['watched'] });
@@ -1417,6 +1431,7 @@ export function WatchedPage() {
         name?: string;
         rating?: number | null;
         notes?: string | null;
+        sort_order?: WatchedCollectionSortOrder;
         entry_ids?: number[];
       };
     }) => api.updateWatchedCollection(vars.collectionId, vars.payload),
@@ -1457,6 +1472,7 @@ export function WatchedPage() {
     name: string;
     rating: number | null;
     notes: string | null;
+    sort_order: WatchedCollectionSortOrder;
     entry_ids: number[];
   }) => {
     if (payload.id) {
@@ -1466,6 +1482,7 @@ export function WatchedPage() {
           name: payload.name,
           rating: payload.rating,
           notes: payload.notes,
+          sort_order: payload.sort_order,
           entry_ids: payload.entry_ids,
         },
       });
@@ -1475,6 +1492,7 @@ export function WatchedPage() {
         media_domain: mediaDomain,
         rating: payload.rating,
         notes: payload.notes,
+        sort_order: payload.sort_order,
         entry_ids: payload.entry_ids,
       });
     }
@@ -1853,6 +1871,20 @@ export function WatchedPage() {
             }
           }
           if (orderedEntries.length > 0) {
+            const isDesc = col.sort_order === 'release_desc';
+            orderedEntries.sort((a, b) => {
+              const aDate = a.title?.release_date?.trim() ?? '';
+              const bDate = b.title?.release_date?.trim() ?? '';
+              if (aDate && bDate) {
+                const cmp = isDesc ? bDate.localeCompare(aDate) : aDate.localeCompare(bDate);
+                if (cmp !== 0) return cmp;
+              } else if (aDate && !bDate) {
+                return -1;
+              } else if (!aDate && bDate) {
+                return 1;
+              }
+              return 0;
+            });
             units.push({ kind: 'collection', collection: col, entries: orderedEntries });
             continue;
           }
@@ -4513,15 +4545,68 @@ export function WatchedPage() {
 
                           {isEditingThisReview ? (
                             <div className="space-y-3 pt-1">
-                              <div className="space-y-1">
-                                <span className="block text-[11px] font-medium text-[#9A968E]">
-                                  Оценка (необязательно)
-                                </span>
-                                <StarRatingInput
-                                  id={`edit-review-rating-${review.id}`}
-                                  value={editRatingDraft}
-                                  onChange={setEditRatingDraft}
-                                />
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                  <span className="block text-[11px] font-medium text-[#9A968E]">
+                                    Оценка (необязательно)
+                                  </span>
+                                  <StarRatingInput
+                                    id={`edit-review-rating-${review.id}`}
+                                    value={editRatingDraft}
+                                    onChange={setEditRatingDraft}
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label
+                                      htmlFor={`edit-review-date-${review.id}`}
+                                      className="block text-[11px] font-medium text-[#9A968E]"
+                                    >
+                                      {selectedIsGame
+                                        ? editIncludeWatchedDay
+                                          ? 'Дата прохождения'
+                                          : 'Месяц прохождения'
+                                        : editIncludeWatchedDay
+                                          ? 'Дата просмотра'
+                                          : 'Месяц просмотра'}
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editIncludeWatchedDay) {
+                                          setEditIncludeWatchedDay(false);
+                                          setEditWatchedDateDraft(
+                                            (prev) => prev.slice(0, 7) || getCurrentMonthIso()
+                                          );
+                                        } else {
+                                          setEditIncludeWatchedDay(true);
+                                          setEditWatchedDateDraft((prev) => {
+                                            if (/^\d{4}-\d{2}-\d{2}$/.test(prev)) return prev;
+                                            const monthPart = /^\d{4}-\d{2}$/.test(prev)
+                                              ? prev
+                                              : getCurrentMonthIso();
+                                            const today = getTodayIso();
+                                            return monthPart === today.slice(0, 7)
+                                              ? today
+                                              : `${monthPart}-01`;
+                                          });
+                                        }
+                                      }}
+                                      className="text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+                                    >
+                                      {editIncludeWatchedDay ? 'Только месяц' : '+ Указать день'}
+                                    </button>
+                                  </div>
+                                  <input
+                                    id={`edit-review-date-${review.id}`}
+                                    type={editIncludeWatchedDay ? 'date' : 'month'}
+                                    required
+                                    value={editWatchedDateDraft}
+                                    onChange={(e) => setEditWatchedDateDraft(e.target.value)}
+                                    className="w-full px-3 py-1.5 rounded-lg bg-[#141419] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                                  />
+                                </div>
                               </div>
 
                               <textarea
@@ -4561,12 +4646,13 @@ export function WatchedPage() {
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={updateNotesMutation.isPending}
+                                    disabled={updateNotesMutation.isPending || !editWatchedDateDraft}
                                     onClick={() =>
                                       updateNotesMutation.mutate({
                                         entryId: review.id,
                                         notes: editNotesDraft.trim() || null,
                                         rating: editRatingDraft,
+                                        watched_date: editWatchedDateDraft,
                                         isReview: true,
                                       })
                                     }

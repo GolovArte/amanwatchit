@@ -1,14 +1,44 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../../api/client';
+import { Snowflake } from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
+import { useSiteTheme } from '../../hooks/useSiteTheme';
 import { TRANSACTION_REASON_LABELS, USER_ROLE_LABELS } from '../../types';
 
 const PROFILE_PAGE_BG_URL = '/assets/aistudio/images__6__1d249de6.jpg';
 
 export function ProfilePage() {
   const { user, setupStatus } = useAuth();
+  const { notify } = useToast();
+  const {
+    globalNewYearThemeEnabled,
+    personalNewYearThemeEnabled,
+    isPersonalUpdating,
+    setPersonalNewYearThemeEnabled,
+  } = useSiteTheme();
   const [tab, setTab] = useState<'transactions' | 'bets'>('transactions');
+
+  const handleTogglePersonalNewYearTheme = async () => {
+    const nextValue = !personalNewYearThemeEnabled;
+    try {
+      await setPersonalNewYearThemeEnabled(nextValue);
+      notify(
+        nextValue
+          ? 'Новогоднее оформление включено для вашего аккаунта.'
+          : 'Новогоднее оформление отключено только для вашего аккаунта.',
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof ApiError
+          ? err.detail
+          : 'Не удалось сохранить настройку оформления.',
+        'error'
+      );
+    }
+  };
 
   const txQuery = useQuery({
     queryKey: ['my-transactions'],
@@ -91,6 +121,73 @@ export function ProfilePage() {
           </div>
         </div>
       </div>
+
+      {/* Personal Appearance Control: New Year Theme Toggle */}
+      <section
+        aria-label="Новогоднее оформление"
+        className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div
+            className={`mt-0.5 w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+              personalNewYearThemeEnabled
+                ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
+                : 'border-white/15 bg-[#0B0B0E]/45 text-[#9A968E]'
+            }`}
+          >
+            <Snowflake className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-[#F5F3EE]">
+              Новогоднее оформление
+            </h2>
+            <p className="mt-0.5 text-xs text-[#9A968E] leading-relaxed">
+              Праздничная шапочка на логотипе, падающие снежинки и гирлянда в шапке — настройка
+              действует только для вашего аккаунта.
+              {!globalNewYearThemeEnabled && (
+                <span className="block mt-1 text-[#D4A853]/90">
+                  Сейчас оформление временно отключено администратором для всего сайта.
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3.5 shrink-0">
+          <span
+            className={`text-xs font-medium whitespace-nowrap ${
+              personalNewYearThemeEnabled ? 'text-[#D4A853]' : 'text-[#9A968E]'
+            }`}
+          >
+            {isPersonalUpdating
+              ? 'Сохраняем...'
+              : personalNewYearThemeEnabled
+                ? 'Включено'
+                : 'Выключено'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={personalNewYearThemeEnabled}
+            aria-label="Переключить новогоднее оформление для себя"
+            disabled={isPersonalUpdating}
+            onClick={handleTogglePersonalNewYearTheme}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+              personalNewYearThemeEnabled
+                ? 'border-[#D4A853] bg-[#D4A853]/85'
+                : 'border-white/15 bg-[#0B0B0E]/60'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-full transition-transform duration-200 ${
+                personalNewYearThemeEnabled
+                  ? 'translate-x-6 bg-[#0B0B0E]'
+                  : 'translate-x-1 bg-[#9A968E]'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
 
       {/* Tabs */}
       <div className="inline-flex items-center p-1 rounded-lg bg-[#141419] border border-white/[0.08]">

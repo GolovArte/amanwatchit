@@ -1039,7 +1039,7 @@ export function CalendarPage() {
       {activeTab === 'personal' && (
         <section
           aria-label="Переключатель календарей участников"
-          className="rounded-xl border border-white/[0.08] bg-[#141419] p-4 space-y-3"
+          className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium text-[#9A968E]">
@@ -1076,7 +1076,7 @@ export function CalendarPage() {
                   className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                     isActive
                       ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
-                      : 'border-white/10 bg-[#0B0B0E]/60 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
+                      : 'border-white/10 bg-[#0B0B0E]/35 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
                   }`}
                 >
                   <span>
@@ -1100,7 +1100,7 @@ export function CalendarPage() {
       {/* Main 12-column Calendar + Selected Day Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Month Grid */}
-        <section className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#141419] p-4 sm:p-5 space-y-4">
+        <section className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-2xl font-semibold text-[#F5F3EE]">
               {MONTHS_RU[viewMonth]} <span className="font-mono tabular-nums">{viewYear}</span>
@@ -1149,10 +1149,10 @@ export function CalendarPage() {
                     isSelected
                       ? 'border-[#D4A853] ring-1 ring-[#D4A853]/70 bg-[#D4A853]/12'
                       : isToday
-                        ? 'border-[#D4A853]/50 bg-[#1D1D24]'
+                        ? 'border-[#D4A853]/50 bg-[#1D1D24]/55'
                         : hasBgImage
-                          ? 'border-white/15 bg-[#0B0B0E] hover:border-[#D4A853]/60'
-                          : 'border-white/[0.06] bg-[#0B0B0E]/45 hover:border-white/15'
+                          ? 'border-white/15 bg-[#0B0B0E]/60 hover:border-[#D4A853]/60'
+                          : 'border-white/10 bg-[#0B0B0E]/25 hover:border-white/20'
                   } ${!cell.inCurrentMonth ? 'opacity-45' : ''}`}
                 >
                   {/* Scheduled title poster/backdrop background layer */}
@@ -1298,7 +1298,7 @@ export function CalendarPage() {
         {/* Right: Selected Day Details + Add Event Form */}
         <section className="lg:col-span-5 space-y-5">
           {/* Selected day events */}
-          <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-4">
+          <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
               <div>
                 <p className="text-xs text-[#9A968E]">
@@ -1483,7 +1483,7 @@ export function CalendarPage() {
             isViewingOwnPersonalCalendar ? (
               <form
                 onSubmit={handleCreateEvent}
-                className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-4"
+                className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -1499,7 +1499,7 @@ export function CalendarPage() {
                   <div
                     role="tablist"
                     aria-label="Тип тайтла для календаря"
-                    className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0B0E] border border-white/10"
+                    className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12"
                   >
                     <button
                       type="button"
@@ -1608,7 +1608,7 @@ export function CalendarPage() {
                             ? 'Нажмите для каталога игр или введите название...'
                             : 'Нажмите для каталога сайта или введите название...'
                         }
-                        className="w-full pl-9 pr-9 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                        className="w-full pl-9 pr-9 py-2.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                       />
 
                       {personalTitleQuery ||
@@ -2225,7 +2225,7 @@ export function CalendarPage() {
                       type="time"
                       value={eventTime}
                       onChange={(e) => setEventTime(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
 
@@ -2247,7 +2247,7 @@ export function CalendarPage() {
                           ? 'Например, кооператив или первое прохождение...'
                           : 'Например, 1 сезон или совместный просмотр...'
                       }
-                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -2270,7 +2270,7 @@ export function CalendarPage() {
                 </button>
               </form>
             ) : (
-              <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+              <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 space-y-3">
                 <div className="flex items-start gap-3">
                   <User className="w-5 h-5 text-[#D4A853] shrink-0 mt-0.5" />
                   <div className="space-y-1">
@@ -2300,7 +2300,7 @@ export function CalendarPage() {
           ) : canManageAuctionCalendar ? (
             <form
               onSubmit={handleCreateEvent}
-              className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3.5"
+              className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 space-y-3.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -2334,7 +2334,7 @@ export function CalendarPage() {
                     className={`py-1.5 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
                       auctionPickerFilter === item.key
                         ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
-                        : 'border-white/10 bg-[#0B0B0E]/60 text-[#9A968E] hover:text-[#F5F3EE]'
+                        : 'border-white/10 bg-[#0B0B0E]/35 text-[#9A968E] hover:text-[#F5F3EE]'
                     }`}
                   >
                     {item.label}
@@ -2350,7 +2350,7 @@ export function CalendarPage() {
                   value={titleSearch}
                   onChange={(e) => setTitleSearch(e.target.value)}
                   placeholder="Поиск среди победителей и лотов..."
-                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                 />
               </div>
 
@@ -2365,7 +2365,7 @@ export function CalendarPage() {
                   id="cal-auction-pick"
                   value={selectedOptionKey}
                   onChange={(e) => handlePickOption(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                 >
                   <option value="">Выберите тайтл (или укажите своё название ниже)</option>
                   {winnerOptionsFiltered.length > 0 && (
@@ -2418,7 +2418,7 @@ export function CalendarPage() {
                     value={eventTitle}
                     onChange={(e) => setEventTitle(e.target.value)}
                     placeholder="Например, Показ победителя: Дюна"
-                    className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                   />
                 </div>
 
@@ -2434,7 +2434,7 @@ export function CalendarPage() {
                     type="time"
                     value={eventTime}
                     onChange={(e) => setEventTime(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                   />
                 </div>
               </div>
@@ -2453,7 +2453,7 @@ export function CalendarPage() {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Ссылка на комнату, формат показа или заметка..."
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                 />
               </div>
 
@@ -2469,7 +2469,7 @@ export function CalendarPage() {
               </button>
             </form>
           ) : (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-2.5">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 space-y-2.5">
               <div className="flex items-start gap-3">
                 <Lock className="w-5 h-5 text-[#D4A853] shrink-0 mt-0.5" />
                 <div className="space-y-1">
@@ -2496,13 +2496,13 @@ export function CalendarPage() {
             : 'Ближайшие события календаря аукционов'}
         </h2>
         {upcomingItems.length === 0 ? (
-          <div className="p-8 rounded-xl border border-white/[0.08] bg-[#141419] text-center text-sm text-[#9A968E]">
+          <div className="p-8 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md text-center text-sm text-[#9A968E]">
             {activeTab === 'personal'
               ? 'Предстоящих просмотров пока нет.'
               : 'Предстоящих просмотров в календаре аукционов пока нет.'}
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
+          <div className="overflow-x-auto rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">
@@ -2549,7 +2549,7 @@ export function CalendarPage() {
           <h2 className="font-display text-2xl font-semibold text-[#F5F3EE]">
             Проведённые аукционы в календаре
           </h2>
-          <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
+          <div className="overflow-x-auto rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">

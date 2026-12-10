@@ -44,11 +44,11 @@ export function AdminPage() {
   const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
-  const { newYearThemeEnabled, isUpdating: isThemeUpdating, setNewYearThemeEnabled } =
+  const { globalNewYearThemeEnabled, isUpdating: isThemeUpdating, setNewYearThemeEnabled } =
     useSiteTheme();
 
   const handleToggleNewYearTheme = async () => {
-    const nextValue = !newYearThemeEnabled;
+    const nextValue = !globalNewYearThemeEnabled;
     try {
       await setNewYearThemeEnabled(nextValue);
       notify(
@@ -381,7 +381,7 @@ export function AdminPage() {
         <div className="flex items-start gap-3.5 min-w-0">
           <div
             className={`mt-0.5 w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
-              newYearThemeEnabled
+              globalNewYearThemeEnabled
                 ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
                 : 'border-white/10 bg-[#0B0B0E] text-[#9A968E]'
             }`}
@@ -402,31 +402,31 @@ export function AdminPage() {
         <div className="flex items-center justify-between sm:justify-end gap-3.5 shrink-0">
           <span
             className={`text-xs font-medium whitespace-nowrap ${
-              newYearThemeEnabled ? 'text-[#D4A853]' : 'text-[#9A968E]'
+              globalNewYearThemeEnabled ? 'text-[#D4A853]' : 'text-[#9A968E]'
             }`}
           >
             {isThemeUpdating
               ? 'Сохраняем...'
-              : newYearThemeEnabled
+              : globalNewYearThemeEnabled
                 ? 'Включено'
                 : 'Выключено'}
           </span>
           <button
             type="button"
             role="switch"
-            aria-checked={newYearThemeEnabled}
+            aria-checked={globalNewYearThemeEnabled}
             aria-label="Переключить новогоднее оформление сайта"
             disabled={isThemeUpdating}
             onClick={handleToggleNewYearTheme}
             className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
-              newYearThemeEnabled
+              globalNewYearThemeEnabled
                 ? 'border-[#D4A853] bg-[#D4A853]/85'
                 : 'border-white/15 bg-[#0B0B0E]'
             }`}
           >
             <span
               className={`inline-block h-5 w-5 rounded-full transition-transform duration-200 ${
-                newYearThemeEnabled
+                globalNewYearThemeEnabled
                   ? 'translate-x-6 bg-[#0B0B0E]'
                   : 'translate-x-1 bg-[#9A968E]'
               }`}

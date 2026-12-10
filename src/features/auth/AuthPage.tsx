@@ -105,7 +105,7 @@ export function AuthPage({ mode }: AuthPageProps) {
   };
 
   return (
-    <div className="min-h-[calc(100vh-11rem)] grid grid-cols-1 lg:grid-cols-12 items-stretch rounded-xl overflow-hidden border border-white/[0.08] bg-[#141419]">
+    <div className="min-h-[calc(100vh-11rem)] grid grid-cols-1 lg:grid-cols-12 items-stretch rounded-xl overflow-hidden border border-white/15 bg-transparent">
       {/* Left cinematic editorial panel */}
       <div className="relative lg:col-span-7 min-h-[260px] lg:min-h-[580px] flex flex-col justify-end p-8 lg:p-12 overflow-hidden">
         <img
@@ -133,7 +133,7 @@ export function AuthPage({ mode }: AuthPageProps) {
       </div>
 
       {/* Right auth form panel */}
-      <div className="lg:col-span-5 p-8 lg:p-12 flex flex-col justify-center bg-[#141419]">
+      <div className="lg:col-span-5 p-8 lg:p-12 flex flex-col justify-center bg-[#141419]/30 backdrop-blur-md border-t lg:border-t-0 lg:border-l border-white/10">
         {needsAdminSetup && mode === 'login' && (
           <div className="mb-6 p-4 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/[0.07]">
             <div className="flex items-start gap-3">
@@ -197,7 +197,7 @@ export function AuthPage({ mode }: AuthPageProps) {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Например, Aman"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E]/45 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] transition-colors"
             />
           </div>
 
@@ -215,7 +215,7 @@ export function AuthPage({ mode }: AuthPageProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Минимум 6 символов"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E]/45 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] transition-colors"
             />
           </div>
 
@@ -255,7 +255,7 @@ export function AuthPage({ mode }: AuthPageProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <Link
                   to="/register"
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-white/12 bg-[#0B0B0E]/70 text-xs font-semibold text-[#F5F3EE] hover:border-white/30 transition-colors text-center"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-white/15 bg-[#0B0B0E]/45 text-xs font-semibold text-[#F5F3EE] hover:border-white/30 transition-colors text-center"
                 >
                   <UserPlus className="w-3.5 h-3.5 shrink-0 text-[#9A968E]" />
                   <span>Регистрация</span>
