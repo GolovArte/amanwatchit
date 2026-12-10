@@ -1,4 +1,4 @@
-import { Award, CheckCircle2, Coins } from 'lucide-react';
+import { CheckCircle2, Coins } from 'lucide-react';
 import type {
   WatchedReviewRewardAwardDTO,
   WatchedReviewRewardProgressDTO,
@@ -147,8 +147,7 @@ export function WatchedRewardProgressBanner({
     return null;
   }
 
-  const { settings, rewarded_reviews_count, current_milestone_progress, reviews_until_milestone } =
-    progress;
+  const { settings, current_milestone_progress, reviews_until_milestone } = progress;
   const hasMilestone = settings.milestone_every > 0 && settings.milestone_bonus_coins > 0;
   const progressPct = hasMilestone
     ? Math.min(100, Math.round((current_milestone_progress / settings.milestone_every) * 100))
@@ -157,58 +156,44 @@ export function WatchedRewardProgressBanner({
   return (
     <section
       aria-label="Награды на странице Просмотр"
-      className="rounded-xl border border-[#D4A853]/25 bg-[#141419]/90 backdrop-blur-[2px] px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+      className="rounded-xl border border-[#D4A853]/25 bg-[#141419]/30 backdrop-blur-md px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
     >
-      <div className="flex items-start sm:items-center gap-3 min-w-0">
-        <div className="w-8 h-8 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 flex items-center justify-center text-[#D4A853] shrink-0">
-          <Award className="w-4 h-4" />
-        </div>
-        <div className="min-w-0 text-xs">
-          <p className="text-[#F5F3EE] font-medium leading-snug">
-            Награды в «Просмотре»:{' '}
-            {settings.coins_per_review > 0 && (
-              <>
-                <span className="font-mono text-[#D4A853]">
-                  +{settings.coins_per_review} Е
-                </span>{' '}
-                за тайтл в любой вкладке (в «Просмотрено» нужен отзыв &gt;{' '}
-                <span className="font-mono">{settings.min_review_length}</span> симв.)
-              </>
-            )}
-            {hasMilestone && (
-              <>
-                {settings.coins_per_review > 0 ? ' · ' : ''}
-                <span className="font-mono text-[#22C55E]">
-                  +{settings.milestone_bonus_coins} Е
-                </span>{' '}
-                бонус за каждые <span className="font-mono">{settings.milestone_every}</span>{' '}
-                отзывов в «Просмотрено»
-              </>
-            )}
-          </p>
-        </div>
+      <div className="flex-1 min-w-0 text-xs">
+        <p className="text-[#F5F3EE] font-medium leading-snug">
+          Награды в «Просмотре»:{' '}
+          {settings.coins_per_review > 0 && (
+            <>
+              <span className="font-mono text-[#D4A853]">
+                +{settings.coins_per_review} Е
+              </span>{' '}
+              за тайтл в любой вкладке (в «Просмотрено» нужен отзыв &gt;{' '}
+              <span className="font-mono">{settings.min_review_length}</span> симв.)
+            </>
+          )}
+          {hasMilestone && (
+            <>
+              {settings.coins_per_review > 0 ? ' · ' : ''}
+              <span className="font-mono text-[#22C55E]">
+                +{settings.milestone_bonus_coins} Е
+              </span>{' '}
+              бонус за каждые <span className="font-mono">{settings.milestone_every}</span>{' '}
+              отзывов
+            </>
+          )}
+        </p>
       </div>
 
       {hasMilestone && (
-        <div className="flex flex-wrap items-center gap-4 shrink-0 text-xs">
-          <div className="text-[#9A968E]">
-            Серия («Просмотрено»):{' '}
-            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
-              {rewarded_reviews_count}
-            </span>
+        <div className="flex items-center gap-2.5 w-full lg:w-auto lg:min-w-[210px] shrink-0 text-xs">
+          <div className="flex-1 h-2 rounded-full bg-[#0B0B0E]/33 border border-white/[0.12] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#D4A853] to-[#22C55E] transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
-
-          <div className="flex items-center gap-2.5 min-w-[190px]">
-            <div className="flex-1 h-2 rounded-full bg-[#0B0B0E] border border-white/[0.08] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-[#D4A853] to-[#22C55E] transition-all duration-300"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-            <span className="font-mono text-[11px] tabular-nums text-[#D4A853] whitespace-nowrap">
-              {current_milestone_progress}/{settings.milestone_every} (ещё {reviews_until_milestone})
-            </span>
-          </div>
+          <span className="font-mono text-[11px] tabular-nums text-[#D4A853] whitespace-nowrap">
+            {current_milestone_progress}/{settings.milestone_every} (ещё {reviews_until_milestone})
+          </span>
         </div>
       )}
     </section>

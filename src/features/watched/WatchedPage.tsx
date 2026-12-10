@@ -288,13 +288,22 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
   );
 }
 
-function StarRatingDisplay({ rating }: { rating: number }) {
+function StarRatingDisplay({
+  rating,
+  hideStarsOnMobile = false,
+}: {
+  rating: number;
+  hideStarsOnMobile?: boolean;
+}) {
   return (
     <span
       className="inline-flex items-center gap-1.5"
       aria-label={`Оценка ${formatStars(rating)} из 5`}
     >
-      <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+      <span
+        className={`${hideStarsOnMobile ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-0.5`}
+        aria-hidden="true"
+      >
         {[1, 2, 3, 4, 5].map((starIndex) => {
           const fullStep = starIndex * 2;
           const halfStep = fullStep - 1;
@@ -1917,7 +1926,7 @@ export function WatchedPage() {
 
   const renderEntryCard = (entry: WatchedEntryDTO) => {
     const entryIsGame = isGameEntry(entry.category, entry.title);
-    const formattedDate = formatDateRu(entry.watched_date);
+    const releaseYear = entry.title?.release_date ? entry.title.release_date.slice(0, 4) : null;
     const canManage =
       user?.role === 'admin' || (user && user.id === entry.added_by_user_id);
     const isOwnEntry = Boolean(user && entry.added_by_user_id === user.id);
@@ -1940,11 +1949,11 @@ export function WatchedPage() {
           }
         }}
         aria-label={`Открыть карточку «${entry.name}»`}
-        className={`relative min-w-0 max-w-full hover:z-30 focus-within:z-30 p-4 sm:p-5 rounded-xl border border-white/[0.08] ${
+        className={`relative min-w-0 max-w-full hover:z-30 focus-within:z-30 p-3 sm:p-5 rounded-xl border border-white/[0.14] ${
           getTabBgUrl(entry.watch_status, entryIsGame)
-            ? 'bg-[#14141B]/82 backdrop-blur-[2px]'
-            : 'bg-[#16161D]'
-        } hover:border-[#D4A853]/45 focus:outline-none focus:border-[#D4A853] transition-colors flex gap-3.5 sm:gap-4 cursor-pointer text-left`}
+            ? 'bg-[#14141B]/30 backdrop-blur-md'
+            : 'bg-[#16161D]/33 backdrop-blur-md'
+        } hover:bg-[#14141B]/45 hover:border-[#D4A853]/45 focus:outline-none focus:border-[#D4A853] transition-colors flex gap-3 sm:gap-4 cursor-pointer text-left`}
       >
         <div className="w-20 sm:w-24 aspect-[2/3] rounded-lg overflow-hidden bg-[#0B0B0E] shrink-0">
           <PosterImage
@@ -1957,28 +1966,54 @@ export function WatchedPage() {
 
         <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
           <div>
-            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5 sm:gap-2 mb-1.5 min-w-0">
-              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-y-0.5 sm:gap-x-1.5 text-xs text-[#9A968E] min-w-0 flex-1">
-                <span className="leading-tight">{CATEGORY_LABELS[entry.category]}</span>
-                {entry.watch_status === 'watched' && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:contents">
-                    <span aria-hidden="true" className="hidden sm:inline">
-                      ·
+            <div className="flex items-start justify-between gap-2 mb-1.5 min-w-0">
+              {(() => {
+                const hasYear = Boolean(releaseYear);
+                const hasRating = entry.watch_status === 'watched' && entry.rating !== null;
+                const hasPlatforms = entryIsGame && platformsList.length > 0;
+                return (
+                  <div className="flex flex-wrap items-center gap-y-0.5 gap-x-1.5 text-xs text-[#9A968E] min-w-0 flex-1">
+                    <span className="hidden sm:inline leading-tight">
+                      {CATEGORY_LABELS[entry.category]}
                     </span>
-                    <span className="font-mono tabular-nums whitespace-nowrap">
-                      {formattedDate}
-                    </span>
-                    {entry.rating !== null && (
+                    {hasYear && (
                       <>
                         <span aria-hidden="true" className="hidden sm:inline">
                           ·
                         </span>
-                        <StarRatingDisplay rating={entry.rating} />
+                        <span className="font-mono tabular-nums whitespace-nowrap">
+                          {releaseYear}
+                        </span>
+                      </>
+                    )}
+                    {hasRating && entry.rating !== null && (
+                      <>
+                        <span aria-hidden="true" className={hasYear ? 'inline' : 'hidden sm:inline'}>
+                          ·
+                        </span>
+                        <StarRatingDisplay rating={entry.rating} hideStarsOnMobile />
+                      </>
+                    )}
+                    {hasPlatforms && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className={hasYear || hasRating ? 'inline' : 'hidden sm:inline'}
+                        >
+                          ·
+                        </span>
+                        <span
+                          title={platformsList.join(' · ')}
+                          className="text-[11px] text-[#9A968E] truncate max-w-full"
+                        >
+                          {platformsList.slice(0, 3).join(' · ')}
+                          {platformsList.length > 3 ? ` +${platformsList.length - 3}` : ''}
+                        </span>
                       </>
                     )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               <div className="flex items-center gap-1.5 shrink-0 self-start">
                 <WatchRezkaButton
@@ -1986,6 +2021,7 @@ export function WatchedPage() {
                   category={entry.category}
                   title={entry.title}
                   compact
+                  iconOnlyOnMobile
                 />
               </div>
             </div>
@@ -2000,15 +2036,8 @@ export function WatchedPage() {
               </p>
             )}
 
-            {entryIsGame && platformsList.length > 0 && (
-              <p className="mt-1 text-[11px] text-[#9A968E] truncate">
-                {platformsList.slice(0, 4).join(' · ')}
-                {platformsList.length > 4 ? ` +${platformsList.length - 4}` : ''}
-              </p>
-            )}
-
             {entry.notes && (
-              <p className="mt-2 text-xs text-[#D4D0C8] leading-relaxed line-clamp-3 whitespace-pre-line">
+              <p className="mt-1.5 text-xs text-[#D4D0C8] leading-relaxed line-clamp-6 sm:line-clamp-5 whitespace-pre-line">
                 {entry.notes}
               </p>
             )}
@@ -2042,7 +2071,7 @@ export function WatchedPage() {
             {/* Quick status transfer controls */}
             {canManage && entry.watch_status !== 'watched' && (
               <div
-                className="flex flex-wrap items-center gap-2 pt-1"
+                className="flex flex-nowrap items-center gap-1.5 sm:gap-2 pt-1 min-w-0"
                 onClick={(e) => e.stopPropagation()}
               >
                 {entry.watch_status === 'plan_to_watch' && (
@@ -2055,10 +2084,10 @@ export function WatchedPage() {
                         payload: { watch_status: 'watching' },
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#D4A853]/40 bg-[#D4A853]/12 text-[11px] font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md border border-[#D4A853]/40 bg-[#D4A853]/12 text-[10px] sm:text-[11px] font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                   >
-                    <Play className="w-3 h-3 shrink-0" />
-                    <span>{getWatchStatusLabel('watching', entryIsGame)}</span>
+                    <Play className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
+                    <span className="truncate">{getWatchStatusLabel('watching', entryIsGame)}</span>
                   </button>
                 )}
 
@@ -2066,10 +2095,10 @@ export function WatchedPage() {
                   type="button"
                   disabled={isMovingThis}
                   onClick={() => handleStartMoveToWatched(entry)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#D4A853] text-[#0B0B0E] text-[11px] font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md bg-[#D4A853] text-[#0B0B0E] text-[10px] sm:text-[11px] font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                 >
-                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                  <span>{getWatchStatusLabel('watched', entryIsGame)}</span>
+                  <CheckCircle2 className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
+                  <span className="truncate">{getWatchStatusLabel('watched', entryIsGame)}</span>
                 </button>
 
                 {entry.watch_status === 'watching' && (
@@ -2082,10 +2111,10 @@ export function WatchedPage() {
                         payload: { watch_status: 'plan_to_watch' },
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 bg-[#0B0B0E]/60 text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md border border-white/12 bg-[#0B0B0E]/60 text-[10px] sm:text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                   >
-                    <Bookmark className="w-3 h-3 shrink-0" />
-                    <span>{getWatchStatusLabel('plan_to_watch', entryIsGame)}</span>
+                    <Bookmark className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
+                    <span className="truncate">{getWatchStatusLabel('plan_to_watch', entryIsGame)}</span>
                   </button>
                 )}
               </div>
@@ -2096,28 +2125,15 @@ export function WatchedPage() {
                 const showReviewsBadge =
                   entry.reviews_count > 1 ||
                   (entry.reviews_count === 1 && entry.watch_status !== 'watched');
-                const releaseYear = entry.title?.release_date
-                  ? entry.title.release_date.slice(0, 4)
-                  : null;
-                if (!showReviewsBadge && !releaseYear) return null;
+                if (!showReviewsBadge) return null;
                 return (
                   <div className="flex items-center gap-2 min-w-0">
-                    {showReviewsBadge && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <MessageSquare className="w-3 h-3 text-[#D4A853]/80 shrink-0" />
-                        <span className="text-[#D4A853] font-medium">
-                          Отзывов: {entry.reviews_count}
-                        </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <MessageSquare className="w-3 h-3 text-[#D4A853]/80 shrink-0" />
+                      <span className="text-[#D4A853] font-medium">
+                        Отзывов: {entry.reviews_count}
                       </span>
-                    )}
-                    {showReviewsBadge && releaseYear && (
-                      <span className="text-[#68655F]" aria-hidden="true">
-                        ·
-                      </span>
-                    )}
-                    {releaseYear && (
-                      <span className="font-mono tabular-nums text-[#68655F]">{releaseYear}</span>
-                    )}
+                    </span>
                   </div>
                 );
               })()}
@@ -2299,7 +2315,7 @@ export function WatchedPage() {
         <div
           role="tablist"
           aria-label="Тип контента"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141419] border border-[#D4A853]/30 w-full sm:w-auto"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-[#D4A853]/30 w-full sm:w-auto"
         >
           <button
             type="button"
@@ -2309,7 +2325,7 @@ export function WatchedPage() {
             className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
               !isGamesDomain
                 ? 'bg-[#D4A853] text-[#0B0B0E]'
-                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
             }`}
           >
             <Film className="w-3.5 h-3.5 shrink-0" />
@@ -2323,7 +2339,7 @@ export function WatchedPage() {
             className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
               isGamesDomain
                 ? 'bg-[#D4A853] text-[#0B0B0E]'
-                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
             }`}
           >
             <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
@@ -2334,7 +2350,7 @@ export function WatchedPage() {
         <div
           role="tablist"
           aria-label={isGamesDomain ? 'Раздел списка игр' : 'Раздел списка просмотра'}
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419] border border-white/[0.08] w-full sm:w-auto"
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-white/15 w-full sm:w-auto"
         >
           {(
             [
@@ -3420,13 +3436,13 @@ export function WatchedPage() {
                 setSearchText('');
                 setCategoryFilter('all');
               }}
-              className="min-w-[210px] px-3 py-2 rounded-lg bg-[#141419] border border-[#D4A853]/35 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none cursor-pointer"
+              className="min-w-[210px] px-3 py-2 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-[#D4A853]/35 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:bg-[#141419]/45 focus:outline-none transition-colors cursor-pointer"
             >
-              <option value="all">
+              <option value="all" className="bg-[#141419] text-[#F5F3EE]">
                 Все{totalAllActiveStatusCount > 0 ? ` · ${totalAllActiveStatusCount}` : ''}
               </option>
               {(watchedUsersQuery.data ?? []).map((u) => (
-                <option key={u.id} value={u.id}>
+                <option key={u.id} value={u.id} className="bg-[#141419] text-[#F5F3EE]">
                   {u.username}
                   {u.id === user?.id ? ' (Мой список)' : ''} · {getUserStatusCount(u, activeStatus)}
                 </option>
@@ -3442,7 +3458,7 @@ export function WatchedPage() {
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="Поиск по названию или отзыву..."
-                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#141419] border border-white/10 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-white/15 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:bg-[#141419]/45 focus:outline-none transition-colors"
               />
             </div>
           )}
@@ -3472,7 +3488,7 @@ export function WatchedPage() {
       </div>
 
       {/* Layered Vertical Carousel Deck: inactive sub-sections peek behind the open panel */}
-      <div className="relative pt-[84px] sm:pt-[92px]">
+      <div className="relative -mx-4 sm:mx-0 pt-[84px] sm:pt-[92px]">
         {/* Background Layer 2 (furthest behind) */}
         {(() => {
           const Back2Icon = getStatusIcon(thirdPeekStatus);
@@ -3603,7 +3619,7 @@ export function WatchedPage() {
               <div
                 key={`exit-${exitingStatus}-${carouselAnimKey}`}
                 aria-hidden="true"
-                className="absolute inset-x-0 top-[84px] sm:top-[92px] z-[25] rounded-2xl border border-white/10 bg-[#111116] p-4 sm:p-6 max-h-[520px] overflow-hidden pointer-events-none animate-carousel-drop-down"
+                className="absolute inset-x-0 top-[84px] sm:top-[92px] z-[25] rounded-2xl border border-white/10 bg-[#111116]/33 backdrop-blur-md px-2 py-4 sm:p-6 max-h-[520px] overflow-hidden pointer-events-none animate-carousel-drop-down"
               >
                 {bgUrl && (
                   <div
@@ -3615,7 +3631,7 @@ export function WatchedPage() {
                       alt=""
                       className="w-full h-auto min-h-[220px] sm:min-h-[250px] max-h-[420px] object-cover object-center opacity-45 md:opacity-40 md:h-full md:min-h-0 md:max-h-none"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/55 via-[#111116]/25 to-[#111116] md:from-[#0B0B0E]/70 md:via-[#111116]/55 md:to-[#0B0B0E]/86" />
+                    <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/25 via-[#111116]/12 to-[#111116]/33 md:from-[#0B0B0E]/33 md:via-[#111116]/20 md:to-[#0B0B0E]/35" />
                   </div>
                 )}
                 <div className="relative z-10 space-y-5">
@@ -3657,7 +3673,7 @@ export function WatchedPage() {
               key={`active-${activeStatus}-${carouselAnimKey}`}
               role="tabpanel"
               aria-label={activeStatusLabel}
-              className={`relative z-30 rounded-2xl border border-[#D4A853]/25 bg-[#111116] shadow-[0_-18px_48px_rgba(0,0,0,0.72)] p-4 sm:p-6 overflow-hidden ${
+              className={`relative z-30 rounded-2xl border border-[#D4A853]/25 bg-[#111116]/33 backdrop-blur-md shadow-[0_-18px_48px_rgba(0,0,0,0.72)] px-2 py-4 sm:p-6 overflow-hidden ${
                 carouselAnimKey > 0 ? 'animate-carousel-rise-up' : ''
               }`}
             >
@@ -3684,8 +3700,8 @@ export function WatchedPage() {
                   <div
                     className={`absolute inset-0 bg-gradient-to-b ${
                       activeStatus === 'watching'
-                        ? 'from-[#0B0B0E]/50 via-[#111116]/25 to-[#111116] md:from-[#0B0B0E]/70 md:via-[#111116]/55 md:to-[#0B0B0E]/86'
-                        : 'from-[#0B0B0E]/45 via-[#111116]/20 to-[#111116] md:from-[#0B0B0E]/60 md:via-[#111116]/45 md:to-[#0B0B0E]/82'
+                        ? 'from-[#0B0B0E]/25 via-[#111116]/12 to-[#111116]/33 md:from-[#0B0B0E]/33 md:via-[#111116]/20 md:to-[#0B0B0E]/35'
+                        : 'from-[#0B0B0E]/24 via-[#111116]/10 to-[#111116]/33 md:from-[#0B0B0E]/28 md:via-[#111116]/16 md:to-[#0B0B0E]/33'
                     }`}
                   />
                 </div>
@@ -3693,7 +3709,7 @@ export function WatchedPage() {
 
               <div className="relative z-10 space-y-5">
                 {/* Active Deck Header */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-1.5 sm:px-0 pb-3.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <ActiveIcon className="w-4 h-4 text-[#D4A853] shrink-0" />
                     <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] truncate">
@@ -3822,7 +3838,7 @@ export function WatchedPage() {
                             aria-label={`Список пользователя ${section.username}`}
                             className="space-y-4"
                           >
-                            <div className="flex items-baseline justify-between gap-3">
+                            <div className="flex items-baseline justify-between gap-3 px-1.5 sm:px-0">
                               <div className="flex items-baseline gap-2.5 min-w-0">
                                 <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
                                   {section.username}
@@ -3838,7 +3854,7 @@ export function WatchedPage() {
                               </span>
                             </div>
 
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
                               {sectionUnits.map((unit) =>
                                 unit.kind === 'collection' ? (
                                   <WatchedCollectionCard
@@ -3875,7 +3891,7 @@ export function WatchedPage() {
                     })}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
                     {buildDisplayUnits(
                       filteredEntries,
                       activeStatus === 'watched' ? domainCollections : []

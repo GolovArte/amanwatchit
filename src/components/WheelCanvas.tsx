@@ -549,7 +549,7 @@ export function WheelCanvas({
         {normalizedSectors.length > 0 && (
           <div
             aria-hidden="true"
-            className="pointer-events-none select-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-[22%] h-[22%] min-w-[68px] min-h-[68px] rounded-full overflow-hidden border-[2.5px] border-[#D4A853] bg-[#0B0B0E] shadow-[0_0_18px_rgba(0,0,0,0.75)]"
+            className="pointer-events-none select-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-[28.6%] h-[28.6%] min-w-[88px] min-h-[88px] rounded-full overflow-hidden border-[2.5px] border-[#D4A853] bg-[#0B0B0E] shadow-[0_0_18px_rgba(0,0,0,0.75)]"
           >
             <img
               src={WHEEL_CENTER_GIF_URL}

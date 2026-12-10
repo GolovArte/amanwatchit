@@ -1304,7 +1304,7 @@ export function TetrisGame({
   const effectiveBest = Math.max(progress.best_score, liveScore, lastResult?.best_score ?? 0);
 
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+    <div className="rounded-2xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
       {/* Unobtrusive Top HUD Bar */}
       <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">

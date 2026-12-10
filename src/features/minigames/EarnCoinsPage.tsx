@@ -7,6 +7,8 @@ import { useToast } from '../../components/Layout';
 import type { MiniGameRunResultDTO } from '../../types';
 import { getMiniGamePlugin } from './registry';
 
+const EARN_PAGE_BG_URL = '/assets/aistudio/HYOLqJPbYAA85Cl_da0b63d0.jpg';
+
 function formatCoinsWord(n: number): string {
   const abs = Math.abs(n) % 100;
   const last = abs % 10;
@@ -98,7 +100,22 @@ export function EarnCoinsPage() {
   const ActiveGameComponent = activePlugin?.component;
 
   return (
-    <div className="space-y-8">
+    <>
+      {/* Full-viewport atmospheric backdrop for the Earn Coins («Заработать») page */}
+      <div
+        aria-hidden="true"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+      >
+        <img
+          src={EARN_PAGE_BG_URL}
+          alt=""
+          className="w-full h-full object-cover object-[center_25%] opacity-50"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/70 via-[#0B0B0E]/48 to-[#0B0B0E]/85" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.68)_100%)]" />
+      </div>
+
+      <div className="relative z-10 space-y-8">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
         <div>
@@ -128,15 +145,15 @@ export function EarnCoinsPage() {
       </div>
 
       {minigamesQuery.isLoading ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-10 text-center text-sm text-[#9A968E]">
+        <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center text-sm text-[#9A968E]">
           Загружаем мини-игры...
         </div>
       ) : minigamesQuery.isError ? (
-        <div className="rounded-xl border border-[#EF4444]/30 bg-[#1D1214] p-6 text-sm text-[#FCA5A5]">
+        <div className="rounded-xl border border-[#EF4444]/30 bg-[#1D1214]/45 backdrop-blur-md p-6 text-sm text-[#FCA5A5]">
           Не удалось загрузить список мини-игр. Попробуйте обновить страницу.
         </div>
       ) : games.length === 0 ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-10 text-center text-sm text-[#9A968E]">
+        <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center text-sm text-[#9A968E]">
           Мини-игры пока не добавлены.
         </div>
       ) : (
@@ -155,10 +172,10 @@ export function EarnCoinsPage() {
                   key={item.config.game_id}
                   type="button"
                   onClick={() => setSelectedGameId(item.config.game_id)}
-                  className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+                  className={`text-left rounded-xl border p-4 backdrop-blur-md transition-colors cursor-pointer ${
                     isSelected
-                      ? 'border-[#D4A853]/70 bg-[#1A1814]'
-                      : 'border-white/[0.08] bg-[#141419] hover:border-white/20'
+                      ? 'border-[#D4A853]/70 bg-[#1A1814]/45'
+                      : 'border-white/15 bg-[#141419]/30 hover:border-white/25 hover:bg-[#141419]/45'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -209,7 +226,7 @@ export function EarnCoinsPage() {
                   onSubmitRun={handleSubmitRun}
                 />
               ) : (
-                <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-10 text-center text-sm text-[#9A968E]">
+                <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center text-sm text-[#9A968E]">
                   Игровой модуль «{selectedGame.config.title}» ещё не подключён в интерфейсе.
                 </div>
               )}
@@ -217,7 +234,7 @@ export function EarnCoinsPage() {
               {/* Reward rules & Club leaderboard */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Reward rules & user stats */}
-                <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 space-y-5">
+                <div className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 sm:p-6 space-y-5">
                   <div>
                     <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
                       Условия награды
@@ -272,7 +289,7 @@ export function EarnCoinsPage() {
                 </div>
 
                 {/* Club Leaderboard */}
-                <div className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 flex flex-col">
+                <div className="lg:col-span-5 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 sm:p-6 flex flex-col">
                   <div className="flex items-center justify-between gap-3 mb-4">
                     <div className="flex items-center gap-2">
                       <Trophy className="w-4 h-4 text-[#D4A853] shrink-0" />
@@ -325,6 +342,7 @@ export function EarnCoinsPage() {
           )}
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }

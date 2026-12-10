@@ -15,6 +15,7 @@ import { resolveShopItemIconUrl } from './shopItemIcons';
 
 type ShopTab = 'shop' | 'inventory';
 
+const SHOP_PAGE_BG_URL = '/assets/aistudio/HY-0eIeWoAIBwmn_472bca50.jpg';
 const INVENTORY_GRID_COLUMNS = 6;
 const INVENTORY_MIN_SLOTS = 12;
 
@@ -73,13 +74,13 @@ function ShopCatalogCard({
 
   return (
     <article
-      className={`group flex flex-col rounded-xl border bg-[#141419] overflow-hidden transition-all duration-200 ${
+      className={`group flex flex-col rounded-xl border bg-[#141419]/30 backdrop-blur-md overflow-hidden transition-all duration-200 ${
         item.max_reached
-          ? 'border-white/[0.06]'
-          : 'border-white/[0.08] hover:-translate-y-0.5 hover:border-[#D4A853]/35 hover:shadow-[0_12px_32px_rgba(0,0,0,0.45)]'
+          ? 'border-white/10'
+          : 'border-white/15 hover:-translate-y-0.5 hover:bg-[#141419]/45 hover:border-[#D4A853]/45 hover:shadow-[0_12px_32px_rgba(0,0,0,0.45)]'
       }`}
     >
-      <div className="relative aspect-square w-full overflow-hidden bg-[#101015] border-b border-white/[0.06]">
+      <div className="relative aspect-square w-full overflow-hidden bg-[#101015]/50 border-b border-white/[0.08]">
         <ShopItemThumbnail
           item={item}
           dimmed={item.max_reached}
@@ -198,7 +199,7 @@ function PurchaseConfirmModal({
         }
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/12 bg-[#141419] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141419]/80 backdrop-blur-xl shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <h2
             id="shop-confirm-title"
@@ -321,7 +322,7 @@ function InventorySlotGrid({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Cells Grid */}
-      <div className="lg:col-span-8 rounded-xl border border-white/[0.08] bg-[#141419] p-4 sm:p-5">
+      <div className="lg:col-span-8 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5">
         <div className="flex items-center justify-between gap-3 mb-4">
           <p className="text-xs text-[#9A968E]">
             Занято ячеек:{' '}
@@ -331,7 +332,7 @@ function InventorySlotGrid({
             <span className="font-mono tabular-nums text-[#68655F]">/ {totalSlots}</span>
           </p>
           {items.length > 0 && (
-            <p className="text-xs text-[#68655F]">Нажмите на ячейку для просмотра</p>
+            <p className="text-xs text-[#9A968E]">Нажмите на ячейку для просмотра</p>
           )}
         </div>
 
@@ -350,10 +351,10 @@ function InventorySlotGrid({
                 aria-selected={isSelected}
                 aria-label={`${entry.item.name}, количество ${entry.quantity}`}
                 onClick={() => setSelectedItemId(entry.item_id)}
-                className={`group relative aspect-square rounded-xl border overflow-hidden bg-[#101015] text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
+                className={`group relative aspect-square rounded-xl border overflow-hidden bg-[#101015]/55 backdrop-blur-sm text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
                   isSelected
                     ? 'border-[#D4A853] ring-1 ring-[#D4A853]/40 shadow-[0_0_20px_rgba(212,168,83,0.16)]'
-                    : 'border-white/12 hover:border-[#D4A853]/50'
+                    : 'border-white/15 hover:border-[#D4A853]/50'
                 }`}
               >
                 <ShopItemThumbnail item={entry.item} hoverZoom />
@@ -377,19 +378,19 @@ function InventorySlotGrid({
             <div
               key={`empty-slot-${idx}`}
               aria-hidden="true"
-              className="aspect-square rounded-xl border border-dashed border-white/[0.08] bg-[#0B0B0E]/55 flex items-center justify-center"
+              className="aspect-square rounded-xl border border-dashed border-white/15 bg-[#0B0B0E]/30 flex items-center justify-center"
             >
-              <div className="w-2.5 h-2.5 rounded-sm border border-white/[0.06]" />
+              <div className="w-2.5 h-2.5 rounded-sm border border-white/10" />
             </div>
           ))}
         </div>
       </div>
 
       {/* Selected Item Inspector */}
-      <aside className="lg:col-span-4 rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+      <aside className="lg:col-span-4 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
         {selectedEntry ? (
           <>
-            <div className="relative aspect-square w-full bg-[#101015] border-b border-white/[0.06]">
+            <div className="relative aspect-square w-full bg-[#101015]/50 border-b border-white/[0.08]">
               <ShopItemThumbnail item={selectedEntry.item} />
               <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-white/12 backdrop-blur-sm font-mono text-xs font-semibold tabular-nums text-[#D4A853]">
                 ×{selectedEntry.quantity}
@@ -556,7 +557,22 @@ export function ShopPage() {
   const userBalance = user?.coins_balance ?? 0;
 
   return (
-    <div className="space-y-8">
+    <>
+      {/* Full-viewport atmospheric backdrop for the Shop («Магазин») page */}
+      <div
+        aria-hidden="true"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+      >
+        <img
+          src={SHOP_PAGE_BG_URL}
+          alt=""
+          className="w-full h-full object-contain object-center opacity-50"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/65 via-[#0B0B0E]/45 to-[#0B0B0E]/85" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.75)_100%)]" />
+      </div>
+
+      <div className="relative z-10 space-y-8">
       {/* Header & Balance */}
       <div className="border-b border-white/[0.08] pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
@@ -568,7 +584,7 @@ export function ShopPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-[#141419] px-4 py-3 shrink-0 self-start sm:self-auto">
+        <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md px-4 py-3 shrink-0 self-start sm:self-auto">
           <Coins className="w-4 h-4 text-[#D4A853] shrink-0" />
           <div>
             <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">Ваш баланс</p>
@@ -584,7 +600,7 @@ export function ShopPage() {
       <div
         role="tablist"
         aria-label="Разделы магазина"
-        className="inline-flex items-center p-1 rounded-lg bg-[#141419] border border-white/[0.08]"
+        className="inline-flex items-center p-1 rounded-lg bg-[#141419]/30 backdrop-blur-md border border-white/15"
       >
         <button
           type="button"
@@ -639,7 +655,7 @@ export function ShopPage() {
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden animate-pulse"
+                  className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden animate-pulse"
                 >
                   <div className="aspect-square bg-white/[0.04]" />
                   <div className="p-5 space-y-3">
@@ -654,7 +670,7 @@ export function ShopPage() {
               ))}
             </div>
           ) : shopItemsQuery.isError ? (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-10 text-center space-y-3">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center space-y-3">
               <p className="text-sm text-[#FCA5A5]">Не удалось загрузить каталог магазина.</p>
               <button
                 type="button"
@@ -665,7 +681,7 @@ export function ShopPage() {
               </button>
             </div>
           ) : shopItems.length === 0 ? (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-12 text-center">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-12 text-center">
               <p className="text-sm text-[#9A968E]">В магазине пока нет доступных предметов.</p>
             </div>
           ) : (
@@ -685,7 +701,7 @@ export function ShopPage() {
       ) : (
         <section aria-label="Инвентарь пользователя">
           {inventoryQuery.isLoading ? (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5">
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 animate-pulse">
                 {Array.from({ length: INVENTORY_MIN_SLOTS }).map((_, idx) => (
                   <div key={idx} className="aspect-square rounded-xl bg-white/[0.04]" />
@@ -693,7 +709,7 @@ export function ShopPage() {
               </div>
             </div>
           ) : inventoryQuery.isError ? (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-10 text-center space-y-3">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center space-y-3">
               <p className="text-sm text-[#FCA5A5]">Не удалось загрузить инвентарь.</p>
               <button
                 type="button"
@@ -724,6 +740,7 @@ export function ShopPage() {
           onConfirm={() => purchaseMutation.mutate(confirmItem)}
         />
       )}
-    </div>
+      </div>
+    </>
   );
 }

@@ -31,6 +31,7 @@ function getSafeExternalHttpsUrl(raw: string | null | undefined): string | null 
 interface WatchRezkaButtonProps {
   titleName: string;
   compact?: boolean;
+  iconOnlyOnMobile?: boolean;
   className?: string;
   isGame?: boolean;
   category?: TitleCategory | string | null;
@@ -40,12 +41,14 @@ interface WatchRezkaButtonProps {
 export function WatchRezkaButton({
   titleName,
   compact = false,
+  iconOnlyOnMobile = false,
   className = '',
   isGame,
   category,
   title,
 }: WatchRezkaButtonProps) {
   const resolvedIsGame = Boolean(isGame || isGameEntry(category, title));
+  const hideLabelOnMobile = iconOnlyOnMobile && resolvedIsGame;
 
   let href: string;
   let label: string;
@@ -83,15 +86,29 @@ export function WatchRezkaButton({
       title={tooltip}
       aria-label={`${tooltip} в новой вкладке`}
       className={`inline-flex items-center justify-center rounded-md border border-[#D4A853]/35 bg-[#D4A853]/12 text-[#D4A853] font-medium whitespace-nowrap shrink-0 transition-colors hover:bg-[#D4A853] hover:text-[#0B0B0E] hover:border-[#D4A853] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
-        compact ? 'gap-1 px-2 py-1 text-[11px] leading-none' : 'gap-1.5 px-2.5 py-1 text-xs leading-tight'
+        compact
+          ? hideLabelOnMobile
+            ? 'gap-0 sm:gap-1 px-1.5 py-1 sm:px-2 text-[11px] leading-none'
+            : 'gap-1 px-2 py-1 text-[11px] leading-none'
+          : hideLabelOnMobile
+          ? 'gap-0 sm:gap-1.5 px-2 py-1 sm:px-2.5 text-xs leading-tight'
+          : 'gap-1.5 px-2.5 py-1 text-xs leading-tight'
       } ${className}`}
     >
       {resolvedIsGame ? (
-        <Gamepad2 className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+        <Gamepad2
+          className={
+            compact
+              ? hideLabelOnMobile
+                ? 'w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0'
+                : 'w-3 h-3 shrink-0'
+              : 'w-3.5 h-3.5 shrink-0'
+          }
+        />
       ) : (
         <Play className={compact ? 'w-2.5 h-2.5 fill-current shrink-0' : 'w-3 h-3 fill-current shrink-0'} />
       )}
-      <span>{label}</span>
+      <span className={hideLabelOnMobile ? 'hidden sm:inline' : undefined}>{label}</span>
     </a>
   );
 }

@@ -209,7 +209,7 @@ export function WatchedCollectionCard({
             onToggleExpand(collection.id);
           }
         }}
-        className="group relative flex gap-4 p-4 rounded-xl border border-[#D4A853]/30 bg-[#16161D]/90 hover:border-[#D4A853]/60 hover:bg-[#191922] transition-all cursor-pointer shadow-[0_10px_28px_rgba(0,0,0,0.35)]"
+        className="group relative flex gap-4 p-4 rounded-xl border border-[#D4A853]/30 bg-[#14141B]/30 backdrop-blur-md hover:border-[#D4A853]/60 hover:bg-[#14141B]/45 transition-all cursor-pointer shadow-[0_10px_28px_rgba(0,0,0,0.35)]"
       >
         {/* Layered stack poster preview */}
         <div className="relative w-20 sm:w-24 aspect-[2/3] shrink-0 self-start">
@@ -341,10 +341,10 @@ export function WatchedCollectionCard({
   return (
     <section
       aria-label={`Коллекция ${collection.name}`}
-      className="lg:col-span-2 rounded-2xl border border-[#D4A853]/40 bg-[#141419]/95 shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-hidden"
+      className="lg:col-span-2 rounded-2xl border border-[#D4A853]/40 bg-[#141419]/33 backdrop-blur-md shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-hidden"
     >
       {/* Header Bar */}
-      <div className="p-4 sm:p-5 border-b border-white/[0.08] bg-gradient-to-r from-[#D4A853]/[0.08] via-[#141419] to-[#141419]">
+      <div className="p-4 sm:p-5 border-b border-white/[0.08] bg-gradient-to-r from-[#D4A853]/[0.08] via-[#141419]/30 to-[#141419]/24">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">

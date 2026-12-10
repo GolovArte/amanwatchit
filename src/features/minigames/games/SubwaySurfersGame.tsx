@@ -1895,7 +1895,7 @@ export function SubwaySurfersGame({
   const previewReward = calculateMiniGameReward(hudScore, config, progress.earned_today);
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+    <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
       {/* Compact Game HUD */}
       <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm">
