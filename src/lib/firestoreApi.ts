@@ -325,7 +325,7 @@ function allocateId(
 
 function computeLotEffectiveWeight(coinsTotal: number, adminBonusWeight = 0): number {
   const total = coinsTotal + adminBonusWeight;
-  return total > 0 ? total : BASE_LOT_WEIGHT;
+  return Math.max(BASE_LOT_WEIGHT, total);
 }
 
 function assertValidCategory(value: unknown): TitleCategory {

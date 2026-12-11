@@ -34,13 +34,13 @@ export const BASE_LOT_WEIGHT = 10;
 
 /**
  * Effective wheel weight for a lot:
- * - If any coins (or admin bonus) are placed (> 0), weight equals that exact total.
- * - If 0 coins are placed, base weight is 10.
- * Adding even 1 coin replaces the base weight 10 with the actual coin total.
+ * - Guaranteed minimum base weight is 10 (`BASE_LOT_WEIGHT`), so placing 1..9 coins
+ *   never penalizes a lot below a 0-coin lot.
+ * - Once coins + admin bonus reach 10 or more, weight equals that exact total.
  */
 export function computeLotEffectiveWeight(coinsTotal: number, adminBonusWeight = 0): number {
   const total = coinsTotal + adminBonusWeight;
-  return total > 0 ? total : BASE_LOT_WEIGHT;
+  return Math.max(BASE_LOT_WEIGHT, total);
 }
 
 /**

@@ -1,33 +1,655 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Package, Save, ShoppingBag } from 'lucide-react';
+import { Check, HardDriveDownload, Package, Plus, RotateCcw, Save, ShoppingBag, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useToast } from '../../components/Layout';
-import { SHOP_ITEM_CATEGORY_LABELS, type AdminShopItemDTO } from '../../types';
-import { resolveShopItemIconUrl } from '../shop/shopItemIcons';
+import {
+  SHOP_ITEM_CATEGORY_LABELS,
+  type AdminShopItemDTO,
+  type ShopItemCategory,
+} from '../../types';
+import {
+  STANDARD_SHOP_ICON_PRESETS,
+  isCachedServerImageUrl,
+  resolveShopItemIconUrl,
+} from '../shop/shopItemIcons';
 
 interface ItemDraft {
+  name: string;
+  description: string;
+  category: ShopItemCategory;
+  icon_key: string;
+  icon_url: string;
   price: string;
+  sell_price: string;
+  daily_passive_bonus: string;
   max_per_user: string;
+  stock_remaining: string;
 }
 
-function AdminShopItemThumb({ item }: { item: AdminShopItemDTO }) {
+type ToggleField = 'is_active' | 'sellable' | 'tradable';
+
+const SHOP_CATEGORIES: ShopItemCategory[] = ['collectible', 'consumable', 'cosmetic', 'boost'];
+
+function AdminShopItemThumb({
+  name,
+  iconKey,
+  iconUrl,
+  dimmed = false,
+  sizeClass = 'w-14 h-14',
+}: {
+  name: string;
+  iconKey: string;
+  iconUrl?: string | null;
+  dimmed?: boolean;
+  sizeClass?: string;
+}) {
   const [failed, setFailed] = useState(false);
-  const src = resolveShopItemIconUrl(item.icon_key, item.icon_url);
+  const src = resolveShopItemIconUrl(iconKey, iconUrl);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   return (
-    <div className="w-14 h-14 rounded-lg overflow-hidden border border-white/10 bg-[#101015] shrink-0 flex items-center justify-center">
+    <div
+      className={`${sizeClass} rounded-lg overflow-hidden border border-white/12 bg-[#101015]/80 shrink-0 flex items-center justify-center`}
+    >
       {src && !failed ? (
         <img
           src={src}
-          alt={item.name}
+          alt={name || 'Предмет'}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className={`w-full h-full object-cover ${!item.is_active ? 'opacity-50 grayscale' : ''}`}
+          className={`w-full h-full object-cover ${dimmed ? 'opacity-50 grayscale' : ''}`}
         />
       ) : (
         <Package className="w-6 h-6 text-[#D4A853]/60" />
       )}
+    </div>
+  );
+}
+
+function StandardIconPicker({
+  selectedIconKey,
+  hasCustomUrl,
+  onSelectPreset,
+  compact = false,
+}: {
+  selectedIconKey: string;
+  hasCustomUrl: boolean;
+  onSelectPreset: (presetKey: string) => void;
+  compact?: boolean;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[#9A968E]">
+          Стандартные картинки (раскраски Пепеги)
+        </span>
+        {hasCustomUrl && (
+          <span className="text-[11px] text-[#D4A853]">
+            Сейчас используется ссылка — выберите вариант, чтобы переключиться
+          </span>
+        )}
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label="Стандартные картинки предметов"
+        className="grid grid-cols-4 sm:grid-cols-7 gap-2"
+      >
+        {STANDARD_SHOP_ICON_PRESETS.map((preset) => {
+          const isSelected = !hasCustomUrl && selectedIconKey === preset.key;
+          return (
+            <button
+              key={preset.key}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              onClick={() => onSelectPreset(preset.key)}
+              title={preset.label}
+              className={`group flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
+                isSelected
+                  ? 'border-[#D4A853] bg-[#D4A853]/12 shadow-[0_0_16px_rgba(212,168,83,0.18)]'
+                  : 'border-white/10 bg-[#0B0B0E]/60 hover:border-white/25 hover:bg-[#0B0B0E]/85'
+              }`}
+            >
+              <div
+                className={`relative w-full aspect-square ${
+                  compact ? 'max-w-[52px]' : 'max-w-[64px]'
+                } rounded-md overflow-hidden bg-[#101015]`}
+              >
+                <img
+                  src={preset.src}
+                  alt={preset.label}
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                />
+                {isSelected && (
+                  <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] flex items-center justify-center shadow">
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  </span>
+                )}
+              </div>
+              <span
+                className={`text-[10px] leading-tight truncate max-w-full ${
+                  isSelected ? 'text-[#D4A853] font-semibold' : 'text-[#9A968E] group-hover:text-[#F5F3EE]'
+                }`}
+              >
+                {preset.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function AdminSwitch({
+  label,
+  checked,
+  disabled = false,
+  activeTone = 'text-[#22C55E]',
+  ariaLabel,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  activeTone?: string;
+  ariaLabel: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span
+        className={`text-xs font-medium whitespace-nowrap ${checked ? activeTone : 'text-[#9A968E]'}`}
+      >
+        {label}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={onToggle}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+          checked
+            ? 'border-[#D4A853] bg-[#D4A853]/85'
+            : 'border-white/15 bg-[#0B0B0E]/80'
+        }`}
+      >
+        <span
+          className={`inline-block h-4 w-4 rounded-full transition-transform duration-200 ${
+            checked ? 'translate-x-5.5 bg-[#0B0B0E]' : 'translate-x-1 bg-[#9A968E]'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
+function CreateShopItemModal({
+  isPending,
+  onCancel,
+  onCreate,
+}: {
+  isPending: boolean;
+  onCancel: () => void;
+  onCreate: (payload: {
+    id?: string;
+    name: string;
+    description: string;
+    category: ShopItemCategory;
+    icon_key: string;
+    icon_url: string | null;
+    price: number;
+    sell_price: number;
+    daily_passive_bonus: number;
+    max_per_user: number | null;
+    stock_remaining: number | null;
+    is_active: boolean;
+    sellable: boolean;
+    tradable: boolean;
+  }) => void;
+}) {
+  const { notify } = useToast();
+  const [name, setName] = useState('');
+  const [customId, setCustomId] = useState('');
+  const [category, setCategory] = useState<ShopItemCategory>('collectible');
+  const [description, setDescription] = useState('');
+  const [iconKey, setIconKey] = useState<string>('pepega_gold');
+  const [iconUrl, setIconUrl] = useState('');
+  const [price, setPrice] = useState('10');
+  const [sellPrice, setSellPrice] = useState('5');
+  const [passiveBonus, setPassiveBonus] = useState('0');
+  const [maxPerUser, setMaxPerUser] = useState('');
+  const [stockRemaining, setStockRemaining] = useState('');
+  const [isActive, setIsActive] = useState(true);
+  const [sellable, setSellable] = useState(true);
+  const [tradable, setTradable] = useState(true);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isPending) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPending, onCancel]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const trimmedName = name.trim();
+    if (trimmedName.length < 1 || trimmedName.length > 80) {
+      notify('Название предмета должно содержать от 1 до 80 символов.', 'error');
+      return;
+    }
+
+    const trimmedId = customId.trim();
+    if (trimmedId && !/^[a-z0-9_-]{1,64}$/i.test(trimmedId)) {
+      notify('ID предмета может содержать только латинские буквы, цифры, «_» и «-».', 'error');
+      return;
+    }
+
+    const parsedPrice = Number(price);
+    if (!Number.isInteger(parsedPrice) || parsedPrice < 0 || parsedPrice > 1_000_000) {
+      notify('Цена покупки должна быть целым числом от 0 до 1 000 000.', 'error');
+      return;
+    }
+
+    const parsedSellPrice = Number(sellPrice);
+    if (!Number.isInteger(parsedSellPrice) || parsedSellPrice < 0 || parsedSellPrice > 1_000_000) {
+      notify('Цена продажи должна быть целым числом от 0 до 1 000 000.', 'error');
+      return;
+    }
+
+    const parsedPassiveBonus = Number(passiveBonus);
+    if (
+      !Number.isInteger(parsedPassiveBonus) ||
+      parsedPassiveBonus < 0 ||
+      parsedPassiveBonus > 10_000
+    ) {
+      notify('Пассивный ежедневный бонус должен быть целым числом от 0 до 10 000.', 'error');
+      return;
+    }
+
+    const trimmedLimit = maxPerUser.trim();
+    let parsedLimit: number | null = null;
+    if (trimmedLimit !== '') {
+      const n = Number(trimmedLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 999) {
+        notify('Лимит на пользователя должен быть целым числом от 1 до 999 или пустым.', 'error');
+        return;
+      }
+      parsedLimit = n;
+    }
+
+    const trimmedStock = stockRemaining.trim();
+    let parsedStock: number | null = null;
+    if (trimmedStock !== '') {
+      const n = Number(trimmedStock);
+      if (!Number.isInteger(n) || n < 0 || n > 1_000_000) {
+        notify('Количество в магазине должно быть целым числом от 0 до 1 000 000 или пустым.', 'error');
+        return;
+      }
+      parsedStock = n;
+    }
+
+    onCreate({
+      ...(trimmedId ? { id: trimmedId } : {}),
+      name: trimmedName,
+      description: description.trim(),
+      category,
+      icon_key: iconKey,
+      icon_url: iconUrl.trim() ? iconUrl.trim() : null,
+      price: parsedPrice,
+      sell_price: parsedSellPrice,
+      daily_passive_bonus: parsedPassiveBonus,
+      max_per_user: parsedLimit,
+      stock_remaining: parsedStock,
+      is_active: isActive,
+      sellable,
+      tradable,
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-shop-item-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isPending) {
+          onCancel();
+        }
+      }}
+    >
+      <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#141419]/92 backdrop-blur-xl shadow-2xl overflow-hidden my-auto">
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Plus className="w-4 h-4 text-[#D4A853] shrink-0" />
+            <h2
+              id="create-shop-item-title"
+              className="font-display text-xl font-semibold text-[#F5F3EE]"
+            >
+              Новый предмет в магазине
+            </h2>
+          </div>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={onCancel}
+            aria-label="Закрыть форму создания предмета"
+            className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
+            {/* Live preview row */}
+            <div className="flex items-center gap-4 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/60 p-3.5">
+              <AdminShopItemThumb
+                name={name.trim() || 'Новый предмет'}
+                iconKey={iconKey}
+                iconUrl={iconUrl.trim() || null}
+                dimmed={!isActive}
+                sizeClass="w-16 h-16"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
+                  {SHOP_ITEM_CATEGORY_LABELS[category]}
+                </p>
+                <p className="mt-0.5 font-display text-lg font-semibold text-[#F5F3EE] truncate">
+                  {name.trim() || 'Название предмета'}
+                </p>
+                <p className="mt-0.5 text-xs text-[#9A968E] line-clamp-1">
+                  {description.trim() || 'Описание пока не указано'}
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <span className="block text-[11px] text-[#9A968E]">Цена</span>
+                <span className="font-mono text-base font-semibold tabular-nums text-[#D4A853]">
+                  {(Number(price) || 0).toLocaleString('ru-RU')} Е
+                </span>
+              </div>
+            </div>
+
+            {/* Name + Category */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+              <div className="sm:col-span-7">
+                <label
+                  htmlFor="new-item-name"
+                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                >
+                  Название предмета *
+                </label>
+                <input
+                  id="new-item-name"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Например: Золотая Пепега"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="new-item-category"
+                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                >
+                  Категория
+                </label>
+                <select
+                  id="new-item-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as ShopItemCategory)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                >
+                  {SHOP_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat} className="bg-[#141419]">
+                      {SHOP_ITEM_CATEGORY_LABELS[cat]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Standard Pepega icon presets */}
+            <StandardIconPicker
+              selectedIconKey={iconKey}
+              hasCustomUrl={iconUrl.trim().length > 0}
+              onSelectPreset={(presetKey) => {
+                setIconKey(presetKey);
+                setIconUrl('');
+              }}
+            />
+
+            {/* Description */}
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="new-item-description"
+                  className="block text-xs font-medium text-[#9A968E]"
+                >
+                  Описание предмета
+                </label>
+                <span className="font-mono text-[11px] tabular-nums text-[#68655F]">
+                  {description.length}/500
+                </span>
+              </div>
+              <textarea
+                id="new-item-description"
+                rows={3}
+                maxLength={500}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Расскажите о предмете — текст отобразится в витрине и инвентаре"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+              />
+            </div>
+
+            {/* Custom Image URL (server-cached) + Optional Custom ID */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+              <div className="sm:col-span-7">
+                <label
+                  htmlFor="new-item-icon-url"
+                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                >
+                  Или своя ссылка на изображение (кэшируется на сервере)
+                </label>
+                <input
+                  id="new-item-icon-url"
+                  type="text"
+                  maxLength={500}
+                  value={iconUrl}
+                  onChange={(e) => setIconUrl(e.target.value)}
+                  placeholder="https://... (PNG, JPEG, WebP, GIF, AVIF)"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-[#68655F]">
+                  Сервер скачает картинку и будет отдавать её пользователям сам — внешний сайт может
+                  быть недоступен.
+                </p>
+              </div>
+
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="new-item-id"
+                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
+                >
+                  ID предмета (необязательно)
+                </label>
+                <input
+                  id="new-item-id"
+                  type="text"
+                  maxLength={64}
+                  value={customId}
+                  onChange={(e) => setCustomId(e.target.value)}
+                  placeholder="Создастся автоматически"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Economy numbers */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+              <div>
+                <label
+                  htmlFor="new-item-price"
+                  className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                >
+                  Цена покупки (Е)
+                </label>
+                <input
+                  id="new-item-price"
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step={1}
+                  required
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-item-sell-price"
+                  className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                >
+                  Цена продажи (Е)
+                </label>
+                <input
+                  id="new-item-sell-price"
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step={1}
+                  required
+                  value={sellPrice}
+                  onChange={(e) => setSellPrice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-item-passive"
+                  className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                >
+                  Пассивный бонус (Е/д)
+                </label>
+                <input
+                  id="new-item-passive"
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step={1}
+                  required
+                  value={passiveBonus}
+                  onChange={(e) => setPassiveBonus(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#22C55E] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-item-limit"
+                  className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                >
+                  Лимит / игрок
+                </label>
+                <input
+                  id="new-item-limit"
+                  type="number"
+                  min={1}
+                  max={999}
+                  step={1}
+                  placeholder="Без лимита"
+                  value={maxPerUser}
+                  onChange={(e) => setMaxPerUser(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-item-stock"
+                  className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                >
+                  Кол-во в магазине
+                </label>
+                <input
+                  id="new-item-stock"
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step={1}
+                  placeholder="Без лимита"
+                  value={stockRemaining}
+                  onChange={(e) => setStockRemaining(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Switches */}
+            <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center gap-x-6 gap-y-3">
+              <AdminSwitch
+                label={isActive ? 'В магазине' : 'Скрыт'}
+                checked={isActive}
+                ariaLabel="Показывать новый предмет в магазине"
+                onToggle={() => setIsActive((v) => !v)}
+              />
+              <AdminSwitch
+                label={sellable ? 'Продажа вкл.' : 'Продажа выкл.'}
+                checked={sellable}
+                activeTone="text-[#D4A853]"
+                ariaLabel="Разрешить продажу нового предмета из инвентаря"
+                onToggle={() => setSellable((v) => !v)}
+              />
+              <AdminSwitch
+                label={tradable ? 'Обмен вкл.' : 'Обмен выкл.'}
+                checked={tradable}
+                activeTone="text-[#D4A853]"
+                ariaLabel="Разрешить обмен нового предмета между игроками"
+                onToggle={() => setTradable((v) => !v)}
+              />
+            </div>
+          </div>
+
+          <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/45 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={onCancel}
+              className="px-4 py-2 rounded-lg border border-white/12 text-sm font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              disabled={isPending || !name.trim()}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-50 text-[#0B0B0E] text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>{isPending ? 'Сохранение...' : 'Создать предмет'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -37,11 +659,35 @@ export function AdminShopPanel() {
   const queryClient = useQueryClient();
   const [drafts, setDrafts] = useState<Record<string, ItemDraft>>({});
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
-  const [togglingItemId, setTogglingItemId] = useState<string | null>(null);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
 
   const itemsQuery = useQuery({
     queryKey: ['admin-shop-items'],
     queryFn: api.listAdminShopItems,
+  });
+
+  const invalidateAllShopQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin-shop-items'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-items'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
+  };
+
+  const createMutation = useMutation({
+    mutationFn: api.createAdminShopItem,
+    onSuccess: (created) => {
+      setCreateModalOpen(false);
+      invalidateAllShopQueries();
+      notify(`Предмет «${created.name}» добавлен в магазин.`, 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось создать предмет магазина.',
+        'error'
+      );
+    },
   });
 
   const updateMutation = useMutation({
@@ -50,18 +696,57 @@ export function AdminShopPanel() {
       updates,
     }: {
       itemId: string;
-      updates: { is_active?: boolean; price?: number; max_per_user?: number | null };
+      updates: {
+        name?: string;
+        description?: string;
+        category?: ShopItemCategory;
+        icon_key?: string;
+        icon_url?: string | null;
+        is_active?: boolean;
+        price?: number;
+        max_per_user?: number | null;
+        stock_remaining?: number | null;
+        sellable?: boolean;
+        sell_price?: number;
+        daily_passive_bonus?: number;
+        tradable?: boolean;
+      };
     }) => api.updateAdminShopItem(itemId, updates),
     onSuccess: (updated, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['admin-shop-items'] });
-      queryClient.invalidateQueries({ queryKey: ['shop-items'] });
-      queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+      invalidateAllShopQueries();
 
-      if (variables.updates.is_active !== undefined && variables.updates.price === undefined) {
+      const u = variables.updates;
+      const isOnlyToggle =
+        u.name === undefined &&
+        u.description === undefined &&
+        u.category === undefined &&
+        u.icon_key === undefined &&
+        u.icon_url === undefined &&
+        u.price === undefined &&
+        u.sell_price === undefined &&
+        u.daily_passive_bonus === undefined &&
+        u.max_per_user === undefined &&
+        u.stock_remaining === undefined;
+
+      if (isOnlyToggle && u.is_active !== undefined) {
         notify(
           updated.is_active
             ? `Предмет «${updated.name}» возвращён в продажу.`
             : `Предмет «${updated.name}» снят с продажи в магазине.`,
+          'success'
+        );
+      } else if (isOnlyToggle && u.sellable !== undefined) {
+        notify(
+          updated.sellable
+            ? `Продажа из инвентаря для «${updated.name}» включена.`
+            : `Продажа из инвентаря для «${updated.name}» отключена.`,
+          'success'
+        );
+      } else if (isOnlyToggle && u.tradable !== undefined) {
+        notify(
+          updated.tradable
+            ? `Обмен предметом «${updated.name}» между игроками включён.`
+            : `Обмен предметом «${updated.name}» между игроками отключён.`,
           'success'
         );
       } else {
@@ -81,7 +766,7 @@ export function AdminShopPanel() {
     },
     onSettled: () => {
       setSavingItemId(null);
-      setTogglingItemId(null);
+      setTogglingKey(null);
     },
   });
 
@@ -91,39 +776,79 @@ export function AdminShopPanel() {
     const existing = drafts[item.id];
     if (existing) return existing;
     return {
+      name: item.name,
+      description: item.description ?? '',
+      category: item.category,
+      icon_key: item.icon_key,
+      icon_url: item.icon_url ?? '',
       price: String(item.price),
+      sell_price: String(item.sell_price),
+      daily_passive_bonus: String(item.daily_passive_bonus),
       max_per_user: item.max_per_user !== null ? String(item.max_per_user) : '',
+      stock_remaining: item.stock_remaining !== null ? String(item.stock_remaining) : '',
     };
   };
 
-  const setDraftField = (
-    item: AdminShopItemDTO,
-    field: keyof ItemDraft,
-    value: string
-  ) => {
+  const setDraftFields = (item: AdminShopItemDTO, patch: Partial<ItemDraft>) => {
     const current = getDraft(item);
     setDrafts((prev) => ({
       ...prev,
       [item.id]: {
         ...current,
-        [field]: value,
+        ...patch,
       },
     }));
   };
 
-  const handleToggleAvailability = (item: AdminShopItemDTO) => {
-    setTogglingItemId(item.id);
+  const setDraftField = <K extends keyof ItemDraft>(
+    item: AdminShopItemDTO,
+    field: K,
+    value: ItemDraft[K]
+  ) => {
+    setDraftFields(item, { [field]: value } as Partial<ItemDraft>);
+  };
+
+  const handleToggleBoolean = (item: AdminShopItemDTO, field: ToggleField) => {
+    setTogglingKey(`${item.id}:${field}`);
     updateMutation.mutate({
       itemId: item.id,
-      updates: { is_active: !item.is_active },
+      updates: { [field]: !item[field] },
     });
   };
 
   const handleSave = (item: AdminShopItemDTO) => {
     const draft = getDraft(item);
+
+    const trimmedName = draft.name.trim();
+    if (trimmedName.length < 1 || trimmedName.length > 80) {
+      notify('Название предмета должно содержать от 1 до 80 символов.', 'error');
+      return;
+    }
+
+    if (draft.description.trim().length > 500) {
+      notify('Описание предмета не должно превышать 500 символов.', 'error');
+      return;
+    }
+
     const parsedPrice = Number(draft.price);
     if (!Number.isInteger(parsedPrice) || parsedPrice < 0 || parsedPrice > 1_000_000) {
-      notify('Цена должна быть целым числом от 0 до 1 000 000.', 'error');
+      notify('Цена покупки должна быть целым числом от 0 до 1 000 000.', 'error');
+      return;
+    }
+
+    const parsedSellPrice = Number(draft.sell_price);
+    if (!Number.isInteger(parsedSellPrice) || parsedSellPrice < 0 || parsedSellPrice > 1_000_000) {
+      notify('Цена продажи должна быть целым числом от 0 до 1 000 000.', 'error');
+      return;
+    }
+
+    const parsedPassiveBonus = Number(draft.daily_passive_bonus);
+    if (
+      !Number.isInteger(parsedPassiveBonus) ||
+      parsedPassiveBonus < 0 ||
+      parsedPassiveBonus > 10_000
+    ) {
+      notify('Пассивный ежедневный бонус должен быть целым числом от 0 до 10 000.', 'error');
       return;
     }
 
@@ -138,130 +863,309 @@ export function AdminShopPanel() {
       parsedLimit = n;
     }
 
+    const trimmedStock = draft.stock_remaining.trim();
+    let parsedStock: number | null = null;
+    if (trimmedStock !== '') {
+      const n = Number(trimmedStock);
+      if (!Number.isInteger(n) || n < 0 || n > 1_000_000) {
+        notify('Количество в магазине должно быть целым числом от 0 до 1 000 000 или пустым.', 'error');
+        return;
+      }
+      parsedStock = n;
+    }
+
     setSavingItemId(item.id);
     updateMutation.mutate({
       itemId: item.id,
       updates: {
+        name: trimmedName,
+        description: draft.description.trim(),
+        category: draft.category,
+        icon_key: draft.icon_key,
+        icon_url: draft.icon_url.trim() ? draft.icon_url.trim() : null,
         price: parsedPrice,
+        sell_price: parsedSellPrice,
+        daily_passive_bonus: parsedPassiveBonus,
         max_per_user: parsedLimit,
+        stock_remaining: parsedStock,
       },
     });
   };
 
   return (
     <section className="space-y-5" aria-label="Управление магазином">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
+      <div className="rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] flex items-center gap-2.5">
-            <ShoppingBag className="w-5 h-5 text-[#D4A853]" />
+            <ShoppingBag className="w-5 h-5 text-[#D4A853] shrink-0" />
             <span>Управление магазином</span>
           </h2>
           <p className="mt-1 text-xs sm:text-sm text-[#9A968E]">
-            Управляйте наличием каждого предмета в магазине, его ценой в е-баллах и лимитом покупок
-            на участника.
+            Создавайте новые предметы, выбирайте раскраски Пепеги или кэшируйте свои изображения на
+            сервере, редактируйте описания, цены, пассивный доход, лимиты и обмен.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setCreateModalOpen(true)}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          <span>Новый предмет</span>
+        </button>
       </div>
 
       {itemsQuery.isLoading ? (
-        <div className="p-8 rounded-xl border border-white/[0.08] bg-[#141419] text-sm text-[#9A968E]">
+        <div className="p-8 rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md text-sm text-[#9A968E]">
           Загрузка предметов магазина...
         </div>
       ) : itemsQuery.isError ? (
-        <div className="p-8 rounded-xl border border-white/[0.08] bg-[#141419] text-sm text-[#FCA5A5]">
+        <div className="p-8 rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md text-sm text-[#FCA5A5]">
           Не удалось загрузить список предметов магазина.
         </div>
       ) : items.length === 0 ? (
-        <div className="p-10 rounded-xl border border-white/[0.08] bg-[#141419] text-center text-sm text-[#9A968E]">
-          В магазине пока не зарегистрировано ни одного предмета.
+        <div className="p-10 rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md text-center space-y-3">
+          <p className="text-sm text-[#9A968E]">
+            В магазине пока не зарегистрировано ни одного предмета.
+          </p>
+          <button
+            type="button"
+            onClick={() => setCreateModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Создать первый предмет</span>
+          </button>
         </div>
       ) : (
-        <div className="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+        <div className="divide-y divide-white/[0.08] rounded-xl border border-white/15 bg-[#141419]/45 backdrop-blur-md overflow-hidden">
           {items.map((item) => {
             const draft = getDraft(item);
             const savedLimitStr = item.max_per_user !== null ? String(item.max_per_user) : '';
+            const savedStockStr = item.stock_remaining !== null ? String(item.stock_remaining) : '';
+            const savedIconUrl = item.icon_url ?? '';
+            const isCachedUrl = isCachedServerImageUrl(draft.icon_url);
             const hasChanges =
+              draft.name.trim() !== item.name ||
+              draft.description.trim() !== (item.description ?? '') ||
+              draft.category !== item.category ||
+              draft.icon_key !== item.icon_key ||
+              draft.icon_url.trim() !== savedIconUrl ||
               draft.price !== String(item.price) ||
-              draft.max_per_user.trim() !== savedLimitStr;
+              draft.sell_price !== String(item.sell_price) ||
+              draft.daily_passive_bonus !== String(item.daily_passive_bonus) ||
+              draft.max_per_user.trim() !== savedLimitStr ||
+              draft.stock_remaining.trim() !== savedStockStr;
             const isSaving = savingItemId === item.id;
-            const isToggling = togglingItemId === item.id;
 
             return (
-              <div
-                key={item.id}
-                className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
-              >
-                {/* Item summary */}
-                <div className="flex items-center gap-4 min-w-0">
-                  <AdminShopItemThumb item={item} />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
-                        {item.name}
-                      </h3>
-                      <span className="font-mono text-[11px] text-[#68655F]">#{item.id}</span>
+              <div key={item.id} className="p-5 space-y-5">
+                {/* Row 1: Summary + 3 capability switches */}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <AdminShopItemThumb
+                      name={draft.name || item.name}
+                      iconKey={draft.icon_key}
+                      iconUrl={draft.icon_url.trim() || null}
+                      dimmed={!item.is_active}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
+                          {item.name}
+                        </h3>
+                        <span className="font-mono text-[11px] text-[#68655F]">#{item.id}</span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-[#9A968E]">
+                        <span>{SHOP_ITEM_CATEGORY_LABELS[item.category] ?? 'Предмет'}</span>
+                        {' · '}
+                        <span>
+                          Куплено:{' '}
+                          <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                            {item.total_sold_units}
+                          </strong>
+                        </span>
+                        {' · '}
+                        <span>
+                          У игроков:{' '}
+                          <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                            {item.owners_count}
+                          </strong>
+                        </span>
+                        {item.stock_remaining !== null && (
+                          <>
+                            {' · '}
+                            <span>
+                              Остаток:{' '}
+                              <strong
+                                className={`font-mono tabular-nums ${
+                                  item.stock_remaining === 0 ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
+                                }`}
+                              >
+                                {item.stock_remaining === 0
+                                  ? 'Распродано (0)'
+                                  : `${item.stock_remaining} шт.`}
+                              </strong>
+                            </span>
+                          </>
+                        )}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-xs text-[#9A968E]">
-                      <span>{SHOP_ITEM_CATEGORY_LABELS[item.category] ?? 'Предмет'}</span>
-                      {' · '}
-                      <span>
-                        Продано:{' '}
-                        <strong className="font-mono tabular-nums text-[#F5F3EE]">
-                          {item.total_sold_units}
-                        </strong>
-                      </span>
-                      {' · '}
-                      <span>
-                        У игроков:{' '}
-                        <strong className="font-mono tabular-nums text-[#F5F3EE]">
-                          {item.owners_count}
-                        </strong>
-                      </span>
-                    </p>
+                  </div>
+
+                  {/* Switches: Store availability, Sellable, Tradable */}
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 shrink-0">
+                    <AdminSwitch
+                      label={item.is_active ? 'В магазине' : 'Скрыт'}
+                      checked={item.is_active}
+                      disabled={togglingKey === `${item.id}:is_active`}
+                      ariaLabel={`Наличие предмета ${item.name} в магазине`}
+                      onToggle={() => handleToggleBoolean(item, 'is_active')}
+                    />
+                    <AdminSwitch
+                      label={item.sellable ? 'Продажа вкл.' : 'Продажа выкл.'}
+                      checked={item.sellable}
+                      activeTone="text-[#D4A853]"
+                      disabled={togglingKey === `${item.id}:sellable`}
+                      ariaLabel={`Возможность продажи предмета ${item.name} из инвентаря`}
+                      onToggle={() => handleToggleBoolean(item, 'sellable')}
+                    />
+                    <AdminSwitch
+                      label={item.tradable ? 'Обмен вкл.' : 'Обмен выкл.'}
+                      checked={item.tradable}
+                      activeTone="text-[#D4A853]"
+                      disabled={togglingKey === `${item.id}:tradable`}
+                      ariaLabel={`Возможность обмена предметом ${item.name} между игроками`}
+                      onToggle={() => handleToggleBoolean(item, 'tradable')}
+                    />
                   </div>
                 </div>
 
-                {/* Controls: Availability switch + Price + Per-user limit + Save */}
-                <div className="flex flex-wrap items-end gap-3.5 shrink-0">
-                  {/* Availability toggle */}
-                  <div className="flex items-center gap-2.5 pr-2 pb-1.5">
-                    <span
-                      className={`text-xs font-medium whitespace-nowrap ${
-                        item.is_active ? 'text-[#22C55E]' : 'text-[#9A968E]'
-                      }`}
-                    >
-                      {item.is_active ? 'В наличии' : 'Нет в наличии'}
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={item.is_active}
-                      aria-label={`Наличие предмета ${item.name} в магазине`}
-                      disabled={isToggling}
-                      onClick={() => handleToggleAvailability(item)}
-                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
-                        item.is_active
-                          ? 'border-[#D4A853] bg-[#D4A853]/85'
-                          : 'border-white/15 bg-[#0B0B0E]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-5 w-5 rounded-full transition-transform duration-200 ${
-                          item.is_active
-                            ? 'translate-x-6 bg-[#0B0B0E]'
-                            : 'translate-x-1 bg-[#9A968E]'
-                        }`}
+                {/* Row 2: Editable name, category, image URL, preset icons & description */}
+                <div className="pt-4 border-t border-white/[0.07] space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                    <div className="md:col-span-4">
+                      <label
+                        htmlFor={`shop-name-${item.id}`}
+                        className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                      >
+                        Название
+                      </label>
+                      <input
+                        id={`shop-name-${item.id}`}
+                        type="text"
+                        maxLength={80}
+                        value={draft.name}
+                        onChange={(e) => setDraftField(item, 'name', e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                       />
-                    </button>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label
+                        htmlFor={`shop-category-${item.id}`}
+                        className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                      >
+                        Категория
+                      </label>
+                      <select
+                        id={`shop-category-${item.id}`}
+                        value={draft.category}
+                        onChange={(e) =>
+                          setDraftField(item, 'category', e.target.value as ShopItemCategory)
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                      >
+                        {SHOP_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat} className="bg-[#141419]">
+                            {SHOP_ITEM_CATEGORY_LABELS[cat]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-5">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor={`shop-icon-url-${item.id}`}
+                          className="block text-[11px] font-medium text-[#9A968E]"
+                        >
+                          Своя ссылка на изображение (кэш на сервере)
+                        </label>
+                        {isCachedUrl && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#22C55E]">
+                            <HardDriveDownload className="w-3 h-3 shrink-0" />
+                            <span>Кэшировано</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id={`shop-icon-url-${item.id}`}
+                          type="text"
+                          maxLength={500}
+                          placeholder="https://... (скачается на сервер)"
+                          value={draft.icon_url}
+                          onChange={(e) => setDraftField(item, 'icon_url', e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                        />
+                        {draft.icon_url.trim().length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setDraftField(item, 'icon_url', '')}
+                            title="Сбросить ссылку и использовать стандартную картинку"
+                            aria-label={`Сбросить ссылку на изображение для ${item.name}`}
+                            className="p-2 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors shrink-0 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Price input */}
-                  <div className="w-28">
+                  <StandardIconPicker
+                    compact
+                    selectedIconKey={draft.icon_key}
+                    hasCustomUrl={draft.icon_url.trim().length > 0}
+                    onSelectPreset={(presetKey) =>
+                      setDraftFields(item, { icon_key: presetKey, icon_url: '' })
+                    }
+                  />
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor={`shop-description-${item.id}`}
+                        className="block text-[11px] font-medium text-[#9A968E]"
+                      >
+                        Описание предмета
+                      </label>
+                      <span className="font-mono text-[11px] tabular-nums text-[#68655F]">
+                        {draft.description.length}/500
+                      </span>
+                    </div>
+                    <textarea
+                      id={`shop-description-${item.id}`}
+                      rows={2}
+                      maxLength={500}
+                      placeholder="Введите описание предмета — оно появится на карточке в магазине и в инвентаре"
+                      value={draft.description}
+                      onChange={(e) => setDraftField(item, 'description', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                    />
+                  </div>
+                </div>
+
+                {/* Row 3: Numeric economy controls + Save */}
+                <div className="pt-4 border-t border-white/[0.07] flex flex-wrap items-end gap-3.5">
+                  <div className="w-32">
                     <label
                       htmlFor={`shop-price-${item.id}`}
                       className="block text-[11px] font-medium text-[#9A968E] mb-1"
                     >
-                      Цена (Е)
+                      Цена покупки (Е)
                     </label>
                     <input
                       id={`shop-price-${item.id}`}
@@ -271,11 +1175,50 @@ export function AdminShopPanel() {
                       step={1}
                       value={draft.price}
                       onChange={(e) => setDraftField(item, 'price', e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
 
-                  {/* Per-user limit input */}
+                  <div className="w-32">
+                    <label
+                      htmlFor={`shop-sell-price-${item.id}`}
+                      className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                    >
+                      Цена продажи (Е)
+                    </label>
+                    <input
+                      id={`shop-sell-price-${item.id}`}
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step={1}
+                      value={draft.sell_price}
+                      onChange={(e) => setDraftField(item, 'sell_price', e.target.value)}
+                      className={`w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 font-mono text-sm tabular-nums focus:border-[#D4A853] focus:outline-none ${
+                        item.sellable ? 'text-[#F5F3EE]' : 'text-[#68655F]'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="w-40">
+                    <label
+                      htmlFor={`shop-passive-${item.id}`}
+                      className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                    >
+                      Пассивный бонус (Е/д)
+                    </label>
+                    <input
+                      id={`shop-passive-${item.id}`}
+                      type="number"
+                      min={0}
+                      max={10000}
+                      step={1}
+                      value={draft.daily_passive_bonus}
+                      onChange={(e) => setDraftField(item, 'daily_passive_bonus', e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 font-mono text-sm tabular-nums text-[#22C55E] focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+
                   <div className="w-32">
                     <label
                       htmlFor={`shop-limit-${item.id}`}
@@ -292,16 +1235,35 @@ export function AdminShopPanel() {
                       placeholder="Без лимита"
                       value={draft.max_per_user}
                       onChange={(e) => setDraftField(item, 'max_per_user', e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
 
-                  {/* Save button */}
+                  <div className="w-36">
+                    <label
+                      htmlFor={`shop-stock-${item.id}`}
+                      className="block text-[11px] font-medium text-[#9A968E] mb-1"
+                    >
+                      Кол-во в магазине
+                    </label>
+                    <input
+                      id={`shop-stock-${item.id}`}
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step={1}
+                      placeholder="Без лимита"
+                      value={draft.stock_remaining}
+                      onChange={(e) => setDraftField(item, 'stock_remaining', e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+
                   <button
                     type="button"
                     disabled={!hasChanges || isSaving}
                     onClick={() => handleSave(item)}
-                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                       hasChanges && !isSaving
                         ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] cursor-pointer'
                         : 'bg-white/[0.05] text-[#68655F] border border-white/[0.08] cursor-not-allowed'
@@ -315,6 +1277,14 @@ export function AdminShopPanel() {
             );
           })}
         </div>
+      )}
+
+      {createModalOpen && (
+        <CreateShopItemModal
+          isPending={createMutation.isPending}
+          onCancel={() => setCreateModalOpen(false)}
+          onCreate={(payload) => createMutation.mutate(payload)}
+        />
       )}
     </section>
   );

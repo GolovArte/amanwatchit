@@ -8,7 +8,7 @@ import { DinoRunnerGame } from './games/DinoRunnerGame';
 import { StackTowerGame } from './games/StackTowerGame';
 import { ZumaGame } from './games/ZumaGame';
 import { TetrisGame } from './games/TetrisGame';
-import { SubwaySurfersGame } from './games/SubwaySurfersGame';
+import { SubwayDinoGame } from './games/SubwayDinoGame';
 import { Doom1993Game } from './games/Doom1993Game';
 
 export interface MiniGameComponentProps {
@@ -54,7 +54,7 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
   },
   subway: {
     id: 'subway',
-    component: SubwaySurfersGame,
+    component: SubwayDinoGame,
   },
   doom: {
     id: 'doom',

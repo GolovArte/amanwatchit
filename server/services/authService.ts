@@ -9,6 +9,7 @@ import {
   verifyPassword,
 } from '../core/security.ts';
 import { getTodayDateKey, grantDailyBonusIfEligible } from './coinService.ts';
+import { claimInventoryPassiveBonus } from './shopService.ts';
 
 interface UserRow {
   id: number;
@@ -265,7 +266,14 @@ export function getUserBySessionToken(db: AppDatabase, token: string | undefined
 
   // Ensure active returning users automatically receive their daily coin grant
   const bonus = grantDailyBonusIfEligible(db, row.id);
-  const finalRow = bonus.granted
+  let balanceChanged = bonus.granted;
+  if (bonus.granted) {
+    const passive = claimInventoryPassiveBonus(db, row.id);
+    if (passive.granted) {
+      balanceChanged = true;
+    }
+  }
+  const finalRow = balanceChanged
     ? (db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow)
     : row;
 

@@ -602,7 +602,7 @@ describe('Мини-игры и заработок е-баллов', () => {
     });
   });
 
-  it('поддерживает мини-игру Сабвей Сёрфер с начислением наград, защитой от накрутки и отображением в журнале админа', async () => {
+  it('поддерживает мини-игру Сабвей Дино с начислением наград, защитой от накрутки и отображением в журнале админа', async () => {
     db = createDatabase(':memory:');
     const app = createApiApp(db, {
       tmdbClient: createStubTmdbClient(),
@@ -653,14 +653,14 @@ describe('Мини-игры и заработок е-баллов', () => {
     expect(subwayRun.body.is_new_best).toBe(true);
     expect(subwayRun.body.best_score).toBe(1800);
 
-    // 2. Admin transaction ledger records specific game title 'Сабвей Сёрфер'
+    // 2. Admin transaction ledger records specific game title 'Сабвей Дино'
     const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
     const subwayTx = adminTxRes.body.find((t: { reason: string }) => t.reason === 'minigame_reward');
     expect(subwayTx).toMatchObject({
       reason: 'minigame_reward',
       amount: 6,
       related_game_id: 'subway',
-      related_game_title: 'Сабвей Сёрфер',
+      related_game_title: 'Сабвей Дино',
     });
 
     // 3. Instant fake 200000-point submission rejected by anti-cheat

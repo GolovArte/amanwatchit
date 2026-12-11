@@ -21,7 +21,6 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
-import { AdminShopPanel } from './AdminShopPanel';
 import { AdminTransactionsLedger } from './AdminTransactionsLedger';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
 import { useAuth } from '../../hooks/useAuth';
@@ -68,7 +67,7 @@ export function AdminPage() {
   };
 
   const [activeTab, setActiveTab] = useState<
-    'audit' | 'users' | 'minigames' | 'shop' | 'auctions' | 'catalog' | 'requests'
+    'audit' | 'users' | 'minigames' | 'auctions' | 'catalog' | 'requests'
   >('audit');
 
   // Users tab filter & per-user inline coin grant amounts
@@ -351,7 +350,6 @@ export function AdminPage() {
               ['audit', 'Аудит и е-баллы'],
               ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
               ['minigames', 'Мини-игры'],
-              ['shop', 'Магазин'],
               ['auctions', 'Аукционы'],
               ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
               ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
@@ -1314,7 +1312,6 @@ export function AdminPage() {
         </div>
       )}
       {activeTab === 'minigames' && <AdminMiniGamesPanel />}
-      {activeTab === 'shop' && <AdminShopPanel />}
     </div>
   );
 }

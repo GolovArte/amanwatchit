@@ -6,6 +6,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
+import { getAuctionModeEngine, type ModeLotInput } from '../server/services/auctionModes.ts';
 import {
   AUCTION_MODES,
   DEFAULT_AUCTION_TYPE,
@@ -309,6 +310,55 @@ describe('Типы аукциона и базовое колесо на выбы
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('гарантирует математически честный итоговый шанс победы w_i / sum(w) в многораундовом режиме на выбывание', () => {
+    const engine = getAuctionModeEngine('elimination');
+
+    const computeExactWinProbs = (weights: number[]): number[] => {
+      const n = weights.length;
+      if (n === 1) return [1];
+
+      const lots: ModeLotInput[] = weights.map((w, idx) => ({
+        lot_id: idx + 1,
+        catalog_item_id: idx + 1,
+        title_id: idx + 1,
+        title_name: `Lot ${idx + 1}`,
+        poster_url: null,
+        category: 'movie',
+        coins_total: w,
+        admin_bonus_weight: 0,
+        effective_weight: w,
+      }));
+      const wheelWeights = engine.computeWheelWeights(lots);
+      const totalWheel = lots.reduce((sum, l) => sum + (wheelWeights.get(l.lot_id) ?? 0), 0);
+
+      const totals = new Array<number>(n).fill(0);
+      for (let elimIdx = 0; elimIdx < n; elimIdx += 1) {
+        const pElim = (wheelWeights.get(elimIdx + 1) ?? 0) / totalWheel;
+        const subWeights = weights.filter((_, i) => i !== elimIdx);
+        const subProbs = computeExactWinProbs(subWeights);
+        let subCursor = 0;
+        for (let i = 0; i < n; i += 1) {
+          if (i === elimIdx) continue;
+          totals[i] += pElim * subProbs[subCursor];
+          subCursor += 1;
+        }
+      }
+      return totals;
+    };
+
+    for (const sample of [
+      [100, 50, 30, 10, 10],
+      [500, 200, 50, 10, 10, 10],
+      [1000, 100, 25, 10],
+    ]) {
+      const sum = sample.reduce((a, b) => a + b, 0);
+      const exactWinProbs = computeExactWinProbs(sample);
+      sample.forEach((w, idx) => {
+        expect(exactWinProbs[idx]).toBeCloseTo(w / sum, 10);
+      });
     }
   });
 });

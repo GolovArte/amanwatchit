@@ -407,5 +407,673 @@ describe('Магазин и инвентарь пользователей', () =
       .prepare("SELECT amount, related_shop_item_id FROM coin_transactions WHERE reason = 'shop_purchase'")
       .get() as { amount: number; related_shop_item_id: string };
     expect(shopTx).toEqual({ amount: -10, related_shop_item_id: 'pepega' });
+
+    // Inserting shop_sell and inventory_passive_bonus also succeeds after migration
+    db.prepare(
+      `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+       VALUES (1, 5, 'shop_sell', 'pepega')`
+    ).run();
+    db.prepare(
+      `INSERT INTO coin_transactions (user_id, amount, reason, granted_date)
+       VALUES (1, 2, 'inventory_passive_bonus', '2026-12-11')`
+    ).run();
+  });
+
+  it('поддерживает продажу предметов из инвентаря и регулирование продажи/цены через админку', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent, userId } = await setupUserAndAdmin(app);
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: userId, amount: 50 })
+      .expect(201);
+
+    // Buy 2 Pepega (10 each)
+    await userAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'pepega', quantity: 2 })
+      .expect(201);
+
+    // Admin updates sell_price to 7
+    const adminUpdate = await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ sellable: true, sell_price: 7 })
+      .expect(200);
+    expect(adminUpdate.body).toMatchObject({
+      id: 'pepega',
+      sellable: true,
+      sell_price: 7,
+      admin_customized: true,
+    });
+
+    // Sell 1 Pepega -> +7 coins, 1 remaining
+    const sellRes = await userAgent
+      .post('/api/v1/shop/inventory/pepega/sell')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ quantity: 1 })
+      .expect(200);
+    expect(sellRes.body).toMatchObject({
+      item_id: 'pepega',
+      sold_quantity: 1,
+      unit_sell_price: 7,
+      earned_coins: 7,
+      remaining_quantity: 1,
+    });
+
+    // Transaction log records shop_sell
+    const txRes = await userAgent.get('/api/v1/me/transactions').expect(200);
+    expect(txRes.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: 'shop_sell',
+          amount: 7,
+          related_shop_item_id: 'pepega',
+          related_shop_item_name: 'Пепега',
+        }),
+      ])
+    );
+
+    // Admin disables selling -> selling remaining item is rejected with 400
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ sellable: false })
+      .expect(200);
+
+    await userAgent
+      .post('/api/v1/shop/inventory/pepega/sell')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ quantity: 1 })
+      .expect(400);
+
+    // Settings survive sync/migration
+    runMigrations(db);
+    const adminList = await adminAgent.get('/api/v1/admin/shop/items').expect(200);
+    expect(adminList.body[0]).toMatchObject({
+      id: 'pepega',
+      sellable: false,
+      sell_price: 7,
+    });
+  });
+
+  it('начисляет пассивный ежедневный бонус за предметы в инвентаре (идемпотентно) и позволяет регулировать его в админке', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent, userId } = await setupUserAndAdmin(app);
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: userId, amount: 50 })
+      .expect(201);
+
+    // Admin sets Pepega passive daily bonus to 3 per unit
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ daily_passive_bonus: 3 })
+      .expect(200);
+
+    // Buy 2 Pepega -> expected passive bonus = 6 / day
+    const buyRes = await userAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'pepega', quantity: 2 })
+      .expect(201);
+    const balanceBeforeClaim = buyRes.body.coins_balance as number;
+
+    const statusBefore = await userAgent.get('/api/v1/shop/inventory/passive-bonus').expect(200);
+    expect(statusBefore.body).toMatchObject({
+      total_daily_bonus: 6,
+      claimed_today: false,
+      claimed_amount_today: 0,
+    });
+
+    // First claim grants +6
+    const claim1 = await userAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(claim1.body).toMatchObject({
+      granted: true,
+      amount: 6,
+      coins_balance: balanceBeforeClaim + 6,
+    });
+    expect(claim1.body.status.claimed_today).toBe(true);
+
+    // Second claim on same day is idempotent and grants 0
+    const claim2 = await userAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(claim2.body).toMatchObject({
+      granted: false,
+      amount: 0,
+      coins_balance: balanceBeforeClaim + 6,
+    });
+
+    // Transaction recorded
+    const txRes = await userAgent.get('/api/v1/me/transactions').expect(200);
+    const passiveTxs = txRes.body.filter(
+      (t: { reason: string }) => t.reason === 'inventory_passive_bonus'
+    );
+    expect(passiveTxs).toHaveLength(1);
+    expect(passiveTxs[0].amount).toBe(6);
+  });
+
+  it('поддерживает обмен предметами между игроками, блокировку зарезервированных предметов, проверку прав и запрет обмена в админке', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'shop_bob', password: 'BobPassword123!' })
+      .expect(201);
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    // Add a second tradable item directly so Alice and Bob can do a real mutual swap
+    db.prepare(
+      `INSERT INTO shop_items (
+         id, name, description, price, category, icon_key, stackable, max_per_user,
+         effect_type, usable, is_active, sellable, sell_price, daily_passive_bonus, tradable, sort_order
+       ) VALUES ('cinema_ticket', 'Билет в кино', '', 10, 'collectible', 'cinema_ticket', 1, 3, 'none', 0, 1, 1, 5, 1, 1, 20)`
+    ).run();
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: aliceId, amount: 50 })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: bobId, amount: 50 })
+      .expect(201);
+
+    // Alice buys 1 Pepega, Bob buys 1 cinema_ticket
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'pepega', quantity: 1 })
+      .expect(201);
+    await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'cinema_ticket', quantity: 1 })
+      .expect(201);
+
+    // Alice lists trade partners and sees Bob with cinema_ticket
+    const partnersRes = await aliceAgent.get('/api/v1/shop/trade-partners').expect(200);
+    const bobPartner = partnersRes.body.find((p: { id: number }) => p.id === bobId);
+    expect(bobPartner).toBeDefined();
+    expect(bobPartner.tradable_items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ item_id: 'cinema_ticket', available_quantity: 1 }),
+      ])
+    );
+
+    // Alice proposes swapping 1 Pepega for Bob's 1 cinema_ticket
+    const tradeRes = await aliceAgent
+      .post('/api/v1/shop/trades')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        recipient_user_id: bobId,
+        offered_item_id: 'pepega',
+        offered_quantity: 1,
+        requested_item_id: 'cinema_ticket',
+        requested_quantity: 1,
+        note: 'Меняемся!',
+      })
+      .expect(201);
+    const tradeId = tradeRes.body.id as number;
+    expect(tradeRes.body.status).toBe('pending');
+
+    // While pending, Alice's Pepega is locked and cannot be sold
+    await aliceAgent
+      .post('/api/v1/shop/inventory/pepega/sell')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ quantity: 1 })
+      .expect(400);
+
+    // Alice cannot accept her own outgoing trade; Bob cannot cancel Alice's trade
+    await aliceAgent
+      .post(`/api/v1/shop/trades/${tradeId}/accept`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(403);
+    await bobAgent
+      .post(`/api/v1/shop/trades/${tradeId}/cancel`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(403);
+
+    // If admin temporarily disables tradable on pepega, Bob cannot accept
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ tradable: false })
+      .expect(200);
+
+    await bobAgent
+      .post(`/api/v1/shop/trades/${tradeId}/accept`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(400);
+
+    // Admin re-enables tradable -> Bob accepts trade
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ tradable: true })
+      .expect(200);
+
+    const accepted = await bobAgent
+      .post(`/api/v1/shop/trades/${tradeId}/accept`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(accepted.body.status).toBe('accepted');
+
+    // Verify swapped inventories atomically
+    const aliceInv = await aliceAgent.get('/api/v1/shop/inventory').expect(200);
+    const bobInv = await bobAgent.get('/api/v1/shop/inventory').expect(200);
+    expect(aliceInv.body).toHaveLength(1);
+    expect(aliceInv.body[0]).toMatchObject({ item_id: 'cinema_ticket', quantity: 1 });
+    expect(bobInv.body).toHaveLength(1);
+    expect(bobInv.body[0]).toMatchObject({ item_id: 'pepega', quantity: 1 });
+
+    // Second accept attempt rejected
+    await bobAgent
+      .post(`/api/v1/shop/trades/${tradeId}/accept`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(400);
+  });
+
+  it('администратор может создавать новые предметы и редактировать описание, название и иконку любого предмета', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent, userId } = await setupUserAndAdmin(app);
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: userId, amount: 100 })
+      .expect(201);
+
+    // Non-admin cannot create items
+    await userAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ name: 'Хакерский артефакт', price: 1 })
+      .expect(403);
+
+    // Unsafe image URLs are rejected
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ name: 'Опасная ссылка', price: 5, icon_url: 'javascript:alert(1)' })
+      .expect(400);
+
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ name: 'Data URL', price: 5, icon_url: 'data:text/html,<script>alert(1)</script>' })
+      .expect(400);
+
+    // Admin creates a new item with auto-generated ID from Russian name
+    const createRes = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Золотой билет',
+        description: 'Особый коллекционный предмет клуба.',
+        category: 'cosmetic',
+        icon_url: '/assets/aistudio/ticket.png',
+        price: 15,
+        sell_price: 8,
+        daily_passive_bonus: 2,
+        max_per_user: 2,
+        is_active: true,
+        sellable: true,
+        tradable: true,
+      })
+      .expect(201);
+
+    expect(createRes.body).toMatchObject({
+      id: 'zolotoy_bilet',
+      name: 'Золотой билет',
+      description: 'Особый коллекционный предмет клуба.',
+      category: 'cosmetic',
+      icon_url: '/assets/aistudio/ticket.png',
+      price: 15,
+      sell_price: 8,
+      daily_passive_bonus: 2,
+      max_per_user: 2,
+      is_active: true,
+      sellable: true,
+      tradable: true,
+      admin_customized: true,
+    });
+
+    // Explicit duplicate ID returns 409
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ id: 'zolotoy_bilet', name: 'Дубликат', price: 10 })
+      .expect(409);
+
+    // Admin edits description & metadata of built-in item «Пепега»
+    const editPepega = await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        description: 'Легендарный талисман киноклуба.',
+      })
+      .expect(200);
+    expect(editPepega.body).toMatchObject({
+      id: 'pepega',
+      name: 'Пепега',
+      description: 'Легендарный талисман киноклуба.',
+      admin_customized: true,
+    });
+
+    // Re-running migrations/sync preserves edited description of built-in item and custom item
+    runMigrations(db);
+
+    const shopList = await userAgent.get('/api/v1/shop/items').expect(200);
+    const pepega = shopList.body.find((i: { id: string }) => i.id === 'pepega');
+    const ticket = shopList.body.find((i: { id: string }) => i.id === 'zolotoy_bilet');
+    expect(pepega?.description).toBe('Легендарный талисман киноклуба.');
+    expect(ticket).toMatchObject({
+      id: 'zolotoy_bilet',
+      name: 'Золотой билет',
+      description: 'Особый коллекционный предмет клуба.',
+      price: 15,
+      daily_passive_bonus: 2,
+    });
+
+    // User can buy the newly created item
+    const buyCreated = await userAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'zolotoy_bilet', quantity: 1 })
+      .expect(201);
+    expect(buyCreated.body.spent_coins).toBe(15);
+    expect(buyCreated.body.inventory_item.item_id).toBe('zolotoy_bilet');
+  });
+
+  it('поддерживает выбор раскрасок Пепеги и кэширует внешние картинки на сервере с защитой от SSRF и небезопасных файлов', async () => {
+    db = createDatabase(':memory:');
+
+    // Minimal valid 1x1 PNG binary payload
+    const SAMPLE_PNG = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    const fetchedUrls: string[] = [];
+
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+      shopImageFetcher: async (url) => {
+        fetchedUrls.push(url);
+        if (url.includes('svg')) {
+          return {
+            data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+            contentType: 'image/svg+xml',
+          };
+        }
+        return { data: SAMPLE_PNG, contentType: 'image/png' };
+      },
+    });
+    const { adminAgent, userAgent } = await setupUserAndAdmin(app);
+
+    // 1. Selecting a Pepega recolor preset (pepega_gold) saves icon_key and survives sync
+    const goldItem = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Золотая Пепега',
+        icon_key: 'pepega_gold',
+        price: 50,
+      })
+      .expect(201);
+    expect(goldItem.body.icon_key).toBe('pepega_gold');
+    expect(goldItem.body.icon_url).toBeNull();
+
+    // Admin switches built-in pepega to pepega_frost -> survives runMigrations
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ icon_key: 'pepega_frost' })
+      .expect(200);
+    runMigrations(db);
+    const itemsAfterSync = await userAgent.get('/api/v1/shop/items').expect(200);
+    expect(itemsAfterSync.body.find((i: { id: string }) => i.id === 'pepega')?.icon_key).toBe(
+      'pepega_frost'
+    );
+
+    // 2. SSRF protection blocks loopback, private, and cloud metadata addresses before fetching
+    const blockedUrls = [
+      'http://127.0.0.1/secret.png',
+      'http://localhost:3000/secret.png',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://192.168.1.10/icon.png',
+      'http://[::1]/icon.png',
+    ];
+    for (const badUrl of blockedUrls) {
+      await adminAgent
+        .post('/api/v1/admin/shop/items')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ name: 'Плохая ссылка', price: 10, icon_url: badUrl })
+        .expect(400);
+    }
+    expect(fetchedUrls).toHaveLength(0);
+
+    // 3. Non-raster SVG payload is rejected by magic-byte verification
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'SVG предмет',
+        price: 10,
+        icon_url: 'https://cdn.example.com/vector.svg',
+      })
+      .expect(400);
+
+    // 4. Valid external PNG URL is cached on the server and rewritten to /api/v1/shop/images/<hash>
+    const cachedItemRes = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Кэшированный предмет',
+        price: 20,
+        icon_url: 'https://cdn.example.com/custom-pepega.png',
+      })
+      .expect(201);
+
+    const cachedPath = cachedItemRes.body.icon_url as string;
+    expect(cachedPath).toMatch(/^\/api\/v1\/shop\/images\/[a-f0-9]{32}$/);
+
+    // Reusing the same external URL hits SQLite cache without calling fetcher again
+    const fetchCountBeforeReuse = fetchedUrls.length;
+    await adminAgent
+      .patch(`/api/v1/admin/shop/items/${goldItem.body.id}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ icon_url: 'https://cdn.example.com/custom-pepega.png' })
+      .expect(200);
+    expect(fetchedUrls.length).toBe(fetchCountBeforeReuse);
+
+    // Unauthenticated request to cached image is blocked
+    await request(app).get(cachedPath).expect(401);
+
+    // Authenticated user receives the cached PNG directly from our server with strict headers
+    const imgRes = await userAgent.get(cachedPath).expect(200);
+    expect(imgRes.headers['content-type']).toMatch(/^image\/png/);
+    expect(imgRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(imgRes.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(Buffer.compare(imgRes.body as Buffer, SAMPLE_PNG)).toBe(0);
+  });
+
+  it('поддерживает общий лимит количества товара в магазине без ограничений на игрока и оставляет карточку «Распродано» после выкупа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'stock_bob', password: 'BobPassword123!' })
+      .expect(201);
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    const charlieAgent = request.agent(app);
+    const charlieReg = await charlieAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'stock_charlie', password: 'CharliePassword123!' })
+      .expect(201);
+    const charlieId = (charlieReg.body.id ?? charlieReg.body.user?.id) as number;
+
+    for (const uid of [aliceId, bobId, charlieId]) {
+      await adminAgent
+        .post('/api/v1/admin/grant-coins')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ user_id: uid, amount: 100 })
+        .expect(201);
+    }
+
+    // Invalid stock_remaining rejected
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ name: 'Неверный лимит', price: 10, stock_remaining: -1 })
+      .expect(400);
+
+    // Create item with unlimited max_per_user (null) and global shop stock of 3
+    const createdRes = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Лимитированная Пепега',
+        price: 10,
+        max_per_user: null,
+        stock_remaining: 3,
+      })
+      .expect(201);
+
+    const itemId = createdRes.body.id as string;
+    expect(createdRes.body).toMatchObject({
+      id: itemId,
+      max_per_user: null,
+      stock_remaining: 3,
+      is_active: true,
+    });
+
+    // Alice buys 2 units at once -> 1 left in shop
+    const aliceBuy = await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: itemId, quantity: 2 })
+      .expect(201);
+    expect(aliceBuy.body.item).toMatchObject({
+      id: itemId,
+      owned_quantity: 2,
+      max_per_user: null,
+      max_reached: false,
+      stock_remaining: 1,
+      stock_sold_out: false,
+      can_purchase: true,
+    });
+
+    // Bob cannot buy 2 units when only 1 remains
+    await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: itemId, quantity: 2 })
+      .expect(400);
+
+    // Bob buys the final 1 unit -> stock_remaining hits 0
+    const bobBuy = await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: itemId, quantity: 1 })
+      .expect(201);
+    expect(bobBuy.body.item).toMatchObject({
+      id: itemId,
+      stock_remaining: 0,
+      stock_sold_out: true,
+      max_reached: false,
+      can_purchase: false,
+    });
+
+    // Item remains visible in shop catalog for all users, marked sold out
+    const charlieCatalog = await charlieAgent.get('/api/v1/shop/items').expect(200);
+    const charlieItem = charlieCatalog.body.find((i: { id: string }) => i.id === itemId);
+    expect(charlieItem).toMatchObject({
+      id: itemId,
+      is_active: true,
+      owned_quantity: 0,
+      max_per_user: null,
+      max_reached: false,
+      stock_remaining: 0,
+      stock_sold_out: true,
+      can_purchase: false,
+    });
+
+    // Further purchases blocked for everyone
+    await charlieAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: itemId, quantity: 1 })
+      .expect(400);
+
+    // State survives migrations/sync
+    runMigrations(db);
+    const adminListAfter = await adminAgent.get('/api/v1/admin/shop/items').expect(200);
+    expect(adminListAfter.body.find((i: { id: string }) => i.id === itemId)).toMatchObject({
+      stock_remaining: 0,
+      is_active: true,
+    });
+
+    // Admin can configure stock_remaining on built-in pepega without max_per_user and then clear it
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ max_per_user: null, stock_remaining: 5 })
+      .expect(200);
+    runMigrations(db);
+    const pepegaCheck = await charlieAgent.get('/api/v1/shop/items').expect(200);
+    expect(pepegaCheck.body.find((i: { id: string }) => i.id === 'pepega')).toMatchObject({
+      max_per_user: null,
+      stock_remaining: 5,
+      stock_sold_out: false,
+    });
   });
 });

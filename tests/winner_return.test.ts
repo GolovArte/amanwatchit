@@ -86,7 +86,7 @@ describe('Повторное участие победителей аукцио�
     expect(seriesWinBefore.is_currently_in_lots).toBe(false);
     expect(seriesWinBefore.active_catalog_item_id).toBeNull();
     expect(seriesWinBefore.title_win_count).toBe(1);
-    expect(seriesWinBefore.effective_weight).toBe(7);
+    expect(seriesWinBefore.effective_weight).toBe(10);
 
     // Check /titles shows lot_status = 'winner' and win_count = 1
     const siteTitlesBefore = await userAgent.get('/api/v1/titles');

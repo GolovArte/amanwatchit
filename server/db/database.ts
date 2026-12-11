@@ -164,7 +164,9 @@ export function runMigrations(db: AppDatabase): void {
         'minigame_reward',
         'watched_review_reward',
         'watched_milestone_bonus',
-        'shop_purchase'
+        'shop_purchase',
+        'shop_sell',
+        'inventory_passive_bonus'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -178,6 +180,9 @@ export function runMigrations(db: AppDatabase): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_daily_unique
       ON coin_transactions(user_id, reason, granted_date)
       WHERE reason = 'daily_bonus' AND granted_date IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_passive_daily_unique
+      ON coin_transactions(user_id, reason, granted_date)
+      WHERE reason = 'inventory_passive_bonus' AND granted_date IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS watched_review_rewards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -347,10 +352,15 @@ export function runMigrations(db: AppDatabase): void {
       icon_url TEXT,
       stackable INTEGER NOT NULL DEFAULT 1 CHECK (stackable IN (0, 1)),
       max_per_user INTEGER CHECK (max_per_user IS NULL OR max_per_user >= 1),
+      stock_remaining INTEGER CHECK (stock_remaining IS NULL OR stock_remaining >= 0),
       effect_type TEXT NOT NULL DEFAULT 'none',
       effect_payload TEXT NOT NULL DEFAULT '{}',
       usable INTEGER NOT NULL DEFAULT 0 CHECK (usable IN (0, 1)),
       is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      sellable INTEGER NOT NULL DEFAULT 1 CHECK (sellable IN (0, 1)),
+      sell_price INTEGER NOT NULL DEFAULT 0 CHECK (sell_price >= 0),
+      daily_passive_bonus INTEGER NOT NULL DEFAULT 0 CHECK (daily_passive_bonus >= 0),
+      tradable INTEGER NOT NULL DEFAULT 1 CHECK (tradable IN (0, 1)),
       admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1)),
       sort_order INTEGER NOT NULL DEFAULT 100,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -378,6 +388,34 @@ export function runMigrations(db: AppDatabase): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_shop_purchases_user_id ON shop_purchases(user_id);
+
+    CREATE TABLE IF NOT EXISTS item_trades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      offered_item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE RESTRICT,
+      offered_quantity INTEGER NOT NULL CHECK (offered_quantity > 0),
+      requested_item_id TEXT REFERENCES shop_items(id) ON DELETE RESTRICT,
+      requested_quantity INTEGER NOT NULL DEFAULT 0 CHECK (requested_quantity >= 0),
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      resolved_at TEXT,
+      CHECK (sender_id != recipient_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_item_trades_sender_status ON item_trades(sender_id, status);
+    CREATE INDEX IF NOT EXISTS idx_item_trades_recipient_status ON item_trades(recipient_id, status);
+
+    CREATE TABLE IF NOT EXISTS shop_cached_images (
+      id TEXT PRIMARY KEY,
+      source_url TEXT NOT NULL,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_cached_images_source_url
+      ON shop_cached_images(source_url);
 
     UPDATE catalog_items
     SET status = 'archived'
@@ -597,7 +635,9 @@ export function runMigrations(db: AppDatabase): void {
     (!coinTxSchemaRow.sql.includes("'minigame_reward'") ||
       !coinTxSchemaRow.sql.includes("'watched_review_reward'") ||
       !coinTxSchemaRow.sql.includes("'watched_milestone_bonus'") ||
-      !coinTxSchemaRow.sql.includes("'shop_purchase'"))
+      !coinTxSchemaRow.sql.includes("'shop_purchase'") ||
+      !coinTxSchemaRow.sql.includes("'shop_sell'") ||
+      !coinTxSchemaRow.sql.includes("'inventory_passive_bonus'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
@@ -624,7 +664,9 @@ export function runMigrations(db: AppDatabase): void {
               'minigame_reward',
               'watched_review_reward',
               'watched_milestone_bonus',
-              'shop_purchase'
+              'shop_purchase',
+              'shop_sell',
+              'inventory_passive_bonus'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -657,6 +699,9 @@ export function runMigrations(db: AppDatabase): void {
           CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_daily_unique
             ON coin_transactions(user_id, reason, granted_date)
             WHERE reason = 'daily_bonus' AND granted_date IS NOT NULL;
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_passive_daily_unique
+            ON coin_transactions(user_id, reason, granted_date)
+            WHERE reason = 'inventory_passive_bonus' AND granted_date IS NOT NULL;
         `);
       });
       migrateCoinTx.immediate();
@@ -757,7 +802,7 @@ export function runMigrations(db: AppDatabase): void {
     );
   }
 
-  // Idempotent column migration for shop_items.admin_customized
+  // Idempotent column migrations for shop_items
   const shopItemCols = db
     .prepare('PRAGMA table_info(shop_items)')
     .all() as Array<{ name: string }>;
@@ -766,6 +811,37 @@ export function runMigrations(db: AppDatabase): void {
       'ALTER TABLE shop_items ADD COLUMN admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1))'
     );
   }
+  if (!shopItemCols.some((c) => c.name === 'sellable')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN sellable INTEGER NOT NULL DEFAULT 1 CHECK (sellable IN (0, 1))'
+    );
+  }
+  if (!shopItemCols.some((c) => c.name === 'sell_price')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN sell_price INTEGER NOT NULL DEFAULT 0 CHECK (sell_price >= 0)'
+    );
+  }
+  if (!shopItemCols.some((c) => c.name === 'daily_passive_bonus')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN daily_passive_bonus INTEGER NOT NULL DEFAULT 0 CHECK (daily_passive_bonus >= 0)'
+    );
+  }
+  if (!shopItemCols.some((c) => c.name === 'tradable')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN tradable INTEGER NOT NULL DEFAULT 1 CHECK (tradable IN (0, 1))'
+    );
+  }
+  if (!shopItemCols.some((c) => c.name === 'stock_remaining')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN stock_remaining INTEGER CHECK (stock_remaining IS NULL OR stock_remaining >= 0)'
+    );
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_passive_daily_unique
+      ON coin_transactions(user_id, reason, granted_date)
+      WHERE reason = 'inventory_passive_bonus' AND granted_date IS NOT NULL;
+  `);
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega')
   syncShopCatalog(db);

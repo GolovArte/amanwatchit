@@ -96,13 +96,28 @@ import {
   updateWatchedReviewRewardSettings,
 } from './services/watchedRewardService.ts';
 import {
+  acceptItemTrade,
+  cancelItemTrade,
+  claimInventoryPassiveBonus,
+  createItemTrade,
+  createShopItemForAdmin,
+  getInventoryPassiveBonusStatus,
   listShopItemsForAdmin,
   listShopItemsForUser,
+  listTradePartners,
   listUserInventory,
+  listUserTrades,
   purchaseShopItem,
+  rejectItemTrade,
+  sellInventoryItem,
   updateShopItemForAdmin,
   useInventoryItem,
 } from './services/shopService.ts';
+import {
+  getCachedShopImage,
+  resolveAndCacheShopImageUrl,
+  type ShopImageFetcher,
+} from './services/shopImageCacheService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -111,6 +126,7 @@ export interface AuthenticatedRequest extends Request {
 export interface CreateAppOptions {
   tmdbClient?: TmdbClient;
   igdbClient?: IgdbClient;
+  shopImageFetcher?: ShopImageFetcher;
 }
 
 function parsePositiveIntParam(raw: string | string[] | undefined, label: string): number {
@@ -1122,15 +1138,131 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  // Admin shop item availability & pricing management
+  router.post('/shop/inventory/:itemId/sell', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const itemId = Array.isArray(req.params.itemId) ? req.params.itemId[0] : req.params.itemId;
+      res.json(sellInventoryItem(db, req.currentUser!.id, itemId, req.body?.quantity));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/shop/inventory/passive-bonus', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getInventoryPassiveBonusStatus(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/shop/inventory/claim-passive-bonus',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(claimInventoryPassiveBonus(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/shop/trade-partners', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listTradePartners(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/shop/trades', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listUserTrades(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/trades', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.status(201).json(createItemTrade(db, req.currentUser!.id, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/trades/:tradeId/accept', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
+      res.json(acceptItemTrade(db, req.currentUser!.id, tradeId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/trades/:tradeId/reject', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
+      res.json(rejectItemTrade(db, req.currentUser!.id, tradeId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/trades/:tradeId/cancel', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
+      res.json(cancelItemTrade(db, req.currentUser!.id, tradeId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Serve server-cached shop item images directly from our server
+  router.get('/shop/images/:imageId', requireAuth, (req, res, next) => {
+    try {
+      const imageId = Array.isArray(req.params.imageId) ? req.params.imageId[0] : req.params.imageId;
+      const image = getCachedShopImage(db, imageId ?? '');
+      res.setHeader('Content-Type', image.content_type);
+      res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+      res.send(image.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin shop item creation, availability, pricing, description, selling, passive bonus & trading management
   router.get('/admin/shop/items', requireAdmin, (_req, res) => {
     res.json(listShopItemsForAdmin(db));
   });
 
-  router.patch('/admin/shop/items/:itemId', requireAdmin, (req, res, next) => {
+  router.post('/admin/shop/items', requireAdmin, async (req, res, next) => {
+    try {
+      const body = { ...(req.body ?? {}) };
+      if (body.icon_url !== undefined) {
+        body.icon_url = await resolveAndCacheShopImageUrl(db, body.icon_url, {
+          imageFetcher: options.shopImageFetcher,
+        });
+      }
+      res.status(201).json(createShopItemForAdmin(db, body));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/shop/items/:itemId', requireAdmin, async (req, res, next) => {
     try {
       const itemId = Array.isArray(req.params.itemId) ? req.params.itemId[0] : req.params.itemId;
-      res.json(updateShopItemForAdmin(db, itemId, req.body ?? {}));
+      const body = { ...(req.body ?? {}) };
+      if (body.icon_url !== undefined) {
+        body.icon_url = await resolveAndCacheShopImageUrl(db, body.icon_url, {
+          imageFetcher: options.shopImageFetcher,
+        });
+      }
+      res.json(updateShopItemForAdmin(db, itemId, body));
     } catch (err) {
       next(err);
     }

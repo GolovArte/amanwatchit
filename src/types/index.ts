@@ -22,7 +22,9 @@ export type TransactionReason =
   | 'minigame_reward'
   | 'watched_review_reward'
   | 'watched_milestone_bonus'
-  | 'shop_purchase';
+  | 'shop_purchase'
+  | 'shop_sell'
+  | 'inventory_passive_bonus';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -521,6 +523,8 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   watched_review_reward: 'Награда за отзыв',
   watched_milestone_bonus: 'Бонус за серию отзывов',
   shop_purchase: 'Покупка в магазине',
+  shop_sell: 'Продажа из инвентаря',
+  inventory_passive_bonus: 'Пассивный бонус инвентаря',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {

@@ -2,18 +2,121 @@ import type { AppDatabase } from '../db/database.ts';
 import {
   SHOP_ITEMS_CATALOG,
   type AdminShopItemDTO,
+  type ClaimPassiveBonusResponseDTO,
+  type InventoryPassiveBonusStatusDTO,
+  type ItemTradeDTO,
+  type ItemTradeStatus,
+  type PassiveBonusBreakdownItemDTO,
   type ShopItemCategory,
   type ShopItemDefinition,
   type ShopItemDTO,
   type ShopItemEffectType,
   type ShopPurchaseResponseDTO,
+  type ShopSellResponseDTO,
   type ShopUseItemResponseDTO,
+  type TradePartnerDTO,
+  type TradePartnerInventoryItemDTO,
   type UserInventoryItemDTO,
 } from '../../src/types/shop.ts';
 import { AppError } from '../core/errors.ts';
+import { getTodayDateKey } from './coinService.ts';
 import { getShopEffectHandler } from './shopEffectRegistry.ts';
 
 const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const VALID_SHOP_CATEGORIES = new Set<ShopItemCategory>([
+  'collectible',
+  'consumable',
+  'cosmetic',
+  'boost',
+]);
+const MAX_PENDING_OUTGOING_TRADES = 20;
+
+const CYRILLIC_TO_LATIN: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'zh', з: 'z',
+  и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch',
+  ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+
+function validateItemName(rawName: unknown): string {
+  if (typeof rawName !== 'string') {
+    throw new AppError(400, 'Название предмета должно быть текстом.');
+  }
+  const trimmed = rawName.trim();
+  if (trimmed.length < 1 || trimmed.length > 80) {
+    throw new AppError(400, 'Название предмета должно содержать от 1 до 80 символов.');
+  }
+  return trimmed;
+}
+
+function validateItemDescription(rawDescription: unknown): string {
+  if (rawDescription === undefined || rawDescription === null) {
+    return '';
+  }
+  if (typeof rawDescription !== 'string') {
+    throw new AppError(400, 'Описание предмета должно быть текстом.');
+  }
+  const trimmed = rawDescription.trim();
+  if (trimmed.length > 500) {
+    throw new AppError(400, 'Описание предмета не должно превышать 500 символов.');
+  }
+  return trimmed;
+}
+
+function validateItemCategory(rawCategory: unknown): ShopItemCategory {
+  if (typeof rawCategory !== 'string' || !VALID_SHOP_CATEGORIES.has(rawCategory as ShopItemCategory)) {
+    throw new AppError(400, 'Некорректная категория предмета.');
+  }
+  return rawCategory as ShopItemCategory;
+}
+
+function validateSafeIconUrl(rawUrl: unknown): string | null {
+  if (rawUrl === undefined || rawUrl === null) {
+    return null;
+  }
+  if (typeof rawUrl !== 'string') {
+    throw new AppError(400, 'Ссылка на изображение должна быть строкой.');
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.length > 500) {
+    throw new AppError(400, 'Ссылка на изображение слишком длинная (максимум 500 символов).');
+  }
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) {
+    throw new AppError(400, 'Ссылка на изображение содержит недопустимые символы.');
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      throw new AppError(400, 'Некорректная относительная ссылка на изображение.');
+    }
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new AppError(400, 'Допустимы только ссылки http://, https:// или относительный путь /...');
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(400, 'Укажите корректную ссылку на изображение (https://... или /assets/...).');
+  }
+}
+
+function slugifyItemName(name: string): string {
+  const transliterated = name
+    .toLowerCase()
+    .split('')
+    .map((ch) => (Object.prototype.hasOwnProperty.call(CYRILLIC_TO_LATIN, ch) ? CYRILLIC_TO_LATIN[ch] : ch))
+    .join('');
+  const slug = transliterated
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return slug || 'item';
+}
 
 interface ShopItemRow {
   id: string;
@@ -25,18 +128,46 @@ interface ShopItemRow {
   icon_url: string | null;
   stackable: number;
   max_per_user: number | null;
+  stock_remaining: number | null;
   effect_type: string;
   effect_payload: string;
   usable: number;
   is_active: number;
+  sellable: number;
+  sell_price: number;
+  daily_passive_bonus: number;
+  tradable: number;
   sort_order: number;
 }
 
 interface InventoryJoinedRow extends ShopItemRow {
   inventory_id: number;
   quantity: number;
+  locked_quantity: number;
   acquired_at: string;
   inventory_updated_at: string;
+}
+
+interface TradeJoinedRow {
+  id: number;
+  status: ItemTradeStatus;
+  sender_id: number;
+  sender_username: string;
+  recipient_id: number;
+  recipient_username: string;
+  offered_item_id: string;
+  offered_item_name: string;
+  offered_item_icon_key: string;
+  offered_item_icon_url: string | null;
+  offered_quantity: number;
+  requested_item_id: string | null;
+  requested_item_name: string | null;
+  requested_item_icon_key: string | null;
+  requested_item_icon_url: string | null;
+  requested_quantity: number;
+  note: string | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 function parseEffectPayload(raw: string | null | undefined): Record<string, unknown> {
@@ -62,12 +193,21 @@ function mapRowToDefinition(row: ShopItemRow): ShopItemDefinition {
     icon_url: row.icon_url ?? null,
     stackable: Boolean(row.stackable),
     max_per_user: row.max_per_user ?? null,
+    stock_remaining: row.stock_remaining ?? null,
     effect_type: (row.effect_type || 'none') as ShopItemEffectType,
     effect_payload: parseEffectPayload(row.effect_payload),
     usable: Boolean(row.usable),
     is_active: Boolean(row.is_active),
+    sellable: Boolean(row.sellable),
+    sell_price: row.sell_price ?? 0,
+    daily_passive_bonus: row.daily_passive_bonus ?? 0,
+    tradable: Boolean(row.tradable),
     sort_order: row.sort_order,
   };
+}
+
+function getEffectiveLimit(def: Pick<ShopItemDefinition, 'stackable' | 'max_per_user'>): number | null {
+  return !def.stackable ? 1 : def.max_per_user;
 }
 
 function validateItemId(rawItemId: unknown): string {
@@ -92,30 +232,110 @@ function validateQuantity(rawQuantity: unknown): number {
   return num;
 }
 
+function getLockedOutgoingQuantity(db: AppDatabase, userId: number, itemId: string): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(offered_quantity), 0) AS locked
+       FROM item_trades
+       WHERE sender_id = ? AND offered_item_id = ? AND status = 'pending'`
+    )
+    .get(userId, itemId) as { locked: number } | undefined;
+  return row?.locked ?? 0;
+}
+
+function getOwnedQuantity(db: AppDatabase, userId: number, itemId: string): number {
+  const row = db
+    .prepare('SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
+    .get(userId, itemId) as { quantity: number } | undefined;
+  return row?.quantity ?? 0;
+}
+
+function decrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): number {
+  const existing = db
+    .prepare('SELECT id, quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
+    .get(userId, itemId) as { id: number; quantity: number } | undefined;
+
+  if (!existing || existing.quantity < amount) {
+    throw new AppError(400, 'В инвентаре недостаточно предметов для выполнения операции.');
+  }
+
+  const remaining = existing.quantity - amount;
+  if (remaining <= 0) {
+    db.prepare('DELETE FROM user_inventory WHERE id = ? AND user_id = ?').run(existing.id, userId);
+    return 0;
+  }
+
+  db.prepare(
+    `UPDATE user_inventory
+     SET quantity = ?, updated_at = datetime('now')
+     WHERE id = ? AND user_id = ?`
+  ).run(remaining, existing.id, userId);
+  return remaining;
+}
+
+function incrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): void {
+  db.prepare(
+    `INSERT INTO user_inventory (user_id, item_id, quantity)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, item_id) DO UPDATE SET
+       quantity = user_inventory.quantity + excluded.quantity,
+       updated_at = datetime('now')`
+  ).run(userId, itemId, amount);
+}
+
+const SHOP_ITEM_COLUMNS = `
+  si.id,
+  si.name,
+  si.description,
+  si.price,
+  si.category,
+  si.icon_key,
+  si.icon_url,
+  si.stackable,
+  si.max_per_user,
+  si.stock_remaining,
+  si.effect_type,
+  si.effect_payload,
+  si.usable,
+  si.is_active,
+  si.sellable,
+  si.sell_price,
+  si.daily_passive_bonus,
+  si.tradable,
+  si.sort_order
+`;
+
 /**
  * Synchronizes built-in declarative items from `SHOP_ITEMS_CATALOG` into `shop_items`.
- * Idempotent and safe to run on every startup without disturbing custom DB-added items.
+ * Idempotent and safe to run on every startup without disturbing custom DB-added items
+ * or admin-customized settings.
  */
 export function syncShopCatalog(db: AppDatabase): void {
   const upsertStmt = db.prepare(`
     INSERT INTO shop_items (
       id, name, description, price, category, icon_key, icon_url,
-      stackable, max_per_user, effect_type, effect_payload, usable, is_active, sort_order
+      stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
+      sellable, sell_price, daily_passive_bonus, tradable, sort_order
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
-      name = excluded.name,
-      description = excluded.description,
+      name = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.name ELSE excluded.name END,
+      description = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.description ELSE excluded.description END,
       price = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.price ELSE excluded.price END,
-      category = excluded.category,
-      icon_key = excluded.icon_key,
-      icon_url = excluded.icon_url,
+      category = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.category ELSE excluded.category END,
+      icon_key = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.icon_key ELSE excluded.icon_key END,
+      icon_url = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.icon_url ELSE excluded.icon_url END,
       stackable = excluded.stackable,
       max_per_user = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.max_per_user ELSE excluded.max_per_user END,
+      stock_remaining = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.stock_remaining ELSE excluded.stock_remaining END,
       effect_type = excluded.effect_type,
       effect_payload = excluded.effect_payload,
       usable = excluded.usable,
       is_active = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.is_active ELSE excluded.is_active END,
+      sellable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.sellable ELSE excluded.sellable END,
+      sell_price = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.sell_price ELSE excluded.sell_price END,
+      daily_passive_bonus = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.daily_passive_bonus ELSE excluded.daily_passive_bonus END,
+      tradable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.tradable ELSE excluded.tradable END,
       sort_order = excluded.sort_order,
       updated_at = datetime('now')
   `);
@@ -132,10 +352,15 @@ export function syncShopCatalog(db: AppDatabase): void {
         item.icon_url ?? null,
         item.stackable ? 1 : 0,
         item.max_per_user,
+        item.stock_remaining,
         item.effect_type,
         JSON.stringify(item.effect_payload ?? {}),
         item.usable ? 1 : 0,
         item.is_active ? 1 : 0,
+        item.sellable ? 1 : 0,
+        item.sell_price,
+        item.daily_passive_bonus,
+        item.tradable ? 1 : 0,
         item.sort_order
       );
     }
@@ -149,14 +374,16 @@ function buildShopItemDto(
   ownedQuantity: number,
   userBalance: number
 ): ShopItemDTO {
-  const effectiveLimit = !def.stackable ? 1 : def.max_per_user;
+  const effectiveLimit = getEffectiveLimit(def);
   const maxReached = effectiveLimit !== null && ownedQuantity >= effectiveLimit;
-  const canPurchase = def.is_active && !maxReached && userBalance >= def.price;
+  const stockSoldOut = def.stock_remaining !== null && def.stock_remaining <= 0;
+  const canPurchase = def.is_active && !maxReached && !stockSoldOut && userBalance >= def.price;
 
   return {
     ...def,
     owned_quantity: ownedQuantity,
     max_reached: maxReached,
+    stock_sold_out: stockSoldOut,
     can_purchase: canPurchase,
   };
 }
@@ -170,20 +397,7 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
   const rows = db
     .prepare(
       `SELECT
-         si.id,
-         si.name,
-         si.description,
-         si.price,
-         si.category,
-         si.icon_key,
-         si.icon_url,
-         si.stackable,
-         si.max_per_user,
-         si.effect_type,
-         si.effect_payload,
-         si.usable,
-         si.is_active,
-         si.sort_order,
+         ${SHOP_ITEM_COLUMNS},
          COALESCE(ui.quantity, 0) AS owned_quantity
        FROM shop_items si
        LEFT JOIN user_inventory ui
@@ -204,22 +418,16 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
       `SELECT
          ui.id AS inventory_id,
          ui.quantity,
+         COALESCE((
+           SELECT SUM(it.offered_quantity)
+           FROM item_trades it
+           WHERE it.sender_id = ui.user_id
+             AND it.offered_item_id = ui.item_id
+             AND it.status = 'pending'
+         ), 0) AS locked_quantity,
          ui.acquired_at,
          ui.updated_at AS inventory_updated_at,
-         si.id,
-         si.name,
-         si.description,
-         si.price,
-         si.category,
-         si.icon_key,
-         si.icon_url,
-         si.stackable,
-         si.max_per_user,
-         si.effect_type,
-         si.effect_payload,
-         si.usable,
-         si.is_active,
-         si.sort_order
+         ${SHOP_ITEM_COLUMNS}
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
        WHERE ui.user_id = ? AND ui.quantity > 0
@@ -231,6 +439,7 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
     id: row.inventory_id,
     item_id: row.id,
     quantity: row.quantity,
+    locked_quantity: row.locked_quantity ?? 0,
     acquired_at: row.acquired_at,
     updated_at: row.inventory_updated_at,
     item: mapRowToDefinition(row),
@@ -248,13 +457,7 @@ export function purchaseShopItem(
 
   const tx = db.transaction(() => {
     const itemRow = db
-      .prepare(
-        `SELECT
-           id, name, description, price, category, icon_key, icon_url,
-           stackable, max_per_user, effect_type, effect_payload, usable, is_active, sort_order
-         FROM shop_items
-         WHERE id = ?`
-      )
+      .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
       .get(itemId) as ShopItemRow | undefined;
 
     if (!itemRow || !itemRow.is_active) {
@@ -271,12 +474,8 @@ export function purchaseShopItem(
       throw new AppError(403, 'Аккаунт пользователя недоступен для покупок.');
     }
 
-    const existingInv = db
-      .prepare('SELECT id, quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
-      .get(userId, itemId) as { id: number; quantity: number } | undefined;
-
-    const currentOwned = existingInv?.quantity ?? 0;
-    const effectiveLimit = !def.stackable ? 1 : def.max_per_user;
+    const currentOwned = getOwnedQuantity(db, userId, itemId);
+    const effectiveLimit = getEffectiveLimit(def);
 
     if (effectiveLimit !== null && currentOwned + quantity > effectiveLimit) {
       throw new AppError(
@@ -285,6 +484,15 @@ export function purchaseShopItem(
           ? 'Этот предмет уже есть в вашем инвентаре.'
           : `Достигнут лимит владения этим предметом (максимум ${effectiveLimit}).`
       );
+    }
+
+    if (def.stock_remaining !== null) {
+      if (def.stock_remaining <= 0) {
+        throw new AppError(400, 'Предмет распродан в магазине.');
+      }
+      if (def.stock_remaining < quantity) {
+        throw new AppError(400, `В магазине осталось только ${def.stock_remaining} шт.`);
+      }
     }
 
     const totalPrice = def.price * quantity;
@@ -317,18 +525,32 @@ export function purchaseShopItem(
       ).run(userId, -totalPrice, itemId);
     }
 
+    let updatedDef = def;
+    if (def.stock_remaining !== null) {
+      const stockUpdate = db
+        .prepare(
+          `UPDATE shop_items
+           SET stock_remaining = stock_remaining - ?, updated_at = datetime('now')
+           WHERE id = ? AND stock_remaining >= ?`
+        )
+        .run(quantity, itemId, quantity);
+
+      if (stockUpdate.changes !== 1) {
+        throw new AppError(400, 'В магазине недостаточно экземпляров этого предмета.');
+      }
+
+      updatedDef = {
+        ...def,
+        stock_remaining: def.stock_remaining - quantity,
+      };
+    }
+
     db.prepare(
       `INSERT INTO shop_purchases (user_id, item_id, quantity, unit_price, total_price)
        VALUES (?, ?, ?, ?, ?)`
     ).run(userId, itemId, quantity, def.price, totalPrice);
 
-    db.prepare(
-      `INSERT INTO user_inventory (user_id, item_id, quantity)
-       VALUES (?, ?, ?)
-       ON CONFLICT(user_id, item_id) DO UPDATE SET
-         quantity = user_inventory.quantity + excluded.quantity,
-         updated_at = datetime('now')`
-    ).run(userId, itemId, quantity);
+    incrementInventory(db, userId, itemId, quantity);
 
     const updatedUser = db
       .prepare('SELECT coins_balance FROM users WHERE id = ?')
@@ -347,21 +569,124 @@ export function purchaseShopItem(
       updated_at: string;
     };
 
+    const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
+
     const inventoryItem: UserInventoryItemDTO = {
       id: updatedInv.id,
-      item_id: def.id,
+      item_id: updatedDef.id,
       quantity: updatedInv.quantity,
+      locked_quantity: lockedQty,
       acquired_at: updatedInv.acquired_at,
       updated_at: updatedInv.updated_at,
-      item: def,
+      item: updatedDef,
     };
 
     return {
-      item: buildShopItemDto(def, updatedInv.quantity, updatedUser.coins_balance),
+      item: buildShopItemDto(updatedDef, updatedInv.quantity, updatedUser.coins_balance),
       inventory_item: inventoryItem,
       coins_balance: updatedUser.coins_balance,
       spent_coins: totalPrice,
       quantity,
+    };
+  });
+
+  return tx.immediate();
+}
+
+/**
+ * Sells owned units of an inventory item back for e-coins atomically.
+ * Respects `sellable`, `sell_price`, and units locked in pending outgoing trades.
+ */
+export function sellInventoryItem(
+  db: AppDatabase,
+  userId: number,
+  rawItemId: unknown,
+  rawQuantity?: unknown
+): ShopSellResponseDTO {
+  const itemId = validateItemId(rawItemId);
+  const quantity = validateQuantity(rawQuantity);
+
+  const tx = db.transaction(() => {
+    const userRow = db
+      .prepare('SELECT id, coins_balance, is_active FROM users WHERE id = ?')
+      .get(userId) as { id: number; coins_balance: number; is_active: number } | undefined;
+
+    if (!userRow || !userRow.is_active) {
+      throw new AppError(403, 'Аккаунт пользователя недоступен.');
+    }
+
+    const row = db
+      .prepare(
+        `SELECT
+           ui.id AS inventory_id,
+           ui.quantity,
+           0 AS locked_quantity,
+           ui.acquired_at,
+           ui.updated_at AS inventory_updated_at,
+           ${SHOP_ITEM_COLUMNS}
+         FROM user_inventory ui
+         JOIN shop_items si ON si.id = ui.item_id
+         WHERE ui.user_id = ? AND ui.item_id = ? AND ui.quantity > 0`
+      )
+      .get(userId, itemId) as InventoryJoinedRow | undefined;
+
+    if (!row) {
+      throw new AppError(404, 'У вас нет этого предмета в инвентаре.');
+    }
+
+    const def = mapRowToDefinition(row);
+    if (!def.sellable) {
+      throw new AppError(400, 'Продажа этого предмета из инвентаря отключена.');
+    }
+
+    if (row.quantity < quantity) {
+      throw new AppError(
+        400,
+        `В инвентаре недостаточно предметов для продажи (у вас ${row.quantity} шт.).`
+      );
+    }
+
+    const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
+    const availableToSell = row.quantity - lockedQty;
+    if (availableToSell < quantity) {
+      throw new AppError(
+        400,
+        availableToSell <= 0
+          ? 'Все экземпляры этого предмета сейчас участвуют в активных обменах. Сначала отмените обмен.'
+          : `Свободно для продажи только ${availableToSell} шт. — остальные зарезервированы в активных обменах.`
+      );
+    }
+
+    const earnedCoins = def.sell_price * quantity;
+    if (!Number.isSafeInteger(earnedCoins) || earnedCoins < 0) {
+      throw new AppError(400, 'Некорректная сумма продажи.');
+    }
+
+    const remainingQuantity = decrementInventory(db, userId, itemId, quantity);
+
+    if (earnedCoins > 0) {
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        earnedCoins,
+        userId
+      );
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+         VALUES (?, ?, 'shop_sell', ?)`
+      ).run(userId, earnedCoins, itemId);
+    }
+
+    const updatedUser = db
+      .prepare('SELECT coins_balance FROM users WHERE id = ?')
+      .get(userId) as { coins_balance: number };
+
+    return {
+      item_id: def.id,
+      item_name: def.name,
+      sold_quantity: quantity,
+      unit_sell_price: def.sell_price,
+      earned_coins: earnedCoins,
+      remaining_quantity: remainingQuantity,
+      coins_balance: updatedUser.coins_balance,
     };
   });
 
@@ -390,22 +715,10 @@ export function useInventoryItem(
         `SELECT
            ui.id AS inventory_id,
            ui.quantity,
+           0 AS locked_quantity,
            ui.acquired_at,
            ui.updated_at AS inventory_updated_at,
-           si.id,
-           si.name,
-           si.description,
-           si.price,
-           si.category,
-           si.icon_key,
-           si.icon_url,
-           si.stackable,
-           si.max_per_user,
-           si.effect_type,
-           si.effect_payload,
-           si.usable,
-           si.is_active,
-           si.sort_order
+           ${SHOP_ITEM_COLUMNS}
          FROM user_inventory ui
          JOIN shop_items si ON si.id = ui.item_id
          WHERE ui.user_id = ? AND ui.item_id = ? AND ui.quantity > 0`
@@ -421,24 +734,17 @@ export function useInventoryItem(
       throw new AppError(400, 'У этого предмета пока нет активного эффекта.');
     }
 
+    const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
+    if (row.quantity - lockedQty < 1) {
+      throw new AppError(400, 'Этот предмет сейчас зарезервирован в активном обмене.');
+    }
+
     const handler = getShopEffectHandler(def.effect_type);
     const execution = handler({ db, userId, item: def, payload });
 
     let remainingQuantity = row.quantity;
     if (execution.consumeUnit) {
-      remainingQuantity = row.quantity - 1;
-      if (remainingQuantity <= 0) {
-        db.prepare('DELETE FROM user_inventory WHERE id = ? AND user_id = ?').run(
-          row.inventory_id,
-          userId
-        );
-      } else {
-        db.prepare(
-          `UPDATE user_inventory
-           SET quantity = quantity - 1, updated_at = datetime('now')
-           WHERE id = ? AND user_id = ?`
-        ).run(row.inventory_id, userId);
-      }
+      remainingQuantity = decrementInventory(db, userId, itemId, 1);
     }
 
     return {
@@ -452,6 +758,740 @@ export function useInventoryItem(
 
   return tx.immediate();
 }
+
+// ---------------------------------------------------------------------------
+// Passive daily bonus for inventory items
+// ---------------------------------------------------------------------------
+
+function buildPassiveBonusStatus(
+  db: AppDatabase,
+  userId: number,
+  dateKey: string
+): InventoryPassiveBonusStatusDTO {
+  const rows = db
+    .prepare(
+      `SELECT
+         si.id AS item_id,
+         si.name AS item_name,
+         ui.quantity,
+         si.daily_passive_bonus AS bonus_per_unit
+       FROM user_inventory ui
+       JOIN shop_items si ON si.id = ui.item_id
+       WHERE ui.user_id = ? AND ui.quantity > 0 AND si.daily_passive_bonus > 0
+       ORDER BY si.daily_passive_bonus DESC, si.sort_order ASC, si.id ASC`
+    )
+    .all(userId) as Array<{
+    item_id: string;
+    item_name: string;
+    quantity: number;
+    bonus_per_unit: number;
+  }>;
+
+  const breakdown: PassiveBonusBreakdownItemDTO[] = rows.map((r) => ({
+    item_id: r.item_id,
+    item_name: r.item_name,
+    quantity: r.quantity,
+    bonus_per_unit: r.bonus_per_unit,
+    subtotal: r.quantity * r.bonus_per_unit,
+  }));
+
+  const totalDailyBonus = breakdown.reduce((sum, entry) => sum + entry.subtotal, 0);
+
+  const claimedRow = db
+    .prepare(
+      `SELECT amount
+       FROM coin_transactions
+       WHERE user_id = ? AND reason = 'inventory_passive_bonus' AND granted_date = ?`
+    )
+    .get(userId, dateKey) as { amount: number } | undefined;
+
+  return {
+    date_key: dateKey,
+    total_daily_bonus: totalDailyBonus,
+    claimed_today: Boolean(claimedRow),
+    claimed_amount_today: claimedRow?.amount ?? 0,
+    breakdown,
+  };
+}
+
+export function getInventoryPassiveBonusStatus(
+  db: AppDatabase,
+  userId: number,
+  dateKey = getTodayDateKey()
+): InventoryPassiveBonusStatusDTO {
+  return buildPassiveBonusStatus(db, userId, dateKey);
+}
+
+/**
+ * Idempotently grants today's passive daily bonus from owned inventory items.
+ * Protected by both SQLite IMMEDIATE transaction and a unique index on
+ * (user_id, reason, granted_date) where reason = 'inventory_passive_bonus'.
+ */
+export function claimInventoryPassiveBonus(
+  db: AppDatabase,
+  userId: number,
+  dateKey = getTodayDateKey()
+): ClaimPassiveBonusResponseDTO {
+  const tx = db.transaction(() => {
+    const user = db
+      .prepare('SELECT id, coins_balance, is_active FROM users WHERE id = ?')
+      .get(userId) as { id: number; coins_balance: number; is_active: number } | undefined;
+
+    if (!user || !user.is_active) {
+      return {
+        granted: false,
+        amount: 0,
+        coins_balance: user?.coins_balance ?? 0,
+        status: buildPassiveBonusStatus(db, userId, dateKey),
+      };
+    }
+
+    const statusBefore = buildPassiveBonusStatus(db, userId, dateKey);
+    if (statusBefore.claimed_today || statusBefore.total_daily_bonus <= 0) {
+      return {
+        granted: false,
+        amount: 0,
+        coins_balance: user.coins_balance,
+        status: statusBefore,
+      };
+    }
+
+    const bonusAmount = statusBefore.total_daily_bonus;
+    const primaryItemId = statusBefore.breakdown.length === 1 ? statusBefore.breakdown[0].item_id : null;
+
+    try {
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id, granted_date)
+         VALUES (?, ?, 'inventory_passive_bonus', ?, ?)`
+      ).run(userId, bonusAmount, primaryItemId, dateKey);
+
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        bonusAmount,
+        userId
+      );
+
+      const updated = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(userId) as { coins_balance: number };
+
+      return {
+        granted: true,
+        amount: bonusAmount,
+        coins_balance: updated.coins_balance,
+        status: buildPassiveBonusStatus(db, userId, dateKey),
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.includes('UNIQUE constraint failed')) {
+        return {
+          granted: false,
+          amount: 0,
+          coins_balance: user.coins_balance,
+          status: buildPassiveBonusStatus(db, userId, dateKey),
+        };
+      }
+      throw err;
+    }
+  });
+
+  return tx.immediate();
+}
+
+export function grantInventoryPassiveBonusToAllActiveUsers(
+  db: AppDatabase,
+  dateKey = getTodayDateKey()
+): { processedUsers: number; grantedCount: number } {
+  const candidates = db
+    .prepare(
+      `SELECT DISTINCT u.id
+       FROM users u
+       JOIN user_inventory ui ON ui.user_id = u.id AND ui.quantity > 0
+       JOIN shop_items si ON si.id = ui.item_id AND si.daily_passive_bonus > 0
+       WHERE u.is_active = 1`
+    )
+    .all() as Array<{ id: number }>;
+
+  let grantedCount = 0;
+  for (const row of candidates) {
+    const res = claimInventoryPassiveBonus(db, row.id, dateKey);
+    if (res.granted) {
+      grantedCount += 1;
+    }
+  }
+
+  return { processedUsers: candidates.length, grantedCount };
+}
+
+// ---------------------------------------------------------------------------
+// Peer-to-peer inventory trading
+// ---------------------------------------------------------------------------
+
+function getTradeByIdHydrated(db: AppDatabase, tradeId: number): ItemTradeDTO {
+  const row = db
+    .prepare(
+      `SELECT
+         it.id,
+         it.status,
+         it.sender_id,
+         su.username AS sender_username,
+         it.recipient_id,
+         ru.username AS recipient_username,
+         it.offered_item_id,
+         osi.name AS offered_item_name,
+         osi.icon_key AS offered_item_icon_key,
+         osi.icon_url AS offered_item_icon_url,
+         it.offered_quantity,
+         it.requested_item_id,
+         rsi.name AS requested_item_name,
+         rsi.icon_key AS requested_item_icon_key,
+         rsi.icon_url AS requested_item_icon_url,
+         it.requested_quantity,
+         it.note,
+         it.created_at,
+         it.resolved_at
+       FROM item_trades it
+       JOIN users su ON su.id = it.sender_id
+       JOIN users ru ON ru.id = it.recipient_id
+       JOIN shop_items osi ON osi.id = it.offered_item_id
+       LEFT JOIN shop_items rsi ON rsi.id = it.requested_item_id
+       WHERE it.id = ?`
+    )
+    .get(tradeId) as TradeJoinedRow | undefined;
+
+  if (!row) {
+    throw new AppError(404, 'Предложение обмена не найдено.');
+  }
+
+  return {
+    id: row.id,
+    status: row.status,
+    sender_id: row.sender_id,
+    sender_username: row.sender_username,
+    recipient_id: row.recipient_id,
+    recipient_username: row.recipient_username,
+    offered_item_id: row.offered_item_id,
+    offered_item_name: row.offered_item_name,
+    offered_item_icon_key: row.offered_item_icon_key,
+    offered_item_icon_url: row.offered_item_icon_url ?? null,
+    offered_quantity: row.offered_quantity,
+    requested_item_id: row.requested_item_id ?? null,
+    requested_item_name: row.requested_item_name ?? null,
+    requested_item_icon_key: row.requested_item_icon_key ?? null,
+    requested_item_icon_url: row.requested_item_icon_url ?? null,
+    requested_quantity: row.requested_quantity ?? 0,
+    note: row.note ?? null,
+    created_at: row.created_at,
+    resolved_at: row.resolved_at ?? null,
+  };
+}
+
+export function listTradePartners(db: AppDatabase, currentUserId: number): TradePartnerDTO[] {
+  const users = db
+    .prepare(
+      `SELECT id, username, role
+       FROM users
+       WHERE is_active = 1 AND id != ?
+       ORDER BY LOWER(username) ASC, id ASC`
+    )
+    .all(currentUserId) as Array<{ id: number; username: string; role: 'user' | 'premium' | 'admin' }>;
+
+  const invRows = db
+    .prepare(
+      `SELECT
+         ui.user_id,
+         ui.item_id,
+         ui.quantity,
+         COALESCE((
+           SELECT SUM(it.offered_quantity)
+           FROM item_trades it
+           WHERE it.sender_id = ui.user_id
+             AND it.offered_item_id = ui.item_id
+             AND it.status = 'pending'
+         ), 0) AS locked_quantity,
+         si.name,
+         si.icon_key,
+         si.icon_url,
+         si.category,
+         si.max_per_user,
+         si.stackable,
+         si.daily_passive_bonus,
+         si.sell_price,
+         si.sellable
+       FROM user_inventory ui
+       JOIN shop_items si ON si.id = ui.item_id
+       WHERE ui.user_id != ? AND ui.quantity > 0 AND si.tradable = 1
+       ORDER BY si.sort_order ASC, si.id ASC`
+    )
+    .all(currentUserId) as Array<{
+    user_id: number;
+    item_id: string;
+    quantity: number;
+    locked_quantity: number;
+    name: string;
+    icon_key: string;
+    icon_url: string | null;
+    category: string;
+    max_per_user: number | null;
+    stackable: number;
+    daily_passive_bonus: number;
+    sell_price: number;
+    sellable: number;
+  }>;
+
+  const byUser = new Map<number, TradePartnerInventoryItemDTO[]>();
+  for (const row of invRows) {
+    const available = Math.max(0, row.quantity - (row.locked_quantity ?? 0));
+    if (available <= 0) continue;
+    const list = byUser.get(row.user_id) ?? [];
+    list.push({
+      item_id: row.item_id,
+      name: row.name,
+      icon_key: row.icon_key,
+      icon_url: row.icon_url ?? null,
+      category: (row.category || 'collectible') as ShopItemCategory,
+      quantity: row.quantity,
+      available_quantity: available,
+      max_per_user: row.max_per_user ?? null,
+      stackable: Boolean(row.stackable),
+      daily_passive_bonus: row.daily_passive_bonus ?? 0,
+      sell_price: row.sell_price ?? 0,
+      sellable: Boolean(row.sellable),
+    });
+    byUser.set(row.user_id, list);
+  }
+
+  return users.map((u) => ({
+    id: u.id,
+    username: u.username,
+    role: u.role,
+    tradable_items: byUser.get(u.id) ?? [],
+  }));
+}
+
+export function listUserTrades(db: AppDatabase, userId: number, limit = 100): ItemTradeDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         it.id,
+         it.status,
+         it.sender_id,
+         su.username AS sender_username,
+         it.recipient_id,
+         ru.username AS recipient_username,
+         it.offered_item_id,
+         osi.name AS offered_item_name,
+         osi.icon_key AS offered_item_icon_key,
+         osi.icon_url AS offered_item_icon_url,
+         it.offered_quantity,
+         it.requested_item_id,
+         rsi.name AS requested_item_name,
+         rsi.icon_key AS requested_item_icon_key,
+         rsi.icon_url AS requested_item_icon_url,
+         it.requested_quantity,
+         it.note,
+         it.created_at,
+         it.resolved_at
+       FROM item_trades it
+       JOIN users su ON su.id = it.sender_id
+       JOIN users ru ON ru.id = it.recipient_id
+       JOIN shop_items osi ON osi.id = it.offered_item_id
+       LEFT JOIN shop_items rsi ON rsi.id = it.requested_item_id
+       WHERE it.sender_id = ? OR it.recipient_id = ?
+       ORDER BY CASE WHEN it.status = 'pending' THEN 0 ELSE 1 END ASC, it.id DESC
+       LIMIT ?`
+    )
+    .all(userId, userId, limit) as TradeJoinedRow[];
+
+  return rows.map((row) => ({
+    id: row.id,
+    status: row.status,
+    sender_id: row.sender_id,
+    sender_username: row.sender_username,
+    recipient_id: row.recipient_id,
+    recipient_username: row.recipient_username,
+    offered_item_id: row.offered_item_id,
+    offered_item_name: row.offered_item_name,
+    offered_item_icon_key: row.offered_item_icon_key,
+    offered_item_icon_url: row.offered_item_icon_url ?? null,
+    offered_quantity: row.offered_quantity,
+    requested_item_id: row.requested_item_id ?? null,
+    requested_item_name: row.requested_item_name ?? null,
+    requested_item_icon_key: row.requested_item_icon_key ?? null,
+    requested_item_icon_url: row.requested_item_icon_url ?? null,
+    requested_quantity: row.requested_quantity ?? 0,
+    note: row.note ?? null,
+    created_at: row.created_at,
+    resolved_at: row.resolved_at ?? null,
+  }));
+}
+
+function assertTransferLimits(
+  db: AppDatabase,
+  senderId: number,
+  recipientId: number,
+  offeredDef: ShopItemDefinition,
+  offeredQty: number,
+  requestedDef: ShopItemDefinition | null,
+  requestedQty: number
+): void {
+  const sameItem = Boolean(requestedDef && requestedDef.id === offeredDef.id);
+
+  // Check recipient's resulting quantity of offered item
+  const recipientOfferedLimit = getEffectiveLimit(offeredDef);
+  if (recipientOfferedLimit !== null) {
+    const recipientCurrent = getOwnedQuantity(db, recipientId, offeredDef.id);
+    const recipientAfter = recipientCurrent + offeredQty - (sameItem ? requestedQty : 0);
+    if (recipientAfter > recipientOfferedLimit) {
+      throw new AppError(
+        400,
+        `У получателя будет превышен лимит владения предметом «${offeredDef.name}» (максимум ${recipientOfferedLimit} шт.).`
+      );
+    }
+  }
+
+  // Check sender's resulting quantity of requested item
+  if (requestedDef && requestedQty > 0) {
+    const senderRequestedLimit = getEffectiveLimit(requestedDef);
+    if (senderRequestedLimit !== null) {
+      const senderCurrent = getOwnedQuantity(db, senderId, requestedDef.id);
+      const senderAfter = senderCurrent + requestedQty - (sameItem ? offeredQty : 0);
+      if (senderAfter > senderRequestedLimit) {
+        throw new AppError(
+          400,
+          `У отправителя будет превышен лимит владения предметом «${requestedDef.name}» (максимум ${senderRequestedLimit} шт.).`
+        );
+      }
+    }
+  }
+}
+
+export function createItemTrade(
+  db: AppDatabase,
+  senderId: number,
+  payload: {
+    recipient_user_id?: unknown;
+    offered_item_id?: unknown;
+    offered_quantity?: unknown;
+    requested_item_id?: unknown;
+    requested_quantity?: unknown;
+    note?: unknown;
+  }
+): ItemTradeDTO {
+  const recipientId = Number(payload.recipient_user_id);
+  if (!Number.isInteger(recipientId) || recipientId <= 0) {
+    throw new AppError(400, 'Выберите корректного получателя обмена.');
+  }
+  if (recipientId === senderId) {
+    throw new AppError(400, 'Нельзя отправить предложение обмена самому себе.');
+  }
+
+  const offeredItemId = validateItemId(payload.offered_item_id);
+  const offeredQuantity = validateQuantity(payload.offered_quantity);
+
+  let requestedItemId: string | null = null;
+  let requestedQuantity = 0;
+  if (
+    payload.requested_item_id !== undefined &&
+    payload.requested_item_id !== null &&
+    String(payload.requested_item_id).trim() !== ''
+  ) {
+    requestedItemId = validateItemId(payload.requested_item_id);
+    requestedQuantity = validateQuantity(payload.requested_quantity);
+  }
+
+  if (requestedItemId === offeredItemId && requestedQuantity === offeredQuantity) {
+    throw new AppError(400, 'Нельзя обменять одинаковые предметы в равном количестве.');
+  }
+
+  let cleanNote: string | null = null;
+  if (payload.note !== undefined && payload.note !== null) {
+    if (typeof payload.note !== 'string') {
+      throw new AppError(400, 'Комментарий к обмену должен быть текстом.');
+    }
+    const trimmed = payload.note.trim();
+    if (trimmed.length > 200) {
+      throw new AppError(400, 'Комментарий к обмену не должен превышать 200 символов.');
+    }
+    cleanNote = trimmed.length > 0 ? trimmed : null;
+  }
+
+  const tx = db.transaction(() => {
+    const sender = db
+      .prepare('SELECT id, is_active FROM users WHERE id = ?')
+      .get(senderId) as { id: number; is_active: number } | undefined;
+    if (!sender || !sender.is_active) {
+      throw new AppError(403, 'Ваш аккаунт недоступен для обмена.');
+    }
+
+    const recipient = db
+      .prepare('SELECT id, is_active FROM users WHERE id = ?')
+      .get(recipientId) as { id: number; is_active: number } | undefined;
+    if (!recipient || !recipient.is_active) {
+      throw new AppError(404, 'Пользователь-получатель не найден.');
+    }
+
+    const pendingCount = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM item_trades WHERE sender_id = ? AND status = 'pending'")
+        .get(senderId) as { cnt: number }
+    ).cnt;
+    if (pendingCount >= MAX_PENDING_OUTGOING_TRADES) {
+      throw new AppError(
+        400,
+        `У вас уже слишком много активных исходящих обменов (максимум ${MAX_PENDING_OUTGOING_TRADES}).`
+      );
+    }
+
+    const offeredRow = db
+      .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+      .get(offeredItemId) as ShopItemRow | undefined;
+    if (!offeredRow) {
+      throw new AppError(404, 'Предлагаемый предмет не найден.');
+    }
+    const offeredDef = mapRowToDefinition(offeredRow);
+    if (!offeredDef.tradable) {
+      throw new AppError(400, `Предмет «${offeredDef.name}» нельзя обменивать между игроками.`);
+    }
+
+    const senderOwned = getOwnedQuantity(db, senderId, offeredItemId);
+    const senderLocked = getLockedOutgoingQuantity(db, senderId, offeredItemId);
+    const senderAvailable = senderOwned - senderLocked;
+    if (senderAvailable < offeredQuantity) {
+      throw new AppError(
+        400,
+        senderAvailable <= 0
+          ? 'У вас нет свободных экземпляров этого предмета для обмена.'
+          : `Для обмена доступно только ${senderAvailable} шт. этого предмета.`
+      );
+    }
+
+    let requestedDef: ShopItemDefinition | null = null;
+    if (requestedItemId) {
+      const requestedRow = db
+        .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+        .get(requestedItemId) as ShopItemRow | undefined;
+      if (!requestedRow) {
+        throw new AppError(404, 'Запрашиваемый предмет не найден.');
+      }
+      requestedDef = mapRowToDefinition(requestedRow);
+      if (!requestedDef.tradable) {
+        throw new AppError(400, `Предмет «${requestedDef.name}» нельзя обменивать между игроками.`);
+      }
+
+      const recipientOwned = getOwnedQuantity(db, recipientId, requestedItemId);
+      const recipientLocked = getLockedOutgoingQuantity(db, recipientId, requestedItemId);
+      if (recipientOwned - recipientLocked < requestedQuantity) {
+        throw new AppError(
+          400,
+          `У выбранного игрока недостаточно свободных экземпляров предмета «${requestedDef.name}».`
+        );
+      }
+    }
+
+    assertTransferLimits(
+      db,
+      senderId,
+      recipientId,
+      offeredDef,
+      offeredQuantity,
+      requestedDef,
+      requestedQuantity
+    );
+
+    const insertRes = db
+      .prepare(
+        `INSERT INTO item_trades (
+           sender_id, recipient_id,
+           offered_item_id, offered_quantity,
+           requested_item_id, requested_quantity,
+           note, status
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`
+      )
+      .run(
+        senderId,
+        recipientId,
+        offeredItemId,
+        offeredQuantity,
+        requestedItemId,
+        requestedQuantity,
+        cleanNote
+      );
+
+    return getTradeByIdHydrated(db, Number(insertRes.lastInsertRowid));
+  });
+
+  return tx.immediate();
+}
+
+export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: number): ItemTradeDTO {
+  const tx = db.transaction(() => {
+    const trade = db
+      .prepare('SELECT * FROM item_trades WHERE id = ?')
+      .get(tradeId) as
+      | {
+          id: number;
+          sender_id: number;
+          recipient_id: number;
+          offered_item_id: string;
+          offered_quantity: number;
+          requested_item_id: string | null;
+          requested_quantity: number;
+          status: ItemTradeStatus;
+        }
+      | undefined;
+
+    if (!trade) {
+      throw new AppError(404, 'Предложение обмена не найдено.');
+    }
+    if (trade.recipient_id !== recipientId) {
+      throw new AppError(403, 'Принять этот обмен может только получатель предложения.');
+    }
+    if (trade.status !== 'pending') {
+      throw new AppError(400, 'Этот обмен уже завершён или отменён.');
+    }
+
+    const offeredRow = db
+      .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+      .get(trade.offered_item_id) as ShopItemRow | undefined;
+    if (!offeredRow) {
+      throw new AppError(404, 'Предлагаемый предмет больше не существует.');
+    }
+    const offeredDef = mapRowToDefinition(offeredRow);
+    if (!offeredDef.tradable) {
+      throw new AppError(400, `Администратор отключил обмен для предмета «${offeredDef.name}».`);
+    }
+
+    let requestedDef: ShopItemDefinition | null = null;
+    if (trade.requested_item_id && trade.requested_quantity > 0) {
+      const requestedRow = db
+        .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+        .get(trade.requested_item_id) as ShopItemRow | undefined;
+      if (!requestedRow) {
+        throw new AppError(404, 'Запрашиваемый предмет больше не существует.');
+      }
+      requestedDef = mapRowToDefinition(requestedRow);
+      if (!requestedDef.tradable) {
+        throw new AppError(
+          400,
+          `Администратор отключил обмен для предмета «${requestedDef.name}».`
+        );
+      }
+    }
+
+    // Verify both parties still own the required quantities
+    const senderOwned = getOwnedQuantity(db, trade.sender_id, trade.offered_item_id);
+    if (senderOwned < trade.offered_quantity) {
+      throw new AppError(400, 'У отправителя больше нет нужного количества предлагаемого предмета.');
+    }
+
+    if (requestedDef && trade.requested_quantity > 0) {
+      const recipientOwned = getOwnedQuantity(db, recipientId, requestedDef.id);
+      const recipientLocked = getLockedOutgoingQuantity(db, recipientId, requestedDef.id);
+      if (recipientOwned - recipientLocked < trade.requested_quantity) {
+        throw new AppError(
+          400,
+          `У вас недостаточно свободных экземпляров предмета «${requestedDef.name}» для завершения обмена.`
+        );
+      }
+    }
+
+    assertTransferLimits(
+      db,
+      trade.sender_id,
+      recipientId,
+      offeredDef,
+      trade.offered_quantity,
+      requestedDef,
+      trade.requested_quantity
+    );
+
+    const statusUpdate = db
+      .prepare(
+        `UPDATE item_trades
+         SET status = 'accepted', resolved_at = datetime('now')
+         WHERE id = ? AND recipient_id = ? AND status = 'pending'`
+      )
+      .run(tradeId, recipientId);
+
+    if (statusUpdate.changes !== 1) {
+      throw new AppError(400, 'Этот обмен уже был обработан.');
+    }
+
+    // Perform atomic swap
+    decrementInventory(db, trade.sender_id, trade.offered_item_id, trade.offered_quantity);
+    incrementInventory(db, recipientId, trade.offered_item_id, trade.offered_quantity);
+
+    if (requestedDef && trade.requested_quantity > 0) {
+      decrementInventory(db, recipientId, requestedDef.id, trade.requested_quantity);
+      incrementInventory(db, trade.sender_id, requestedDef.id, trade.requested_quantity);
+    }
+
+    return getTradeByIdHydrated(db, tradeId);
+  });
+
+  return tx.immediate();
+}
+
+export function rejectItemTrade(db: AppDatabase, recipientId: number, tradeId: number): ItemTradeDTO {
+  const tx = db.transaction(() => {
+    const trade = db
+      .prepare('SELECT id, recipient_id, status FROM item_trades WHERE id = ?')
+      .get(tradeId) as { id: number; recipient_id: number; status: ItemTradeStatus } | undefined;
+
+    if (!trade) {
+      throw new AppError(404, 'Предложение обмена не найдено.');
+    }
+    if (trade.recipient_id !== recipientId) {
+      throw new AppError(403, 'Отклонить этот обмен может только получатель предложения.');
+    }
+    if (trade.status !== 'pending') {
+      throw new AppError(400, 'Этот обмен уже завершён или отменён.');
+    }
+
+    db.prepare(
+      `UPDATE item_trades
+       SET status = 'rejected', resolved_at = datetime('now')
+       WHERE id = ? AND recipient_id = ? AND status = 'pending'`
+    ).run(tradeId, recipientId);
+
+    return getTradeByIdHydrated(db, tradeId);
+  });
+
+  return tx.immediate();
+}
+
+export function cancelItemTrade(db: AppDatabase, senderId: number, tradeId: number): ItemTradeDTO {
+  const tx = db.transaction(() => {
+    const trade = db
+      .prepare('SELECT id, sender_id, status FROM item_trades WHERE id = ?')
+      .get(tradeId) as { id: number; sender_id: number; status: ItemTradeStatus } | undefined;
+
+    if (!trade) {
+      throw new AppError(404, 'Предложение обмена не найдено.');
+    }
+    if (trade.sender_id !== senderId) {
+      throw new AppError(403, 'Отменить этот обмен может только его отправитель.');
+    }
+    if (trade.status !== 'pending') {
+      throw new AppError(400, 'Этот обмен уже завершён или отменён.');
+    }
+
+    db.prepare(
+      `UPDATE item_trades
+       SET status = 'cancelled', resolved_at = datetime('now')
+       WHERE id = ? AND sender_id = ? AND status = 'pending'`
+    ).run(tradeId, senderId);
+
+    return getTradeByIdHydrated(db, tradeId);
+  });
+
+  return tx.immediate();
+}
+
+// ---------------------------------------------------------------------------
+// Admin shop item configuration
+// ---------------------------------------------------------------------------
 
 interface AdminShopItemRow extends ShopItemRow {
   admin_customized: number;
@@ -474,21 +1514,8 @@ export function listShopItemsForAdmin(db: AppDatabase): AdminShopItemDTO[] {
   const rows = db
     .prepare(
       `SELECT
-         si.id,
-         si.name,
-         si.description,
-         si.price,
-         si.category,
-         si.icon_key,
-         si.icon_url,
-         si.stackable,
-         si.max_per_user,
-         si.effect_type,
-         si.effect_payload,
-         si.usable,
-         si.is_active,
+         ${SHOP_ITEM_COLUMNS},
          si.admin_customized,
-         si.sort_order,
          si.updated_at,
          COALESCE((SELECT SUM(sp.quantity) FROM shop_purchases sp WHERE sp.item_id = si.id), 0) AS total_sold_units,
          COALESCE((SELECT COUNT(*) FROM user_inventory ui WHERE ui.item_id = si.id AND ui.quantity > 0), 0) AS owners_count
@@ -500,26 +1527,251 @@ export function listShopItemsForAdmin(db: AppDatabase): AdminShopItemDTO[] {
   return rows.map(mapAdminRowToDto);
 }
 
+export function createShopItemForAdmin(
+  db: AppDatabase,
+  payload: {
+    id?: unknown;
+    name?: unknown;
+    description?: unknown;
+    price?: unknown;
+    category?: unknown;
+    icon_key?: unknown;
+    icon_url?: unknown;
+    max_per_user?: unknown;
+    stock_remaining?: unknown;
+    is_active?: unknown;
+    sellable?: unknown;
+    sell_price?: unknown;
+    daily_passive_bonus?: unknown;
+    tradable?: unknown;
+  }
+): AdminShopItemDTO {
+  const name = validateItemName(payload.name);
+  const description = validateItemDescription(payload.description);
+  const category =
+    payload.category !== undefined && payload.category !== null && payload.category !== ''
+      ? validateItemCategory(payload.category)
+      : 'collectible';
+  const iconUrl = validateSafeIconUrl(payload.icon_url);
+  const explicitIconKey =
+    typeof payload.icon_key === 'string' && payload.icon_key.trim().length > 0
+      ? validateItemId(payload.icon_key)
+      : null;
+
+  const parsedPrice = payload.price === undefined || payload.price === '' ? 10 : Number(payload.price);
+  if (!Number.isInteger(parsedPrice) || parsedPrice < 0 || parsedPrice > 1_000_000) {
+    throw new AppError(400, 'Цена должна быть целым числом от 0 до 1 000 000.');
+  }
+
+  let parsedMaxPerUser: number | null = null;
+  if (
+    payload.max_per_user !== undefined &&
+    payload.max_per_user !== null &&
+    payload.max_per_user !== ''
+  ) {
+    const n = Number(payload.max_per_user);
+    if (!Number.isInteger(n) || n < 1 || n > 999) {
+      throw new AppError(400, 'Лимит на пользователя должен быть целым числом от 1 до 999 или пустым.');
+    }
+    parsedMaxPerUser = n;
+  }
+
+  let parsedStockRemaining: number | null = null;
+  if (
+    payload.stock_remaining !== undefined &&
+    payload.stock_remaining !== null &&
+    payload.stock_remaining !== ''
+  ) {
+    const n = Number(payload.stock_remaining);
+    if (!Number.isInteger(n) || n < 0 || n > 1_000_000) {
+      throw new AppError(400, 'Количество в магазине должно быть целым числом от 0 до 1 000 000 или пустым.');
+    }
+    parsedStockRemaining = n;
+  }
+
+  const isActive = payload.is_active === undefined ? true : payload.is_active;
+  if (typeof isActive !== 'boolean') {
+    throw new AppError(400, 'Поле наличия (is_active) должно быть логическим значением.');
+  }
+
+  const sellable = payload.sellable === undefined ? true : payload.sellable;
+  if (typeof sellable !== 'boolean') {
+    throw new AppError(400, 'Поле возможности продажи (sellable) должно быть логическим значением.');
+  }
+
+  const parsedSellPrice =
+    payload.sell_price === undefined || payload.sell_price === ''
+      ? Math.floor(parsedPrice / 2)
+      : Number(payload.sell_price);
+  if (!Number.isInteger(parsedSellPrice) || parsedSellPrice < 0 || parsedSellPrice > 1_000_000) {
+    throw new AppError(400, 'Цена продажи должна быть целым числом от 0 до 1 000 000.');
+  }
+
+  const parsedPassiveBonus =
+    payload.daily_passive_bonus === undefined || payload.daily_passive_bonus === ''
+      ? 0
+      : Number(payload.daily_passive_bonus);
+  if (!Number.isInteger(parsedPassiveBonus) || parsedPassiveBonus < 0 || parsedPassiveBonus > 10_000) {
+    throw new AppError(400, 'Пассивный ежедневный бонус должен быть целым числом от 0 до 10 000.');
+  }
+
+  const tradable = payload.tradable === undefined ? true : payload.tradable;
+  if (typeof tradable !== 'boolean') {
+    throw new AppError(400, 'Поле возможности обмена (tradable) должно быть логическим значением.');
+  }
+
+  const explicitIdRaw =
+    typeof payload.id === 'string' && payload.id.trim().length > 0 ? payload.id.trim() : null;
+  if (explicitIdRaw !== null && !VALID_ITEM_ID_RE.test(explicitIdRaw)) {
+    throw new AppError(
+      400,
+      'ID предмета может содержать только латинские буквы, цифры, «_» и «-» (до 64 символов).'
+    );
+  }
+
+  const tx = db.transaction(() => {
+    let finalId: string;
+    if (explicitIdRaw !== null) {
+      finalId = explicitIdRaw.toLowerCase();
+      const conflict = db.prepare('SELECT id FROM shop_items WHERE id = ?').get(finalId);
+      if (conflict) {
+        throw new AppError(409, `Предмет с ID «${finalId}» уже существует.`);
+      }
+    } else {
+      const baseSlug = slugifyItemName(name);
+      finalId = baseSlug;
+      let suffix = 2;
+      while (db.prepare('SELECT id FROM shop_items WHERE id = ?').get(finalId)) {
+        finalId = `${baseSlug}_${suffix}`;
+        suffix += 1;
+      }
+    }
+
+    const maxSortRow = db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM shop_items')
+      .get() as { max_sort: number };
+    const nextSortOrder = (maxSortRow?.max_sort ?? 0) + 10;
+
+    const finalIconKey = explicitIconKey ?? finalId;
+
+    db.prepare(
+      `INSERT INTO shop_items (
+         id, name, description, price, category, icon_key, icon_url,
+         stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
+         sellable, sell_price, daily_passive_bonus, tradable, sort_order, admin_customized
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'none', '{}', 0, ?, ?, ?, ?, ?, ?, 1)`
+    ).run(
+      finalId,
+      name,
+      description,
+      parsedPrice,
+      category,
+      finalIconKey,
+      iconUrl,
+      parsedMaxPerUser,
+      parsedStockRemaining,
+      isActive ? 1 : 0,
+      sellable ? 1 : 0,
+      parsedSellPrice,
+      parsedPassiveBonus,
+      tradable ? 1 : 0,
+      nextSortOrder
+    );
+
+    const created = db
+      .prepare(
+        `SELECT
+           ${SHOP_ITEM_COLUMNS},
+           si.admin_customized,
+           si.updated_at,
+           0 AS total_sold_units,
+           0 AS owners_count
+         FROM shop_items si
+         WHERE si.id = ?`
+      )
+      .get(finalId) as AdminShopItemRow;
+
+    return mapAdminRowToDto(created);
+  });
+
+  return tx.immediate();
+}
+
 export function updateShopItemForAdmin(
   db: AppDatabase,
   rawItemId: unknown,
   updates: {
+    name?: unknown;
+    description?: unknown;
+    category?: unknown;
+    icon_key?: unknown;
+    icon_url?: unknown;
     is_active?: unknown;
     price?: unknown;
     max_per_user?: unknown;
+    stock_remaining?: unknown;
+    sellable?: unknown;
+    sell_price?: unknown;
+    daily_passive_bonus?: unknown;
+    tradable?: unknown;
   }
 ): AdminShopItemDTO {
   const itemId = validateItemId(rawItemId);
 
   const tx = db.transaction(() => {
     const existing = db
-      .prepare('SELECT id, price, is_active, max_per_user FROM shop_items WHERE id = ?')
+      .prepare(
+        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable
+         FROM shop_items
+         WHERE id = ?`
+      )
       .get(itemId) as
-      | { id: string; price: number; is_active: number; max_per_user: number | null }
+      | {
+          id: string;
+          name: string;
+          description: string;
+          category: string;
+          icon_key: string;
+          icon_url: string | null;
+          price: number;
+          is_active: number;
+          max_per_user: number | null;
+          stock_remaining: number | null;
+          sellable: number;
+          sell_price: number;
+          daily_passive_bonus: number;
+          tradable: number;
+        }
       | undefined;
 
     if (!existing) {
       throw new AppError(404, 'Предмет не найден в магазине.');
+    }
+
+    let nextName = existing.name;
+    if (updates.name !== undefined) {
+      nextName = validateItemName(updates.name);
+    }
+
+    let nextDescription = existing.description;
+    if (updates.description !== undefined) {
+      nextDescription = validateItemDescription(updates.description);
+    }
+
+    let nextCategory = existing.category;
+    if (updates.category !== undefined) {
+      nextCategory = validateItemCategory(updates.category);
+    }
+
+    let nextIconKey = existing.icon_key;
+    if (updates.icon_key !== undefined) {
+      nextIconKey = validateItemId(updates.icon_key);
+    }
+
+    let nextIconUrl = existing.icon_url;
+    if (updates.icon_url !== undefined) {
+      nextIconUrl = validateSafeIconUrl(updates.icon_url);
     }
 
     let nextPrice = existing.price;
@@ -552,34 +1804,96 @@ export function updateShopItemForAdmin(
       }
     }
 
+    let nextStockRemaining = existing.stock_remaining;
+    if (updates.stock_remaining !== undefined) {
+      if (updates.stock_remaining === null || updates.stock_remaining === '') {
+        nextStockRemaining = null;
+      } else {
+        const parsedStock = Number(updates.stock_remaining);
+        if (!Number.isInteger(parsedStock) || parsedStock < 0 || parsedStock > 1_000_000) {
+          throw new AppError(
+            400,
+            'Количество в магазине должно быть целым числом от 0 до 1 000 000 или пустым.'
+          );
+        }
+        nextStockRemaining = parsedStock;
+      }
+    }
+
+    let nextSellable = existing.sellable;
+    if (updates.sellable !== undefined) {
+      if (typeof updates.sellable !== 'boolean') {
+        throw new AppError(400, 'Поле возможности продажи (sellable) должно быть логическим значением.');
+      }
+      nextSellable = updates.sellable ? 1 : 0;
+    }
+
+    let nextSellPrice = existing.sell_price;
+    if (updates.sell_price !== undefined) {
+      const parsedSellPrice = Number(updates.sell_price);
+      if (!Number.isInteger(parsedSellPrice) || parsedSellPrice < 0 || parsedSellPrice > 1_000_000) {
+        throw new AppError(400, 'Цена продажи должна быть целым числом от 0 до 1 000 000.');
+      }
+      nextSellPrice = parsedSellPrice;
+    }
+
+    let nextPassiveBonus = existing.daily_passive_bonus;
+    if (updates.daily_passive_bonus !== undefined) {
+      const parsedBonus = Number(updates.daily_passive_bonus);
+      if (!Number.isInteger(parsedBonus) || parsedBonus < 0 || parsedBonus > 10_000) {
+        throw new AppError(400, 'Пассивный ежедневный бонус должен быть целым числом от 0 до 10 000.');
+      }
+      nextPassiveBonus = parsedBonus;
+    }
+
+    let nextTradable = existing.tradable;
+    if (updates.tradable !== undefined) {
+      if (typeof updates.tradable !== 'boolean') {
+        throw new AppError(400, 'Поле возможности обмена (tradable) должно быть логическим значением.');
+      }
+      nextTradable = updates.tradable ? 1 : 0;
+    }
+
     db.prepare(
       `UPDATE shop_items
-       SET price = ?,
+       SET name = ?,
+           description = ?,
+           category = ?,
+           icon_key = ?,
+           icon_url = ?,
+           price = ?,
            is_active = ?,
            max_per_user = ?,
+           stock_remaining = ?,
+           sellable = ?,
+           sell_price = ?,
+           daily_passive_bonus = ?,
+           tradable = ?,
            admin_customized = 1,
            updated_at = datetime('now')
        WHERE id = ?`
-    ).run(nextPrice, nextIsActive, nextMaxPerUser, itemId);
+    ).run(
+      nextName,
+      nextDescription,
+      nextCategory,
+      nextIconKey,
+      nextIconUrl,
+      nextPrice,
+      nextIsActive,
+      nextMaxPerUser,
+      nextStockRemaining,
+      nextSellable,
+      nextSellPrice,
+      nextPassiveBonus,
+      nextTradable,
+      itemId
+    );
 
     const updated = db
       .prepare(
         `SELECT
-           si.id,
-           si.name,
-           si.description,
-           si.price,
-           si.category,
-           si.icon_key,
-           si.icon_url,
-           si.stackable,
-           si.max_per_user,
-           si.effect_type,
-           si.effect_payload,
-           si.usable,
-           si.is_active,
+           ${SHOP_ITEM_COLUMNS},
            si.admin_customized,
-           si.sort_order,
            si.updated_at,
            COALESCE((SELECT SUM(sp.quantity) FROM shop_purchases sp WHERE sp.item_id = si.id), 0) AS total_sold_units,
            COALESCE((SELECT COUNT(*) FROM user_inventory ui WHERE ui.item_id = si.id AND ui.quantity > 0), 0) AS owners_count

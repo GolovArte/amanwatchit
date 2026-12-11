@@ -177,12 +177,12 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
     // Launching fails while invested game lot is missing
     await premiumAgent.post(`/api/v1/auctions/${initial.id}/start`).expect(400);
 
-    // Add mandatory game lot (4 coins -> effective weight 4) + 0-coin game (base weight 10) => total weight 14
+    // Add mandatory game lot (4 coins -> min base weight 10) + 0-coin game (base weight 10) => total weight 20
     const readyGamesAuction = (
       await premiumAgent.post(`/api/v1/auctions/${initial.id}/lots/mandatory`).expect(200)
     ).body;
     expect(readyGamesAuction.mandatory_missing_catalog_item_ids).toEqual([]);
-    expect(readyGamesAuction.total_effective_weight).toBe(14);
+    expect(readyGamesAuction.total_effective_weight).toBe(20);
 
     // Launch & spin Games-only auction succeeds and winner is a game!
     const spin = (

@@ -6,15 +6,20 @@ import type {
   CalendarScope,
   CalendarSourceKind,
   CatalogItemDTO,
+  ClaimPassiveBonusResponseDTO,
   CoinTransactionDTO,
   IgdbSearchResultDTO,
+  InventoryPassiveBonusStatusDTO,
+  ItemTradeDTO,
   LotBetDTO,
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
+  ShopItemCategory,
   ShopItemDTO,
   ShopPurchaseResponseDTO,
+  ShopSellResponseDTO,
   ShopUseItemResponseDTO,
   SiteAppearanceSettingsDTO,
   SiteCatalogTitleDTO,
@@ -23,6 +28,7 @@ import type {
   TitleCategory,
   TitleRequestDTO,
   TmdbSearchResultDTO,
+  TradePartnerDTO,
   UserDTO,
   UserInventoryItemDTO,
   WatchedCollectionDTO,
@@ -753,16 +759,108 @@ export const api = {
     );
   },
 
+  sellInventoryItem(itemId: string, quantity = 1): Promise<ShopSellResponseDTO> {
+    return requestJson<ShopSellResponseDTO>(
+      `/shop/inventory/${encodeURIComponent(itemId)}/sell`,
+      {
+        method: 'POST',
+        body: { quantity },
+      }
+    );
+  },
+
+  getInventoryPassiveBonusStatus(): Promise<InventoryPassiveBonusStatusDTO> {
+    return requestJson<InventoryPassiveBonusStatusDTO>('/shop/inventory/passive-bonus');
+  },
+
+  claimInventoryPassiveBonus(): Promise<ClaimPassiveBonusResponseDTO> {
+    return requestJson<ClaimPassiveBonusResponseDTO>('/shop/inventory/claim-passive-bonus', {
+      method: 'POST',
+    });
+  },
+
+  listTradePartners(): Promise<TradePartnerDTO[]> {
+    return requestJson<TradePartnerDTO[]>('/shop/trade-partners');
+  },
+
+  listUserTrades(): Promise<ItemTradeDTO[]> {
+    return requestJson<ItemTradeDTO[]>('/shop/trades');
+  },
+
+  createItemTrade(payload: {
+    recipient_user_id: number;
+    offered_item_id: string;
+    offered_quantity: number;
+    requested_item_id?: string | null;
+    requested_quantity?: number;
+    note?: string;
+  }): Promise<ItemTradeDTO> {
+    return requestJson<ItemTradeDTO>('/shop/trades', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  acceptItemTrade(tradeId: number): Promise<ItemTradeDTO> {
+    return requestJson<ItemTradeDTO>(`/shop/trades/${tradeId}/accept`, {
+      method: 'POST',
+    });
+  },
+
+  rejectItemTrade(tradeId: number): Promise<ItemTradeDTO> {
+    return requestJson<ItemTradeDTO>(`/shop/trades/${tradeId}/reject`, {
+      method: 'POST',
+    });
+  },
+
+  cancelItemTrade(tradeId: number): Promise<ItemTradeDTO> {
+    return requestJson<ItemTradeDTO>(`/shop/trades/${tradeId}/cancel`, {
+      method: 'POST',
+    });
+  },
+
   listAdminShopItems(): Promise<AdminShopItemDTO[]> {
     return requestJson<AdminShopItemDTO[]>('/admin/shop/items');
+  },
+
+  createAdminShopItem(payload: {
+    id?: string;
+    name: string;
+    description?: string;
+    category?: ShopItemCategory;
+    icon_key?: string;
+    icon_url?: string | null;
+    price: number;
+    max_per_user?: number | null;
+    stock_remaining?: number | null;
+    is_active?: boolean;
+    sellable?: boolean;
+    sell_price?: number;
+    daily_passive_bonus?: number;
+    tradable?: boolean;
+  }): Promise<AdminShopItemDTO> {
+    return requestJson<AdminShopItemDTO>('/admin/shop/items', {
+      method: 'POST',
+      body: payload,
+    });
   },
 
   updateAdminShopItem(
     itemId: string,
     updates: {
+      name?: string;
+      description?: string;
+      category?: ShopItemCategory;
+      icon_key?: string;
+      icon_url?: string | null;
       is_active?: boolean;
       price?: number;
       max_per_user?: number | null;
+      stock_remaining?: number | null;
+      sellable?: boolean;
+      sell_price?: number;
+      daily_passive_bonus?: number;
+      tradable?: boolean;
     }
   ): Promise<AdminShopItemDTO> {
     return requestJson<AdminShopItemDTO>(`/admin/shop/items/${encodeURIComponent(itemId)}`, {

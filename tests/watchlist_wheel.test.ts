@@ -413,7 +413,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const spinRes = await adminAgent.post(`/api/v1/auctions/${firstTemplateId}/launch-and-spin`);
     expect(spinRes.status).toBe(201);
     expect(spinRes.body.auction_id).toBe(firstTemplateId);
-    expect(spinRes.body.total_weight).toBe(10);
+    expect(spinRes.body.total_weight).toBe(20);
 
     // 4. Subsequent GET /auctions/current returns a brand-new empty template, while old one is completed
     const tpl2 = await userAgent.get('/api/v1/auctions/current');
@@ -604,7 +604,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
 
     const premLaunch = await premiumAgent.post(`/api/v1/auctions/${templateId}/launch-and-spin`);
     expect(premLaunch.status).toBe(201);
-    expect(premLaunch.body.total_weight).toBe(8);
+    expect(premLaunch.body.total_weight).toBe(20);
 
     // Premium user still CANNOT access admin-only endpoints
     const premAdminUsers = await premiumAgent.get('/api/v1/admin/users');
@@ -714,7 +714,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     expect(vipLaunchOk.status).toBe(201);
   });
 
-  it('применяет базовый вес 10 без монет, заменяет его любыми добавленными монетами и ограничивает премиум-пользователя его балансом', async () => {
+  it('сохраняет минимальный базовый вес 10 при 0–9 монетах, использует сумму монет от 10+ и ограничивает премиум-пользователя его балансом', async () => {
     const { app } = setupTestEnv();
     const adminAgent = request.agent(app);
     const premiumAgent = request.agent(app);
@@ -772,7 +772,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       .send({ amount: 15 });
     expect(tooManyCoins.status).toBe(400);
 
-    // Adding 3 coins to lot1 REPLACES base weight 10 with 3 (NOT 13!)
+    // Adding 3 coins to lot1 keeps minimum base weight 10 (never penalized below 10!)
     const add3 = await premiumAgent
       .post(`/api/v1/auctions/${auctionId}/lots/${lot1.id}/coins`)
       .send({ amount: 3 });
@@ -781,10 +781,10 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const lot1After3 = add3.body.auction.lots.find((l: { id: number }) => l.id === lot1.id);
     const lot2After3 = add3.body.auction.lots.find((l: { id: number }) => l.id === lot2.id);
     expect(lot1After3.coins_total).toBe(3);
-    expect(lot1After3.effective_weight).toBe(3);
+    expect(lot1After3.effective_weight).toBe(10);
     expect(lot2After3.coins_total).toBe(0);
     expect(lot2After3.effective_weight).toBe(10);
-    expect(add3.body.auction.total_effective_weight).toBe(13);
+    expect(add3.body.auction.total_effective_weight).toBe(20);
 
     // Admin grants +250 coins to premium user -> new balance 257
     const grantRes = await adminAgent
@@ -793,13 +793,13 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     expect(grantRes.status).toBe(201);
     expect(grantRes.body.coins_balance).toBe(257);
 
-    // Premium user can now invest 250 coins into lot2 -> replaces base weight 10 with 250
+    // Premium user can now invest 250 coins into lot2 -> weight becomes 250
     const add250 = await premiumAgent
       .post(`/api/v1/auctions/${auctionId}/lots/${lot2.id}/coins`)
       .send({ amount: 250 });
     expect(add250.status).toBe(201);
     expect(add250.body.coins_balance).toBe(7);
-    expect(add250.body.auction.total_effective_weight).toBe(253);
+    expect(add250.body.auction.total_effective_weight).toBe(260);
 
     // Regular user CAN also add coins from their own balance to a draft auction lot (but cannot exceed balance or launch)
     const regularAgent = request.agent(app);

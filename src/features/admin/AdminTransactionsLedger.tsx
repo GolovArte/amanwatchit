@@ -33,7 +33,12 @@ const CATEGORY_TABS: Array<{
   { key: 'minigame_reward', label: 'Мини-игры', matches: (r) => r === 'minigame_reward' },
   { key: 'admin_grant', label: 'От админа', matches: (r) => r === 'admin_grant' },
   { key: 'bet', label: 'Ставки', matches: (r) => r === 'bet' },
-  { key: 'shop_purchase', label: 'Магазин', matches: (r) => r === 'shop_purchase' },
+  {
+    key: 'shop_purchase',
+    label: 'Магазин',
+    matches: (r) =>
+      r === 'shop_purchase' || r === 'shop_sell' || r === 'inventory_passive_bonus',
+  },
   { key: 'refund', label: 'Возвраты', matches: (r) => r === 'refund' },
 ];
 
@@ -84,7 +89,13 @@ export function AdminTransactionsLedger() {
       } else if (tx.reason === 'minigame_reward') counts.minigame_reward += 1;
       else if (tx.reason === 'admin_grant') counts.admin_grant += 1;
       else if (tx.reason === 'bet') counts.bet += 1;
-      else if (tx.reason === 'shop_purchase') counts.shop_purchase += 1;
+      else if (
+        tx.reason === 'shop_purchase' ||
+        tx.reason === 'shop_sell' ||
+        tx.reason === 'inventory_passive_bonus'
+      ) {
+        counts.shop_purchase += 1;
+      }
       else if (tx.reason === 'refund') counts.refund += 1;
     }
     return counts;

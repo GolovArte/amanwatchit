@@ -67,25 +67,22 @@ const eliminationEngine: AuctionModeEngine = {
       return weights;
     }
 
-    // For 2 lots, swapping effective weights yields exact inverse ratios
-    // with totalWheelWeight === wA + wB and zero rounding drift:
-    // P(A eliminated) = wB / (wA + wB) => P(A wins) = wA / (wA + wB).
-    if (lots.length === 2) {
-      const [first, second] = lots;
-      weights.set(first.lot_id, Math.max(1, Math.round(second.effective_weight)));
-      weights.set(second.lot_id, Math.max(1, Math.round(first.effective_weight)));
-      return weights;
-    }
+    // Exact fair multi-round elimination formula (proven by induction):
+    // Let W = sum(w_k) over all n >= 2 surviving lots.
+    // Setting each lot's elimination wheel weight to (W - w_i) gives:
+    //   P(lot i eliminated this round) = (W - w_i) / ((n - 1) * W).
+    // Across all (n - 1) independent rounds, the overall probability that
+    // lot i is the final surviving winner telescopes to EXACTLY w_i / W —
+    // strictly proportional to its share of points, with zero leader bias
+    // and exact integer weights (no rounding drift).
+    const normalized = lots.map((lot) => ({
+      lot_id: lot.lot_id,
+      w: Math.max(1, Math.round(lot.effective_weight)),
+    }));
+    const totalEffective = normalized.reduce((sum, item) => sum + item.w, 0);
 
-    // For 3+ lots, scale inverse weights (1 / effective_weight) to exact positive integers.
-    // More coins => smaller elimination sector => higher survival probability.
-    const maxWeight = Math.max(...lots.map((l) => Math.max(1, Math.round(l.effective_weight))));
-    const scale = Math.max(100, Math.min(1000, Math.floor(1_000_000_000 / Math.max(1, maxWeight))));
-
-    for (const lot of lots) {
-      const w = Math.max(1, Math.round(lot.effective_weight));
-      const inverseWeight = Math.max(1, Math.round((maxWeight * scale) / w));
-      weights.set(lot.lot_id, inverseWeight);
+    for (const item of normalized) {
+      weights.set(item.lot_id, Math.max(1, totalEffective - item.w));
     }
 
     return weights;

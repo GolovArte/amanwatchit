@@ -1,11 +1,12 @@
 import type { AppDatabase } from '../db/database.ts';
 import { grantDailyBonusToAllActiveUsers } from '../services/coinService.ts';
+import { grantInventoryPassiveBonusToAllActiveUsers } from '../services/shopService.ts';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Every 15 minutes (idempotent per UTC calendar day)
 
 /**
  * Starts a lightweight background worker that idempotently grants daily coins
- * to all active users once per calendar day.
+ * and inventory passive bonuses to all active users once per calendar day.
  */
 export function startDailyBonusScheduler(db: AppDatabase): () => void {
   const runTick = () => {
@@ -14,6 +15,12 @@ export function startDailyBonusScheduler(db: AppDatabase): () => void {
       if (result.grantedCount > 0) {
         console.log(
           `[daily-bonus] Начислен ежедневный бонус ${result.grantedCount} из ${result.processedUsers} активных пользователей.`
+        );
+      }
+      const passiveResult = grantInventoryPassiveBonusToAllActiveUsers(db);
+      if (passiveResult.grantedCount > 0) {
+        console.log(
+          `[daily-bonus] Начислен пассивный бонус инвентаря ${passiveResult.grantedCount} из ${passiveResult.processedUsers} владельцев.`
         );
       }
     } catch (err) {
