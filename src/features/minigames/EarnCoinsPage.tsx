@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Coins, Gamepad2, Trophy } from 'lucide-react';
+import { motion } from 'motion/react';
+import { Coins, Gamepad2, Monitor, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
+import { EarnWaterIntro } from '../../components/EarnWaterIntro';
 import type { MiniGameRunResultDTO } from '../../types';
 import { getMiniGamePlugin } from './registry';
 
@@ -29,15 +31,49 @@ export function EarnCoinsPage() {
   });
 
   const games = useMemo(() => minigamesQuery.data ?? [], [minigamesQuery.data]);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [selectedGameId, setSelectedGameId] = useState<string>('');
+  const [introDone, setIntroDone] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+  const [uiRevealed, setUiRevealed] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktopViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  const handleIntroRevealUi = useCallback(() => {
+    setUiRevealed(true);
+  }, []);
+
+  const handleIntroComplete = useCallback(() => {
+    setUiRevealed(true);
+    setIntroDone(true);
+  }, []);
 
   useEffect(() => {
     if (games.length === 0) return;
     if (!selectedGameId || !games.some((g) => g.config.game_id === selectedGameId)) {
-      const firstEnabled = games.find((g) => g.config.enabled) ?? games[0];
-      setSelectedGameId(firstEnabled.config.game_id);
+      const firstAvailable =
+        games.find(
+          (g) => g.config.enabled && (isDesktopViewport || !g.config.desktop_only)
+        ) ?? games[0];
+      setSelectedGameId(firstAvailable.config.game_id);
     }
-  }, [games, selectedGameId]);
+  }, [games, isDesktopViewport, selectedGameId]);
 
   const selectedGame = useMemo(
     () => games.find((g) => g.config.game_id === selectedGameId) ?? games[0] ?? null,
@@ -115,7 +151,30 @@ export function EarnCoinsPage() {
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.68)_100%)]" />
       </div>
 
-      <div className="relative z-10 space-y-8">
+      {/* Foreground-to-background liquid water-wave entrance on page entry */}
+      {!introDone && (
+        <EarnWaterIntro
+          imageUrl={EARN_PAGE_BG_URL}
+          onRevealUi={handleIntroRevealUi}
+          onComplete={handleIntroComplete}
+        />
+      )}
+
+      <motion.div
+        initial={false}
+        animate={
+          uiRevealed
+            ? { opacity: 1, y: 0, scale: 1 }
+            : { opacity: 0, y: 18, scale: 0.985 }
+        }
+        transition={{
+          duration: 0.85,
+          ease: [0.16, 1, 0.3, 1],
+        }}
+        className={`relative z-10 space-y-8 will-change-transform ${
+          uiRevealed ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+      >
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
         <div>
@@ -162,6 +221,7 @@ export function EarnCoinsPage() {
           <section aria-label="Выбор мини-игры" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {games.map((item) => {
               const isSelected = selectedGame?.config.game_id === item.config.game_id;
+              const isDesktopLocked = Boolean(item.config.desktop_only && !isDesktopViewport);
               const limitLabel =
                 item.config.daily_coins_limit > 0
                   ? `${item.user_progress.earned_today}/${item.config.daily_coins_limit} Е сегодня`
@@ -171,21 +231,36 @@ export function EarnCoinsPage() {
                 <button
                   key={item.config.game_id}
                   type="button"
-                  onClick={() => setSelectedGameId(item.config.game_id)}
-                  className={`text-left rounded-xl border p-4 backdrop-blur-md transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'border-[#D4A853]/70 bg-[#1A1814]/45'
-                      : 'border-white/15 bg-[#141419]/30 hover:border-white/25 hover:bg-[#141419]/45'
+                  disabled={isDesktopLocked}
+                  onClick={() => {
+                    if (!isDesktopLocked) {
+                      setSelectedGameId(item.config.game_id);
+                    }
+                  }}
+                  className={`text-left rounded-xl border p-4 backdrop-blur-md transition-colors ${
+                    isDesktopLocked
+                      ? 'border-white/10 bg-[#141419]/25 opacity-60 cursor-not-allowed'
+                      : isSelected
+                        ? 'border-[#D4A853]/70 bg-[#1A1814]/45 cursor-pointer'
+                        : 'border-white/15 bg-[#141419]/30 hover:border-white/25 hover:bg-[#141419]/45 cursor-pointer'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <Gamepad2
-                          className={`w-4 h-4 shrink-0 ${
-                            isSelected ? 'text-[#D4A853]' : 'text-[#9A968E]'
-                          }`}
-                        />
+                        {item.config.desktop_only ? (
+                          <Monitor
+                            className={`w-4 h-4 shrink-0 ${
+                              isSelected && !isDesktopLocked ? 'text-[#D4A853]' : 'text-[#9A968E]'
+                            }`}
+                          />
+                        ) : (
+                          <Gamepad2
+                            className={`w-4 h-4 shrink-0 ${
+                              isSelected ? 'text-[#D4A853]' : 'text-[#9A968E]'
+                            }`}
+                          />
+                        )}
                         <span className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
                           {item.config.title}
                         </span>
@@ -196,10 +271,18 @@ export function EarnCoinsPage() {
                     </div>
                     <span
                       className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                        item.config.enabled ? 'text-[#22C55E]' : 'text-[#EF4444]'
+                        isDesktopLocked
+                          ? 'text-[#D4A853]'
+                          : item.config.enabled
+                            ? 'text-[#22C55E]'
+                            : 'text-[#EF4444]'
                       }`}
                     >
-                      {item.config.enabled ? 'Доступна' : 'На паузе'}
+                      {isDesktopLocked
+                        ? 'Только ПК'
+                        : item.config.enabled
+                          ? 'Доступна'
+                          : 'На паузе'}
                     </span>
                   </div>
 
@@ -342,7 +425,7 @@ export function EarnCoinsPage() {
           )}
         </>
       )}
-      </div>
+      </motion.div>
     </>
   );
 }

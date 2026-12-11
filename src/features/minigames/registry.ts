@@ -10,6 +10,7 @@ import { ZumaGame } from './games/ZumaGame';
 import { TetrisGame } from './games/TetrisGame';
 import { SubwayDinoGame } from './games/SubwayDinoGame';
 import { Doom1993Game } from './games/Doom1993Game';
+import { MinesweeperGame } from './games/MinesweeperGame';
 
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
@@ -59,6 +60,10 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
   doom: {
     id: 'doom',
     component: Doom1993Game,
+  },
+  minesweeper: {
+    id: 'minesweeper',
+    component: MinesweeperGame,
   },
 };
 

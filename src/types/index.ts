@@ -305,6 +305,24 @@ export interface LotBetDTO {
   title_name?: string;
 }
 
+export const LUCKY_MULTIPLIERS = [0, 0.25, 0.5, 0.75, 1, 2, 3, 4] as const;
+
+export type LuckyMultiplier = (typeof LUCKY_MULTIPLIERS)[number];
+
+export interface LuckyBetRollDTO {
+  lucky: boolean;
+  staked_amount: number;
+  multiplier: LuckyMultiplier;
+  final_amount: number;
+}
+
+export interface PlaceBetResponseDTO {
+  catalog_item: CatalogItemDTO;
+  coins_balance: number;
+  bet: LotBetDTO | null;
+  lucky_roll?: LuckyBetRollDTO;
+}
+
 export interface CoinTransactionDTO {
   id: number;
   user_id: number;

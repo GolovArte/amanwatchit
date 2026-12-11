@@ -566,7 +566,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/catalog/:itemId/bet', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
-      const result = placeCatalogBet(db, req.currentUser!.id, itemId, req.body?.amount);
+      const result = placeCatalogBet(db, req.currentUser!.id, itemId, req.body?.amount, {
+        lucky: req.body?.lucky === true,
+      });
       res.status(201).json(result);
     } catch (err) {
       next(err);

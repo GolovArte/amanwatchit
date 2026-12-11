@@ -1,4 +1,12 @@
-export type MiniGameId = 'dino' | 'stack' | 'zuma' | 'tetris' | 'subway' | 'doom' | (string & {});
+export type MiniGameId =
+  | 'dino'
+  | 'stack'
+  | 'zuma'
+  | 'tetris'
+  | 'subway'
+  | 'doom'
+  | 'minesweeper'
+  | (string & {});
 
 export interface MiniGameCatalogMetadata {
   game_id: MiniGameId;
@@ -6,6 +14,7 @@ export interface MiniGameCatalogMetadata {
   subtitle: string;
   description: string;
   controls_hint: string;
+  desktop_only?: boolean;
   default_score_per_coin: number;
   default_coins_per_step: number;
   default_min_score_for_reward: number;
@@ -116,6 +125,24 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     max_plausible_score_per_second: 350,
     plausible_score_grace: 1200,
   },
+  {
+    game_id: 'minesweeper',
+    title: 'Дино-Сапёр',
+    subtitle: 'Классический сапёр для ПК с динозавриком-зрителем',
+    description:
+      'Очищайте минные поля на трёх уровнях сложности (Новичок, Любитель, Профи), расставляйте флажки, пользуйтесь быстрым аккордом и наблюдайте за реакциями динозаврика.',
+    controls_hint:
+      'ЛКМ — открыть клетку · ПКМ — флаг · СКМ / клик по цифре — открыть соседей · R — новая игра · 1–3 — сложность',
+    desktop_only: true,
+    default_score_per_coin: 120,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 120,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering instant large flood-fill cascades + difficulty/speed victory bonuses while blocking instant fake scores.
+    max_plausible_score_per_second: 180,
+    plausible_score_grace: 1400,
+  },
 ];
 
 export function getMiniGameMetadata(gameId: string): MiniGameCatalogMetadata | undefined {
@@ -128,6 +155,7 @@ export interface MiniGameConfigDTO {
   subtitle: string;
   description: string;
   controls_hint: string;
+  desktop_only?: boolean;
   enabled: boolean;
   score_per_coin: number;
   coins_per_step: number;

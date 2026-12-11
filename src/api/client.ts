@@ -16,6 +16,7 @@ import type {
   MiniGameRunResultDTO,
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
+  PlaceBetResponseDTO,
   ShopItemCategory,
   ShopItemDTO,
   ShopPurchaseResponseDTO,
@@ -290,13 +291,14 @@ export const api = {
 
   placeBet(
     itemId: number,
-    amount: number
-  ): Promise<{ catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO }> {
-    return requestJson<{ catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO }>(
+    amount: number,
+    options?: { lucky?: boolean }
+  ): Promise<PlaceBetResponseDTO> {
+    return requestJson<PlaceBetResponseDTO>(
       `/catalog/${itemId}/bet`,
       {
         method: 'POST',
-        body: { amount },
+        body: options?.lucky ? { amount, lucky: true } : { amount },
       }
     );
   },

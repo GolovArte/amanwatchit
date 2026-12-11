@@ -125,9 +125,9 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (dino + stack + zuma + tetris + subway + doom)
+    // 1. List mini-games (dino + stack + zuma + tetris + subway + doom + minesweeper)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(6);
+    expect(listRes.body).toHaveLength(7);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
       'dino',
       'stack',
@@ -135,6 +135,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'tetris',
       'subway',
       'doom',
+      'minesweeper',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -331,7 +332,7 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. Admin sees all six games in /api/v1/admin/minigames
+    // 1. Admin sees all seven games in /api/v1/admin/minigames
     const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
     expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
       'dino',
@@ -340,6 +341,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'tetris',
       'subway',
       'doom',
+      'minesweeper',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)

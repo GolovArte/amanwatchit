@@ -47,6 +47,7 @@ function buildConfigDTO(
     subtitle: meta.subtitle,
     description: meta.description,
     controls_hint: meta.controls_hint,
+    desktop_only: Boolean(meta.desktop_only),
     enabled: row ? Boolean(row.enabled) : true,
     score_per_coin: row ? row.score_per_coin : meta.default_score_per_coin,
     coins_per_step: row ? row.coins_per_step : meta.default_coins_per_step,

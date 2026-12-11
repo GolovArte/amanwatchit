@@ -1,7 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Coins, Lock, Pencil, Search, Trophy, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  Coins,
+  Dices,
+  Lock,
+  Pencil,
+  RotateCcw,
+  Search,
+  Trophy,
+  X,
+} from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -10,12 +21,16 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
+import { LuckyBetRoulette } from '../../components/LuckyBetRoulette';
 import { AuctionSection } from '../auction/AuctionListPage';
+import { computeDynamicBetPresets } from '../../utils/betPresets';
+import { unlockWheelAudio } from '../../utils/wheelAudio';
 import {
   CATEGORY_LABELS,
   isGameEntry,
   normalizeTitleCategory,
   type CatalogItemDTO,
+  type PlaceBetResponseDTO,
   type TitleCategory,
 } from '../../types';
 
@@ -35,16 +50,34 @@ export function CatalogPage() {
 
   const [searchText, setSearchText] = useState('');
   const [sortBy, setSortBy] = useState<'coins' | 'newest' | 'title'>('coins');
+  const [expandedMobileCategories, setExpandedMobileCategories] = useState<
+    Partial<Record<TitleCategory, boolean>>
+  >({});
   const [selectedDetailItemId, setSelectedDetailItemId] = useState<number | null>(null);
   const [activeBetItem, setActiveBetItem] = useState<CatalogItemDTO | null>(null);
   const [watchedModalItem, setWatchedModalItem] = useState<CatalogItemDTO | null>(null);
-  const [betAmount, setBetAmount] = useState<string>('25');
+  const [betAmount, setBetAmount] = useState<string>('');
+  const [luckyMode, setLuckyMode] = useState<boolean>(false);
+  const [pendingLuckyResult, setPendingLuckyResult] = useState<PlaceBetResponseDTO | null>(null);
+  const [luckySpinFinished, setLuckySpinFinished] = useState<boolean>(false);
+  const luckyCommittedRef = useRef<boolean>(false);
   const [editingWhyWatchItemId, setEditingWhyWatchItemId] = useState<number | null>(null);
   const [whyWatchDraft, setWhyWatchDraft] = useState('');
 
+  const isLuckySpinLocked = Boolean(pendingLuckyResult && !luckySpinFinished);
+
+  const closeBetModal = useCallback(() => {
+    if (isLuckySpinLocked) return;
+    setActiveBetItem(null);
+    setPendingLuckyResult(null);
+    setLuckySpinFinished(false);
+    setLuckyMode(false);
+    setBetAmount('');
+  }, [isLuckySpinLocked]);
+
   useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem || watchedModalItem));
   useModalBackNavigation(selectedDetailItemId !== null, () => setSelectedDetailItemId(null));
-  useModalBackNavigation(Boolean(activeBetItem), () => setActiveBetItem(null));
+  useModalBackNavigation(Boolean(activeBetItem && !isLuckySpinLocked), closeBetModal);
   useModalBackNavigation(Boolean(watchedModalItem), () => setWatchedModalItem(null));
 
   const catalogQuery = useQuery({
@@ -64,10 +97,8 @@ export function CatalogPage() {
     enabled: Boolean(activeBetItem),
   });
 
-  const betMutation = useMutation({
-    mutationFn: ({ itemId, amount }: { itemId: number; amount: number }) =>
-      api.placeBet(itemId, amount),
-    onSuccess: (res) => {
+  const commitBetResult = useCallback(
+    (res: PlaceBetResponseDTO, showToast: boolean) => {
       updateBalanceLocal(res.coins_balance);
       queryClient.invalidateQueries({ queryKey: ['catalog'] });
       queryClient.invalidateQueries({ queryKey: ['catalog-bets', res.catalog_item.id] });
@@ -75,11 +106,60 @@ export function CatalogPage() {
       queryClient.invalidateQueries({ queryKey: ['my-bets'] });
       queryClient.invalidateQueries({ queryKey: ['auctions'] });
       queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+
+      if (!showToast) return;
+
+      if (res.lucky_roll) {
+        const { staked_amount, multiplier, final_amount } = res.lucky_roll;
+        if (final_amount === 0) {
+          notify(
+            `Удача ×${multiplier}: ставка ${staked_amount} е-баллов на «${res.catalog_item.title.name}» сгорела.`,
+            'info'
+          );
+        } else if (multiplier < 1) {
+          notify(
+            `Удача ×${multiplier}: вложено ${final_amount} из ${staked_amount} е-баллов в «${res.catalog_item.title.name}».`,
+            'info'
+          );
+        } else {
+          notify(
+            `Удача ×${multiplier}: вложено ${final_amount} е-баллов в «${res.catalog_item.title.name}»!`,
+            'success'
+          );
+        }
+      } else {
+        const invested = res.bet?.amount ?? 0;
+        notify(
+          `Вложено ${invested} е-баллов в «${res.catalog_item.title.name}».`,
+          'success'
+        );
+      }
+    },
+    [notify, queryClient, updateBalanceLocal]
+  );
+
+  const betMutation = useMutation({
+    mutationFn: ({
+      itemId,
+      amount,
+      lucky,
+    }: {
+      itemId: number;
+      amount: number;
+      lucky: boolean;
+    }) => api.placeBet(itemId, amount, { lucky }),
+    onSuccess: (res) => {
+      if (res.lucky_roll) {
+        luckyCommittedRef.current = false;
+        setLuckySpinFinished(false);
+        setPendingLuckyResult(res);
+        return;
+      }
+
+      commitBetResult(res, true);
       setActiveBetItem(null);
-      notify(
-        `Вложено ${res.bet.amount} е-баллов в «${res.catalog_item.title.name}».`,
-        'success'
-      );
+      setBetAmount('');
+      setLuckyMode(false);
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось сделать ставку.', 'error');
@@ -190,7 +270,9 @@ export function CatalogPage() {
         if (watchedModalItem) {
           setWatchedModalItem(null);
         } else if (activeBetItem) {
-          setActiveBetItem(null);
+          if (!isLuckySpinLocked) {
+            closeBetModal();
+          }
         } else if (editingWhyWatchItemId !== null) {
           setEditingWhyWatchItemId(null);
           setWhyWatchDraft('');
@@ -201,12 +283,37 @@ export function CatalogPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedDetailItemId, activeBetItem, watchedModalItem, editingWhyWatchItemId]);
+  }, [
+    selectedDetailItemId,
+    activeBetItem,
+    watchedModalItem,
+    editingWhyWatchItemId,
+    isLuckySpinLocked,
+    closeBetModal,
+  ]);
+
+  const availableBalance = Math.max(0, user?.coins_balance ?? 0);
+  const dynamicBetPresets = useMemo(
+    () => computeDynamicBetPresets(availableBalance),
+    [availableBalance]
+  );
+  const currentBetNumeric = useMemo(() => {
+    const parsed = Math.floor(Number(betAmount));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [betAmount]);
 
   const handleOpenBetModal = (item: CatalogItemDTO) => {
     setActiveBetItem(item);
-    const defaultBet = Math.min(25, Math.max(1, user?.coins_balance ?? 1));
-    setBetAmount(String(defaultBet));
+    setPendingLuckyResult(null);
+    setLuckySpinFinished(false);
+    setLuckyMode(false);
+    setBetAmount('');
+  };
+
+  const handleAddBetPreset = (delta: number) => {
+    if (availableBalance <= 0) return;
+    const nextAmount = Math.min(availableBalance, currentBetNumeric + delta);
+    setBetAmount(String(nextAmount));
   };
 
   const handleConfirmBet = (e: React.FormEvent) => {
@@ -217,8 +324,29 @@ export function CatalogPage() {
       notify('Введите целое число е-баллов больше 0.', 'error');
       return;
     }
-    betMutation.mutate({ itemId: activeBetItem.id, amount: parsed });
+    if (parsed > availableBalance) {
+      notify(`Недостаточно е-баллов. Доступно: ${availableBalance}.`, 'error');
+      return;
+    }
+    if (luckyMode) {
+      unlockWheelAudio();
+    }
+    betMutation.mutate({ itemId: activeBetItem.id, amount: parsed, lucky: luckyMode });
   };
+
+  const handleLuckyRevealComplete = useCallback(() => {
+    if (!pendingLuckyResult || luckyCommittedRef.current) return;
+    luckyCommittedRef.current = true;
+    setLuckySpinFinished(true);
+    setActiveBetItem(pendingLuckyResult.catalog_item);
+    commitBetResult(pendingLuckyResult, true);
+  }, [commitBetResult, pendingLuckyResult]);
+
+  const handleLuckyBetAgain = useCallback(() => {
+    setPendingLuckyResult(null);
+    setLuckySpinFinished(false);
+    setBetAmount('');
+  }, []);
 
   return (
     <>
@@ -325,15 +453,54 @@ export function CatalogPage() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 md:gap-4 items-start">
           {CATEGORY_COLUMNS.map((col) => {
             const items = columnsData.grouped[col.key];
             const columnCoinsSum = items.reduce((sum, item) => sum + item.coins_total, 0);
+            const isMobileExpanded = Boolean(expandedMobileCategories[col.key]);
 
             return (
               <section key={col.key} className="min-w-0 flex flex-col">
-                {/* Column header */}
-                <div className="pb-2.5 mb-3 border-b border-white/[0.1] flex items-baseline justify-between gap-2">
+                {/* Mobile collapsible category header (all categories collapsed by default on mobile) */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedMobileCategories((prev) => ({
+                      ...prev,
+                      [col.key]: !prev[col.key],
+                    }))
+                  }
+                  aria-expanded={isMobileExpanded}
+                  aria-controls={`catalog-category-panel-${col.key}`}
+                  className={`md:hidden w-full px-3.5 py-3 rounded-lg border bg-[#141419]/90 backdrop-blur-[2px] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    isMobileExpanded
+                      ? 'border-[#D4A853]/45 mb-3'
+                      : 'border-white/[0.1] hover:border-white/25'
+                  }`}
+                >
+                  <span className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
+                    {col.label}
+                  </span>
+                  <span className="flex items-center gap-2.5 shrink-0">
+                    <span className="text-xs font-mono tabular-nums text-[#9A968E] whitespace-nowrap">
+                      {items.length}
+                      {columnCoinsSum > 0 && (
+                        <>
+                          {' · '}
+                          <span className="text-[#D4A853]">{columnCoinsSum}</span>
+                        </>
+                      )}
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#9A968E] transition-transform duration-200 ${
+                        isMobileExpanded ? 'rotate-180 text-[#D4A853]' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {/* Desktop / tablet always-expanded column header */}
+                <div className="hidden md:flex pb-2.5 mb-3 border-b border-white/[0.1] items-baseline justify-between gap-2">
                   <h2 className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
                     {col.label}
                   </h2>
@@ -349,6 +516,10 @@ export function CatalogPage() {
                 </div>
 
                 {/* Compact title cards inside column */}
+                <div
+                  id={`catalog-category-panel-${col.key}`}
+                  className={isMobileExpanded ? 'block' : 'hidden md:block'}
+                >
                 {items.length === 0 ? (
                   <div className="py-6 px-3 rounded-lg border border-dashed border-white/[0.08] text-center text-xs text-[#68655F]">
                     {searchText.trim() ? 'Нет совпадений' : 'Пока пусто'}
@@ -507,6 +678,7 @@ export function CatalogPage() {
                     })}
                   </div>
                 )}
+                </div>
               </section>
             );
           })}
@@ -870,84 +1042,174 @@ export function CatalogPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setActiveBetItem(null)}
+                disabled={isLuckySpinLocked}
+                onClick={closeBetModal}
                 aria-label="Закрыть окно ставки"
-                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmBet} className="p-5 space-y-4">
-              <div className="flex items-center justify-between text-xs text-[#9A968E]">
-                <span>Ваш доступный баланс</span>
-                <span className="font-mono font-semibold tabular-nums text-[#D4A853]">
-                  {(user?.coins_balance ?? 0).toLocaleString('ru-RU')} е-баллов
-                </span>
-              </div>
+            {pendingLuckyResult?.lucky_roll ? (
+              <LuckyBetRoulette
+                titleName={pendingLuckyResult.catalog_item.title.name}
+                roll={pendingLuckyResult.lucky_roll}
+                updatedCoinsTotal={pendingLuckyResult.catalog_item.coins_total}
+                updatedBalance={pendingLuckyResult.coins_balance}
+                onRevealComplete={handleLuckyRevealComplete}
+                onBetAgain={handleLuckyBetAgain}
+                onClose={closeBetModal}
+              />
+            ) : (
+              <form onSubmit={handleConfirmBet} className="p-5 space-y-4">
+                <div className="flex items-center justify-between text-xs text-[#9A968E]">
+                  <span>Ваш доступный баланс</span>
+                  <span className="font-mono font-semibold tabular-nums text-[#D4A853]">
+                    {availableBalance.toLocaleString('ru-RU')} е-баллов
+                  </span>
+                </div>
 
-              <div>
-                <label htmlFor="bet-amount-input" className="block text-xs font-medium text-[#9A968E] mb-1.5">
-                  Сколько е-баллов вложить
-                </label>
-                <input
-                  id="bet-amount-input"
-                  type="number"
-                  min={1}
-                  max={Math.max(1, user?.coins_balance ?? 1)}
-                  step={1}
-                  required
-                  value={betAmount}
-                  onChange={(e) => setBetAmount(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-base tabular-nums text-[#F5F3EE] focus:border-[#D4A853]"
-                />
-              </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label htmlFor="bet-amount-input" className="block text-xs font-medium text-[#9A968E]">
+                      Сколько е-баллов вложить
+                    </label>
+                    {currentBetNumeric > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setBetAmount('')}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Сбросить
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="bet-amount-input"
+                    type="number"
+                    min={1}
+                    max={Math.max(1, availableBalance)}
+                    step={1}
+                    required
+                    placeholder="0"
+                    value={betAmount}
+                    onChange={(e) => setBetAmount(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-base tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853]"
+                  />
+                </div>
 
-              <div className="flex flex-wrap gap-2">
-                {[10, 25, 50, 100].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    disabled={(user?.coins_balance ?? 0) < preset}
-                    onClick={() => setBetAmount(String(preset))}
-                    className="px-3 py-1.5 rounded-md border border-white/10 bg-[#1D1D24] text-xs font-mono tabular-nums text-[#F5F3EE] hover:border-[#D4A853] disabled:opacity-40 cursor-pointer"
-                  >
-                    +{preset}
-                  </button>
-                ))}
-                {(user?.coins_balance ?? 0) > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setBetAmount(String(user?.coins_balance ?? 0))}
-                    className="px-3 py-1.5 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 cursor-pointer"
-                  >
-                    Всё ({user?.coins_balance})
-                  </button>
-                )}
-              </div>
+                <div className="flex flex-wrap gap-2">
+                  {dynamicBetPresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={availableBalance <= 0 || currentBetNumeric >= availableBalance}
+                      onClick={() => handleAddBetPreset(preset)}
+                      className="px-3 py-1.5 rounded-md border border-white/10 bg-[#1D1D24] text-xs font-mono tabular-nums text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#FCE199] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      +{preset.toLocaleString('ru-RU')}
+                    </button>
+                  ))}
+                  {availableBalance > 0 && (
+                    <button
+                      type="button"
+                      disabled={currentBetNumeric >= availableBalance}
+                      onClick={() => setBetAmount(String(availableBalance))}
+                      className="px-3 py-1.5 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium font-mono tabular-nums text-[#D4A853] hover:bg-[#D4A853]/20 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Всё ({availableBalance.toLocaleString('ru-RU')})
+                    </button>
+                  )}
+                </div>
 
-              <p className="text-[11px] text-[#9A968E]">
-                Ставка списывается сразу и не может быть отменена участником (возврат возможен только
-                через постель).
-              </p>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
+                {/* Lucky multiplier mode toggle */}
                 <button
                   type="button"
-                  onClick={() => setActiveBetItem(null)}
-                  className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                  role="switch"
+                  aria-checked={luckyMode}
+                  onClick={() => setLuckyMode((prev) => !prev)}
+                  className={`w-full text-left px-3.5 py-3 rounded-lg border transition-colors cursor-pointer ${
+                    luckyMode
+                      ? 'border-[#D4A853] bg-[#D4A853]/14 text-[#F5F3EE]'
+                      : 'border-white/10 bg-[#1A1A21] text-[#D4D0C8] hover:border-white/25'
+                  }`}
                 >
-                  Отмена
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`inline-flex items-center justify-center w-7 h-7 rounded-md border shrink-0 transition-colors ${
+                          luckyMode
+                            ? 'border-[#D4A853]/60 bg-[#D4A853]/25 text-[#FCE199]'
+                            : 'border-white/10 bg-[#0B0B0E] text-[#9A968E]'
+                        }`}
+                      >
+                        <Dices className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#F5F3EE] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>Удача</span>
+                          <span
+                            className={`text-[10px] font-mono tabular-nums ${
+                              luckyMode ? 'text-[#F5D27B]' : 'text-[#9A968E]'
+                            }`}
+                          >
+                            ×0 · ×0.25 · ×0.5 · ×0.75 · ×1 · ×2 · ×3 · ×4
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#9A968E] mt-0.5 leading-snug">
+                          Случайный множитель ставки через рулетку (можно как сгореть в 0, так и
+                          умножить до ×4)
+                        </p>
+                      </div>
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        luckyMode ? 'bg-[#D4A853]' : 'bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-[#0B0B0E] transition-transform ${
+                          luckyMode ? 'translate-x-[19px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </span>
+                  </div>
                 </button>
-                <button
-                  type="submit"
-                  disabled={betMutation.isPending || (user?.coins_balance ?? 0) <= 0}
-                  className="px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
-                >
-                  {betMutation.isPending ? 'Выполняем...' : 'Подтвердить ставку'}
-                </button>
-              </div>
-            </form>
+
+                <p className="text-[11px] text-[#9A968E]">
+                  Ставка списывается сразу и не может быть отменена участником (возврат возможен только
+                  через постель).
+                </p>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeBetModal}
+                    className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      betMutation.isPending || availableBalance <= 0 || currentBetNumeric <= 0
+                    }
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    {luckyMode && <Dices className="w-3.5 h-3.5" />}
+                    {betMutation.isPending
+                      ? 'Выполняем...'
+                      : luckyMode
+                        ? 'Подтвердить (Удача)'
+                        : 'Подтвердить ставку'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Recent bets on this catalog item */}
             <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/60 max-h-48 overflow-y-auto">

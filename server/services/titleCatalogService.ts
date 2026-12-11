@@ -1,15 +1,20 @@
+import { randomInt } from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
-import type {
-  CatalogItemDTO,
-  CatalogStatus,
-  LotBetDTO,
-  RequestStatus,
-  SiteCatalogTitleDTO,
-  TitleCategory,
-  TitleDTO,
-  TitleLotStatus,
-  TitleRequestDTO,
-  TitleSeasonDTO,
+import {
+  LUCKY_MULTIPLIERS,
+  type CatalogItemDTO,
+  type CatalogStatus,
+  type LotBetDTO,
+  type LuckyBetRollDTO,
+  type LuckyMultiplier,
+  type PlaceBetResponseDTO,
+  type RequestStatus,
+  type SiteCatalogTitleDTO,
+  type TitleCategory,
+  type TitleDTO,
+  type TitleLotStatus,
+  type TitleRequestDTO,
+  type TitleSeasonDTO,
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 import type { IgdbClient } from '../integrations/igdbClient.ts';
@@ -1057,22 +1062,35 @@ export function updateCatalogItem(
   return getCatalogItemById(db, itemId, actor?.id ?? null);
 }
 
+export interface PlaceCatalogBetOptions {
+  lucky?: boolean;
+  randomIntFn?: (min: number, max: number) => number;
+}
+
 /**
  * Atomically places a coin bet on an active catalog item.
  * Validates balance, blocks betting if item is locked in an active auction,
  * updates users.coins_balance + catalog_items.coins_total + draft auction lots,
  * and records both lot_bets and coin_transactions in a single IMMEDIATE transaction.
+ *
+ * When `options.lucky` is true, deducts the staked amount from balance and rolls
+ * a fair uniform multiplier in {0, 0.25, 0.5, 0.75, 1, 2, 3, 4}, adding
+ * `Math.round(amount * multiplier)` to the lot.
  */
 export function placeCatalogBet(
   db: AppDatabase,
   userId: number,
   catalogItemId: number,
-  amountInput: unknown
-): { catalog_item: CatalogItemDTO; coins_balance: number; bet: LotBetDTO } {
-  const amount = Number(amountInput);
-  if (!Number.isInteger(amount) || amount <= 0) {
+  amountInput: unknown,
+  options?: PlaceCatalogBetOptions
+): PlaceBetResponseDTO {
+  const stakedAmount = Number(amountInput);
+  if (!Number.isInteger(stakedAmount) || stakedAmount <= 0) {
     throw new AppError(400, 'Сумма ставки должна быть положительным целым числом.');
   }
+
+  const isLucky = options?.lucky === true;
+  const rollRandomInt = options?.randomIntFn ?? randomInt;
 
   const tx = db.transaction(() => {
     const item = db
@@ -1113,55 +1131,80 @@ export function placeCatalogBet(
     if (!user) {
       throw new AppError(404, 'Пользователь не найден.');
     }
-    if (user.coins_balance < amount) {
+    if (user.coins_balance < stakedAmount) {
       throw new AppError(
         400,
-        `Недостаточно е-баллов. Доступно: ${user.coins_balance}, требуется: ${amount}.`
+        `Недостаточно е-баллов. Доступно: ${user.coins_balance}, требуется: ${stakedAmount}.`
       );
     }
 
-    db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(amount, userId);
-    db.prepare('UPDATE catalog_items SET coins_total = coins_total + ? WHERE id = ?').run(
-      amount,
-      catalogItemId
+    let multiplier: LuckyMultiplier = 1;
+    if (isLucky) {
+      const idx = rollRandomInt(0, LUCKY_MULTIPLIERS.length);
+      multiplier =
+        idx >= 0 && idx < LUCKY_MULTIPLIERS.length ? LUCKY_MULTIPLIERS[idx] : 1;
+    }
+    const effectiveAmount = Math.max(0, Math.round(stakedAmount * multiplier));
+
+    db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(
+      stakedAmount,
+      userId
     );
 
-    // Keep any draft auction lots pointing to this catalog item synchronized
-    db.prepare(
-      `UPDATE auction_lots
-       SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = ?)
-       WHERE catalog_item_id = ?
-         AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
-    ).run(catalogItemId, catalogItemId);
+    let createdBet: LotBetDTO | null = null;
+    if (effectiveAmount > 0) {
+      db.prepare('UPDATE catalog_items SET coins_total = coins_total + ? WHERE id = ?').run(
+        effectiveAmount,
+        catalogItemId
+      );
 
-    const betInfo = db
-      .prepare(
-        `INSERT INTO lot_bets (auction_id, catalog_item_id, lot_id, user_id, amount)
-         VALUES (NULL, ?, NULL, ?, ?)`
-      )
-      .run(catalogItemId, userId, amount);
+      // Keep any draft auction lots pointing to this catalog item synchronized
+      db.prepare(
+        `UPDATE auction_lots
+         SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = ?)
+         WHERE catalog_item_id = ?
+           AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
+      ).run(catalogItemId, catalogItemId);
+
+      const betInfo = db
+        .prepare(
+          `INSERT INTO lot_bets (auction_id, catalog_item_id, lot_id, user_id, amount)
+           VALUES (NULL, ?, NULL, ?, ?)`
+        )
+        .run(catalogItemId, userId, effectiveAmount);
+
+      createdBet = db
+        .prepare(
+          `SELECT lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id, u.username, lb.amount, lb.created_at
+           FROM lot_bets lb
+           JOIN users u ON u.id = lb.user_id
+           WHERE lb.id = ?`
+        )
+        .get(Number(betInfo.lastInsertRowid)) as LotBetDTO;
+    }
 
     db.prepare(
       `INSERT INTO coin_transactions (user_id, amount, reason, related_catalog_item_id)
        VALUES (?, ?, 'bet', ?)`
-    ).run(userId, -amount, catalogItemId);
+    ).run(userId, -stakedAmount, catalogItemId);
 
     const updatedUser = db
       .prepare('SELECT coins_balance FROM users WHERE id = ?')
       .get(userId) as { coins_balance: number };
 
-    const createdBet = db
-      .prepare(
-        `SELECT lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id, u.username, lb.amount, lb.created_at
-         FROM lot_bets lb
-         JOIN users u ON u.id = lb.user_id
-         WHERE lb.id = ?`
-      )
-      .get(Number(betInfo.lastInsertRowid)) as LotBetDTO;
+    const luckyRoll: LuckyBetRollDTO | undefined = isLucky
+      ? {
+          lucky: true,
+          staked_amount: stakedAmount,
+          multiplier,
+          final_amount: effectiveAmount,
+        }
+      : undefined;
 
     return {
       coins_balance: updatedUser.coins_balance,
       bet: createdBet,
+      lucky_roll: luckyRoll,
     };
   });
 
@@ -1170,6 +1213,7 @@ export function placeCatalogBet(
     catalog_item: getCatalogItemById(db, catalogItemId, userId),
     coins_balance: result.coins_balance,
     bet: result.bet,
+    ...(result.lucky_roll ? { lucky_roll: result.lucky_roll } : {}),
   };
 }
 

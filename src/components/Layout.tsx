@@ -147,14 +147,14 @@ export function Layout() {
 
       {/* Strict 3-zone top bar contract */}
       <header
-        className={`sticky top-0 z-40 border-b backdrop-blur-md transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
+        className={`sticky top-0 z-40 border-b backdrop-blur-xl backdrop-saturate-150 transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
           headerHidden && !mobileMenuOpen
             ? '-translate-y-[calc(100%+16px)] opacity-0 pointer-events-none'
             : 'translate-y-0 opacity-100'
         } ${
           newYearThemeEnabled
-            ? 'border-[#D4A853]/25 bg-[#0B0D14]/92'
-            : 'border-white/[0.08] bg-[#0B0B0E]/92'
+            ? 'border-[#D4A853]/25 bg-[#0B0D14]/50'
+            : 'border-white/[0.1] bg-[#0B0B0E]/50'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
@@ -232,7 +232,7 @@ export function Layout() {
 
         {/* Mobile navigation drawer */}
         {user && mobileMenuOpen && (
-          <div className="md:hidden border-t border-white/[0.08] bg-[#141419] px-4 py-3 flex flex-col gap-1">
+          <div className="md:hidden border-t border-white/[0.1] bg-[#141419]/55 backdrop-blur-xl px-4 py-3 flex flex-col gap-1">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
@@ -240,7 +240,7 @@ export function Layout() {
                 onClick={() => setMobileMenuOpen(false)}
                 className={({ isActive }) =>
                   `px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                    isActive ? 'bg-[#1D1D24] text-[#D4A853]' : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                    isActive ? 'bg-white/[0.08] text-[#D4A853]' : 'text-[#9A968E] hover:text-[#F5F3EE]'
                   }`
                 }
               >
