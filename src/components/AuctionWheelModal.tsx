@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { Flame, Play, RotateCcw, Timer, Trophy, X } from 'lucide-react';
 import {
   CATEGORY_LABELS,
@@ -10,6 +11,8 @@ import {
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import { unlockWheelAudio } from '../utils/wheelAudio';
+import { GodzillaWheelSpinner } from './GodzillaWheelSpinner';
+import { GodzillaWinnerWave } from './GodzillaWinnerWave';
 import { PosterImage } from './PosterImage';
 import {
   DEFAULT_SPIN_DURATION_SEC,
@@ -27,6 +30,7 @@ interface AuctionWheelModalProps {
   auctionType: AuctionType;
   sectors: WheelSectorInput[];
   totalLotsCount: number;
+  initialNextRoundNumber?: number;
   activeSpinResult: SpinStepResultDTO | null;
   isRequestingSpin: boolean;
   isWheelAnimating: boolean;
@@ -39,12 +43,21 @@ interface AuctionWheelModalProps {
   onClose: () => void;
 }
 
+function getResultKey(result: SpinStepResultDTO | null): string | null {
+  if (!result) return null;
+  if (result.round_id !== undefined) {
+    return `round:${result.round_id}`;
+  }
+  return `spin:${result.id}:${result.round_number ?? 0}`;
+}
+
 export function AuctionWheelModal({
   isOpen,
   auctionName,
   auctionType,
   sectors,
   totalLotsCount,
+  initialNextRoundNumber = 1,
   activeSpinResult,
   isRequestingSpin,
   isWheelAnimating,
@@ -57,8 +70,32 @@ export function AuctionWheelModal({
   onClose,
 }: AuctionWheelModalProps) {
   const [replayTrigger, setReplayTrigger] = useState(0);
+  const [godzillaTrigger, setGodzillaTrigger] = useState(0);
+  const [isGodzillaWindingUp, setIsGodzillaWindingUp] = useState(false);
+  const [isStageShaking, setIsStageShaking] = useState(false);
+  const [wheelAutoSpinResult, setWheelAutoSpinResult] = useState<SpinStepResultDTO | null>(null);
+  const [revealedSpinKey, setRevealedSpinKey] = useState<string | null>(null);
 
-  const isBusy = isWheelAnimating || isRequestingSpin;
+  const armedForNewSpinRef = useRef(false);
+  const prevSpinKeyRef = useRef<string | null>(null);
+  const pendingReplayRef = useRef(false);
+  const wasRequestingRef = useRef(false);
+  const wheelAutoSpinRef = useRef<SpinStepResultDTO | null>(null);
+
+  useEffect(() => {
+    wheelAutoSpinRef.current = wheelAutoSpinResult;
+  }, [wheelAutoSpinResult]);
+
+  const activeSpinKey = getResultKey(activeSpinResult);
+  const isWaitingForNewSpin =
+    armedForNewSpinRef.current && activeSpinKey === prevSpinKeyRef.current;
+
+  const isBusy =
+    isWheelAnimating ||
+    isRequestingSpin ||
+    isGodzillaWindingUp ||
+    isWaitingForNewSpin ||
+    (Boolean(wheelAutoSpinResult) && revealedSpinKey !== getResultKey(wheelAutoSpinResult));
 
   const handleSafeClose = useCallback(() => {
     if (isBusy) return;
@@ -68,9 +105,19 @@ export function AuctionWheelModal({
   useBodyScrollLock(isOpen);
   useModalBackNavigation(isOpen, handleSafeClose);
 
+  // Reset all modal-local spin & Godzilla states whenever the modal closes
   useEffect(() => {
     if (!isOpen) {
       setReplayTrigger(0);
+      setGodzillaTrigger(0);
+      setIsGodzillaWindingUp(false);
+      setIsStageShaking(false);
+      setWheelAutoSpinResult(null);
+      setRevealedSpinKey(null);
+      armedForNewSpinRef.current = false;
+      prevSpinKeyRef.current = null;
+      pendingReplayRef.current = false;
+      wasRequestingRef.current = false;
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -82,13 +129,91 @@ export function AuctionWheelModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, handleSafeClose]);
 
+  // Release the newly received spin result into WheelCanvas right as Godzilla swipes the rim
+  useEffect(() => {
+    if (
+      armedForNewSpinRef.current &&
+      !isGodzillaWindingUp &&
+      activeSpinResult &&
+      activeSpinKey !== prevSpinKeyRef.current
+    ) {
+      armedForNewSpinRef.current = false;
+      setWheelAutoSpinResult(activeSpinResult);
+    }
+  }, [isGodzillaWindingUp, activeSpinResult, activeSpinKey]);
+
+  // Recover gracefully if the spin API request failed before a new result arrived
+  useEffect(() => {
+    if (wasRequestingRef.current && !isRequestingSpin) {
+      if (armedForNewSpinRef.current && activeSpinKey === prevSpinKeyRef.current) {
+        armedForNewSpinRef.current = false;
+        setIsGodzillaWindingUp(false);
+      }
+    }
+    wasRequestingRef.current = isRequestingSpin;
+  }, [isRequestingSpin, activeSpinKey]);
+
+  const handleWheelAnimationStateChange = useCallback(
+    (animating: boolean) => {
+      onAnimationStateChange(animating);
+      if (!animating && wheelAutoSpinRef.current) {
+        setRevealedSpinKey(getResultKey(wheelAutoSpinRef.current));
+      }
+    },
+    [onAnimationStateChange]
+  );
+
+  const handleGodzillaSpinImpulse = useCallback(() => {
+    setIsGodzillaWindingUp(false);
+    setIsStageShaking(true);
+    window.setTimeout(() => setIsStageShaking(false), 360);
+
+    if (pendingReplayRef.current) {
+      pendingReplayRef.current = false;
+      setRevealedSpinKey(null);
+      setReplayTrigger((prev) => prev + 1);
+    }
+  }, []);
+
+  const triggerLaunchWithGodzilla = useCallback(() => {
+    if (isBusy) return;
+    unlockWheelAudio();
+    const clamped = clampSpinDurationSec(
+      spinDurationDraft.trim() === '' ? DEFAULT_SPIN_DURATION_SEC : Number(spinDurationDraft)
+    );
+    saveSpinDurationSec(clamped);
+
+    armedForNewSpinRef.current = true;
+    prevSpinKeyRef.current = activeSpinKey;
+    pendingReplayRef.current = false;
+    setIsGodzillaWindingUp(true);
+    setIsStageShaking(true);
+    window.setTimeout(() => setIsStageShaking(false), 260);
+    setGodzillaTrigger((prev) => prev + 1);
+    onSpinNextRound();
+  }, [isBusy, spinDurationDraft, activeSpinKey, onSpinNextRound]);
+
+  const triggerReplayWithGodzilla = useCallback(() => {
+    if (isBusy || !activeSpinResult) return;
+    unlockWheelAudio();
+    pendingReplayRef.current = true;
+    setIsGodzillaWindingUp(true);
+    setIsStageShaking(true);
+    window.setTimeout(() => setIsStageShaking(false), 260);
+    setGodzillaTrigger((prev) => prev + 1);
+  }, [isBusy, activeSpinResult]);
+
   const effectiveAuctionType = activeSpinResult?.auction_type ?? auctionType;
   const auctionMode = getAuctionModeDefinition(effectiveAuctionType);
   const isEliminationMode = auctionMode.id === 'elimination';
 
   const isOutcomeRevealed =
-    Boolean(activeSpinResult) && !isWheelAnimating && !isRequestingSpin;
+    Boolean(activeSpinResult) &&
+    !isBusy &&
+    revealedSpinKey !== null &&
+    revealedSpinKey === activeSpinKey;
   const isFinal = Boolean(activeSpinResult && isFinalSpinResult(activeSpinResult));
+  const isReadyToLaunch = !activeSpinResult && !isBusy;
 
   // Remaining lots after an elimination round finishes (for preview & next round)
   const remainingAfterElimination = useMemo(() => {
@@ -99,9 +224,14 @@ export function AuctionWheelModal({
     );
   }, [activeSpinResult]);
 
-  // Sectors rendered in the wheel & status panel without leaking the next spin before it resolves
+  const isPreparingNextRound =
+    (isRequestingSpin || isGodzillaWindingUp || isWaitingForNewSpin) &&
+    Boolean(activeSpinResult) &&
+    !isFinal;
+
+  // Sectors rendered on the wheel without leaking the next spin before it resolves
   const displaySectors = useMemo<WheelSectorInput[]>(() => {
-    if (isRequestingSpin && activeSpinResult && !isFinalSpinResult(activeSpinResult)) {
+    if (isPreparingNextRound && remainingAfterElimination.length > 0) {
       return remainingAfterElimination.map((s) => ({
         lot_id: s.lot_id,
         title_name: s.title_name,
@@ -109,8 +239,8 @@ export function AuctionWheelModal({
         probability: s.probability,
       }));
     }
-    if (activeSpinResult?.result_payload?.sectors?.length) {
-      return activeSpinResult.result_payload.sectors.map((s) => ({
+    if (wheelAutoSpinResult?.result_payload?.sectors?.length) {
+      return wheelAutoSpinResult.result_payload.sectors.map((s) => ({
         lot_id: s.lot_id,
         title_name: s.title_name,
         effective_weight: s.wheel_weight ?? s.effective_weight,
@@ -118,41 +248,102 @@ export function AuctionWheelModal({
       }));
     }
     return sectors;
-  }, [isRequestingSpin, activeSpinResult, remainingAfterElimination, sectors]);
+  }, [isPreparingNextRound, remainingAfterElimination, wheelAutoSpinResult, sectors]);
 
   if (!isOpen) return null;
 
-  const currentRoundNumber = activeSpinResult?.round_number ?? 1;
+  const currentRoundNumber = activeSpinResult?.round_number ?? initialNextRoundNumber;
   const remainingCount =
     activeSpinResult && !isFinal
       ? activeSpinResult.remaining_lots_count ?? remainingAfterElimination.length
       : displaySectors.length;
-  const nextRoundNumber = currentRoundNumber + 1;
-  const nextRoundButtonLabel =
-    remainingCount === 2 ? 'Финальная прокрутка' : `Крутить раунд #${nextRoundNumber}`;
+  const nextRoundNumber = activeSpinResult ? currentRoundNumber + 1 : initialNextRoundNumber;
+
+  const primaryLaunchButtonLabel = isEliminationMode
+    ? remainingCount === 2
+      ? 'Запустить финальную прокрутку'
+      : `Запустить раунд #${nextRoundNumber}`
+    : 'Запустить колесо';
 
   const modalTitle = activeSpinResult?.auction_name || auctionName;
-  const eliminatedChancePct = ((activeSpinResult?.result_payload?.eliminated?.probability ?? 0) * 100).toFixed(1);
-  const winnerChancePct = ((activeSpinResult?.result_payload?.winner?.probability ?? 0) * 100).toFixed(1);
+  const eliminatedChancePct = (
+    (activeSpinResult?.result_payload?.eliminated?.probability ?? 0) * 100
+  ).toFixed(1);
+  const winnerChancePct = (
+    (activeSpinResult?.result_payload?.winner?.probability ?? 0) * 100
+  ).toFixed(1);
+
+  const renderDurationInput = (labelText: string) => (
+    <label
+      title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
+      className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-white/12 bg-[#1C1C24] text-xs text-[#9A968E]"
+    >
+      <span className="inline-flex items-center gap-2">
+        <Timer className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+        <span>{labelText}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5 shrink-0">
+        <input
+          type="number"
+          inputMode="numeric"
+          min={MIN_SPIN_DURATION_SEC}
+          max={MAX_SPIN_DURATION_SEC}
+          step={1}
+          aria-label="Длительность прокрутки колеса в секундах"
+          value={spinDurationDraft}
+          onChange={(e) => {
+            const next = e.target.value;
+            onSpinDurationDraftChange(next);
+            const parsed = Number(next);
+            if (
+              next.trim() !== '' &&
+              Number.isFinite(parsed) &&
+              parsed >= MIN_SPIN_DURATION_SEC
+            ) {
+              saveSpinDurationSec(parsed);
+            }
+          }}
+          onBlur={onSpinDurationBlur}
+          className="w-14 px-1.5 py-0.5 rounded bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-center text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+        />
+        <span className="text-[11px] text-[#9A968E]">сек</span>
+      </span>
+    </label>
+  );
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[3px] p-3 sm:p-6 overflow-y-auto overscroll-contain"
+      className="fixed inset-0 z-50 w-full h-[100dvh] overflow-hidden overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="expanded-wheel-modal-title"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          handleSafeClose();
-        }
-      }}
     >
-      <div className="w-full max-w-5xl rounded-2xl border border-[#D4A853]/35 bg-[#141419]/65 backdrop-blur-xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] overflow-hidden my-auto">
-        {/* Top Modal Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] bg-[#0B0B0E]/35 flex items-center justify-between gap-4">
+      <motion.div
+        initial={
+          prefersReducedMotion
+            ? { opacity: 0 }
+            : { opacity: 0, scale: 0.44 }
+        }
+        animate={
+          prefersReducedMotion
+            ? { opacity: 1 }
+            : { opacity: 1, scale: 1 }
+        }
+        transition={{
+          duration: prefersReducedMotion ? 0.2 : 0.82,
+          ease: [0.16, 1, 0.3, 1],
+        }}
+        className="w-full h-full flex flex-col bg-[#0B0B0E] bg-[radial-gradient(circle_at_35%_48%,rgba(212,168,83,0.12),transparent_55%)] text-[#F5F3EE] origin-center will-change-transform"
+      >
+        {/* Full-Screen Top Bar */}
+        <header className="shrink-0 px-5 sm:px-8 lg:px-10 py-4 border-b border-white/10 bg-[#141419] flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#D4A853]">
                 {isEliminationMode ? (
                   <Flame className="w-3.5 h-3.5 text-[#F87171]" />
                 ) : (
@@ -166,16 +357,22 @@ export function AuctionWheelModal({
               <span className="text-[#9A968E]">
                 {isOutcomeRevealed && isFinal
                   ? 'Победитель определён'
+                  : isReadyToLaunch
+                  ? isEliminationMode
+                    ? remainingCount <= 2
+                      ? `Финальный раунд · готово к запуску (${remainingCount} из ${totalLotsCount})`
+                      : `Раунд #${nextRoundNumber} · готово к запуску (${remainingCount} из ${totalLotsCount})`
+                    : `Участников: ${displaySectors.length} · готово к запуску`
                   : isEliminationMode
                   ? remainingCount <= 2 && !isOutcomeRevealed
                     ? `Финальный раунд · осталось 2 из ${totalLotsCount}`
-                    : `Раунд #${isRequestingSpin && activeSpinResult ? nextRoundNumber : currentRoundNumber} · на колесе ${remainingCount} из ${totalLotsCount}`
+                    : `Раунд #${isPreparingNextRound ? nextRoundNumber : currentRoundNumber} · на колесе ${remainingCount} из ${totalLotsCount}`
                   : `Участников: ${displaySectors.length}`}
               </span>
             </div>
             <h2
               id="expanded-wheel-modal-title"
-              className="mt-0.5 font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] truncate"
+              className="mt-0.5 font-display text-xl sm:text-2xl lg:text-3xl font-semibold text-[#F5F3EE] truncate"
             >
               {modalTitle}
             </h2>
@@ -187,57 +384,129 @@ export function AuctionWheelModal({
             onClick={handleSafeClose}
             aria-label="Закрыть окно колеса"
             title={isBusy ? 'Дождитесь остановки колеса' : 'Закрыть окно'}
-            className="p-2 rounded-lg border border-white/10 bg-[#1D1D24]/80 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-2 px-3 rounded-lg border border-white/12 bg-[#1D1D24]/85 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
           >
+            <span className="hidden sm:inline">Закрыть</span>
             <X className="w-5 h-5" />
           </button>
-        </div>
+        </header>
 
-        {/* Main Content: Expanded Wheel + Dynamic Round / Outcome Panel */}
-        <div className="p-4 sm:p-6 lg:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
-          {/* Left: Expanded Wheel */}
-          <div className="lg:col-span-7 min-w-0 flex flex-col items-center justify-center rounded-xl bg-[#0B0B0E]/35 border border-white/10 p-3 sm:p-5">
-            <WheelCanvas
-              sectors={displaySectors}
-              spinResult={null}
-              canSpin={false}
-              hideControls
-              suppressOutcomeModal
-              maxWidthClassName="max-w-[500px]"
-              replayTrigger={replayTrigger}
-              isRequestingSpin={isRequestingSpin}
-              autoSpinResult={activeSpinResult}
-              spinDurationSec={spinDurationSec}
-              auctionType={effectiveAuctionType}
-              onAnimationStateChange={onAnimationStateChange}
-            />
-          </div>
+        {/* Full-Screen Main Arena: Expanded Wheel + Godzilla Stage + Dynamic Round / Outcome Panel */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+          <div className="w-full max-w-[1440px] min-h-full mx-auto px-4 sm:px-8 lg:px-12 py-6 lg:py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-center">
+            {/* Left: Full-Screen Wheel Stage with Godzilla Spinner Overlay */}
+            <motion.div
+              animate={
+                isStageShaking
+                  ? { x: [0, -5, 5, -3, 3, 0], y: [0, 3, -3, 2, -1, 0] }
+                  : { x: 0, y: 0 }
+              }
+              transition={{ duration: 0.28, ease: 'easeOut' }}
+              className="relative lg:col-span-7 min-w-0 flex flex-col items-center justify-center rounded-2xl bg-[#141419] border border-white/12 p-4 sm:p-6 lg:p-8 overflow-hidden shadow-[0_16px_48px_rgba(0,0,0,0.55)]"
+            >
+              <WheelCanvas
+                sectors={displaySectors}
+                spinResult={null}
+                canSpin={false}
+                hideControls
+                suppressOutcomeModal
+                maxWidthClassName="max-w-[560px]"
+                replayTrigger={replayTrigger}
+                isRequestingSpin={isRequestingSpin || isGodzillaWindingUp}
+                autoSpinResult={wheelAutoSpinResult}
+                spinDurationSec={spinDurationSec}
+                auctionType={effectiveAuctionType}
+                onAnimationStateChange={handleWheelAnimationStateChange}
+              />
 
-          {/* Right: Live Spin Status / Elimination Next-Round Controls / Final Winner Card */}
-          <div className="lg:col-span-5 min-w-0 flex flex-col justify-center space-y-4">
-            {isRequestingSpin || isWheelAnimating || !isOutcomeRevealed || !activeSpinResult ? (
-              <div className="rounded-xl border border-white/10 bg-[#0B0B0E]/45 p-5 space-y-4">
-                <div className="flex items-center gap-3">
-                  <span
-                    aria-hidden="true"
-                    className={`w-2.5 h-2.5 rounded-full animate-pulse shrink-0 ${
-                      isEliminationMode ? 'bg-[#F87171]' : 'bg-[#D4A853]'
-                    }`}
-                  />
-                  <div>
-                    <p className="text-sm font-semibold text-[#F5F3EE]">
-                      {isRequestingSpin
-                        ? isEliminationMode
-                          ? 'Определяем выбывший лот...'
-                          : 'Определяем победителя...'
-                        : 'Колесо вращается...'}
-                    </p>
-                    <p className="text-xs text-[#9A968E] mt-0.5">
-                      {isEliminationMode
-                        ? 'Результат зафиксируется после остановки стрелки'
-                        : 'Ждём остановки колеса для объявления победителя'}
-                    </p>
+              <GodzillaWheelSpinner
+                triggerCount={godzillaTrigger}
+                onSpinImpulse={handleGodzillaSpinImpulse}
+              />
+            </motion.div>
+
+            {/* Right: Ready State / Live Spin Status / Elimination Controls / Final Winner Card */}
+            <div className="lg:col-span-5 min-w-0 flex flex-col justify-center space-y-4">
+            {isReadyToLaunch ? (
+              <div className="rounded-xl border border-[#D4A853]/35 bg-[#141419] p-5 space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.55)]">
+                <div>
+                  <p className="text-sm font-semibold text-[#F5F3EE]">
+                    {isEliminationMode
+                      ? remainingCount === 2
+                        ? 'Финальный раунд готов к запуску'
+                        : `Раунд #${nextRoundNumber} готов к запуску`
+                      : 'Колесо готово к запуску'}
+                  </p>
+                  <p className="text-xs text-[#9A968E] mt-1">
+                    Проверьте участников и длительность, затем нажмите «Запустить», чтобы раскрутить колесо.
+                  </p>
+                </div>
+
+                <div className="border-t border-white/[0.08] pt-3">
+                  <div className="flex items-center justify-between text-[11px] text-[#9A968E] mb-2">
+                    <span>
+                      {isEliminationMode ? 'Участники на колесе' : 'Лоты в розыгрыше'} ({displaySectors.length})
+                    </span>
+                    <span>{auctionMode.sectorShareLabel}</span>
                   </div>
+                  <div className="max-h-56 overflow-y-auto pr-1 space-y-1.5">
+                    {displaySectors.map((sector) => (
+                      <div
+                        key={sector.lot_id}
+                        className="px-3 py-2 rounded-lg border border-white/[0.08] bg-[#1C1C24] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="text-[#F5F3EE] truncate">{sector.title_name}</span>
+                        <span
+                          className={`font-mono tabular-nums shrink-0 ${
+                            isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
+                          }`}
+                        >
+                          {(sector.probability * 100).toFixed(1)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-white/[0.08] pt-3 space-y-3">
+                  {renderDurationInput('Длительность прокрутки')}
+
+                  <button
+                    type="button"
+                    disabled={displaySectors.length === 0}
+                    onClick={triggerLaunchWithGodzilla}
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-4 h-4 fill-current shrink-0" />
+                    <span>{primaryLaunchButtonLabel}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSafeClose}
+                    className="w-full py-2 rounded-lg border border-white/12 bg-transparent text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+                  >
+                    Закрыть
+                  </button>
+                </div>
+              </div>
+            ) : isBusy || !isOutcomeRevealed || !activeSpinResult ? (
+              <div className="rounded-xl border border-white/12 bg-[#141419] p-5 space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.55)]">
+                <div>
+                  <p className="text-sm font-semibold text-[#F5F3EE]">
+                    {isGodzillaWindingUp
+                      ? 'Годзилла выходит и раскручивает колесо...'
+                      : isRequestingSpin
+                      ? isEliminationMode
+                        ? 'Определяем выбывший лот...'
+                        : 'Определяем победителя...'
+                      : 'Колесо вращается...'}
+                  </p>
+                  <p className="text-xs text-[#9A968E] mt-1">
+                    {isEliminationMode
+                      ? 'Результат зафиксируется после остановки стрелки'
+                      : 'Ждём остановки колеса для объявления победителя'}
+                  </p>
                 </div>
 
                 <div className="border-t border-white/[0.07] pt-3">
@@ -248,7 +517,7 @@ export function AuctionWheelModal({
                     {displaySectors.map((sector) => (
                       <div
                         key={sector.lot_id}
-                        className="px-3 py-2 rounded-lg border border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2 text-xs"
+                        className="px-3 py-2 rounded-lg border border-white/[0.08] bg-[#1C1C24] flex items-center justify-between gap-2 text-xs"
                       >
                         <span className="text-[#F5F3EE] truncate">{sector.title_name}</span>
                         <span
@@ -264,7 +533,7 @@ export function AuctionWheelModal({
                 </div>
               </div>
             ) : !isFinalSpinResult(activeSpinResult) ? (
-              <div className="rounded-xl border border-[#EF4444]/35 bg-[#0B0B0E]/50 p-5 space-y-4">
+              <div className="rounded-xl border border-[#EF4444]/40 bg-[#141419] p-5 space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.55)]">
                 <div className="flex items-center gap-2 text-[#F87171]">
                   <Flame className="w-4 h-4 shrink-0" />
                   <span className="text-xs font-semibold">
@@ -308,7 +577,7 @@ export function AuctionWheelModal({
                       {remainingAfterElimination.map((sector, idx) => (
                         <div
                           key={sector.lot_id}
-                          className="px-2.5 py-1.5 rounded-md bg-[#141419]/85 border border-white/[0.06] flex items-center justify-between gap-2 text-xs"
+                          className="px-2.5 py-1.5 rounded-md bg-[#1C1C24] border border-white/[0.08] flex items-center justify-between gap-2 text-xs"
                         >
                           <span className="text-[#F5F3EE] truncate">
                             <span className="font-mono text-[#68655F] mr-1.5">#{idx + 1}</span>
@@ -321,58 +590,15 @@ export function AuctionWheelModal({
                 )}
 
                 <div className="border-t border-white/[0.08] pt-3 space-y-3">
-                  <label
-                    title={`Длительность прокрутки колеса (${MIN_SPIN_DURATION_SEC}–${MAX_SPIN_DURATION_SEC} сек)`}
-                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-white/12 bg-[#141419]/90 text-xs text-[#9A968E]"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Timer className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                      <span>Длительность раунда</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 shrink-0">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={MIN_SPIN_DURATION_SEC}
-                        max={MAX_SPIN_DURATION_SEC}
-                        step={1}
-                        aria-label="Длительность следующего раунда в секундах"
-                        value={spinDurationDraft}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          onSpinDurationDraftChange(next);
-                          const parsed = Number(next);
-                          if (
-                            next.trim() !== '' &&
-                            Number.isFinite(parsed) &&
-                            parsed >= MIN_SPIN_DURATION_SEC
-                          ) {
-                            saveSpinDurationSec(parsed);
-                          }
-                        }}
-                        onBlur={onSpinDurationBlur}
-                        className="w-14 px-1.5 py-0.5 rounded bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-center text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
-                      />
-                      <span className="text-[11px] text-[#9A968E]">сек</span>
-                    </span>
-                  </label>
+                  {renderDurationInput('Длительность раунда')}
 
                   <button
                     type="button"
-                    onClick={() => {
-                      unlockWheelAudio();
-                      const clamped = clampSpinDurationSec(
-                        spinDurationDraft.trim() === ''
-                          ? DEFAULT_SPIN_DURATION_SEC
-                          : Number(spinDurationDraft)
-                      );
-                      saveSpinDurationSec(clamped);
-                      onSpinNextRound();
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                    onClick={triggerLaunchWithGodzilla}
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-4 h-4 fill-current shrink-0" />
-                    <span>{nextRoundButtonLabel}</span>
+                    <span>{primaryLaunchButtonLabel}</span>
                   </button>
 
                   <button
@@ -385,7 +611,7 @@ export function AuctionWheelModal({
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/55 p-5 space-y-4">
+              <div className="rounded-xl border border-[#D4A853]/45 bg-[#141419] p-5 space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.55)]">
                 <div className="flex items-center gap-2 text-[#D4A853]">
                   <Trophy className="w-4 h-4 shrink-0" />
                   <span className="text-xs font-semibold">
@@ -465,8 +691,8 @@ export function AuctionWheelModal({
                 <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => setReplayTrigger((prev) => prev + 1)}
-                    className="sm:flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-white/15 bg-[#1D1D24] text-xs font-semibold text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors cursor-pointer"
+                    onClick={triggerReplayWithGodzilla}
+                    className="sm:flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-white/15 bg-[#1D1D24] text-xs font-semibold text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Повторить</span>
@@ -481,9 +707,16 @@ export function AuctionWheelModal({
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
-      </div>
+      </motion.div>
+
+      {/* Celebratory Godzilla waving to the user once the winner appears */}
+      <GodzillaWinnerWave
+        visible={isOutcomeRevealed && isFinal}
+        className="absolute bottom-0 left-2 sm:left-6 lg:left-8 z-30 w-36 h-36 sm:w-48 sm:h-48 lg:w-56 lg:h-56"
+      />
     </div>
   );
 }

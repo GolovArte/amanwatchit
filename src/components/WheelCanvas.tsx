@@ -21,6 +21,7 @@ import {
   unlockWheelAudio,
 } from '../utils/wheelAudio';
 import { PosterImage } from './PosterImage';
+import { GodzillaWinnerWave } from './GodzillaWinnerWave';
 
 const SECTOR_PALETTE = [
   '#2C2419', // warm dark bronze
@@ -916,6 +917,12 @@ export function WheelCanvas({
               </div>
             </div>
           )}
+
+          {/* Celebratory Godzilla waving to the user when the winner modal appears */}
+          <GodzillaWinnerWave
+            visible={isFinalSpinResult(modalSpin)}
+            className="absolute bottom-0 left-2 sm:left-8 z-[60] w-36 h-36 sm:w-48 sm:h-48 lg:w-56 lg:h-56"
+          />
         </div>
       )}
     </div>

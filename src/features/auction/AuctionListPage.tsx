@@ -30,6 +30,10 @@ import {
   type WheelSectorInput,
 } from '../../components/WheelCanvas';
 import { AuctionWheelModal } from '../../components/AuctionWheelModal';
+import {
+  AuctionShatterTransition,
+  type ShatterOrigin,
+} from '../../components/AuctionShatterTransition';
 import { unlockWheelAudio } from '../../utils/wheelAudio';
 import {
   AUCTION_STATUS_LABELS,
@@ -59,11 +63,13 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const [activeSpinResult, setActiveSpinResult] = useState<SpinStepResultDTO | null>(null);
   const [isWheelAnimating, setIsWheelAnimating] = useState(false);
   const [isWheelModalOpen, setIsWheelModalOpen] = useState(false);
+  const [shatterOrigin, setShatterOrigin] = useState<ShatterOrigin | null>(null);
   const [modalAuctionSnapshot, setModalAuctionSnapshot] = useState<{
     id: number;
     name: string;
     auctionType: AuctionType;
     totalLotsCount: number;
+    nextRoundNumber: number;
     sectors: WheelSectorInput[];
   } | null>(null);
   const [showCompletedAuctions, setShowCompletedAuctions] = useState(false);
@@ -248,14 +254,10 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     mutationFn: (auctionId: number) => api.launchAndSpinAuction(auctionId),
     onSuccess: (spinResult) => {
       setActiveSpinResult(spinResult);
-      setIsWheelAnimating(true);
       setIsWheelModalOpen(true);
       queryClient.invalidateQueries({ queryKey: ['winners'] });
     },
     onError: (err) => {
-      if (!activeSpinResult) {
-        setIsWheelModalOpen(false);
-      }
       notify(err instanceof ApiError ? err.detail : 'Не удалось запустить аукцион.', 'error');
     },
   });
@@ -274,6 +276,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   }, [isWheelModalOpen, isWheelAnimating, launchMutation.isPending, activeSpinResult, queryClient]);
 
   const handleWinnerModalClose = () => {
+    setShatterOrigin(null);
     setIsWheelModalOpen(false);
     setActiveSpinResult(null);
     setModalAuctionSnapshot(null);
@@ -409,6 +412,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     !launchMutation.isPending &&
     !isWheelAnimating &&
     !isWheelModalOpen &&
+    !shatterOrigin &&
     !activeSpinResult;
 
   return (
@@ -949,7 +953,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                     <button
                       type="button"
                       disabled={!canLaunchTemplate}
-                      onClick={() => {
+                      onClick={(event) => {
                         if (!template) return;
                         unlockWheelAudio();
                         setSpinDurationDraft(String(effectiveSpinDurationSec));
@@ -959,10 +963,15 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           name: template.name,
                           auctionType: template.auction_type,
                           totalLotsCount: lots.length,
+                          nextRoundNumber,
                           sectors: templateWheelSectors,
                         });
-                        setIsWheelModalOpen(true);
-                        launchMutation.mutate(template.id);
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const hasPointerCoords = event.clientX > 0 || event.clientY > 0;
+                        setShatterOrigin({
+                          x: hasPointerCoords ? event.clientX : rect.left + rect.width / 2,
+                          y: hasPointerCoords ? event.clientY : rect.top + rect.height / 2,
+                        });
                       }}
                       className="w-full sm:w-auto max-w-full inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
@@ -1209,12 +1218,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         )}
       </section>
 
+      <AuctionShatterTransition
+        origin={shatterOrigin}
+        onRevealModal={() => setIsWheelModalOpen(true)}
+        onComplete={() => setShatterOrigin(null)}
+      />
+
       <AuctionWheelModal
         isOpen={isWheelModalOpen}
         auctionName={modalAuctionSnapshot?.name ?? template?.name ?? 'Аукцион'}
         auctionType={modalAuctionSnapshot?.auctionType ?? template?.auction_type ?? 'elimination'}
         sectors={modalAuctionSnapshot?.sectors ?? templateWheelSectors}
         totalLotsCount={modalAuctionSnapshot?.totalLotsCount ?? lots.length}
+        initialNextRoundNumber={modalAuctionSnapshot?.nextRoundNumber ?? nextRoundNumber}
         activeSpinResult={activeSpinResult}
         isRequestingSpin={launchMutation.isPending}
         isWheelAnimating={isWheelAnimating}

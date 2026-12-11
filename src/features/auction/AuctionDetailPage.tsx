@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion } from 'motion/react';
 import { AlertTriangle, ArrowLeft, Flame, Lock, ShieldCheck, Timer, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
+import { GodzillaWheelSpinner } from '../../components/GodzillaWheelSpinner';
 import {
   DEFAULT_SPIN_DURATION_SEC,
   MAX_SPIN_DURATION_SEC,
@@ -32,6 +34,9 @@ export function AuctionDetailPage() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const [isWheelAnimating, setIsWheelAnimating] = useState(false);
+  const [godzillaTrigger, setGodzillaTrigger] = useState(0);
+  const [isGodzillaWindingUp, setIsGodzillaWindingUp] = useState(false);
+  const [isStageShaking, setIsStageShaking] = useState(false);
   const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
     String(readSavedSpinDurationSec())
   );
@@ -142,10 +147,26 @@ export function AuctionDetailPage() {
   const handleSpin = async (): Promise<SpinStepResultDTO> => {
     setSpinDurationDraft(String(effectiveSpinDurationSec));
     saveSpinDurationSec(effectiveSpinDurationSec);
+    setIsGodzillaWindingUp(true);
+    setIsStageShaking(true);
+    window.setTimeout(() => setIsStageShaking(false), 260);
+    setGodzillaTrigger((prev) => prev + 1);
     setIsWheelAnimating(true);
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const impulseDelayMs = prefersReduced ? 160 : 740;
+
     try {
-      return await spinMutation.mutateAsync();
+      const [result] = await Promise.all([
+        spinMutation.mutateAsync(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, impulseDelayMs)),
+      ]);
+      setIsGodzillaWindingUp(false);
+      return result;
     } catch (err) {
+      setIsGodzillaWindingUp(false);
       setIsWheelAnimating(false);
       throw err;
     }
@@ -317,18 +338,35 @@ export function AuctionDetailPage() {
             )}
           </div>
 
-          <WheelCanvas
-            sectors={wheelSectors}
-            spinResult={auction.spin ?? null}
-            canSpin={canSpin}
-            isRequestingSpin={spinMutation.isPending}
-            onSpin={handleSpin}
-            spinDurationSec={effectiveSpinDurationSec}
-            auctionType={auction.auction_type}
-            spinButtonLabel={spinButtonLabel}
-            onAnimationStateChange={setIsWheelAnimating}
-            onWinnerModalClose={invalidateAfterSpin}
-          />
+          <motion.div
+            animate={
+              isStageShaking
+                ? { x: [0, -5, 5, -3, 3, 0], y: [0, 3, -3, 2, -1, 0] }
+                : { x: 0, y: 0 }
+            }
+            transition={{ duration: 0.28, ease: 'easeOut' }}
+            className="relative overflow-hidden rounded-xl"
+          >
+            <WheelCanvas
+              sectors={wheelSectors}
+              spinResult={auction.spin ?? null}
+              canSpin={canSpin}
+              isRequestingSpin={spinMutation.isPending || isGodzillaWindingUp}
+              onSpin={handleSpin}
+              spinDurationSec={effectiveSpinDurationSec}
+              auctionType={auction.auction_type}
+              spinButtonLabel={spinButtonLabel}
+              onAnimationStateChange={setIsWheelAnimating}
+              onWinnerModalClose={invalidateAfterSpin}
+            />
+            <GodzillaWheelSpinner
+              triggerCount={godzillaTrigger}
+              onSpinImpulse={() => {
+                setIsStageShaking(true);
+                window.setTimeout(() => setIsStageShaking(false), 340);
+              }}
+            />
+          </motion.div>
         </section>
 
         {/* Lots & probabilities + rounds log + audit */}

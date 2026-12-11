@@ -421,6 +421,281 @@ export function playWheelVictorySound(muted: boolean): void {
   }
 }
 
+/**
+ * Deep kaiju footstep thud, low atomic dorsal charge, iconic resonant roar, and
+ * claw-swipe impulse synchronized with Godzilla spinning the auction wheel.
+ */
+export function playGodzillaSpinSound(muted: boolean): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    // 1. Heavy kaiju footstep stomp at emergence (t = 0.04s)
+    const stompOsc = ctx.createOscillator();
+    const stompGain = ctx.createGain();
+    stompOsc.type = 'sine';
+    stompOsc.frequency.setValueAtTime(92, now + 0.04);
+    stompOsc.frequency.exponentialRampToValueAtTime(34, now + 0.32);
+
+    stompGain.gain.setValueAtTime(0.0001, now + 0.04);
+    stompGain.gain.linearRampToValueAtTime(0.32, now + 0.06);
+    stompGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+    stompOsc.connect(stompGain);
+    stompGain.connect(bus);
+    stompOsc.start(now + 0.04);
+    stompOsc.stop(now + 0.38);
+
+    // 2. Atomic dorsal-plate energy hum rising into the claw swipe (t = 0.22s -> 0.78s)
+    const chargeOsc = ctx.createOscillator();
+    const chargeFilter = ctx.createBiquadFilter();
+    const chargeGain = ctx.createGain();
+    chargeOsc.type = 'sawtooth';
+    chargeOsc.frequency.setValueAtTime(75, now + 0.22);
+    chargeOsc.frequency.exponentialRampToValueAtTime(210, now + 0.74);
+
+    chargeFilter.type = 'bandpass';
+    chargeFilter.frequency.setValueAtTime(340, now + 0.22);
+    chargeFilter.frequency.exponentialRampToValueAtTime(1150, now + 0.74);
+    chargeFilter.Q.value = 3.4;
+
+    chargeGain.gain.setValueAtTime(0.0001, now + 0.22);
+    chargeGain.gain.linearRampToValueAtTime(0.11, now + 0.62);
+    chargeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+
+    chargeOsc.connect(chargeFilter);
+    chargeFilter.connect(chargeGain);
+    chargeGain.connect(bus);
+    chargeOsc.start(now + 0.22);
+    chargeOsc.stop(now + 0.84);
+
+    // 3. Claw-swipe power launch + metallic roar resonance at impact (t = 0.72s)
+    const roarStart = now + 0.7;
+    const roarOsc = ctx.createOscillator();
+    const roarSub = ctx.createOscillator();
+    const roarFilter = ctx.createBiquadFilter();
+    const roarGain = ctx.createGain();
+
+    roarOsc.type = 'sawtooth';
+    roarOsc.frequency.setValueAtTime(420, roarStart);
+    roarOsc.frequency.exponentialRampToValueAtTime(240, roarStart + 0.18);
+    roarOsc.frequency.exponentialRampToValueAtTime(98, roarStart + 0.62);
+
+    roarSub.type = 'triangle';
+    roarSub.frequency.setValueAtTime(140, roarStart);
+    roarSub.frequency.exponentialRampToValueAtTime(54, roarStart + 0.62);
+
+    roarFilter.type = 'bandpass';
+    roarFilter.frequency.setValueAtTime(920, roarStart);
+    roarFilter.frequency.exponentialRampToValueAtTime(310, roarStart + 0.62);
+    roarFilter.Q.value = 2.1;
+
+    roarGain.gain.setValueAtTime(0.0001, roarStart);
+    roarGain.gain.linearRampToValueAtTime(0.24, roarStart + 0.045);
+    roarGain.gain.exponentialRampToValueAtTime(0.0001, roarStart + 0.68);
+
+    roarOsc.connect(roarFilter);
+    roarSub.connect(roarFilter);
+    roarFilter.connect(roarGain);
+    roarGain.connect(bus);
+    roarOsc.start(roarStart);
+    roarSub.start(roarStart);
+    roarOsc.stop(roarStart + 0.7);
+    roarSub.stop(roarStart + 0.7);
+
+    // Crisp claw-swipe whoosh on wheel rim
+    const swipeSrc = ctx.createBufferSource();
+    swipeSrc.buffer = getNoiseBuffer(ctx);
+    const swipeFilter = ctx.createBiquadFilter();
+    swipeFilter.type = 'bandpass';
+    swipeFilter.frequency.setValueAtTime(520, roarStart);
+    swipeFilter.frequency.exponentialRampToValueAtTime(1650, roarStart + 0.14);
+    swipeFilter.Q.value = 1.8;
+
+    const swipeGain = ctx.createGain();
+    swipeGain.gain.setValueAtTime(0.0001, roarStart);
+    swipeGain.gain.linearRampToValueAtTime(0.16, roarStart + 0.03);
+    swipeGain.gain.exponentialRampToValueAtTime(0.0001, roarStart + 0.22);
+
+    swipeSrc.connect(swipeFilter);
+    swipeFilter.connect(swipeGain);
+    swipeGain.connect(bus);
+    swipeSrc.start(roarStart);
+    swipeSrc.stop(roarStart + 0.24);
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
+/**
+ * Multi-stage glass fracture, luminescent energy surge, and inward crystal shatter
+ * soundscape synchronized with AuctionShatterTransition.
+ */
+export function playGlassShatterTransitionSound(muted: boolean): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    // 1. Sharp glass crack impulses radiating across the viewport (0.00s -> 0.52s)
+    const crackTimes = [0.0, 0.08, 0.17, 0.25, 0.35, 0.46];
+    crackTimes.forEach((offset, idx) => {
+      const start = now + offset;
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = getNoiseBuffer(ctx);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(3400 + idx * 320, start);
+      bp.Q.value = 4.2;
+
+      const gain = ctx.createGain();
+      const peak = idx === 0 ? 0.24 : 0.13 + (idx % 2) * 0.04;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(peak, start + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.045);
+
+      noiseSrc.connect(bp);
+      bp.connect(gain);
+      gain.connect(bus);
+      noiseSrc.start(start);
+      noiseSrc.stop(start + 0.055);
+
+      // High crystalline fracture ping
+      const pingOsc = ctx.createOscillator();
+      const pingGain = ctx.createGain();
+      pingOsc.type = 'sine';
+      pingOsc.frequency.setValueAtTime(2200 + idx * 410, start);
+      pingOsc.frequency.exponentialRampToValueAtTime(1400 + idx * 180, start + 0.07);
+
+      pingGain.gain.setValueAtTime(0.0001, start);
+      pingGain.gain.linearRampToValueAtTime(0.065, start + 0.004);
+      pingGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.08);
+
+      pingOsc.connect(pingGain);
+      pingGain.connect(bus);
+      pingOsc.start(start);
+      pingOsc.stop(start + 0.09);
+    });
+
+    // 2. Luminous crack glow harmonic build-up (0.52s -> 1.15s)
+    const glowStart = now + 0.52;
+    const glowOscA = ctx.createOscillator();
+    const glowOscB = ctx.createOscillator();
+    const glowFilter = ctx.createBiquadFilter();
+    const glowGain = ctx.createGain();
+
+    glowOscA.type = 'triangle';
+    glowOscA.frequency.setValueAtTime(220, glowStart);
+    glowOscA.frequency.exponentialRampToValueAtTime(523.25, glowStart + 0.62);
+
+    glowOscB.type = 'sine';
+    glowOscB.frequency.setValueAtTime(330, glowStart);
+    glowOscB.frequency.exponentialRampToValueAtTime(783.99, glowStart + 0.62);
+
+    glowFilter.type = 'lowpass';
+    glowFilter.frequency.setValueAtTime(700, glowStart);
+    glowFilter.frequency.exponentialRampToValueAtTime(2800, glowStart + 0.62);
+
+    glowGain.gain.setValueAtTime(0.0001, glowStart);
+    glowGain.gain.linearRampToValueAtTime(0.14, glowStart + 0.54);
+    glowGain.gain.exponentialRampToValueAtTime(0.0001, glowStart + 0.66);
+
+    glowOscA.connect(glowFilter);
+    glowOscB.connect(glowFilter);
+    glowFilter.connect(glowGain);
+    glowGain.connect(bus);
+    glowOscA.start(glowStart);
+    glowOscB.start(glowStart);
+    glowOscA.stop(glowStart + 0.68);
+    glowOscB.stop(glowStart + 0.68);
+
+    // 3. Glass shatter explosion + inward crystal cascade (1.14s -> 1.95s)
+    const shatterAt = now + 1.14;
+
+    // Deep portal sub-impact
+    const subOsc = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(110, shatterAt);
+    subOsc.frequency.exponentialRampToValueAtTime(36, shatterAt + 0.42);
+
+    subGain.gain.setValueAtTime(0.0001, shatterAt);
+    subGain.gain.linearRampToValueAtTime(0.32, shatterAt + 0.012);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, shatterAt + 0.46);
+
+    subOsc.connect(subGain);
+    subGain.connect(bus);
+    subOsc.start(shatterAt);
+    subOsc.stop(shatterAt + 0.48);
+
+    // Crisp wide-spectrum glass crash burst
+    const crashSrc = ctx.createBufferSource();
+    crashSrc.buffer = getNoiseBuffer(ctx);
+    const crashFilter = ctx.createBiquadFilter();
+    crashFilter.type = 'highpass';
+    crashFilter.frequency.setValueAtTime(1850, shatterAt);
+
+    const crashGain = ctx.createGain();
+    crashGain.gain.setValueAtTime(0.0001, shatterAt);
+    crashGain.gain.linearRampToValueAtTime(0.24, shatterAt + 0.008);
+    crashGain.gain.exponentialRampToValueAtTime(0.0001, shatterAt + 0.24);
+
+    crashSrc.connect(crashFilter);
+    crashFilter.connect(crashGain);
+    crashGain.connect(bus);
+    crashSrc.start(shatterAt);
+    crashSrc.stop(shatterAt + 0.25);
+
+    // Cascading crystalline glass shards plunging inward
+    const shardChimes = [
+      { delay: 0.02, freq: 3820, dur: 0.16, peak: 0.075 },
+      { delay: 0.06, freq: 2940, dur: 0.19, peak: 0.07 },
+      { delay: 0.11, freq: 4480, dur: 0.14, peak: 0.06 },
+      { delay: 0.17, freq: 2380, dur: 0.22, peak: 0.065 },
+      { delay: 0.24, freq: 3320, dur: 0.18, peak: 0.05 },
+      { delay: 0.33, freq: 1960, dur: 0.24, peak: 0.045 },
+      { delay: 0.44, freq: 2740, dur: 0.22, peak: 0.035 },
+      { delay: 0.56, freq: 1620, dur: 0.25, peak: 0.028 },
+    ];
+
+    for (const chime of shardChimes) {
+      const t0 = shatterAt + chime.delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(chime.freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(chime.freq * 0.78, t0 + chime.dur);
+
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(chime.peak, t0 + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + chime.dur);
+
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(t0);
+      osc.stop(t0 + chime.dur + 0.02);
+    }
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
 export function resetWheelAudioForTests(): void {
   lastTickTimestampMs = 0;
 }
