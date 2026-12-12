@@ -3085,8 +3085,8 @@ export function WatchedPage() {
                                 : 'В IGDB ничего не найдено — при сохранении игра добавится без привязки к базе.'}
                             </div>
                           ) : (
-                            <div className="max-h-56 overflow-y-auto divide-y divide-white/[0.06]">
-                              {filteredIgdbResults.slice(0, 6).map((item) => (
+                            <div className="max-h-96 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredIgdbResults.map((item) => (
                                 <button
                                   key={`igdb-${item.igdb_id}`}
                                   type="button"

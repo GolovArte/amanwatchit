@@ -437,7 +437,7 @@ export class IgdbClient {
     const body = [
       `search "${cleanQuery}";`,
       'fields id,name,summary,first_release_date,total_rating,rating,aggregated_rating,cover.image_id,screenshots.image_id,genres.name,platforms.name,platforms.abbreviation,url,websites.url,websites.category;',
-      'limit 16;',
+      'limit 50;',
     ].join('\n');
 
     const rawItems = await this.queryGames(body);

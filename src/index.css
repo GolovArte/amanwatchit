@@ -245,6 +245,20 @@
   animation-play-state: paused;
 }
 
+@keyframes collection-backdrop-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.collection-backdrop-marquee-track {
+  animation: collection-backdrop-marquee var(--collection-marquee-duration, 28s) linear infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-carousel-rise-up,
   .animate-carousel-drop-down,
@@ -252,7 +266,8 @@
   .animate-timeline-beam-flow,
   .ny-garland-bulb,
   .ny-hat-pom,
-  .notification-marquee-track {
+  .notification-marquee-track,
+  .collection-backdrop-marquee-track {
     animation: none !important;
   }
   .notification-marquee-viewport {

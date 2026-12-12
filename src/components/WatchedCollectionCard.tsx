@@ -10,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import type { WatchedCollectionDTO, WatchedEntryDTO } from '../types';
-import { PosterImage } from './PosterImage';
 
 interface WatchedCollectionCardProps {
   collection: WatchedCollectionDTO;
@@ -148,6 +147,126 @@ function InlineHalfStarPicker({
   );
 }
 
+function CollectionBackdropCollage({
+  entries,
+  denseScrim = false,
+}: {
+  entries: WatchedEntryDTO[];
+  denseScrim?: boolean;
+}) {
+  const imageUrls: string[] = [];
+  const seen = new Set<string>();
+  const singleEntry = entries.length === 1;
+
+  for (const entry of entries) {
+    const candidate = singleEntry
+      ? (entry.title?.backdrop_url ?? entry.title?.poster_url ?? null)
+      : (entry.title?.poster_url ?? entry.title?.backdrop_url ?? null);
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate);
+      imageUrls.push(candidate);
+    }
+  }
+
+  const shouldAnimateScroll = imageUrls.length > 3;
+  const tileWidthPx = denseScrim ? 200 : 176;
+  const minHalfWidthPx = denseScrim ? 1400 : 760;
+  const repeatsPerHalf = shouldAnimateScroll
+    ? Math.max(1, Math.ceil(minHalfWidthPx / (imageUrls.length * tileWidthPx)))
+    : 1;
+  const halfSequence = shouldAnimateScroll
+    ? Array.from({ length: repeatsPerHalf }, () => imageUrls).flat()
+    : imageUrls;
+  const marqueeDurationSec = Math.max(18, halfSequence.length * 4.5);
+
+  return (
+    <div
+      aria-hidden="true"
+      className="absolute inset-0 pointer-events-none select-none overflow-hidden"
+    >
+      {imageUrls.length > 0 ? (
+        shouldAnimateScroll ? (
+          <div className="w-full h-full overflow-hidden transition-transform duration-500 ease-out group-hover:scale-[1.03]">
+            <div
+              className="flex h-full w-max bg-[#0B0B0E]/75 collection-backdrop-marquee-track"
+              style={
+                {
+                  '--collection-marquee-duration': `${marqueeDurationSec}s`,
+                } as React.CSSProperties
+              }
+            >
+              {[0, 1].map((copyIdx) => (
+                <div key={copyIdx} className="flex h-full shrink-0">
+                  {halfSequence.map((url, idx) => (
+                    <div
+                      key={`${copyIdx}-${idx}-${url}`}
+                      className={`relative h-full shrink-0 pr-px bg-[#0B0B0E]/75 ${
+                        denseScrim ? 'w-44 sm:w-52' : 'w-36 sm:w-44'
+                      }`}
+                    >
+                      <div className="w-full h-full overflow-hidden bg-[#101016]">
+                        <img
+                          src={url}
+                          alt=""
+                          loading="lazy"
+                          className={`w-full h-full object-cover object-center transition-opacity duration-300 ${
+                            denseScrim
+                              ? 'opacity-40'
+                              : 'opacity-55 group-hover:opacity-68'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex w-full h-full gap-px bg-[#0B0B0E]/75 transition-transform duration-500 ease-out group-hover:scale-[1.03]">
+            {imageUrls.map((url, idx) => (
+              <div
+                key={`${url}-${idx}`}
+                className="relative flex-1 h-full overflow-hidden bg-[#101016]"
+              >
+                <img
+                  src={url}
+                  alt=""
+                  loading="lazy"
+                  className={`w-full h-full object-cover object-center transition-opacity duration-300 ${
+                    denseScrim
+                      ? 'opacity-40'
+                      : 'opacity-55 group-hover:opacity-68'
+                  }`}
+                />
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <div className="w-full h-full bg-gradient-to-br from-[#1C1924] via-[#14141B] to-[#0B0B0E]" />
+      )}
+
+      {/* Multi-stop cinematic scrim for effortless text contrast */}
+      <div
+        className={`absolute inset-0 ${
+          denseScrim
+            ? 'bg-gradient-to-r from-[#0B0B0E]/92 via-[#0B0B0E]/82 to-[#0B0B0E]/72'
+            : 'bg-gradient-to-r from-[#0B0B0E]/90 via-[#0B0B0E]/76 to-[#0B0B0E]/58'
+        }`}
+      />
+      <div
+        className={`absolute inset-0 ${
+          denseScrim
+            ? 'bg-gradient-to-t from-[#0B0B0E]/92 via-[#0B0B0E]/45 to-[#0B0B0E]/65'
+            : 'bg-gradient-to-t from-[#0B0B0E]/94 via-[#0B0B0E]/32 to-[#0B0B0E]/58'
+        }`}
+      />
+      <div className="absolute inset-0 bg-gradient-to-br from-[#D4A853]/[0.08] via-transparent to-transparent" />
+    </div>
+  );
+}
+
 export function WatchedCollectionCard({
   collection,
   entries,
@@ -177,7 +296,6 @@ export function WatchedCollectionCard({
       ? ratedEntries.reduce((sum, e) => sum + (e.rating ?? 0), 0) / ratedEntries.length / 2
       : null;
 
-  const posterEntries = entries.slice(0, 4);
   const countLabel = formatRussianCount(entries.length, isGamesDomain);
   const hasOtherTabEntries = totalEntriesCount > entries.length;
 
@@ -191,12 +309,6 @@ export function WatchedCollectionCard({
   };
 
   if (!isExpanded) {
-    const previewNames = entries
-      .slice(0, 3)
-      .map((item) => item.name)
-      .join(' · ');
-    const hiddenNamesCount = Math.max(0, entries.length - 3);
-
     return (
       <article
         onClick={() => onToggleExpand(collection.id)}
@@ -209,110 +321,62 @@ export function WatchedCollectionCard({
             onToggleExpand(collection.id);
           }
         }}
-        className="group relative flex gap-4 p-4 rounded-xl border border-[#D4A853]/30 bg-[#14141B]/30 backdrop-blur-md hover:border-[#D4A853]/60 hover:bg-[#14141B]/45 transition-all cursor-pointer shadow-[0_10px_28px_rgba(0,0,0,0.35)]"
+        className="group relative overflow-hidden flex flex-col justify-between gap-3 p-4 sm:p-5 min-h-[188px] rounded-xl border border-[#D4A853]/35 bg-[#0E0E14] hover:border-[#D4A853]/65 transition-all cursor-pointer shadow-[0_10px_28px_rgba(0,0,0,0.45)]"
       >
-        {/* Layered stack poster preview */}
-        <div className="relative w-20 sm:w-24 aspect-[2/3] shrink-0 self-start">
-          {/* Subtle back stack card */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 translate-x-1.5 -translate-y-1 rounded-lg border border-[#D4A853]/25 bg-[#101016]"
-          />
-          <div className="relative w-full h-full rounded-lg overflow-hidden border border-white/15 bg-[#0B0B0E] shadow-md">
-            {posterEntries.length >= 2 ? (
-              <div
-                className={`grid w-full h-full gap-[1px] bg-black/70 ${
-                  posterEntries.length === 2 ? 'grid-cols-1 grid-rows-2' : 'grid-cols-2 grid-rows-2'
-                }`}
-              >
-                {posterEntries.map((item) => (
-                  <div key={item.id} className="relative w-full h-full overflow-hidden bg-[#121218]">
-                    <PosterImage
-                      src={item.title?.poster_url ?? null}
-                      alt={item.name}
-                      compact
-                      isGame={isGamesDomain}
-                    />
-                  </div>
-                ))}
-                {posterEntries.length === 3 && (
-                  <div className="flex items-center justify-center bg-[#141419] text-[#D4A853] font-mono text-[11px] font-semibold">
-                    +{entries.length - 2}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <PosterImage
-                src={posterEntries[0]?.title?.poster_url ?? null}
-                alt={collection.name}
-                compact
-                isGame={isGamesDomain}
-              />
-            )}
-            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#D4A853]/40 font-mono text-[10px] font-semibold tabular-nums text-[#D4A853]">
-              {entries.length}
-            </div>
-          </div>
-        </div>
+        <CollectionBackdropCollage entries={entries} />
 
-        {/* Right body */}
-        <div className="min-w-0 flex-1 flex flex-col justify-between gap-2.5">
-          <div className="space-y-1.5">
+        {/* Foreground content */}
+        <div className="relative z-10 min-w-0 flex-1 flex flex-col justify-between gap-3">
+          <div className="space-y-2.5">
             {/* Meta row */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#D4A853] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                 <Layers className="w-3.5 h-3.5 shrink-0" />
                 <span>Коллекция</span>
-                <span className="text-white/25">·</span>
-                <span className="font-mono normal-case tracking-normal text-[#C8C4BC]">
+                <span className="text-white/30">·</span>
+                <span className="font-mono normal-case tracking-normal text-[#E5E3DD]">
                   {countLabel}
                 </span>
               </div>
 
               {collection.rating ? (
-                <CompactStarRow value={collection.rating} />
+                <div className="px-2 py-0.5 rounded-md bg-[#0B0B0E]/65 backdrop-blur-sm border border-white/10">
+                  <CompactStarRow value={collection.rating} />
+                </div>
               ) : avgEntryRating !== null ? (
                 <span
-                  className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#9A968E]"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0B0B0E]/65 backdrop-blur-sm border border-white/10 text-xs font-mono tabular-nums text-[#E5E3DD]"
                   title="Средняя оценка тайтлов в коллекции"
                 >
-                  <Star className="w-3 h-3 text-[#D4A853]/75 fill-[#D4A853]/75" />
+                  <Star className="w-3 h-3 text-[#D4A853] fill-[#D4A853]" />
                   <span>ср. {avgEntryRating.toFixed(1)}/5</span>
                 </span>
               ) : null}
             </div>
 
             {/* Title */}
-            <h4 className="font-display text-xl font-semibold text-[#F5F3EE] leading-snug group-hover:text-[#E5BC6B] transition-colors line-clamp-2">
+            <h4 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] leading-snug drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)] group-hover:text-[#E5BC6B] transition-colors line-clamp-2">
               {collection.name}
             </h4>
 
-            {/* Member list preview */}
-            {previewNames && (
-              <p className="text-xs text-[#9A968E] line-clamp-2 leading-relaxed">
-                {previewNames}
-                {hiddenNamesCount > 0 && (
-                  <span className="text-[#D4A853] font-medium"> и ещё {hiddenNamesCount}</span>
-                )}
-              </p>
-            )}
-
-            {/* Collection review/note snippet */}
+            {/* Expanded review/note block */}
             {collection.notes ? (
-              <div className="pt-1 flex items-start gap-1.5 text-xs text-[#D6D3CD] leading-relaxed">
-                <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]/80 shrink-0 mt-0.5" />
-                <p className="line-clamp-2 whitespace-pre-line">{collection.notes}</p>
+              <div className="rounded-lg border border-white/[0.1] bg-[#0B0B0E]/62 backdrop-blur-sm px-3 py-2.5">
+                <div className="flex items-start gap-2 text-xs sm:text-[13px] text-[#EDEAE3] leading-relaxed">
+                  <MessageSquare className="w-3.5 h-3.5 text-[#D4A853] shrink-0 mt-0.5" />
+                  <p className="line-clamp-5 whitespace-pre-line">{collection.notes}</p>
+                </div>
               </div>
             ) : canManage ? (
-              <p className="pt-0.5 text-[11px] text-[#68655F] italic">
+              <p className="inline-block rounded-md bg-[#0B0B0E]/50 backdrop-blur-sm px-2.5 py-1.5 text-xs text-[#C8C4BC] italic">
                 Разверните, чтобы добавить общий отзыв или заметку на коллекцию
               </p>
             ) : null}
           </div>
 
           {/* Footer controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A853] group-hover:text-[#E5BC6B] transition-colors">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.12]">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A853] group-hover:text-[#E5BC6B] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] transition-colors">
               <ChevronDown className="w-3.5 h-3.5" />
               <span>Развернуть ({entries.length})</span>
             </span>
@@ -324,7 +388,7 @@ export function WatchedCollectionCard({
                   e.stopPropagation();
                   onOpenEditModal(collection);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-white/[0.03] text-[11px] font-medium text-[#C8C4BC] hover:border-[#D4A853]/45 hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/15 bg-[#0B0B0E]/65 backdrop-blur-sm text-[11px] font-medium text-[#E5E3DD] hover:border-[#D4A853]/55 hover:text-[#F5F3EE] transition-colors cursor-pointer"
                 title="Редактировать коллекцию"
               >
                 <Pencil className="w-3 h-3" />
@@ -344,7 +408,9 @@ export function WatchedCollectionCard({
       className="lg:col-span-2 rounded-2xl border border-[#D4A853]/40 bg-[#141419]/33 backdrop-blur-md shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-hidden"
     >
       {/* Header Bar */}
-      <div className="p-4 sm:p-5 border-b border-white/[0.08] bg-gradient-to-r from-[#D4A853]/[0.08] via-[#141419]/30 to-[#141419]/24">
+      <div className="relative overflow-hidden p-4 sm:p-5 border-b border-white/[0.08]">
+        <CollectionBackdropCollage entries={entries} denseScrim />
+        <div className="relative z-10">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
@@ -461,6 +527,7 @@ export function WatchedCollectionCard({
             </p>
           </div>
         ) : null}
+        </div>
       </div>
 
       {/* Expanded Member Cards */}

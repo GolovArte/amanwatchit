@@ -7,9 +7,11 @@ import {
   Coins,
   Dices,
   Lock,
+  MessageSquare,
   Pencil,
   RotateCcw,
   Search,
+  Star,
   Trophy,
   X,
 } from 'lucide-react';
@@ -93,6 +95,12 @@ export function CatalogPage() {
     queryKey: ['watched', user?.id, 'watched'],
     queryFn: () => api.listWatched(user!.id, 'watched'),
     enabled: Boolean(user && (selectedDetailItemId !== null || watchedModalItem !== null)),
+  });
+
+  const allWatchedReviewsQuery = useQuery({
+    queryKey: ['watched', 'all', 'watched'],
+    queryFn: () => api.listWatched(undefined, 'watched'),
+    enabled: Boolean(user && selectedDetailItemId !== null),
   });
 
   const itemBetsQuery = useQuery({
@@ -253,6 +261,28 @@ export function CatalogPage() {
       null
     );
   }, [myWatchedQuery.data, selectedDetailItem]);
+
+  const detailTitleReviews = useMemo(() => {
+    if (!selectedDetailItem) return [];
+    const targetTitle = selectedDetailItem.title;
+    const normalizedName = targetTitle.name.trim().toLowerCase();
+    return (allWatchedReviewsQuery.data ?? []).filter((entry) => {
+      if (entry.title_id !== null && entry.title_id === targetTitle.id) return true;
+      if (targetTitle.tmdb_id && entry.title?.tmdb_id === targetTitle.tmdb_id) return true;
+      if (targetTitle.igdb_id && entry.title?.igdb_id === targetTitle.igdb_id) return true;
+      if (entry.title_id === null && entry.name.trim().toLowerCase() === normalizedName) {
+        return true;
+      }
+      return false;
+    });
+  }, [allWatchedReviewsQuery.data, selectedDetailItem]);
+
+  const detailAverageClubRating = useMemo(() => {
+    const rated = detailTitleReviews.filter((r) => r.rating !== null);
+    if (rated.length === 0) return null;
+    const sum = rated.reduce((acc, r) => acc + (r.rating ?? 0) / 2, 0);
+    return sum / rated.length;
+  }, [detailTitleReviews]);
 
   const existingWatchedEntryForModal = useMemo(() => {
     if (!watchedModalItem) return null;
@@ -712,7 +742,7 @@ export function CatalogPage() {
           >
             {/* Optional subtle cinema backdrop banner */}
             {selectedDetailItem.title.backdrop_url && (
-              <div className="relative h-32 sm:h-44 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
+              <div className="relative h-24 sm:h-32 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
                 <img
                   src={selectedDetailItem.title.backdrop_url}
                   alt=""
@@ -743,84 +773,136 @@ export function CatalogPage() {
 
             {/* Scrollable body */}
             <div
-              className={`flex-1 overflow-y-auto overscroll-contain px-6 sm:px-8 pb-7 ${
-                selectedDetailItem.title.backdrop_url ? '-mt-16 sm:-mt-20 relative z-[1]' : 'pt-7'
+              className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-7 pb-6 ${
+                selectedDetailItem.title.backdrop_url ? '-mt-12 sm:-mt-14 relative z-[1]' : 'pt-6'
               }`}
             >
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
-                {/* Left column: Large Poster + Investment CTA */}
-                <div className="md:col-span-4 space-y-4">
-                  <div className="w-44 sm:w-52 md:w-full mx-auto md:mx-0 aspect-[2/3] rounded-xl overflow-hidden bg-[#0B0B0E] border border-white/10 shadow-xl">
-                    <PosterImage
-                      src={selectedDetailItem.title.poster_url}
-                      alt={selectedDetailItem.title.name}
-                      isGame={isGameEntry(selectedDetailItem.category, selectedDetailItem.title)}
-                    />
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-start">
+                {/* Left column: Compact Poster + Immediate Club Reviews */}
+                <div className="md:col-span-5 space-y-4">
+                  <div className="flex items-end gap-3.5">
+                    <div className="w-24 sm:w-28 md:w-32 aspect-[2/3] shrink-0 rounded-xl overflow-hidden bg-[#0B0B0E] border border-white/10 shadow-xl">
+                      <PosterImage
+                        src={selectedDetailItem.title.poster_url}
+                        alt={selectedDetailItem.title.name}
+                        isGame={isGameEntry(selectedDetailItem.category, selectedDetailItem.title)}
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                        Оценки клуба
+                      </p>
+                      {detailAverageClubRating !== null ? (
+                        <div className="flex items-center gap-1.5 font-mono text-lg font-semibold tabular-nums text-[#D4A853]">
+                          <Star className="w-4 h-4 fill-current shrink-0" />
+                          <span>{detailAverageClubRating.toFixed(1)}/5</span>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#68655F]">Нет оценок</p>
+                      )}
+                      <p className="text-xs text-[#9A968E] font-mono tabular-nums">
+                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                          ? 'Прошли'
+                          : 'Посмотрели'}
+                        : {allWatchedReviewsQuery.isLoading ? '...' : detailTitleReviews.length}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] space-y-3">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs text-[#9A968E]">Инвестировано</span>
-                      <span className="font-mono text-base font-semibold tabular-nums text-[#D4A853]">
-                        {selectedDetailItem.coins_total.toLocaleString('ru-RU')} е-баллов
+                  {/* Club reviews directly visible without scrolling */}
+                  <section
+                    aria-label="Отзывы пользователей"
+                    className="rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+                          Отзывы
+                        </h3>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
+                        {allWatchedReviewsQuery.isLoading ? '...' : detailTitleReviews.length}
                       </span>
                     </div>
-                    {selectedDetailItem.my_bet_total > 0 && (
-                      <div className="flex items-baseline justify-between gap-2 text-xs">
-                        <span className="text-[#9A968E]">Ваш вклад</span>
-                        <span className="font-mono tabular-nums text-[#F5F3EE]">
-                          {selectedDetailItem.my_bet_total.toLocaleString('ru-RU')} е-баллов
-                        </span>
+
+                    {allWatchedReviewsQuery.isLoading ? (
+                      <div className="space-y-2">
+                        <div className="h-14 rounded-lg bg-[#141419]/80 animate-pulse border border-white/[0.05]" />
+                        <div className="h-14 rounded-lg bg-[#141419]/80 animate-pulse border border-white/[0.05]" />
+                      </div>
+                    ) : allWatchedReviewsQuery.isError ? (
+                      <p className="text-xs text-[#FCA5A5]">
+                        Не удалось загрузить отзывы участников.
+                      </p>
+                    ) : detailTitleReviews.length === 0 ? (
+                      <p className="text-xs text-[#68655F] leading-relaxed">
+                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                          ? 'Пока никто из участников не отметил эту игру пройденной.'
+                          : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-[280px] overflow-y-auto pr-0.5">
+                        {detailTitleReviews.map((review) => {
+                          const scoreOutOfFive =
+                            review.rating !== null ? review.rating / 2 : null;
+                          const formattedScore =
+                            scoreOutOfFive !== null
+                              ? Number.isInteger(scoreOutOfFive)
+                                ? String(scoreOutOfFive)
+                                : scoreOutOfFive.toFixed(1)
+                              : null;
+                          const dateStr = review.watched_date
+                            ? new Date(review.watched_date).toLocaleDateString('ru-RU')
+                            : null;
+                          return (
+                            <div
+                              key={review.id}
+                              className="p-2.5 rounded-lg bg-[#141419]/85 border border-white/[0.06] space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-semibold text-[#F5F3EE] truncate">
+                                    {review.added_by_username}
+                                  </span>
+                                  {user?.id === review.added_by_user_id && (
+                                    <span className="text-[11px] text-[#D4A853] shrink-0">
+                                      (Вы)
+                                    </span>
+                                  )}
+                                  {dateStr && (
+                                    <span className="text-[10px] font-mono tabular-nums text-[#68655F] shrink-0">
+                                      {dateStr}
+                                    </span>
+                                  )}
+                                </div>
+                                {formattedScore && (
+                                  <span className="inline-flex items-center gap-0.5 font-mono text-xs font-semibold tabular-nums text-[#D4A853] shrink-0">
+                                    <Star className="w-3 h-3 fill-current" />
+                                    <span>{formattedScore}/5</span>
+                                  </span>
+                                )}
+                              </div>
+                              {review.notes ? (
+                                <p className="text-xs text-[#E2DFD9] leading-relaxed whitespace-pre-line">
+                                  {review.notes}
+                                </p>
+                              ) : (
+                                <p className="text-[11px] text-[#68655F] italic">
+                                  Без текста отзыва
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-
-                    {selectedDetailItem.locked_in_auction_id ? (
-                      <Link
-                        to={`/auction/${selectedDetailItem.locked_in_auction_id}`}
-                        onClick={() => setSelectedDetailItemId(null)}
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors"
-                      >
-                        <Lock className="w-3.5 h-3.5 shrink-0" />
-                        <span>Участвует в аукционе</span>
-                      </Link>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenBetModal(selectedDetailItem)}
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
-                      >
-                        <Coins className="w-3.5 h-3.5 shrink-0" />
-                        <span>Инвестировать</span>
-                      </button>
-                    )}
-
-                    {user && (
-                      <button
-                        type="button"
-                        onClick={() => setWatchedModalItem(selectedDetailItem)}
-                        className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                          existingWatchedEntryForDetail
-                            ? 'border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
-                            : 'border-white/15 bg-[#1D1D24] text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {existingWatchedEntryForDetail
-                            ? isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
-                              ? 'В «Пройдено» · Изменить'
-                              : 'В «Просмотрено» · Изменить'
-                            : isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
-                              ? 'Добавить в пройдено'
-                              : 'Добавить в просмотрено'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
+                  </section>
                 </div>
 
-                {/* Right column: Full title metadata, description, divider, and "Почему стоит посмотреть" */}
-                <div className="md:col-span-8 flex flex-col min-w-0 pt-1">
+                {/* Right column: Full title metadata, description, "Почему стоит посмотреть", and Auction Panel */}
+                <div className="md:col-span-7 flex flex-col min-w-0 pt-1">
                   {/* Metadata strip */}
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E] mb-2">
                     <span className="text-[#D4A853] font-medium">
@@ -1007,6 +1089,71 @@ export function CatalogPage() {
                           : 'Участник не добавил комментарий, почему стоит посмотреть этот тайтл.'}
                       </p>
                     )}
+                  </div>
+
+                  {/* Auction / Investment Panel moved directly under "Почему стоит посмотреть" */}
+                  <div className="mt-5 p-4 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] space-y-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xs text-[#9A968E]">Инвестировано</span>
+                        <span className="font-mono text-base font-semibold tabular-nums text-[#D4A853]">
+                          {selectedDetailItem.coins_total.toLocaleString('ru-RU')} е-баллов
+                        </span>
+                      </div>
+                      {selectedDetailItem.my_bet_total > 0 && (
+                        <div className="flex items-baseline gap-1.5 text-xs">
+                          <span className="text-[#9A968E]">Ваш вклад:</span>
+                          <span className="font-mono tabular-nums text-[#F5F3EE]">
+                            {selectedDetailItem.my_bet_total.toLocaleString('ru-RU')} е-баллов
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {selectedDetailItem.locked_in_auction_id ? (
+                        <Link
+                          to={`/auction/${selectedDetailItem.locked_in_auction_id}`}
+                          onClick={() => setSelectedDetailItemId(null)}
+                          className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors"
+                        >
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Участвует в аукционе</span>
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenBetModal(selectedDetailItem)}
+                          className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                        >
+                          <Coins className="w-3.5 h-3.5 shrink-0" />
+                          <span>Инвестировать</span>
+                        </button>
+                      )}
+
+                      {user && (
+                        <button
+                          type="button"
+                          onClick={() => setWatchedModalItem(selectedDetailItem)}
+                          className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                            existingWatchedEntryForDetail
+                              ? 'border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
+                              : 'border-white/15 bg-[#1D1D24] text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {existingWatchedEntryForDetail
+                              ? isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                                ? 'В «Пройдено» · Изменить'
+                                : 'В «Просмотрено» · Изменить'
+                              : isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                                ? 'Добавить в пройдено'
+                                : 'Добавить в просмотрено'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
