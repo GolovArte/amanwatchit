@@ -146,7 +146,10 @@ export function runMigrations(db: AppDatabase): void {
       catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
       lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      amount INTEGER NOT NULL CHECK (amount > 0),
+      amount INTEGER NOT NULL CHECK (amount >= 0),
+      is_lucky INTEGER NOT NULL DEFAULT 0 CHECK (is_lucky IN (0, 1)),
+      staked_amount INTEGER CHECK (staked_amount IS NULL OR staked_amount > 0),
+      luck_multiplier REAL CHECK (luck_multiplier IS NULL OR luck_multiplier >= 0),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_lot_bets_catalog_item_id ON lot_bets(catalog_item_id);
@@ -416,6 +419,35 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_shop_cached_images_source_url
       ON shop_cached_images(source_url);
+
+    CREATE TABLE IF NOT EXISTS shop_announcements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      created_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_announcements_active_id
+      ON shop_announcements(is_active, id DESC);
+
+    CREATE TABLE IF NOT EXISTS user_notification_reads (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_seen_shop_announcement_id INTEGER NOT NULL DEFAULT 0,
+      last_seen_trade_id INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_minigame_cosmetics (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      dino_skin TEXT NOT NULL DEFAULT 'default',
+      subway_dino_color TEXT NOT NULL DEFAULT 'default',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    UPDATE shop_items
+    SET category = 'cosmetic', usable = 1, updated_at = datetime('now')
+    WHERE effect_type IN ('cosmetic_dino_nyan_cat', 'cosmetic_subway_dino_color')
+      AND category = 'consumable';
 
     UPDATE catalog_items
     SET status = 'archived'
@@ -837,10 +869,89 @@ export function runMigrations(db: AppDatabase): void {
     );
   }
 
+  // Migrate legacy count-multiplier items to configurable percentage bonus (default +10%)
+  db.prepare(
+    `UPDATE shop_items
+     SET effect_type = 'passive_percent_total_income',
+         effect_payload = '{"percent":10}'
+     WHERE effect_type = 'passive_multiply_by_total_items'`
+  ).run();
+
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_coin_transactions_passive_daily_unique
       ON coin_transactions(user_id, reason, granted_date)
       WHERE reason = 'inventory_passive_bonus' AND granted_date IS NOT NULL;
+  `);
+
+  // Idempotent migration for lot_bets: store lucky bet metadata and allow amount = 0 (×0 burns)
+  const lotBetsSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'lot_bets'")
+    .get() as { sql: string } | undefined;
+
+  if (
+    lotBetsSchemaRow?.sql &&
+    (!lotBetsSchemaRow.sql.includes('is_lucky') ||
+      /CHECK\s*\(\s*amount\s*>\s*0\s*\)/i.test(lotBetsSchemaRow.sql))
+  ) {
+    const lotBetCols = db
+      .prepare('PRAGMA table_info(lot_bets)')
+      .all() as Array<{ name: string }>;
+    const hasIsLucky = lotBetCols.some((c) => c.name === 'is_lucky');
+    const hasStaked = lotBetCols.some((c) => c.name === 'staked_amount');
+    const hasMult = lotBetCols.some((c) => c.name === 'luck_multiplier');
+
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateLotBets = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE lot_bets_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            auction_id INTEGER REFERENCES auctions(id) ON DELETE SET NULL,
+            catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+            lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            amount INTEGER NOT NULL CHECK (amount >= 0),
+            is_lucky INTEGER NOT NULL DEFAULT 0 CHECK (is_lucky IN (0, 1)),
+            staked_amount INTEGER CHECK (staked_amount IS NULL OR staked_amount > 0),
+            luck_multiplier REAL CHECK (luck_multiplier IS NULL OR luck_multiplier >= 0),
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO lot_bets_new (
+            id, auction_id, catalog_item_id, lot_id, user_id, amount,
+            is_lucky, staked_amount, luck_multiplier, created_at
+          )
+          SELECT
+            id, auction_id, catalog_item_id, lot_id, user_id, CAST(ROUND(amount) AS INTEGER),
+            ${hasIsLucky ? 'COALESCE(is_lucky, 0)' : '0'},
+            ${hasStaked ? 'staked_amount' : 'NULL'},
+            ${hasMult ? 'luck_multiplier' : 'NULL'},
+            created_at
+          FROM lot_bets;
+          DROP TABLE lot_bets;
+          ALTER TABLE lot_bets_new RENAME TO lot_bets;
+          CREATE INDEX IF NOT EXISTS idx_lot_bets_catalog_item_id ON lot_bets(catalog_item_id);
+          CREATE INDEX IF NOT EXISTS idx_lot_bets_user_id ON lot_bets(user_id);
+        `);
+      });
+      migrateLotBets.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Ensure no fractional weights exist on catalog items, auction lots, or bet records
+  db.exec(`
+    UPDATE catalog_items
+    SET coins_total = CAST(ROUND(coins_total) AS INTEGER)
+    WHERE coins_total != CAST(ROUND(coins_total) AS INTEGER);
+
+    UPDATE auction_lots
+    SET coins_total = CAST(ROUND(coins_total) AS INTEGER)
+    WHERE coins_total != CAST(ROUND(coins_total) AS INTEGER);
+
+    UPDATE lot_bets
+    SET amount = CAST(ROUND(amount) AS INTEGER)
+    WHERE amount != CAST(ROUND(amount) AS INTEGER);
   `);
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega')

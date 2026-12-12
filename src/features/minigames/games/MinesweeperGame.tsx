@@ -695,6 +695,9 @@ export function MinesweeperGame({
               const numColor = NUMBER_COLORS[cell.adjacentMines] ?? 'text-[#F5F3EE]';
               const isHighDanger = cell.isRevealed && !cell.isMine && cell.adjacentMines >= 4;
 
+              const isConfirmedMineFlag =
+                (phase === 'LOST' || phase === 'WON') && cell.isMine && cell.isFlagged;
+
               let cellClasses =
                 'relative flex items-center justify-center rounded-[5px] font-mono font-bold tabular-nums select-none transition-[background-color,transform] duration-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]';
 
@@ -712,6 +715,8 @@ export function MinesweeperGame({
                 }
               } else if (cell.isWrongFlag) {
                 cellClasses += ' bg-red-950/70 border border-red-400/45';
+              } else if (isConfirmedMineFlag) {
+                cellClasses += ' bg-emerald-950/65 border border-emerald-400/50';
               } else if (isPressed) {
                 cellClasses += ' bg-[#181A24] border border-[#D4A853]/35 scale-[0.95]';
               } else {
@@ -724,6 +729,13 @@ export function MinesweeperGame({
                   key={coordKey}
                   type="button"
                   role="gridcell"
+                  title={
+                    cell.isWrongFlag
+                      ? 'Ошибочный флаг — мины здесь не было'
+                      : isConfirmedMineFlag
+                        ? 'Верный флаг — здесь была мина'
+                        : undefined
+                  }
                   aria-label={
                     cell.isRevealed
                       ? cell.isMine
@@ -731,9 +743,13 @@ export function MinesweeperGame({
                         : cell.adjacentMines > 0
                           ? `Открыто: ${cell.adjacentMines}`
                           : 'Пустая клетка'
-                      : cell.isFlagged
-                        ? 'Флажок'
-                        : 'Закрытая клетка'
+                      : cell.isWrongFlag
+                        ? 'Ошибочный флаг'
+                        : isConfirmedMineFlag
+                          ? 'Обезвреженная мина'
+                          : cell.isFlagged
+                            ? 'Флажок'
+                            : 'Закрытая клетка'
                   }
                   onClick={() => handleCellLeftClick(cell.row, cell.col)}
                   onContextMenu={(e) => handleCellRightClick(e, cell.row, cell.col)}
@@ -762,6 +778,11 @@ export function MinesweeperGame({
                     <span className="relative inline-flex items-center justify-center">
                       <Flag className="w-4 h-4 text-red-300/60" />
                       <span className="absolute w-5 h-[2px] bg-red-400 rotate-45" />
+                    </span>
+                  ) : isConfirmedMineFlag ? (
+                    <span className="relative inline-flex items-center justify-center">
+                      <Bomb className="w-4 h-4 text-emerald-300/90" />
+                      <Flag className="w-2.5 h-2.5 text-emerald-200 fill-emerald-400 absolute -top-1 -right-1.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" />
                     </span>
                   ) : cell.isFlagged ? (
                     <Flag className="w-4 h-4 text-red-400 fill-red-500/80 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]" />

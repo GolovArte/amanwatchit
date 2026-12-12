@@ -30,6 +30,11 @@ export function EarnCoinsPage() {
     queryFn: api.listMiniGames,
   });
 
+  const cosmeticsQuery = useQuery({
+    queryKey: ['minigame-cosmetics'],
+    queryFn: api.getUserMiniGameCosmetics,
+  });
+
   const games = useMemo(() => minigamesQuery.data ?? [], [minigamesQuery.data]);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -305,6 +310,7 @@ export function EarnCoinsPage() {
                   key={selectedGame.config.game_id}
                   config={selectedGame.config}
                   progress={selectedGame.user_progress}
+                  cosmetics={cosmeticsQuery.data}
                   onStartSession={handleStartSession}
                   onSubmitRun={handleSubmitRun}
                 />

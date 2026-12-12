@@ -1,18 +1,35 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, HardDriveDownload, Package, Plus, RotateCcw, Save, ShoppingBag, X } from 'lucide-react';
+import { Check, HardDriveDownload, Package, Plus, RotateCcw, Save, ShoppingBag, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useToast } from '../../components/Layout';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import {
+  COSMETIC_SHOP_EFFECT_TYPES,
+  getEffectPercent,
+  getEffectSubwayColor,
+  getEffectTargetItemId,
+  getSubwayDinoColorOption,
+  isCosmeticEffect,
+  isPepegaPassiveEffect,
+  isPercentPassiveEffect,
+  isSubwayColorEffect,
+  isTargetedPassiveEffect,
+  PEPEGA_SHOP_EFFECT_TYPES,
   SHOP_ITEM_CATEGORY_LABELS,
+  SHOP_ITEM_EFFECT_LABELS,
+  SUBWAY_DINO_COLOR_OPTIONS,
   type AdminShopItemDTO,
   type ShopItemCategory,
+  type ShopItemEffectType,
+  type SubwayDinoColorKey,
 } from '../../types';
 import {
   STANDARD_SHOP_ICON_PRESETS,
   isCachedServerImageUrl,
   resolveShopItemIconUrl,
 } from '../shop/shopItemIcons';
+import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 
 interface ItemDraft {
   name: string;
@@ -25,11 +42,254 @@ interface ItemDraft {
   daily_passive_bonus: string;
   max_per_user: string;
   stock_remaining: string;
+  effect_type: ShopItemEffectType;
+  target_item_id: string;
+  effect_percent: string;
+  effect_color: SubwayDinoColorKey;
 }
 
 type ToggleField = 'is_active' | 'sellable' | 'tradable';
 
-const SHOP_CATEGORIES: ShopItemCategory[] = ['collectible', 'consumable', 'cosmetic', 'boost'];
+const SHOP_CATEGORIES: ShopItemCategory[] = ['pepega', 'collectible', 'consumable', 'cosmetic', 'boost'];
+
+const EFFECT_HELPER_TEXT: Record<ShopItemEffectType, string> = {
+  none: 'Обычный предмет без особого эффекта.',
+  passive_percent_total_income:
+    'Прибавляет указанный процент от общего пассивного дохода всех пепег категории «Пепега» (при нескольких штуках проценты суммируются).',
+  passive_add_per_total_item:
+    'Прибавляет +1 Е/день за каждую пепегу категории «Пепега» в инвентаре (сама пепега тоже учитывается).',
+  passive_copy_item_income:
+    'Приносит совокупный пассивный доход выбранного вида пепег из категории «Пепега».',
+  passive_double_item_income:
+    'Умножает пассивный доход выбранной пепеги из категории «Пепега» на 2.',
+  cosmetic_dino_nyan_cat:
+    'Остаётся в инвентаре игрока — можно включать и отключать скин пиксельного Нянкэта с радужным следом в игре «Динозаврик».',
+  cosmetic_subway_dino_color:
+    'Остаётся в инвентаре игрока — позволяет включать, отключать и переключать выбранный цвет динозаврика в игре «Сабвей Дино».',
+};
+
+function PassiveMechanicFields({
+  idPrefix,
+  effectType,
+  targetItemId,
+  effectPercent,
+  candidateItems,
+  onChangeEffectType,
+  onChangeTargetItemId,
+  onChangeEffectPercent,
+}: {
+  idPrefix: string;
+  effectType: ShopItemEffectType;
+  targetItemId: string;
+  effectPercent: string;
+  candidateItems: AdminShopItemDTO[];
+  onChangeEffectType: (next: ShopItemEffectType) => void;
+  onChangeTargetItemId: (next: string) => void;
+  onChangeEffectPercent: (next: string) => void;
+}) {
+  const needsTarget = isTargetedPassiveEffect(effectType);
+  const needsPercent = isPercentPassiveEffect(effectType);
+  const hasSecondaryField = needsTarget || needsPercent;
+
+  return (
+    <div className="rounded-xl border border-[#D4A853]/20 bg-[#0B0B0E]/55 p-3.5 space-y-3">
+      <div className="flex items-center gap-2 text-xs font-semibold text-[#D4A853]">
+        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+        <span>Особая механика пассивного дохода</span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div className={hasSecondaryField ? 'md:col-span-7' : 'md:col-span-12'}>
+          <label
+            htmlFor={`${idPrefix}-effect-type`}
+            className="block text-[11px] font-medium text-[#9A968E] mb-1"
+          >
+            Тип механики
+          </label>
+          <select
+            id={`${idPrefix}-effect-type`}
+            value={effectType}
+            onChange={(e) => {
+              const nextType = e.target.value as ShopItemEffectType;
+              onChangeEffectType(nextType);
+              if (isTargetedPassiveEffect(nextType) && !targetItemId && candidateItems.length > 0) {
+                onChangeTargetItemId(candidateItems[0].id);
+              }
+              if (isPercentPassiveEffect(nextType) && !effectPercent.trim()) {
+                onChangeEffectPercent('10');
+              }
+            }}
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/85 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+          >
+            {PEPEGA_SHOP_EFFECT_TYPES.map((type) => (
+              <option key={type} value={type} className="bg-[#141419]">
+                {SHOP_ITEM_EFFECT_LABELS[type]}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {needsPercent && (
+          <div className="md:col-span-5">
+            <label
+              htmlFor={`${idPrefix}-effect-percent`}
+              className="block text-[11px] font-medium text-[#9A968E] mb-1"
+            >
+              Прибавка к доходу (%) *
+            </label>
+            <div className="relative">
+              <input
+                id={`${idPrefix}-effect-percent`}
+                type="number"
+                min={0.1}
+                max={1000}
+                step="any"
+                placeholder="Например, 15"
+                value={effectPercent}
+                onChange={(e) => onChangeEffectPercent(e.target.value)}
+                className="w-full pl-3 pr-8 py-2 rounded-lg bg-[#0B0B0E]/85 border border-[#D4A853]/40 font-mono text-sm tabular-nums text-[#F5F3EE] placeholder:font-sans placeholder:text-xs placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-xs text-[#D4A853]"
+              >
+                %
+              </span>
+            </div>
+          </div>
+        )}
+
+        {needsTarget && (
+          <div className="md:col-span-5">
+            <label
+              htmlFor={`${idPrefix}-effect-target`}
+              className="block text-[11px] font-medium text-[#9A968E] mb-1"
+            >
+              {effectType === 'passive_copy_item_income'
+                ? 'Чей доход повторяет (пепега) *'
+                : 'Чей доход умножает ×2 (пепега) *'}
+            </label>
+            <select
+              id={`${idPrefix}-effect-target`}
+              value={targetItemId}
+              onChange={(e) => onChangeTargetItemId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/85 border border-[#D4A853]/40 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            >
+              <option value="" className="bg-[#141419]">
+                — Выберите пепегу —
+              </option>
+              {candidateItems.map((cand) => (
+                <option key={cand.id} value={cand.id} className="bg-[#141419]">
+                  {cand.name} (#{cand.id})
+                </option>
+              ))}
+            </select>
+            {candidateItems.length === 0 && (
+              <p className="mt-1 text-[11px] text-[#FCA5A5]">
+                Нет других предметов в категории «Пепега».
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <p className="text-[11px] text-[#9A968E] leading-relaxed">
+        {EFFECT_HELPER_TEXT[effectType]}
+      </p>
+    </div>
+  );
+}
+
+function CosmeticEffectFields({
+  idPrefix,
+  effectType,
+  effectColor,
+  onChangeEffectType,
+  onChangeEffectColor,
+}: {
+  idPrefix: string;
+  effectType: ShopItemEffectType;
+  effectColor: SubwayDinoColorKey;
+  onChangeEffectType: (next: ShopItemEffectType) => void;
+  onChangeEffectColor: (next: SubwayDinoColorKey) => void;
+}) {
+  const safeEffectType: ShopItemEffectType = isCosmeticEffect(effectType) ? effectType : 'none';
+  const showColorPicker = isSubwayColorEffect(safeEffectType);
+
+  return (
+    <div className="rounded-xl border border-[#D4A853]/25 bg-[#0B0B0E]/55 p-3.5 space-y-3">
+      <div className="flex items-center gap-2 text-xs font-semibold text-[#D4A853]">
+        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+        <span>Эффект оформления (скин / расцветка мини-игры)</span>
+      </div>
+
+      <div>
+        <label
+          htmlFor={`${idPrefix}-cosmetic-effect`}
+          className="block text-[11px] font-medium text-[#9A968E] mb-1"
+        >
+          Тип оформления
+        </label>
+        <select
+          id={`${idPrefix}-cosmetic-effect`}
+          value={safeEffectType}
+          onChange={(e) => onChangeEffectType(e.target.value as ShopItemEffectType)}
+          className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/85 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+        >
+          {COSMETIC_SHOP_EFFECT_TYPES.map((type) => (
+            <option key={type} value={type} className="bg-[#141419]">
+              {SHOP_ITEM_EFFECT_LABELS[type]}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {showColorPicker && (
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-medium text-[#9A968E]">
+            Цвет динозаврика в «Сабвей Дино» *
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Выбор цвета динозаврика в Сабвей Дино"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+          >
+            {SUBWAY_DINO_COLOR_OPTIONS.map((opt) => {
+              const isSelected = effectColor === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => onChangeEffectColor(opt.key)}
+                  className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg border text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
+                    isSelected
+                      ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
+                      : 'border-white/10 bg-[#101015]/75 text-[#C4C0B7] hover:border-white/25 hover:text-[#F5F3EE]'
+                  }`}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full shrink-0 border border-white/25 shadow-sm"
+                    style={{
+                      background: `linear-gradient(135deg, ${opt.skinTop}, ${opt.skinMid} 65%, ${opt.skinDark})`,
+                    }}
+                  />
+                  <span className="text-xs font-medium truncate flex-1">{opt.label}</span>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <p className="text-[11px] text-[#9A968E] leading-relaxed">
+        {EFFECT_HELPER_TEXT[safeEffectType]}
+      </p>
+    </div>
+  );
+}
 
 function AdminShopItemThumb({
   name,
@@ -85,7 +345,7 @@ function StandardIconPicker({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-medium text-[#9A968E]">
-          Стандартные картинки (раскраски Пепеги)
+          Стандартные картинки (Пепеги и оформление)
         </span>
         {hasCustomUrl && (
           <span className="text-[11px] text-[#D4A853]">
@@ -97,7 +357,7 @@ function StandardIconPicker({
       <div
         role="radiogroup"
         aria-label="Стандартные картинки предметов"
-        className="grid grid-cols-4 sm:grid-cols-7 gap-2"
+        className="grid grid-cols-4 sm:grid-cols-8 gap-2"
       >
         {STANDARD_SHOP_ICON_PRESETS.map((preset) => {
           const isSelected = !hasCustomUrl && selectedIconKey === preset.key;
@@ -192,10 +452,12 @@ function AdminSwitch({
 }
 
 function CreateShopItemModal({
+  existingItems,
   isPending,
   onCancel,
   onCreate,
 }: {
+  existingItems: AdminShopItemDTO[];
   isPending: boolean;
   onCancel: () => void;
   onCreate: (payload: {
@@ -213,12 +475,15 @@ function CreateShopItemModal({
     is_active: boolean;
     sellable: boolean;
     tradable: boolean;
+    effect_type: ShopItemEffectType;
+    effect_payload: Record<string, unknown>;
   }) => void;
 }) {
   const { notify } = useToast();
+  const pepegaCandidates = existingItems.filter((cand) => cand.category === 'pepega');
   const [name, setName] = useState('');
   const [customId, setCustomId] = useState('');
-  const [category, setCategory] = useState<ShopItemCategory>('collectible');
+  const [category, setCategory] = useState<ShopItemCategory>('pepega');
   const [description, setDescription] = useState('');
   const [iconKey, setIconKey] = useState<string>('pepega_gold');
   const [iconUrl, setIconUrl] = useState('');
@@ -230,6 +495,12 @@ function CreateShopItemModal({
   const [isActive, setIsActive] = useState(true);
   const [sellable, setSellable] = useState(true);
   const [tradable, setTradable] = useState(true);
+  const [effectType, setEffectType] = useState<ShopItemEffectType>('none');
+  const [targetItemId, setTargetItemId] = useState<string>(pepegaCandidates[0]?.id ?? '');
+  const [effectPercent, setEffectPercent] = useState<string>('10');
+  const [effectColor, setEffectColor] = useState<SubwayDinoColorKey>('emerald');
+
+  const backdropClose = useBackdropClose(onCancel, isPending);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -300,6 +571,31 @@ function CreateShopItemModal({
       parsedStock = n;
     }
 
+    let effectiveEffectType: ShopItemEffectType = 'none';
+    if (category === 'pepega' && isPepegaPassiveEffect(effectType)) {
+      effectiveEffectType = effectType;
+    } else if (category === 'cosmetic' && isCosmeticEffect(effectType)) {
+      effectiveEffectType = effectType;
+    }
+
+    let parsedEffectPayload: Record<string, unknown> = {};
+    if (isTargetedPassiveEffect(effectiveEffectType)) {
+      if (!targetItemId.trim()) {
+        notify('Выберите целевую пепегу для выбранной механики.', 'error');
+        return;
+      }
+      parsedEffectPayload = { target_item_id: targetItemId.trim() };
+    } else if (isPercentPassiveEffect(effectiveEffectType)) {
+      const parsedPercent = Number(effectPercent.replace(',', '.'));
+      if (!Number.isFinite(parsedPercent) || parsedPercent < 0.1 || parsedPercent > 1000) {
+        notify('Процент прибавки должен быть числом от 0.1 до 1000.', 'error');
+        return;
+      }
+      parsedEffectPayload = { percent: Math.round(parsedPercent * 100) / 100 };
+    } else if (isSubwayColorEffect(effectiveEffectType)) {
+      parsedEffectPayload = { color_key: effectColor };
+    }
+
     onCreate({
       ...(trimmedId ? { id: trimmedId } : {}),
       name: trimmedName,
@@ -315,6 +611,8 @@ function CreateShopItemModal({
       is_active: isActive,
       sellable,
       tradable,
+      effect_type: effectiveEffectType,
+      effect_payload: parsedEffectPayload,
     });
   };
 
@@ -324,11 +622,7 @@ function CreateShopItemModal({
       aria-modal="true"
       aria-labelledby="create-shop-item-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) {
-          onCancel();
-        }
-      }}
+      {...backdropClose}
     >
       <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#141419]/92 backdrop-blur-xl shadow-2xl overflow-hidden my-auto">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
@@ -413,7 +707,26 @@ function CreateShopItemModal({
                 <select
                   id="new-item-category"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as ShopItemCategory)}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as ShopItemCategory;
+                    setCategory(nextCat);
+                    if (nextCat === 'pepega') {
+                      if (!isPepegaPassiveEffect(effectType)) {
+                        setEffectType('none');
+                      }
+                    } else if (nextCat === 'cosmetic') {
+                      if (!isCosmeticEffect(effectType)) {
+                        setEffectType('cosmetic_subway_dino_color');
+                        if (!iconUrl.trim()) {
+                          const opt = getSubwayDinoColorOption(effectColor);
+                          if (opt) setIconKey(opt.iconKey);
+                        }
+                      }
+                    } else {
+                      setEffectType('none');
+                      setTargetItemId('');
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                 >
                   {SHOP_CATEGORIES.map((cat) => (
@@ -605,6 +918,49 @@ function CreateShopItemModal({
               </div>
             </div>
 
+            {/* Category-specific mechanics: passive income for 'pepega', active skin/color for 'cosmetic' */}
+            {category === 'pepega' ? (
+              <PassiveMechanicFields
+                idPrefix="new-item"
+                effectType={isPepegaPassiveEffect(effectType) ? effectType : 'none'}
+                targetItemId={targetItemId}
+                effectPercent={effectPercent}
+                candidateItems={pepegaCandidates}
+                onChangeEffectType={setEffectType}
+                onChangeTargetItemId={setTargetItemId}
+                onChangeEffectPercent={setEffectPercent}
+              />
+            ) : category === 'cosmetic' ? (
+              <CosmeticEffectFields
+                idPrefix="new-item"
+                effectType={effectType}
+                effectColor={effectColor}
+                onChangeEffectType={(nextType) => {
+                  setEffectType(nextType);
+                  if (!iconUrl.trim()) {
+                    if (nextType === 'cosmetic_dino_nyan_cat') {
+                      setIconKey('consumable_nyan_cat');
+                    } else if (nextType === 'cosmetic_subway_dino_color') {
+                      const opt = getSubwayDinoColorOption(effectColor);
+                      if (opt) setIconKey(opt.iconKey);
+                    }
+                  }
+                }}
+                onChangeEffectColor={(nextColor) => {
+                  setEffectColor(nextColor);
+                  if (!iconUrl.trim()) {
+                    const opt = getSubwayDinoColorOption(nextColor);
+                    if (opt) setIconKey(opt.iconKey);
+                  }
+                }}
+              />
+            ) : (
+              <p className="text-[11px] text-[#68655F]">
+                Особые механики пассивного дохода доступны для категории «Пепега», а скины и
+                расцветки мини-игр — для категории «Оформление».
+              </p>
+            )}
+
             {/* Switches */}
             <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center gap-x-6 gap-y-3">
               <AdminSwitch
@@ -710,6 +1066,8 @@ export function AdminShopPanel() {
         sell_price?: number;
         daily_passive_bonus?: number;
         tradable?: boolean;
+        effect_type?: ShopItemEffectType;
+        effect_payload?: Record<string, unknown>;
       };
     }) => api.updateAdminShopItem(itemId, updates),
     onSuccess: (updated, variables) => {
@@ -726,7 +1084,9 @@ export function AdminShopPanel() {
         u.sell_price === undefined &&
         u.daily_passive_bonus === undefined &&
         u.max_per_user === undefined &&
-        u.stock_remaining === undefined;
+        u.stock_remaining === undefined &&
+        u.effect_type === undefined &&
+        u.effect_payload === undefined;
 
       if (isOnlyToggle && u.is_active !== undefined) {
         notify(
@@ -786,6 +1146,13 @@ export function AdminShopPanel() {
       daily_passive_bonus: String(item.daily_passive_bonus),
       max_per_user: item.max_per_user !== null ? String(item.max_per_user) : '',
       stock_remaining: item.stock_remaining !== null ? String(item.stock_remaining) : '',
+      effect_type: item.effect_type ?? 'none',
+      target_item_id: getEffectTargetItemId(item.effect_payload) ?? '',
+      effect_percent: (() => {
+        const pct = getEffectPercent(item.effect_payload);
+        return pct !== null ? String(pct) : '';
+      })(),
+      effect_color: getEffectSubwayColor(item.effect_payload) ?? 'emerald',
     };
   };
 
@@ -874,6 +1241,31 @@ export function AdminShopPanel() {
       parsedStock = n;
     }
 
+    let effectiveEffectType: ShopItemEffectType = 'none';
+    if (draft.category === 'pepega' && isPepegaPassiveEffect(draft.effect_type)) {
+      effectiveEffectType = draft.effect_type;
+    } else if (draft.category === 'cosmetic' && isCosmeticEffect(draft.effect_type)) {
+      effectiveEffectType = draft.effect_type;
+    }
+
+    let parsedEffectPayload: Record<string, unknown> = {};
+    if (isTargetedPassiveEffect(effectiveEffectType)) {
+      if (!draft.target_item_id.trim()) {
+        notify('Выберите целевую пепегу для выбранной механики.', 'error');
+        return;
+      }
+      parsedEffectPayload = { target_item_id: draft.target_item_id.trim() };
+    } else if (isPercentPassiveEffect(effectiveEffectType)) {
+      const parsedPercent = Number(draft.effect_percent.replace(',', '.'));
+      if (!Number.isFinite(parsedPercent) || parsedPercent < 0.1 || parsedPercent > 1000) {
+        notify('Процент прибавки должен быть числом от 0.1 до 1000.', 'error');
+        return;
+      }
+      parsedEffectPayload = { percent: Math.round(parsedPercent * 100) / 100 };
+    } else if (isSubwayColorEffect(effectiveEffectType)) {
+      parsedEffectPayload = { color_key: draft.effect_color };
+    }
+
     setSavingItemId(item.id);
     updateMutation.mutate({
       itemId: item.id,
@@ -888,6 +1280,8 @@ export function AdminShopPanel() {
         daily_passive_bonus: parsedPassiveBonus,
         max_per_user: parsedLimit,
         stock_remaining: parsedStock,
+        effect_type: effectiveEffectType,
+        effect_payload: parsedEffectPayload,
       },
     });
   };
@@ -915,6 +1309,8 @@ export function AdminShopPanel() {
           <span>Новый предмет</span>
         </button>
       </div>
+
+      <AdminShopAnnouncementCard surface="shop" />
 
       {itemsQuery.isLoading ? (
         <div className="p-8 rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md text-sm text-[#9A968E]">
@@ -945,6 +1341,10 @@ export function AdminShopPanel() {
             const savedLimitStr = item.max_per_user !== null ? String(item.max_per_user) : '';
             const savedStockStr = item.stock_remaining !== null ? String(item.stock_remaining) : '';
             const savedIconUrl = item.icon_url ?? '';
+            const savedTargetId = getEffectTargetItemId(item.effect_payload) ?? '';
+            const savedPercent = getEffectPercent(item.effect_payload);
+            const savedPercentStr = savedPercent !== null ? String(savedPercent) : '';
+            const savedColor = getEffectSubwayColor(item.effect_payload) ?? 'emerald';
             const isCachedUrl = isCachedServerImageUrl(draft.icon_url);
             const hasChanges =
               draft.name.trim() !== item.name ||
@@ -956,7 +1356,13 @@ export function AdminShopPanel() {
               draft.sell_price !== String(item.sell_price) ||
               draft.daily_passive_bonus !== String(item.daily_passive_bonus) ||
               draft.max_per_user.trim() !== savedLimitStr ||
-              draft.stock_remaining.trim() !== savedStockStr;
+              draft.stock_remaining.trim() !== savedStockStr ||
+              draft.effect_type !== (item.effect_type ?? 'none') ||
+              (isTargetedPassiveEffect(draft.effect_type) &&
+                draft.target_item_id.trim() !== savedTargetId) ||
+              (isPercentPassiveEffect(draft.effect_type) &&
+                draft.effect_percent.trim() !== savedPercentStr) ||
+              (isSubwayColorEffect(draft.effect_type) && draft.effect_color !== savedColor);
             const isSaving = savingItemId === item.id;
 
             return (
@@ -1072,9 +1478,18 @@ export function AdminShopPanel() {
                       <select
                         id={`shop-category-${item.id}`}
                         value={draft.category}
-                        onChange={(e) =>
-                          setDraftField(item, 'category', e.target.value as ShopItemCategory)
-                        }
+                        onChange={(e) => {
+                          const nextCat = e.target.value as ShopItemCategory;
+                          const keepEffect =
+                            (nextCat === 'pepega' && isPepegaPassiveEffect(draft.effect_type)) ||
+                            (nextCat === 'cosmetic' && isCosmeticEffect(draft.effect_type));
+                          setDraftFields(item, {
+                            category: nextCat,
+                            ...(!keepEffect
+                              ? { effect_type: 'none', target_item_id: '', effect_percent: '' }
+                              : {}),
+                          });
+                        }}
                         className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                       >
                         {SHOP_CATEGORIES.map((cat) => (
@@ -1156,6 +1571,66 @@ export function AdminShopPanel() {
                       className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                     />
                   </div>
+
+                  {draft.category === 'pepega' ? (
+                    <PassiveMechanicFields
+                      idPrefix={`shop-${item.id}`}
+                      effectType={isPepegaPassiveEffect(draft.effect_type) ? draft.effect_type : 'none'}
+                      targetItemId={draft.target_item_id}
+                      effectPercent={draft.effect_percent}
+                      candidateItems={items.filter(
+                        (cand) => cand.id !== item.id && cand.category === 'pepega'
+                      )}
+                      onChangeEffectType={(nextType) =>
+                        setDraftFields(item, {
+                          effect_type: nextType,
+                          target_item_id: isTargetedPassiveEffect(nextType)
+                            ? draft.target_item_id
+                            : '',
+                          effect_percent: isPercentPassiveEffect(nextType)
+                            ? draft.effect_percent || '10'
+                            : '',
+                        })
+                      }
+                      onChangeTargetItemId={(nextTarget) =>
+                        setDraftField(item, 'target_item_id', nextTarget)
+                      }
+                      onChangeEffectPercent={(nextPercent) =>
+                        setDraftField(item, 'effect_percent', nextPercent)
+                      }
+                    />
+                  ) : draft.category === 'cosmetic' ? (
+                    <CosmeticEffectFields
+                      idPrefix={`shop-${item.id}`}
+                      effectType={draft.effect_type}
+                      effectColor={draft.effect_color}
+                      onChangeEffectType={(nextType) => {
+                        const patch: Partial<ItemDraft> = { effect_type: nextType };
+                        if (!draft.icon_url.trim()) {
+                          if (nextType === 'cosmetic_dino_nyan_cat') {
+                            patch.icon_key = 'consumable_nyan_cat';
+                          } else if (nextType === 'cosmetic_subway_dino_color') {
+                            const opt = getSubwayDinoColorOption(draft.effect_color);
+                            if (opt) patch.icon_key = opt.iconKey;
+                          }
+                        }
+                        setDraftFields(item, patch);
+                      }}
+                      onChangeEffectColor={(nextColor) => {
+                        const patch: Partial<ItemDraft> = { effect_color: nextColor };
+                        if (!draft.icon_url.trim()) {
+                          const opt = getSubwayDinoColorOption(nextColor);
+                          if (opt) patch.icon_key = opt.iconKey;
+                        }
+                        setDraftFields(item, patch);
+                      }}
+                    />
+                  ) : (
+                    <p className="text-[11px] text-[#68655F]">
+                      Особые механики пассивного дохода доступны для категории «Пепега», а скины и
+                      расцветки мини-игр — для категории «Оформление».
+                    </p>
+                  )}
                 </div>
 
                 {/* Row 3: Numeric economy controls + Save */}
@@ -1281,6 +1756,7 @@ export function AdminShopPanel() {
 
       {createModalOpen && (
         <CreateShopItemModal
+          existingItems={items}
           isPending={createMutation.isPending}
           onCancel={() => setCreateModalOpen(false)}
           onCreate={(payload) => createMutation.mutate(payload)}

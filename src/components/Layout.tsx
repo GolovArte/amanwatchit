@@ -10,6 +10,7 @@ import {
   NewYearSnowflakeIcon,
   SantaHatLogoAccent,
 } from './NewYearDecorations';
+import { NotificationMarqueeBar } from './NotificationMarqueeBar';
 import { USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
@@ -157,6 +158,7 @@ export function Layout() {
             : 'border-white/[0.1] bg-[#0B0B0E]/50'
         }`}
       >
+        <NotificationMarqueeBar />
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <Link

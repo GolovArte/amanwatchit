@@ -42,12 +42,12 @@ interface MarbleStyle {
 
 // Curated high-contrast gem palette with distinct geometric sigils (non-hue-only affordance)
 const MARBLE_PALETTE: readonly MarbleStyle[] = [
-  { id: 0, name: 'Рубин', base: '#E14D5A', light: '#FF9AA3', dark: '#7C1A24', sigil: 'diamond' },
-  { id: 1, name: 'Золото', base: '#E2B14C', light: '#FFF0B8', dark: '#7D5714', sigil: 'ring' },
-  { id: 2, name: 'Изумруд', base: '#2EB872', light: '#98F5C3', dark: '#115836', sigil: 'triangle' },
+  { id: 0, name: 'Рубин', base: '#DC2645', light: '#FF9AA8', dark: '#750F21', sigil: 'diamond' },
+  { id: 1, name: 'Золото', base: '#F2D838', light: '#FFF9BD', dark: '#8A6D0B', sigil: 'ring' },
+  { id: 2, name: 'Оранжевый', base: '#F97316', light: '#FED7AA', dark: '#9A3412', sigil: 'triangle' },
   { id: 3, name: 'Сапфир', base: '#3B82F6', light: '#A8CCFF', dark: '#163A7D', sigil: 'square' },
   { id: 4, name: 'Аметист', base: '#A855F7', light: '#E3C2FF', dark: '#511A87', sigil: 'cross' },
-  { id: 5, name: 'Бирюза', base: '#14B8A6', light: '#99F6EA', dark: '#0B574F', sigil: 'dot' },
+  { id: 5, name: 'Зелёный', base: '#22C55E', light: '#86EFAC', dark: '#14532D', sigil: 'dot' },
 ];
 
 interface TrackSample {
@@ -1249,7 +1249,6 @@ export function ZumaGame({
           ref={canvasRef}
           onContextMenu={(e) => {
             e.preventDefault();
-            swapMarbles();
           }}
           onPointerMove={(e) => {
             if (phase === 'PLAYING') {
@@ -1263,6 +1262,7 @@ export function ZumaGame({
               swapMarbles();
               return;
             }
+            if (e.button !== 0) return;
             e.preventDefault();
             updateAimFromClientCoords(e.clientX, e.clientY);
             fireMarble();

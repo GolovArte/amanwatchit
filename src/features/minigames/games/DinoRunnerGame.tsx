@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
+  type DinoSkinKey,
   type MiniGameConfigDTO,
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
@@ -241,6 +242,201 @@ function drawPixelMatrix(
   }
 }
 
+const NYAN_RAINBOW_COLORS = [
+  '#FF3B30',
+  '#FF9500',
+  '#FFCC00',
+  '#34C759',
+  '#007AFF',
+  '#AF52DE',
+] as const;
+
+function drawNyanCat(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  isDucking: boolean,
+  isDead: boolean,
+  isGrounded: boolean,
+  isTitleMenu: boolean,
+  legTimer: number,
+  now: number
+) {
+  const animPhase = isTitleMenu ? Math.floor(now / 150) : Math.floor(legTimer * 1.35);
+  const stepAlt = animPhase % 2 === 0;
+  const bobY = isDead ? 0 : isDucking ? (stepAlt ? 0 : 1) : stepAlt ? 0 : -2;
+
+  const bodyW = isDucking ? 34 : 28;
+  const bodyH = isDucking ? 18 : 26;
+  const bodyX = Math.round(x + 2);
+  const bodyY = Math.round(y + (isDucking ? 6 : 11) + bobY);
+
+  // 1. Animated pixel-stepped 6-stripe rainbow trail behind the Pop-Tart
+  const stripeH = isDucking ? 2.5 : 3.5;
+  const trailTop = bodyY + (isDucking ? 1.5 : 2.5);
+  const segCount = 6;
+  const segW = 10;
+
+  ctx.save();
+  for (let s = 0; s < segCount; s++) {
+    const segRight = bodyX + 3 - s * segW;
+    const segLeft = segRight - segW;
+    if (segRight < 0) break;
+    const alpha = Math.max(0.18, 1 - s * 0.14);
+    const waveOffset = (s + animPhase) % 2 === 0 ? -1.5 : 1.5;
+    ctx.globalAlpha = isDead ? alpha * 0.45 : alpha;
+
+    for (let c = 0; c < NYAN_RAINBOW_COLORS.length; c++) {
+      ctx.fillStyle = NYAN_RAINBOW_COLORS[c];
+      ctx.fillRect(
+        Math.round(segLeft),
+        Math.round(trailTop + c * stripeH + waveOffset),
+        segW + 1,
+        Math.ceil(stripeH)
+      );
+    }
+  }
+
+  // Tiny twinkling pixel stars trailing in the rainbow wake
+  if (!isDead) {
+    const starAlpha = 0.5 + 0.45 * Math.sin(now * 0.012);
+    ctx.globalAlpha = starAlpha;
+    ctx.fillStyle = '#F5F3EE';
+    const sx1 = Math.round(bodyX - 24 - ((animPhase * 4) % 14));
+    const sy1 = Math.round(trailTop - 5);
+    ctx.fillRect(sx1, sy1, 3, 3);
+    ctx.fillStyle = '#FDE68A';
+    const sx2 = Math.round(bodyX - 42 + ((animPhase * 3) % 10));
+    const sy2 = Math.round(trailTop + stripeH * 6 + 3);
+    ctx.fillRect(sx2, sy2, 2, 2);
+  }
+  ctx.restore();
+
+  // 2. Wagging pixel cat tail (left side of Pop-Tart)
+  const tailLift = stepAlt ? -2 : 2;
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(bodyX - 9, bodyY + Math.round(bodyH * 0.5) + tailLift - 1, 10, 6);
+  ctx.fillStyle = '#9CA3AF';
+  ctx.fillRect(bodyX - 8, bodyY + Math.round(bodyH * 0.5) + tailLift, 8, 4);
+  ctx.fillRect(bodyX - 10, bodyY + Math.round(bodyH * 0.5) + tailLift - 2, 3, 3);
+
+  // 3. Animated running paws underneath the Pop-Tart
+  const pawY = bodyY + bodyH - 1;
+  const pawH = isDucking ? 4 : 6;
+  const pawShift = isDead ? 0 : !isGrounded ? 2 : stepAlt ? -2 : 2;
+  const pawPositions = isDucking
+    ? [bodyX + 3 + pawShift, bodyX + 14 - pawShift, bodyX + 26 + pawShift]
+    : [bodyX + 2 + pawShift, bodyX + 10 - pawShift, bodyX + 20 + pawShift, bodyX + 28 - pawShift];
+
+  for (const px of pawPositions) {
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(Math.round(px) - 1, pawY, 6, pawH + 1);
+    ctx.fillStyle = '#9CA3AF';
+    ctx.fillRect(Math.round(px), pawY, 4, pawH);
+  }
+
+  // 4. Toasted Pop-Tart body with pink frosting and magenta sprinkles
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(bodyX - 1, bodyY - 1, bodyW + 2, bodyH + 2);
+  // Biscuit crust
+  ctx.fillStyle = '#F6D096';
+  ctx.fillRect(bodyX, bodyY, bodyW, bodyH);
+  // Strawberry pink frosting
+  ctx.fillStyle = '#FF9CE6';
+  ctx.fillRect(bodyX + 2, bodyY + 2, bodyW - 4, bodyH - 4);
+  // Crisp sprinkles
+  ctx.fillStyle = '#DB2777';
+  const sprinkles: ReadonlyArray<[number, number]> = isDucking
+    ? [
+        [5, 4],
+        [13, 6],
+        [21, 4],
+        [9, 11],
+        [18, 12],
+        [26, 9],
+      ]
+    : [
+        [5, 5],
+        [12, 6],
+        [19, 4],
+        [7, 13],
+        [15, 14],
+        [6, 20],
+        [13, 19],
+      ];
+  for (const [sx, sy] of sprinkles) {
+    ctx.fillRect(bodyX + sx, bodyY + sy, 2, 2);
+  }
+
+  // 5. Pixel Cat Head (overlaps front-right of Pop-Tart)
+  const headW = isDucking ? 20 : 18;
+  const headH = isDucking ? 15 : 17;
+  const headX = Math.round(bodyX + bodyW - 6);
+  const headY = Math.round(bodyY + (isDucking ? 2 : 6) + (stepAlt ? 0 : -1));
+
+  // Pointy ears with pink inner pixel
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(headX + 1, headY - 5, 6, 6);
+  ctx.fillRect(headX + headW - 7, headY - 5, 6, 6);
+  ctx.fillStyle = '#9CA3AF';
+  ctx.fillRect(headX + 2, headY - 4, 4, 5);
+  ctx.fillRect(headX + headW - 6, headY - 4, 4, 5);
+  ctx.fillStyle = '#FDA4AF';
+  ctx.fillRect(headX + 3, headY - 2, 2, 2);
+  ctx.fillRect(headX + headW - 5, headY - 2, 2, 2);
+
+  // Head silhouette & gray fill
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(headX - 1, headY - 1, headW + 2, headH + 2);
+  ctx.fillStyle = '#9CA3AF';
+  ctx.fillRect(headX, headY, headW, headH);
+  // Subtle forehead highlight
+  ctx.fillStyle = '#D1D5DB';
+  ctx.fillRect(headX + 2, headY + 1, headW - 4, 2);
+
+  // Eyes (cute sparkling dots alive; red X-eyes when crashed)
+  const eyeY = headY + 5;
+  const leftEyeX = headX + 4;
+  const rightEyeX = headX + headW - 7;
+  if (isDead) {
+    ctx.fillStyle = '#EF4444';
+    ctx.fillRect(leftEyeX, eyeY, 2, 2);
+    ctx.fillRect(leftEyeX + 2, eyeY + 2, 2, 2);
+    ctx.fillRect(leftEyeX + 2, eyeY, 2, 2);
+    ctx.fillRect(leftEyeX, eyeY + 2, 2, 2);
+
+    ctx.fillRect(rightEyeX, eyeY, 2, 2);
+    ctx.fillRect(rightEyeX + 2, eyeY + 2, 2, 2);
+    ctx.fillRect(rightEyeX + 2, eyeY, 2, 2);
+    ctx.fillRect(rightEyeX, eyeY + 2, 2, 2);
+  } else {
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(leftEyeX, eyeY, 3, 3);
+    ctx.fillRect(rightEyeX, eyeY, 3, 3);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(leftEyeX, eyeY, 1, 1);
+    ctx.fillRect(rightEyeX, eyeY, 1, 1);
+  }
+
+  // Rosy cheeks
+  ctx.fillStyle = '#FDA4AF';
+  ctx.fillRect(headX + 1, headY + 9, 3, 2);
+  ctx.fillRect(headX + headW - 4, headY + 9, 3, 2);
+
+  // Cute pixel nose & cat mouth
+  ctx.fillStyle = '#111827';
+  const noseX = headX + Math.floor(headW / 2);
+  ctx.fillRect(noseX - 1, headY + 8, 2, 2);
+  if (isDead) {
+    ctx.fillRect(noseX - 2, headY + 11, 4, 2);
+  } else {
+    ctx.fillRect(noseX - 3, headY + 11, 6, 1);
+    ctx.fillRect(noseX - 3, headY + 10, 1, 2);
+    ctx.fillRect(noseX, headY + 10, 1, 2);
+    ctx.fillRect(noseX + 3, headY + 10, 1, 2);
+  }
+}
+
 function drawCactus(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -387,6 +583,7 @@ function createBeepPlayer() {
 export function DinoRunnerGame({
   config,
   progress,
+  cosmetics,
   onStartSession,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -404,10 +601,12 @@ export function DinoRunnerGame({
 
   const configRef = useRef<MiniGameConfigDTO>(config);
   const progressRef = useRef<MiniGameUserProgressDTO>(progress);
+  const dinoSkinRef = useRef<DinoSkinKey>(cosmetics?.dino_skin ?? 'default');
   useEffect(() => {
     configRef.current = config;
     progressRef.current = progress;
-  }, [config, progress]);
+    dinoSkinRef.current = cosmetics?.dino_skin ?? 'default';
+  }, [config, progress, cosmetics?.dino_skin]);
 
   // Mutable simulation state stored in ref for 60–144fps zero-jank canvas loop
   const simRef = useRef({
@@ -881,18 +1080,32 @@ export function DinoRunnerGame({
         drawObstacle(ctx, obs, obstacleColor);
       }
 
-      // T-Rex Dino (warm gold accent silhouette for high-visibility focal anchor)
-      const dinoColor = '#D4A853';
-      if (sim.phase === 'GAME_OVER') {
-        drawPixelMatrix(ctx, DINO_DEAD, DINO_X, sim.dinoY, 2.25, '#EF4444');
-      } else if (sim.isDucking && sim.isGrounded) {
-        const duckSprite = Math.floor(sim.legTimer) % 2 === 0 ? DINO_DUCK_A : DINO_DUCK_B;
-        drawPixelMatrix(ctx, duckSprite, DINO_X, sim.dinoY + 2, 2.2, dinoColor);
-      } else if (sim.phase === 'TITLE_MENU' || !sim.isGrounded) {
-        drawPixelMatrix(ctx, DINO_STAND_BASE, DINO_X, sim.dinoY, 2.25, dinoColor);
+      // Player character: Nyan Cat skin (if unlocked via consumable) or classic gold T-Rex
+      if (dinoSkinRef.current === 'nyan_cat') {
+        drawNyanCat(
+          ctx,
+          DINO_X,
+          sim.dinoY,
+          sim.isDucking && sim.isGrounded,
+          sim.phase === 'GAME_OVER',
+          sim.isGrounded,
+          sim.phase === 'TITLE_MENU',
+          sim.legTimer,
+          now
+        );
       } else {
-        const runSprite = Math.floor(sim.legTimer) % 2 === 0 ? DINO_RUN_A : DINO_RUN_B;
-        drawPixelMatrix(ctx, runSprite, DINO_X, sim.dinoY, 2.25, dinoColor);
+        const dinoColor = '#D4A853';
+        if (sim.phase === 'GAME_OVER') {
+          drawPixelMatrix(ctx, DINO_DEAD, DINO_X, sim.dinoY, 2.25, '#EF4444');
+        } else if (sim.isDucking && sim.isGrounded) {
+          const duckSprite = Math.floor(sim.legTimer) % 2 === 0 ? DINO_DUCK_A : DINO_DUCK_B;
+          drawPixelMatrix(ctx, duckSprite, DINO_X, sim.dinoY + 2, 2.2, dinoColor);
+        } else if (sim.phase === 'TITLE_MENU' || !sim.isGrounded) {
+          drawPixelMatrix(ctx, DINO_STAND_BASE, DINO_X, sim.dinoY, 2.25, dinoColor);
+        } else {
+          const runSprite = Math.floor(sim.legTimer) % 2 === 0 ? DINO_RUN_A : DINO_RUN_B;
+          drawPixelMatrix(ctx, runSprite, DINO_X, sim.dinoY, 2.25, dinoColor);
+        }
       }
 
       // Canvas top-right classic HI / SCORE indicator
@@ -946,6 +1159,20 @@ export function DinoRunnerGame({
               +{previewReward.coins_awarded} Е
             </span>
           </div>
+          {cosmetics?.dino_skin === 'nyan_cat' && (
+            <div className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="w-3.5 h-2 rounded-xs shrink-0"
+                style={{
+                  background:
+                    'linear-gradient(180deg, #FF3B30 0%, #FF9500 20%, #FFCC00 40%, #34C759 60%, #007AFF 80%, #AF52DE 100%)',
+                }}
+              />
+              <span className="text-[#9A968E]">Скин:</span>
+              <span className="font-medium text-[#F9A8D4]">Нянкэт</span>
+            </div>
+          )}
         </div>
 
         <button

@@ -7,6 +7,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useBackdropClose } from '../hooks/useBackdropClose';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import {
@@ -70,6 +71,7 @@ export function WatchedCollectionModal({
 
   useBodyScrollLock(isOpen);
   useModalBackNavigation(isOpen, onClose);
+  const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -199,7 +201,7 @@ export function WatchedCollectionModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="watched-collection-modal-title"
-      onClick={onClose}
+      {...backdropClose}
     >
       <div
         className="relative w-full max-w-2xl max-h-[88vh] rounded-2xl border border-white/12 bg-[#141419] shadow-2xl flex flex-col overflow-hidden"

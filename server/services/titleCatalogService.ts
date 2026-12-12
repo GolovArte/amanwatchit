@@ -1,7 +1,8 @@
 import { randomInt } from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
 import {
-  LUCKY_MULTIPLIERS,
+  LUCKY_TOTAL_WEIGHT,
+  pickWeightedLuckyMultiplier,
   type CatalogItemDTO,
   type CatalogStatus,
   type LotBetDTO,
@@ -1067,6 +1068,39 @@ export interface PlaceCatalogBetOptions {
   randomIntFn?: (min: number, max: number) => number;
 }
 
+interface RawLotBetRow {
+  id: number;
+  auction_id: number | null;
+  catalog_item_id: number;
+  lot_id: number | null;
+  user_id: number;
+  username: string;
+  amount: number;
+  is_lucky: number;
+  staked_amount: number | null;
+  luck_multiplier: number | null;
+  created_at: string;
+  title_name?: string;
+}
+
+function mapLotBetRow(row: RawLotBetRow): LotBetDTO {
+  const isLucky = row.is_lucky === 1;
+  return {
+    id: row.id,
+    auction_id: row.auction_id,
+    catalog_item_id: row.catalog_item_id,
+    lot_id: row.lot_id,
+    user_id: row.user_id,
+    username: row.username,
+    amount: Math.round(row.amount),
+    is_lucky: isLucky,
+    staked_amount: isLucky ? row.staked_amount : null,
+    luck_multiplier: isLucky ? row.luck_multiplier : null,
+    created_at: row.created_at,
+    ...(row.title_name !== undefined ? { title_name: row.title_name } : {}),
+  };
+}
+
 /**
  * Atomically places a coin bet on an active catalog item.
  * Validates balance, blocks betting if item is locked in an active auction,
@@ -1074,8 +1108,9 @@ export interface PlaceCatalogBetOptions {
  * and records both lot_bets and coin_transactions in a single IMMEDIATE transaction.
  *
  * When `options.lucky` is true, deducts the staked amount from balance and rolls
- * a fair uniform multiplier in {0, 0.25, 0.5, 0.75, 1, 2, 3, 4}, adding
- * `Math.round(amount * multiplier)` to the lot.
+ * a bell-curve weighted multiplier in {0, 0.5, 0.75, 1, 2, 3, 4}, adding the
+ * rounded integer `Math.round(amount * multiplier)` to the lot and logging the
+ * full lucky roll details in `lot_bets`.
  */
 export function placeCatalogBet(
   db: AppDatabase,
@@ -1140,10 +1175,10 @@ export function placeCatalogBet(
 
     let multiplier: LuckyMultiplier = 1;
     if (isLucky) {
-      const idx = rollRandomInt(0, LUCKY_MULTIPLIERS.length);
-      multiplier =
-        idx >= 0 && idx < LUCKY_MULTIPLIERS.length ? LUCKY_MULTIPLIERS[idx] : 1;
+      const ticket = rollRandomInt(0, LUCKY_TOTAL_WEIGHT);
+      multiplier = pickWeightedLuckyMultiplier(ticket);
     }
+    // Always round to a whole integer so lot weights never have a fractional part
     const effectiveAmount = Math.max(0, Math.round(stakedAmount * multiplier));
 
     db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(
@@ -1151,37 +1186,49 @@ export function placeCatalogBet(
       userId
     );
 
-    let createdBet: LotBetDTO | null = null;
     if (effectiveAmount > 0) {
-      db.prepare('UPDATE catalog_items SET coins_total = coins_total + ? WHERE id = ?').run(
-        effectiveAmount,
-        catalogItemId
-      );
+      db.prepare(
+        'UPDATE catalog_items SET coins_total = CAST(ROUND(coins_total + ?) AS INTEGER) WHERE id = ?'
+      ).run(effectiveAmount, catalogItemId);
 
       // Keep any draft auction lots pointing to this catalog item synchronized
       db.prepare(
         `UPDATE auction_lots
-         SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = ?)
+         SET coins_total = (SELECT CAST(ROUND(coins_total) AS INTEGER) FROM catalog_items WHERE id = ?)
          WHERE catalog_item_id = ?
            AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
       ).run(catalogItemId, catalogItemId);
-
-      const betInfo = db
-        .prepare(
-          `INSERT INTO lot_bets (auction_id, catalog_item_id, lot_id, user_id, amount)
-           VALUES (NULL, ?, NULL, ?, ?)`
-        )
-        .run(catalogItemId, userId, effectiveAmount);
-
-      createdBet = db
-        .prepare(
-          `SELECT lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id, u.username, lb.amount, lb.created_at
-           FROM lot_bets lb
-           JOIN users u ON u.id = lb.user_id
-           WHERE lb.id = ?`
-        )
-        .get(Number(betInfo.lastInsertRowid)) as LotBetDTO;
     }
+
+    const betInfo = db
+      .prepare(
+        `INSERT INTO lot_bets (
+           auction_id, catalog_item_id, lot_id, user_id, amount,
+           is_lucky, staked_amount, luck_multiplier
+         )
+         VALUES (NULL, ?, NULL, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        catalogItemId,
+        userId,
+        effectiveAmount,
+        isLucky ? 1 : 0,
+        isLucky ? stakedAmount : null,
+        isLucky ? multiplier : null
+      );
+
+    const createdBetRow = db
+      .prepare(
+        `SELECT
+           lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id,
+           u.username, lb.amount, lb.is_lucky, lb.staked_amount, lb.luck_multiplier, lb.created_at
+         FROM lot_bets lb
+         JOIN users u ON u.id = lb.user_id
+         WHERE lb.id = ?`
+      )
+      .get(Number(betInfo.lastInsertRowid)) as RawLotBetRow;
+
+    const createdBet = mapLotBetRow(createdBetRow);
 
     db.prepare(
       `INSERT INTO coin_transactions (user_id, amount, reason, related_catalog_item_id)
@@ -1223,11 +1270,12 @@ export function listCatalogItemBets(db: AppDatabase, catalogItemId: number): Lot
     throw new AppError(404, 'Позиция каталога не найдена.');
   }
 
-  return db
+  const rows = db
     .prepare(
       `SELECT
          lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id,
-         u.username, lb.amount, lb.created_at, t.name AS title_name
+         u.username, lb.amount, lb.is_lucky, lb.staked_amount, lb.luck_multiplier,
+         lb.created_at, t.name AS title_name
        FROM lot_bets lb
        JOIN users u ON u.id = lb.user_id
        JOIN catalog_items ci ON ci.id = lb.catalog_item_id
@@ -1235,15 +1283,18 @@ export function listCatalogItemBets(db: AppDatabase, catalogItemId: number): Lot
        WHERE lb.catalog_item_id = ?
        ORDER BY lb.id DESC`
     )
-    .all(catalogItemId) as LotBetDTO[];
+    .all(catalogItemId) as RawLotBetRow[];
+
+  return rows.map(mapLotBetRow);
 }
 
 export function listUserBets(db: AppDatabase, userId: number): LotBetDTO[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT
          lb.id, lb.auction_id, lb.catalog_item_id, lb.lot_id, lb.user_id,
-         u.username, lb.amount, lb.created_at, t.name AS title_name
+         u.username, lb.amount, lb.is_lucky, lb.staked_amount, lb.luck_multiplier,
+         lb.created_at, t.name AS title_name
        FROM lot_bets lb
        JOIN users u ON u.id = lb.user_id
        JOIN catalog_items ci ON ci.id = lb.catalog_item_id
@@ -1252,7 +1303,9 @@ export function listUserBets(db: AppDatabase, userId: number): LotBetDTO[] {
        ORDER BY lb.id DESC
        LIMIT 100`
     )
-    .all(userId) as LotBetDTO[];
+    .all(userId) as RawLotBetRow[];
+
+  return rows.map(mapLotBetRow);
 }
 
 /**
@@ -1288,10 +1341,11 @@ export function refundCatalogItemBets(
 
     const grouped = db
       .prepare(
-        `SELECT user_id, SUM(amount) AS total
+        `SELECT user_id, CAST(ROUND(SUM(amount)) AS INTEGER) AS total
          FROM lot_bets
          WHERE catalog_item_id = ?
-         GROUP BY user_id`
+         GROUP BY user_id
+         HAVING SUM(amount) > 0`
       )
       .all(catalogItemId) as Array<{ user_id: number; total: number }>;
 

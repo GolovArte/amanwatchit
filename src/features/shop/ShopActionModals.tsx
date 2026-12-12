@@ -6,6 +6,7 @@ import {
   type TradePartnerDTO,
   type UserInventoryItemDTO,
 } from '../../types';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { resolveShopItemIconUrl } from './shopItemIcons';
 
 export function ShopItemThumb({
@@ -82,17 +83,15 @@ export function SellItemModal({
   const balanceAfter = userBalance + payout;
   const categoryLabel = SHOP_ITEM_CATEGORY_LABELS[entry.item.category] ?? 'Предмет';
 
+  const backdropClose = useBackdropClose(onCancel, isPending);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="shop-sell-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) {
-          onCancel();
-        }
-      }}
+      {...backdropClose}
     >
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141419]/85 backdrop-blur-xl shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
@@ -242,6 +241,8 @@ export function CreateTradeModal({
   inventoryItems,
   partners,
   initialOfferedItemId,
+  initialRecipientId,
+  initialRequestedItemId,
   isPending,
   onCancel,
   onSubmit,
@@ -249,6 +250,8 @@ export function CreateTradeModal({
   inventoryItems: UserInventoryItemDTO[];
   partners: TradePartnerDTO[];
   initialOfferedItemId?: string | null;
+  initialRecipientId?: number | null;
+  initialRequestedItemId?: string | null;
   isPending: boolean;
   onCancel: () => void;
   onSubmit: (payload: {
@@ -275,12 +278,40 @@ export function CreateTradeModal({
     return tradableOwned[0]?.item_id ?? '';
   });
   const [offeredQty, setOfferedQty] = useState(1);
-  const [recipientId, setRecipientId] = useState<string>(() =>
-    partners[0] ? String(partners[0].id) : ''
-  );
-  const [requestedItemId, setRequestedItemId] = useState<string>('');
+  const [recipientId, setRecipientId] = useState<string>(() => {
+    if (initialRecipientId && partners.some((p) => p.id === initialRecipientId)) {
+      return String(initialRecipientId);
+    }
+    return partners[0] ? String(partners[0].id) : '';
+  });
+  const [requestedItemId, setRequestedItemId] = useState<string>(() => {
+    if (!initialRecipientId || !initialRequestedItemId) return '';
+    const partner = partners.find((p) => p.id === initialRecipientId);
+    return partner?.tradable_items.some((item) => item.item_id === initialRequestedItemId)
+      ? initialRequestedItemId
+      : '';
+  });
   const [requestedQty, setRequestedQty] = useState(1);
   const [note, setNote] = useState('');
+
+  // Sync recipient & requested item once partners finish loading if opened with pre-selected partner
+  useEffect(() => {
+    if (partners.length === 0) return;
+    if (recipientId && partners.some((p) => String(p.id) === recipientId)) return;
+    const preferred =
+      initialRecipientId && partners.some((p) => p.id === initialRecipientId)
+        ? partners.find((p) => p.id === initialRecipientId)!
+        : partners[0];
+    setRecipientId(String(preferred.id));
+    if (
+      initialRecipientId &&
+      preferred.id === initialRecipientId &&
+      initialRequestedItemId &&
+      preferred.tradable_items.some((item) => item.item_id === initialRequestedItemId)
+    ) {
+      setRequestedItemId(initialRequestedItemId);
+    }
+  }, [partners, recipientId, initialRecipientId, initialRequestedItemId]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -320,10 +351,16 @@ export function CreateTradeModal({
     : 1;
 
   useEffect(() => {
-    // Reset requested item when switching partner
-    setRequestedItemId('');
-    setRequestedQty(1);
-  }, [recipientId]);
+    // Reset requested item if it does not belong to the currently selected partner
+    if (
+      requestedItemId &&
+      selectedPartner &&
+      !selectedPartner.tradable_items.some((item) => item.item_id === requestedItemId)
+    ) {
+      setRequestedItemId('');
+      setRequestedQty(1);
+    }
+  }, [recipientId, requestedItemId, selectedPartner]);
 
   useEffect(() => {
     setRequestedQty((q) => Math.min(Math.max(1, q), maxRequestedQty));
@@ -353,17 +390,15 @@ export function CreateTradeModal({
     });
   };
 
+  const backdropClose = useBackdropClose(onCancel, isPending);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="shop-trade-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) {
-          onCancel();
-        }
-      }}
+      {...backdropClose}
     >
       <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#141419]/88 backdrop-blur-xl shadow-2xl overflow-hidden my-auto">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">

@@ -29,9 +29,9 @@ const TOTAL_TILES = 72;
 const LANDING_INDEX = 56;
 const SPIN_DURATION_MS = 3850;
 
-// Balanced repeating pattern containing all 8 multipliers equally without sequential monotony
+// Weighted repeating cycle mirroring the normal distribution across the 7 multipliers (×0..×4, without ×0.25)
 const VISUAL_CYCLE: LuckyMultiplier[] = [
-  0, 2, 0.5, 4, 0.25, 3, 0.75, 1, 0, 3, 0.25, 1, 4, 0.5, 2, 0.75,
+  1, 2, 0.75, 1, 3, 0.5, 1, 2, 0.75, 4, 1, 0.5, 2, 0.75, 1, 0, 3, 1, 2, 0.75,
 ];
 
 interface MultiplierTheme {
@@ -53,17 +53,6 @@ const MULTIPLIER_THEMES: Record<LuckyMultiplier, MultiplierTheme> = {
       'border-red-400 bg-gradient-to-b from-red-900/90 to-[#241116] text-red-200 shadow-[0_0_28px_rgba(248,113,113,0.45)]',
     accentTextClass: 'text-red-400',
     badgeClass: 'border-red-500/40 bg-red-950/60 text-red-300',
-  },
-  0.25: {
-    label: '×0.25',
-    sublabel: 'Четверть',
-    compactFont: true,
-    tileClass:
-      'border-rose-500/35 bg-gradient-to-b from-rose-950/75 to-[#1C1115] text-rose-300',
-    activeGlowClass:
-      'border-rose-400 bg-gradient-to-b from-rose-900/85 to-[#261219] text-rose-200 shadow-[0_0_26px_rgba(251,113,133,0.4)]',
-    accentTextClass: 'text-rose-300',
-    badgeClass: 'border-rose-500/40 bg-rose-950/60 text-rose-300',
   },
   0.5: {
     label: '×0.5',
@@ -152,10 +141,6 @@ function getOutcomeHeadline(roll: LuckyBetRollDTO): string {
   switch (roll.multiplier) {
     case 0:
       return 'Не повезло — ставка сгорела';
-    case 0.25:
-      return roll.final_amount === 0
-        ? 'Множитель ×0.25 — после округления вышло 0'
-        : 'Множитель ×0.25 — прошла четверть ставки';
     case 0.5:
       return 'Множитель ×0.5 — прошла половина ставки';
     case 0.75:

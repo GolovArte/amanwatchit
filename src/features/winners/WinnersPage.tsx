@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
@@ -94,6 +95,7 @@ export function WinnersPage() {
   const [categoryFilter, setCategoryFilter] = useState<TitleCategory | 'all'>('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
+  const detailBackdropClose = useBackdropClose(() => setSelectedSpinId(null));
 
   const winnersQuery = useQuery({
     queryKey: ['winners'],
@@ -459,7 +461,7 @@ export function WinnersPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="winner-detail-modal-title"
-            onClick={() => setSelectedSpinId(null)}
+            {...detailBackdropClose}
           >
             <motion.div
               initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}

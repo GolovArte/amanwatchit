@@ -102,6 +102,9 @@ import {
   createItemTrade,
   createShopItemForAdmin,
   getInventoryPassiveBonusStatus,
+  getUserInventoryOverview,
+  getUserMiniGameCosmetics,
+  listInventoryUsers,
   listShopItemsForAdmin,
   listShopItemsForUser,
   listTradePartners,
@@ -118,6 +121,14 @@ import {
   resolveAndCacheShopImageUrl,
   type ShopImageFetcher,
 } from './services/shopImageCacheService.ts';
+import {
+  clearShopAnnouncement,
+  getActiveShopAnnouncement,
+  getUserNotifications,
+  markShopNotificationSeen,
+  markTradesNotificationSeen,
+  publishShopAnnouncement,
+} from './services/notificationService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -1114,6 +1125,35 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.get('/shop/cosmetics', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getUserMiniGameCosmetics(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/shop/inventory/users', requireAuth, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listInventoryUsers(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get(
+    '/shop/inventory/users/:userId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const targetUserId = parsePositiveIntParam(req.params.userId, 'user_id');
+        res.json(getUserInventoryOverview(db, targetUserId));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.post('/shop/purchase', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       res
@@ -1265,6 +1305,56 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         });
       }
       res.json(updateShopItemForAdmin(db, itemId, body));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Site-wide marquee notifications (incoming trades + admin shop assortment announcements)
+  router.get('/notifications', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getUserNotifications(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/notifications/trades/seen', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(markTradesNotificationSeen(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/notifications/shop/seen', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(markShopNotificationSeen(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/notifications/shop', requireAdmin, (_req, res, next) => {
+    try {
+      res.json({ announcement: getActiveShopAnnouncement(db) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/notifications/shop', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const announcement = publishShopAnnouncement(db, req.currentUser!.id, req.body?.message);
+      res.status(201).json({ announcement });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/notifications/shop', requireAdmin, (_req, res, next) => {
+    try {
+      res.json(clearShopAnnouncement(db));
     } catch (err) {
       next(err);
     }

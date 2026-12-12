@@ -2,8 +2,17 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
-import { placeCatalogBet } from '../server/services/titleCatalogService.ts';
-import { LUCKY_MULTIPLIERS } from '../src/types/index.ts';
+import {
+  listCatalogItemBets,
+  listUserBets,
+  placeCatalogBet,
+} from '../server/services/titleCatalogService.ts';
+import {
+  LUCKY_MULTIPLIERS,
+  LUCKY_MULTIPLIER_WEIGHTS,
+  LUCKY_TOTAL_WEIGHT,
+  pickWeightedLuckyMultiplier,
+} from '../src/types/index.ts';
 import { computeDynamicBetPresets } from '../src/utils/betPresets.ts';
 
 process.env.NODE_ENV = 'test';
@@ -29,7 +38,27 @@ describe('Динамические кнопки ставок и режим «У�
     expect(huge[0]).toBeGreaterThanOrEqual(250);
   });
 
-  it('корректно обрабатывает все множители удачи (×0, ×0.25, ×0.5, ×0.75, ×1, ×2, ×3, ×4) в placeCatalogBet', async () => {
+  it('использует нормальное распределение весов без множителя 0.25', () => {
+    expect(LUCKY_MULTIPLIERS).toEqual([0, 0.5, 0.75, 1, 2, 3, 4]);
+    expect(LUCKY_TOTAL_WEIGHT).toBe(100);
+
+    const counts = new Map<number, number>();
+    for (let roll = 0; roll < LUCKY_TOTAL_WEIGHT; roll += 1) {
+      const m = pickWeightedLuckyMultiplier(roll);
+      counts.set(m, (counts.get(m) ?? 0) + 1);
+    }
+
+    // ×1 чаще всего > ×0.75 и ×2 > ×0.5 и ×3 > ×0 и ×4
+    expect(counts.get(1)!).toBeGreaterThan(counts.get(0.75)!);
+    expect(counts.get(0.75)!).toBe(counts.get(2)!);
+    expect(counts.get(0.75)!).toBeGreaterThan(counts.get(0.5)!);
+    expect(counts.get(0.5)!).toBe(counts.get(3)!);
+    expect(counts.get(0.5)!).toBeGreaterThan(counts.get(0)!);
+    expect(counts.get(0)!).toBe(counts.get(4)!);
+    expect(counts.get(0.25)).toBeUndefined();
+  });
+
+  it('корректно округляет ставки с удачей, не допускает дробный вес и сохраняет удачу в историю ставок', async () => {
     const db = createDatabase(':memory:');
     const app = createApiApp(db);
     const adminAgent = request.agent(app);
@@ -50,31 +79,36 @@ describe('Динамические кнопки ставок и режим «У�
       .expect(201);
     const itemId = created.body.catalog_item.id as number;
 
-    expect(LUCKY_MULTIPLIERS).toEqual([0, 0.25, 0.5, 0.75, 1, 2, 3, 4]);
-
     let expectedBalance = 500;
     let expectedTotal = 0;
+    let ticketCursor = 0;
 
-    for (let idx = 0; idx < LUCKY_MULTIPLIERS.length; idx += 1) {
-      const mult = LUCKY_MULTIPLIERS[idx];
-      const staked = 20;
+    for (const entry of LUCKY_MULTIPLIER_WEIGHTS) {
+      const mult = entry.multiplier;
+      const ticket = ticketCursor;
+      ticketCursor += entry.weight;
+
+      // Нечётная сумма 15 проверяет округление для ×0.5 (7.5 -> 8) и ×0.75 (11.25 -> 11)
+      const staked = 15;
       const expectedFinal = Math.round(staked * mult);
 
       const res = placeCatalogBet(db, userRow.id, itemId, staked, {
         lucky: true,
-        randomIntFn: () => idx,
+        randomIntFn: () => ticket,
       });
 
       expectedBalance -= staked;
       expectedTotal += expectedFinal;
 
+      expect(Number.isInteger(expectedFinal)).toBe(true);
+      expect(Number.isInteger(res.catalog_item.coins_total)).toBe(true);
       expect(res.coins_balance).toBe(expectedBalance);
       expect(res.catalog_item.coins_total).toBe(expectedTotal);
-      if (expectedFinal === 0) {
-        expect(res.bet).toBeNull();
-      } else {
-        expect(res.bet?.amount).toBe(expectedFinal);
-      }
+      expect(res.bet).not.toBeNull();
+      expect(res.bet?.amount).toBe(expectedFinal);
+      expect(res.bet?.is_lucky).toBe(true);
+      expect(res.bet?.staked_amount).toBe(staked);
+      expect(res.bet?.luck_multiplier).toBe(mult);
       expect(res.lucky_roll).toEqual({
         lucky: true,
         staked_amount: staked,
@@ -83,31 +117,35 @@ describe('Динамические кнопки ставок и режим «У�
       });
     }
 
-    // Граничный случай: ставка 1 × 0.25 округляется до 0 и не нарушает CHECK (amount > 0)
-    const tiny = placeCatalogBet(db, userRow.id, itemId, 1, {
-      lucky: true,
-      randomIntFn: () => 1, // 0.25
-    });
-    expectedBalance -= 1;
-    expect(tiny.coins_balance).toBe(expectedBalance);
-    expect(tiny.catalog_item.coins_total).toBe(expectedTotal);
-    expect(tiny.bet).toBeNull();
-    expect(tiny.lucky_roll).toEqual({
-      lucky: true,
-      staked_amount: 1,
-      multiplier: 0.25,
-      final_amount: 0,
-    });
-
-    // Обычная ставка без удачи работает как раньше
+    // Обычная ставка без удачи
     const normal = placeCatalogBet(db, userRow.id, itemId, 10);
     expect(normal.lucky_roll).toBeUndefined();
     expect(normal.bet?.amount).toBe(10);
-    expect(normal.coins_balance).toBe(expectedBalance - 10);
-    expect(normal.catalog_item.coins_total).toBe(expectedTotal + 10);
+    expect(normal.bet?.is_lucky).toBe(false);
+    expect(normal.bet?.staked_amount).toBeNull();
+    expect(normal.bet?.luck_multiplier).toBeNull();
+
+    // История ставок по тайтлу и пользователя содержит все ставки с удачей (включая ×0) и обычную
+    const itemBets = listCatalogItemBets(db, itemId);
+    const userBets = listUserBets(db, userRow.id);
+    expect(itemBets).toHaveLength(LUCKY_MULTIPLIER_WEIGHTS.length + 1);
+    expect(userBets).toHaveLength(LUCKY_MULTIPLIER_WEIGHTS.length + 1);
+
+    const burnedBet = itemBets.find((b) => b.is_lucky && b.luck_multiplier === 0);
+    expect(burnedBet).toBeDefined();
+    expect(burnedBet?.staked_amount).toBe(15);
+    expect(burnedBet?.amount).toBe(0);
+
+    const reduced75 = itemBets.find((b) => b.is_lucky && b.luck_multiplier === 0.75);
+    expect(reduced75?.staked_amount).toBe(15);
+    expect(reduced75?.amount).toBe(11); // Math.round(15 * 0.75 = 11.25) = 11
+
+    const reduced50 = itemBets.find((b) => b.is_lucky && b.luck_multiplier === 0.5);
+    expect(reduced50?.staked_amount).toBe(15);
+    expect(reduced50?.amount).toBe(8); // Math.round(15 * 0.5 = 7.5) = 8
   });
 
-  it('POST /api/v1/catalog/:itemId/bet с lucky: true возвращает корректный lucky_roll из 8 множителей', async () => {
+  it('POST /api/v1/catalog/:itemId/bet с lucky: true возвращает lucky_roll из 7 множителей и сохраняет историю', async () => {
     const db = createDatabase(':memory:');
     const app = createApiApp(db);
     const agent = request.agent(app);
@@ -131,19 +169,35 @@ describe('Динамические кнопки ставок и режим «У�
     for (let i = 0; i < 12; i += 1) {
       const res = await agent
         .post(`/api/v1/catalog/${itemId}/bet`)
-        .send({ amount: 12, lucky: true })
+        .send({ amount: 11, lucky: true })
         .expect(201);
 
       expect(res.body.lucky_roll).toBeDefined();
       const mult = res.body.lucky_roll.multiplier as number;
       expect(LUCKY_MULTIPLIERS).toContain(mult);
-      expect(res.body.lucky_roll.staked_amount).toBe(12);
-      expect(res.body.lucky_roll.final_amount).toBe(Math.round(12 * mult));
+      expect(mult).not.toBe(0.25);
+      expect(res.body.lucky_roll.staked_amount).toBe(11);
+      expect(res.body.lucky_roll.final_amount).toBe(Math.round(11 * mult));
+      expect(Number.isInteger(res.body.catalog_item.coins_total)).toBe(true);
 
-      runningBalance -= 12;
-      runningTotal += Math.round(12 * mult);
+      runningBalance -= 11;
+      runningTotal += Math.round(11 * mult);
       expect(res.body.coins_balance).toBe(runningBalance);
       expect(res.body.catalog_item.coins_total).toBe(runningTotal);
+    }
+
+    const historyRes = await agent.get(`/api/v1/catalog/${itemId}/bets`).expect(200);
+    expect(historyRes.body).toHaveLength(12);
+    for (const bet of historyRes.body as Array<{
+      is_lucky: boolean;
+      staked_amount: number;
+      luck_multiplier: number;
+      amount: number;
+    }>) {
+      expect(bet.is_lucky).toBe(true);
+      expect(bet.staked_amount).toBe(11);
+      expect(LUCKY_MULTIPLIERS).toContain(bet.luck_multiplier);
+      expect(bet.amount).toBe(Math.round(11 * bet.luck_multiplier));
     }
   });
 });

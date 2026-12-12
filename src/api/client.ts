@@ -10,6 +10,7 @@ import type {
   CoinTransactionDTO,
   IgdbSearchResultDTO,
   InventoryPassiveBonusStatusDTO,
+  InventoryUserSummaryDTO,
   ItemTradeDTO,
   LotBetDTO,
   MiniGameConfigDTO,
@@ -17,13 +18,16 @@ import type {
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
   PlaceBetResponseDTO,
+  ShopAnnouncementDTO,
   ShopItemCategory,
   ShopItemDTO,
+  ShopItemEffectType,
   ShopPurchaseResponseDTO,
   ShopSellResponseDTO,
   ShopUseItemResponseDTO,
   SiteAppearanceSettingsDTO,
   SiteCatalogTitleDTO,
+  SiteNotificationsDTO,
   SpinResultDTO,
   SpinStepResultDTO,
   TitleCategory,
@@ -32,6 +36,8 @@ import type {
   TradePartnerDTO,
   UserDTO,
   UserInventoryItemDTO,
+  UserInventoryOverviewDTO,
+  UserMiniGameCosmeticsDTO,
   WatchedCollectionDTO,
   WatchedEntryDTO,
   WatchedMediaDomain,
@@ -741,6 +747,18 @@ export const api = {
     return requestJson<UserInventoryItemDTO[]>('/shop/inventory');
   },
 
+  listInventoryUsers(): Promise<InventoryUserSummaryDTO[]> {
+    return requestJson<InventoryUserSummaryDTO[]>('/shop/inventory/users');
+  },
+
+  getUserInventoryOverview(userId: number): Promise<UserInventoryOverviewDTO> {
+    return requestJson<UserInventoryOverviewDTO>(`/shop/inventory/users/${userId}`);
+  },
+
+  getUserMiniGameCosmetics(): Promise<UserMiniGameCosmeticsDTO> {
+    return requestJson<UserMiniGameCosmeticsDTO>('/shop/cosmetics');
+  },
+
   purchaseShopItem(itemId: string, quantity = 1): Promise<ShopPurchaseResponseDTO> {
     return requestJson<ShopPurchaseResponseDTO>('/shop/purchase', {
       method: 'POST',
@@ -840,6 +858,8 @@ export const api = {
     sell_price?: number;
     daily_passive_bonus?: number;
     tradable?: boolean;
+    effect_type?: ShopItemEffectType;
+    effect_payload?: Record<string, unknown>;
   }): Promise<AdminShopItemDTO> {
     return requestJson<AdminShopItemDTO>('/admin/shop/items', {
       method: 'POST',
@@ -863,11 +883,46 @@ export const api = {
       sell_price?: number;
       daily_passive_bonus?: number;
       tradable?: boolean;
+      effect_type?: ShopItemEffectType;
+      effect_payload?: Record<string, unknown>;
     }
   ): Promise<AdminShopItemDTO> {
     return requestJson<AdminShopItemDTO>(`/admin/shop/items/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
       body: updates,
+    });
+  },
+
+  getNotifications(): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications');
+  },
+
+  markTradesNotificationSeen(): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications/trades/seen', {
+      method: 'POST',
+    });
+  },
+
+  markShopNotificationSeen(): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications/shop/seen', {
+      method: 'POST',
+    });
+  },
+
+  getAdminShopAnnouncement(): Promise<{ announcement: ShopAnnouncementDTO | null }> {
+    return requestJson<{ announcement: ShopAnnouncementDTO | null }>('/admin/notifications/shop');
+  },
+
+  publishAdminShopAnnouncement(message: string): Promise<{ announcement: ShopAnnouncementDTO }> {
+    return requestJson<{ announcement: ShopAnnouncementDTO }>('/admin/notifications/shop', {
+      method: 'POST',
+      body: { message },
+    });
+  },
+
+  clearAdminShopAnnouncement(): Promise<{ cleared: boolean }> {
+    return requestJson<{ cleared: boolean }>('/admin/notifications/shop', {
+      method: 'DELETE',
     });
   },
 };

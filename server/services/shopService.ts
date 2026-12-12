@@ -1,12 +1,22 @@
 import type { AppDatabase } from '../db/database.ts';
 import {
+  getEffectSubwayColor,
+  getEffectTargetItemId,
+  isCosmeticEffect,
+  isPepegaPassiveEffect,
+  isPercentPassiveEffect,
+  isSubwayColorEffect,
+  isTargetedPassiveEffect,
+  isValidSubwayDinoColor,
+  SHOP_ITEM_EFFECT_TYPES,
   SHOP_ITEMS_CATALOG,
   type AdminShopItemDTO,
   type ClaimPassiveBonusResponseDTO,
+  type DinoSkinKey,
   type InventoryPassiveBonusStatusDTO,
+  type InventoryUserSummaryDTO,
   type ItemTradeDTO,
   type ItemTradeStatus,
-  type PassiveBonusBreakdownItemDTO,
   type ShopItemCategory,
   type ShopItemDefinition,
   type ShopItemDTO,
@@ -14,16 +24,22 @@ import {
   type ShopPurchaseResponseDTO,
   type ShopSellResponseDTO,
   type ShopUseItemResponseDTO,
+  type SubwayDinoColorKey,
   type TradePartnerDTO,
   type TradePartnerInventoryItemDTO,
   type UserInventoryItemDTO,
+  type UserInventoryOverviewDTO,
+  type UserMiniGameCosmeticsDTO,
 } from '../../src/types/shop.ts';
 import { AppError } from '../core/errors.ts';
 import { getTodayDateKey } from './coinService.ts';
 import { getShopEffectHandler } from './shopEffectRegistry.ts';
+import { calculateInventoryPassiveBonus } from './shopPassiveIncome.ts';
 
 const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const VALID_SHOP_EFFECT_TYPES = new Set<ShopItemEffectType>(SHOP_ITEM_EFFECT_TYPES);
 const VALID_SHOP_CATEGORIES = new Set<ShopItemCategory>([
+  'pepega',
   'collectible',
   'consumable',
   'cosmetic',
@@ -182,7 +198,134 @@ function parseEffectPayload(raw: string | null | undefined): Record<string, unkn
   }
 }
 
-function mapRowToDefinition(row: ShopItemRow): ShopItemDefinition {
+function loadShopItemNameMap(db: AppDatabase): Map<string, string> {
+  const rows = db.prepare('SELECT id, name FROM shop_items').all() as Array<{
+    id: string;
+    name: string;
+  }>;
+  const map = new Map<string, string>();
+  for (const r of rows) {
+    map.set(r.id, r.name);
+  }
+  return map;
+}
+
+function validateAndNormalizeEffectConfig(
+  db: AppDatabase,
+  itemCategory: ShopItemCategory,
+  rawEffectType: unknown,
+  rawEffectPayload: unknown,
+  selfItemId?: string | null
+): { effectType: ShopItemEffectType; effectPayload: Record<string, unknown> } {
+  const effectType =
+    rawEffectType === undefined || rawEffectType === null || rawEffectType === ''
+      ? 'none'
+      : rawEffectType;
+
+  if (
+    typeof effectType !== 'string' ||
+    !VALID_SHOP_EFFECT_TYPES.has(effectType as ShopItemEffectType)
+  ) {
+    throw new AppError(400, 'Некорректный тип механики предмета.');
+  }
+
+  const typedEffect = effectType as ShopItemEffectType;
+  if (isPepegaPassiveEffect(typedEffect) && itemCategory !== 'pepega') {
+    throw new AppError(
+      400,
+      'Особые механики пассивного дохода доступны только для предметов категории «Пепега».'
+    );
+  }
+
+  if (isCosmeticEffect(typedEffect) && itemCategory !== 'cosmetic') {
+    throw new AppError(
+      400,
+      'Эффекты оформления (скины и расцветки мини-игр) доступны только для предметов категории «Оформление».'
+    );
+  }
+
+  const payloadObj =
+    rawEffectPayload && typeof rawEffectPayload === 'object' && !Array.isArray(rawEffectPayload)
+      ? (rawEffectPayload as Record<string, unknown>)
+      : {};
+
+  if (isSubwayColorEffect(typedEffect)) {
+    const rawColor = payloadObj.color_key;
+    if (!isValidSubwayDinoColor(rawColor)) {
+      throw new AppError(400, 'Выберите корректный цвет динозаврика для «Сабвей Дино».');
+    }
+    return {
+      effectType: typedEffect,
+      effectPayload: { color_key: rawColor },
+    };
+  }
+
+  if (typedEffect === 'cosmetic_dino_nyan_cat') {
+    return { effectType: typedEffect, effectPayload: {} };
+  }
+
+  if (isPercentPassiveEffect(typedEffect)) {
+    const rawPercent = payloadObj.percent;
+    const parsedPercent =
+      typeof rawPercent === 'number'
+        ? rawPercent
+        : typeof rawPercent === 'string' && rawPercent.trim() !== ''
+          ? Number(rawPercent.replace(',', '.'))
+          : NaN;
+    if (!Number.isFinite(parsedPercent) || parsedPercent < 0.1 || parsedPercent > 1000) {
+      throw new AppError(400, 'Процент прибавки должен быть числом от 0.1 до 1000.');
+    }
+    return {
+      effectType: typedEffect,
+      effectPayload: { percent: Math.round(parsedPercent * 100) / 100 },
+    };
+  }
+
+  if (!isTargetedPassiveEffect(typedEffect)) {
+    return { effectType: typedEffect, effectPayload: {} };
+  }
+
+  const rawTarget = payloadObj.target_item_id;
+  if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+    throw new AppError(400, 'Выберите целевую пепегу для этой механики.');
+  }
+
+  const targetItemId = validateItemId(rawTarget);
+  if (selfItemId && targetItemId === selfItemId) {
+    throw new AppError(400, 'Предмет не может выбирать сам себя в качестве цели.');
+  }
+
+  const targetRow = db
+    .prepare('SELECT id, category FROM shop_items WHERE id = ?')
+    .get(targetItemId) as { id: string; category: string } | undefined;
+  if (!targetRow) {
+    throw new AppError(400, 'Выбранный целевой предмет не найден в магазине.');
+  }
+  if (targetRow.category !== 'pepega') {
+    throw new AppError(400, 'Целевой предмет для этой механики должен относиться к категории «Пепега».');
+  }
+
+  return {
+    effectType: typedEffect,
+    effectPayload: { target_item_id: targetItemId },
+  };
+}
+
+function mapRowToDefinition(
+  row: ShopItemRow,
+  itemNameById?: ReadonlyMap<string, string>
+): ShopItemDefinition {
+  const rawEffectType = (row.effect_type || 'none') as ShopItemEffectType;
+  const effectType: ShopItemEffectType = VALID_SHOP_EFFECT_TYPES.has(rawEffectType)
+    ? rawEffectType
+    : 'none';
+  const effectPayload = parseEffectPayload(row.effect_payload);
+  const targetId = isTargetedPassiveEffect(effectType)
+    ? getEffectTargetItemId(effectPayload)
+    : null;
+  const targetItemName =
+    targetId && itemNameById ? (itemNameById.get(targetId) ?? null) : null;
+
   return {
     id: row.id,
     name: row.name,
@@ -194,8 +337,9 @@ function mapRowToDefinition(row: ShopItemRow): ShopItemDefinition {
     stackable: Boolean(row.stackable),
     max_per_user: row.max_per_user ?? null,
     stock_remaining: row.stock_remaining ?? null,
-    effect_type: (row.effect_type || 'none') as ShopItemEffectType,
-    effect_payload: parseEffectPayload(row.effect_payload),
+    effect_type: effectType,
+    effect_payload: effectPayload,
+    effect_target_item_name: targetItemName,
     usable: Boolean(row.usable),
     is_active: Boolean(row.is_active),
     sellable: Boolean(row.sellable),
@@ -328,9 +472,9 @@ export function syncShopCatalog(db: AppDatabase): void {
       stackable = excluded.stackable,
       max_per_user = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.max_per_user ELSE excluded.max_per_user END,
       stock_remaining = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.stock_remaining ELSE excluded.stock_remaining END,
-      effect_type = excluded.effect_type,
-      effect_payload = excluded.effect_payload,
-      usable = excluded.usable,
+      effect_type = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.effect_type ELSE excluded.effect_type END,
+      effect_payload = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.effect_payload ELSE excluded.effect_payload END,
+      usable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.usable ELSE excluded.usable END,
       is_active = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.is_active ELSE excluded.is_active END,
       sellable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.sellable ELSE excluded.sellable END,
       sell_price = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.sell_price ELSE excluded.sell_price END,
@@ -407,8 +551,9 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
     )
     .all(userId) as Array<ShopItemRow & { owned_quantity: number }>;
 
+  const itemNameById = loadShopItemNameMap(db);
   return rows.map((row) =>
-    buildShopItemDto(mapRowToDefinition(row), row.owned_quantity, userBalance)
+    buildShopItemDto(mapRowToDefinition(row, itemNameById), row.owned_quantity, userBalance)
   );
 }
 
@@ -435,6 +580,7 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
     )
     .all(userId) as InventoryJoinedRow[];
 
+  const itemNameById = loadShopItemNameMap(db);
   return rows.map((row) => ({
     id: row.inventory_id,
     item_id: row.id,
@@ -442,8 +588,106 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
     locked_quantity: row.locked_quantity ?? 0,
     acquired_at: row.acquired_at,
     updated_at: row.inventory_updated_at,
-    item: mapRowToDefinition(row),
+    item: mapRowToDefinition(row, itemNameById),
   }));
+}
+
+export function listInventoryUsers(db: AppDatabase): InventoryUserSummaryDTO[] {
+  const users = db
+    .prepare(
+      `SELECT id, username, role
+       FROM users
+       WHERE is_active = 1
+       ORDER BY LOWER(username) ASC, id ASC`
+    )
+    .all() as Array<{ id: number; username: string; role: 'user' | 'premium' | 'admin' }>;
+
+  const invRows = db
+    .prepare(
+      `SELECT
+         ui.user_id,
+         si.id AS item_id,
+         si.name AS item_name,
+         si.category,
+         ui.quantity,
+         si.daily_passive_bonus,
+         si.effect_type,
+         si.effect_payload
+       FROM user_inventory ui
+       JOIN shop_items si ON si.id = ui.item_id
+       WHERE ui.quantity > 0`
+    )
+    .all() as Array<{
+    user_id: number;
+    item_id: string;
+    item_name: string;
+    category: string;
+    quantity: number;
+    daily_passive_bonus: number;
+    effect_type: string;
+    effect_payload: string;
+  }>;
+
+  const itemNameById = loadShopItemNameMap(db);
+  const rowsByUser = new Map<number, typeof invRows>();
+  for (const row of invRows) {
+    const list = rowsByUser.get(row.user_id) ?? [];
+    list.push(row);
+    rowsByUser.set(row.user_id, list);
+  }
+
+  return users.map((u) => {
+    const ownedRows = rowsByUser.get(u.id) ?? [];
+    const calculated = calculateInventoryPassiveBonus(
+      ownedRows.map((r) => ({
+        item_id: r.item_id,
+        item_name: r.item_name,
+        category: VALID_SHOP_CATEGORIES.has(r.category as ShopItemCategory)
+          ? (r.category as ShopItemCategory)
+          : 'collectible',
+        quantity: r.quantity,
+        daily_passive_bonus: r.daily_passive_bonus ?? 0,
+        effect_type: VALID_SHOP_EFFECT_TYPES.has(r.effect_type as ShopItemEffectType)
+          ? (r.effect_type as ShopItemEffectType)
+          : 'none',
+        effect_payload: parseEffectPayload(r.effect_payload),
+      })),
+      itemNameById
+    );
+    return {
+      id: u.id,
+      username: u.username,
+      role: u.role,
+      total_items_count: calculated.total_inventory_items,
+      total_daily_bonus: calculated.total_daily_bonus,
+    };
+  });
+}
+
+export function getUserInventoryOverview(
+  db: AppDatabase,
+  targetUserId: number,
+  dateKey = getTodayDateKey()
+): UserInventoryOverviewDTO {
+  const userRow = db
+    .prepare(
+      `SELECT id, username, role
+       FROM users
+       WHERE id = ? AND is_active = 1`
+    )
+    .get(targetUserId) as
+    | { id: number; username: string; role: 'user' | 'premium' | 'admin' }
+    | undefined;
+
+  if (!userRow) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+
+  return {
+    user: userRow,
+    items: listUserInventory(db, targetUserId),
+    passive_bonus: buildPassiveBonusStatus(db, targetUserId, dateKey),
+  };
 }
 
 export function purchaseShopItem(
@@ -464,7 +708,7 @@ export function purchaseShopItem(
       throw new AppError(404, 'Предмет не найден в магазине.');
     }
 
-    const def = mapRowToDefinition(itemRow);
+    const def = mapRowToDefinition(itemRow, loadShopItemNameMap(db));
 
     const userRow = db
       .prepare('SELECT id, coins_balance, is_active FROM users WHERE id = ?')
@@ -663,6 +907,9 @@ export function sellInventoryItem(
     }
 
     const remainingQuantity = decrementInventory(db, userId, itemId, quantity);
+    if (remainingQuantity === 0 && isCosmeticEffect(def.effect_type)) {
+      reconcileUserMiniGameCosmetics(db, userId);
+    }
 
     if (earnedCoins > 0) {
       db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
@@ -734,9 +981,11 @@ export function useInventoryItem(
       throw new AppError(400, 'У этого предмета пока нет активного эффекта.');
     }
 
-    const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
-    if (row.quantity - lockedQty < 1) {
-      throw new AppError(400, 'Этот предмет сейчас зарезервирован в активном обмене.');
+    if (!isCosmeticEffect(def.effect_type)) {
+      const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
+      if (row.quantity - lockedQty < 1) {
+        throw new AppError(400, 'Этот предмет сейчас зарезервирован в активном обмене.');
+      }
     }
 
     const handler = getShopEffectHandler(def.effect_type);
@@ -759,6 +1008,71 @@ export function useInventoryItem(
   return tx.immediate();
 }
 
+function reconcileUserMiniGameCosmetics(db: AppDatabase, userId: number): UserMiniGameCosmeticsDTO {
+  const row = db
+    .prepare('SELECT dino_skin, subway_dino_color FROM user_minigame_cosmetics WHERE user_id = ?')
+    .get(userId) as { dino_skin: string; subway_dino_color: string } | undefined;
+
+  let dinoSkin: DinoSkinKey = row?.dino_skin === 'nyan_cat' ? 'nyan_cat' : 'default';
+  let subwayDinoColor: 'default' | SubwayDinoColorKey = isValidSubwayDinoColor(
+    row?.subway_dino_color
+  )
+    ? row.subway_dino_color
+    : 'default';
+
+  if (dinoSkin !== 'default' || subwayDinoColor !== 'default') {
+    const ownedCosmetics = db
+      .prepare(
+        `SELECT si.effect_type, si.effect_payload
+         FROM user_inventory ui
+         JOIN shop_items si ON si.id = ui.item_id
+         WHERE ui.user_id = ? AND ui.quantity > 0 AND si.category = 'cosmetic'`
+      )
+      .all(userId) as Array<{ effect_type: string; effect_payload: string }>;
+
+    let changed = false;
+    if (dinoSkin === 'nyan_cat') {
+      const hasNyan = ownedCosmetics.some((c) => c.effect_type === 'cosmetic_dino_nyan_cat');
+      if (!hasNyan) {
+        dinoSkin = 'default';
+        changed = true;
+      }
+    }
+
+    if (subwayDinoColor !== 'default') {
+      const hasColor = ownedCosmetics.some(
+        (c) =>
+          c.effect_type === 'cosmetic_subway_dino_color' &&
+          getEffectSubwayColor(parseEffectPayload(c.effect_payload)) === subwayDinoColor
+      );
+      if (!hasColor) {
+        subwayDinoColor = 'default';
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      db.prepare(
+        `UPDATE user_minigame_cosmetics
+         SET dino_skin = ?, subway_dino_color = ?, updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(dinoSkin, subwayDinoColor, userId);
+    }
+  }
+
+  return {
+    dino_skin: dinoSkin,
+    subway_dino_color: subwayDinoColor,
+  };
+}
+
+export function getUserMiniGameCosmetics(
+  db: AppDatabase,
+  userId: number
+): UserMiniGameCosmeticsDTO {
+  return reconcileUserMiniGameCosmetics(db, userId);
+}
+
 // ---------------------------------------------------------------------------
 // Passive daily bonus for inventory items
 // ---------------------------------------------------------------------------
@@ -773,29 +1087,43 @@ function buildPassiveBonusStatus(
       `SELECT
          si.id AS item_id,
          si.name AS item_name,
+         si.category,
          ui.quantity,
-         si.daily_passive_bonus AS bonus_per_unit
+         si.daily_passive_bonus,
+         si.effect_type,
+         si.effect_payload
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
-       WHERE ui.user_id = ? AND ui.quantity > 0 AND si.daily_passive_bonus > 0
+       WHERE ui.user_id = ? AND ui.quantity > 0
        ORDER BY si.daily_passive_bonus DESC, si.sort_order ASC, si.id ASC`
     )
     .all(userId) as Array<{
     item_id: string;
     item_name: string;
+    category: string;
     quantity: number;
-    bonus_per_unit: number;
+    daily_passive_bonus: number;
+    effect_type: string;
+    effect_payload: string;
   }>;
 
-  const breakdown: PassiveBonusBreakdownItemDTO[] = rows.map((r) => ({
-    item_id: r.item_id,
-    item_name: r.item_name,
-    quantity: r.quantity,
-    bonus_per_unit: r.bonus_per_unit,
-    subtotal: r.quantity * r.bonus_per_unit,
-  }));
-
-  const totalDailyBonus = breakdown.reduce((sum, entry) => sum + entry.subtotal, 0);
+  const itemNameById = loadShopItemNameMap(db);
+  const calculated = calculateInventoryPassiveBonus(
+    rows.map((r) => ({
+      item_id: r.item_id,
+      item_name: r.item_name,
+      category: VALID_SHOP_CATEGORIES.has(r.category as ShopItemCategory)
+        ? (r.category as ShopItemCategory)
+        : 'collectible',
+      quantity: r.quantity,
+      daily_passive_bonus: r.daily_passive_bonus ?? 0,
+      effect_type: VALID_SHOP_EFFECT_TYPES.has(r.effect_type as ShopItemEffectType)
+        ? (r.effect_type as ShopItemEffectType)
+        : 'none',
+      effect_payload: parseEffectPayload(r.effect_payload),
+    })),
+    itemNameById
+  );
 
   const claimedRow = db
     .prepare(
@@ -807,10 +1135,14 @@ function buildPassiveBonusStatus(
 
   return {
     date_key: dateKey,
-    total_daily_bonus: totalDailyBonus,
+    total_daily_bonus: calculated.total_daily_bonus,
     claimed_today: Boolean(claimedRow),
     claimed_amount_today: claimedRow?.amount ?? 0,
-    breakdown,
+    total_inventory_items: calculated.total_inventory_items,
+    total_pepega_items: calculated.total_pepega_items,
+    global_percent_bonus: calculated.global_percent_bonus,
+    subtotal_before_multiplier: calculated.subtotal_before_multiplier,
+    breakdown: calculated.breakdown,
   };
 }
 
@@ -906,7 +1238,7 @@ export function grantInventoryPassiveBonusToAllActiveUsers(
       `SELECT DISTINCT u.id
        FROM users u
        JOIN user_inventory ui ON ui.user_id = u.id AND ui.quantity > 0
-       JOIN shop_items si ON si.id = ui.item_id AND si.daily_passive_bonus > 0
+       JOIN shop_items si ON si.id = ui.item_id AND (si.daily_passive_bonus > 0 OR (si.category = 'pepega' AND si.effect_type != 'none'))
        WHERE u.is_active = 1`
     )
     .all() as Array<{ id: number }>;
@@ -1427,6 +1759,13 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
       incrementInventory(db, trade.sender_id, requestedDef.id, trade.requested_quantity);
     }
 
+    if (isCosmeticEffect(offeredDef.effect_type)) {
+      reconcileUserMiniGameCosmetics(db, trade.sender_id);
+    }
+    if (requestedDef && isCosmeticEffect(requestedDef.effect_type)) {
+      reconcileUserMiniGameCosmetics(db, recipientId);
+    }
+
     return getTradeByIdHydrated(db, tradeId);
   });
 
@@ -1500,9 +1839,12 @@ interface AdminShopItemRow extends ShopItemRow {
   owners_count: number;
 }
 
-function mapAdminRowToDto(row: AdminShopItemRow): AdminShopItemDTO {
+function mapAdminRowToDto(
+  row: AdminShopItemRow,
+  itemNameById?: ReadonlyMap<string, string>
+): AdminShopItemDTO {
   return {
-    ...mapRowToDefinition(row),
+    ...mapRowToDefinition(row, itemNameById),
     total_sold_units: row.total_sold_units ?? 0,
     owners_count: row.owners_count ?? 0,
     admin_customized: Boolean(row.admin_customized),
@@ -1524,7 +1866,8 @@ export function listShopItemsForAdmin(db: AppDatabase): AdminShopItemDTO[] {
     )
     .all() as AdminShopItemRow[];
 
-  return rows.map(mapAdminRowToDto);
+  const itemNameById = loadShopItemNameMap(db);
+  return rows.map((row) => mapAdminRowToDto(row, itemNameById));
 }
 
 export function createShopItemForAdmin(
@@ -1544,6 +1887,8 @@ export function createShopItemForAdmin(
     sell_price?: unknown;
     daily_passive_bonus?: unknown;
     tradable?: unknown;
+    effect_type?: unknown;
+    effect_payload?: unknown;
   }
 ): AdminShopItemDTO {
   const name = validateItemName(payload.name);
@@ -1653,6 +1998,14 @@ export function createShopItemForAdmin(
     const nextSortOrder = (maxSortRow?.max_sort ?? 0) + 10;
 
     const finalIconKey = explicitIconKey ?? finalId;
+    const { effectType, effectPayload } = validateAndNormalizeEffectConfig(
+      db,
+      category,
+      payload.effect_type,
+      payload.effect_payload,
+      finalId
+    );
+    const usableFlag = isCosmeticEffect(effectType) ? 1 : 0;
 
     db.prepare(
       `INSERT INTO shop_items (
@@ -1660,7 +2013,7 @@ export function createShopItemForAdmin(
          stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
          sellable, sell_price, daily_passive_bonus, tradable, sort_order, admin_customized
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'none', '{}', 0, ?, ?, ?, ?, ?, ?, 1)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
     ).run(
       finalId,
       name,
@@ -1671,6 +2024,9 @@ export function createShopItemForAdmin(
       iconUrl,
       parsedMaxPerUser,
       parsedStockRemaining,
+      effectType,
+      JSON.stringify(effectPayload),
+      usableFlag,
       isActive ? 1 : 0,
       sellable ? 1 : 0,
       parsedSellPrice,
@@ -1692,7 +2048,7 @@ export function createShopItemForAdmin(
       )
       .get(finalId) as AdminShopItemRow;
 
-    return mapAdminRowToDto(created);
+    return mapAdminRowToDto(created, loadShopItemNameMap(db));
   });
 
   return tx.immediate();
@@ -1715,6 +2071,8 @@ export function updateShopItemForAdmin(
     sell_price?: unknown;
     daily_passive_bonus?: unknown;
     tradable?: unknown;
+    effect_type?: unknown;
+    effect_payload?: unknown;
   }
 ): AdminShopItemDTO {
   const itemId = validateItemId(rawItemId);
@@ -1722,7 +2080,7 @@ export function updateShopItemForAdmin(
   const tx = db.transaction(() => {
     const existing = db
       .prepare(
-        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable
+        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable, effect_type, effect_payload, usable
          FROM shop_items
          WHERE id = ?`
       )
@@ -1742,6 +2100,9 @@ export function updateShopItemForAdmin(
           sell_price: number;
           daily_passive_bonus: number;
           tradable: number;
+          effect_type: string;
+          effect_payload: string;
+          usable: number;
         }
       | undefined;
 
@@ -1854,6 +2215,47 @@ export function updateShopItemForAdmin(
       nextTradable = updates.tradable ? 1 : 0;
     }
 
+    let nextEffectType = existing.effect_type;
+    let nextEffectPayload = existing.effect_payload;
+    if (
+      updates.effect_type !== undefined ||
+      updates.effect_payload !== undefined ||
+      updates.category !== undefined
+    ) {
+      const nextCategoryTyped = nextCategory as ShopItemCategory;
+      const existingEffectTyped = (existing.effect_type || 'none') as ShopItemEffectType;
+      const existingIncompatibleWithNewCategory =
+        (isPepegaPassiveEffect(existingEffectTyped) && nextCategoryTyped !== 'pepega') ||
+        (isCosmeticEffect(existingEffectTyped) && nextCategoryTyped !== 'cosmetic');
+
+      // If category changed away from the existing effect's category without explicitly setting a new effect, reset cleanly
+      if (
+        (updates.effect_type === undefined && existingIncompatibleWithNewCategory) ||
+        updates.effect_type === 'none'
+      ) {
+        nextEffectType = 'none';
+        nextEffectPayload = '{}';
+      } else {
+        const candidateType =
+          updates.effect_type !== undefined ? updates.effect_type : existing.effect_type;
+        const candidatePayload =
+          updates.effect_payload !== undefined
+            ? updates.effect_payload
+            : parseEffectPayload(existing.effect_payload);
+        const validated = validateAndNormalizeEffectConfig(
+          db,
+          nextCategoryTyped,
+          candidateType,
+          candidatePayload,
+          itemId
+        );
+        nextEffectType = validated.effectType;
+        nextEffectPayload = JSON.stringify(validated.effectPayload);
+      }
+    }
+
+    const nextUsable = isCosmeticEffect(nextEffectType as ShopItemEffectType) ? 1 : 0;
+
     db.prepare(
       `UPDATE shop_items
        SET name = ?,
@@ -1869,6 +2271,9 @@ export function updateShopItemForAdmin(
            sell_price = ?,
            daily_passive_bonus = ?,
            tradable = ?,
+           effect_type = ?,
+           effect_payload = ?,
+           usable = ?,
            admin_customized = 1,
            updated_at = datetime('now')
        WHERE id = ?`
@@ -1886,6 +2291,9 @@ export function updateShopItemForAdmin(
       nextSellPrice,
       nextPassiveBonus,
       nextTradable,
+      nextEffectType,
+      nextEffectPayload,
+      nextUsable,
       itemId
     );
 
@@ -1902,7 +2310,7 @@ export function updateShopItemForAdmin(
       )
       .get(itemId) as AdminShopItemRow;
 
-    return mapAdminRowToDto(updated);
+    return mapAdminRowToDto(updated, loadShopItemNameMap(db));
   });
 
   return tx.immediate();

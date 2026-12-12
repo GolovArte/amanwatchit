@@ -301,13 +301,51 @@ export interface LotBetDTO {
   user_id: number;
   username: string;
   amount: number;
+  is_lucky?: boolean;
+  staked_amount?: number | null;
+  luck_multiplier?: number | null;
   created_at: string;
   title_name?: string;
 }
 
-export const LUCKY_MULTIPLIERS = [0, 0.25, 0.5, 0.75, 1, 2, 3, 4] as const;
+export const LUCKY_MULTIPLIERS = [0, 0.5, 0.75, 1, 2, 3, 4] as const;
 
 export type LuckyMultiplier = (typeof LUCKY_MULTIPLIERS)[number];
+
+/**
+ * Symmetric bell-curve (normal-like) probability weights summing to 100:
+ * ×1 most frequent (36%), ×0.75 & ×2 moderate (20% each),
+ * ×0.5 & ×3 rare (9% each), ×0 & ×4 very rare (3% each).
+ */
+export const LUCKY_MULTIPLIER_WEIGHTS: ReadonlyArray<{
+  multiplier: LuckyMultiplier;
+  weight: number;
+}> = [
+  { multiplier: 0, weight: 3 },
+  { multiplier: 0.5, weight: 9 },
+  { multiplier: 0.75, weight: 20 },
+  { multiplier: 1, weight: 36 },
+  { multiplier: 2, weight: 20 },
+  { multiplier: 3, weight: 9 },
+  { multiplier: 4, weight: 3 },
+];
+
+export const LUCKY_TOTAL_WEIGHT = LUCKY_MULTIPLIER_WEIGHTS.reduce(
+  (sum, entry) => sum + entry.weight,
+  0
+);
+
+export function pickWeightedLuckyMultiplier(roll: number): LuckyMultiplier {
+  const normalized = ((roll % LUCKY_TOTAL_WEIGHT) + LUCKY_TOTAL_WEIGHT) % LUCKY_TOTAL_WEIGHT;
+  let cursor = 0;
+  for (const entry of LUCKY_MULTIPLIER_WEIGHTS) {
+    cursor += entry.weight;
+    if (normalized < cursor) {
+      return entry.multiplier;
+    }
+  }
+  return 1;
+}
 
 export interface LuckyBetRollDTO {
   lucky: boolean;
@@ -609,4 +647,28 @@ export interface SiteAppearanceSettingsDTO {
   new_year_theme_enabled: boolean;
   updated_by_username: string | null;
 }
+
+export interface ShopAnnouncementDTO {
+  id: number;
+  message: string;
+  is_active: boolean;
+  created_by_user_id: number;
+  created_by_username: string;
+  created_at: string;
+}
+
+export interface SiteNotificationsDTO {
+  trade_notification: {
+    active: boolean;
+    pending_count: number;
+    latest_trade_id: number | null;
+    sender_usernames: string[];
+    message: string;
+  };
+  shop_notification: {
+    active: boolean;
+    announcement: ShopAnnouncementDTO | null;
+  };
+}
+
 

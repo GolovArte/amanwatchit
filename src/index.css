@@ -226,18 +226,42 @@
   background: linear-gradient(180deg, #4B5B78 0%, #D4A853 100%);
 }
 
+@keyframes notification-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.notification-marquee-track {
+  animation: notification-marquee var(--marquee-duration, 28s) linear infinite;
+  will-change: transform;
+}
+
+.notification-marquee-viewport:hover .notification-marquee-track,
+.notification-marquee-viewport:focus-within .notification-marquee-track {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-carousel-rise-up,
   .animate-carousel-drop-down,
   .animate-carousel-peek-shift,
   .animate-timeline-beam-flow,
   .ny-garland-bulb,
-  .ny-hat-pom {
+  .ny-hat-pom,
+  .notification-marquee-track {
     animation: none !important;
+  }
+  .notification-marquee-viewport {
+    overflow-x: auto;
   }
   .winner-timeline-card::before {
     transition: none;
   }
 }
+
 
 

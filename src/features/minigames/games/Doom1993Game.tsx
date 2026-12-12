@@ -43,6 +43,10 @@ import {
   type WeaponId,
 } from './doom/doomRenderer';
 import { buildDoomSpriteBank, type DoomSpriteBank } from './doom/doomSprites';
+import {
+  resolveEnemyWallOverlap,
+  stepEnemyMovement,
+} from './doom/doomEnemyAi';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 
@@ -133,14 +137,32 @@ function buildLevelEntities(
 } {
   let id = startId;
   const hpMult = 1 + loopCount * 0.25;
+  const doors = new Map<string, DoorState>();
+  for (let y = 0; y < level.grid.length; y += 1) {
+    for (let x = 0; x < level.grid[y].length; x += 1) {
+      const tile = level.grid[y][x];
+      if (tile === 5 || tile === 7) {
+        doors.set(`${x},${y}`, {
+          openAmount: 0,
+          state: 'closed',
+          holdTimer: 0,
+        });
+      }
+    }
+  }
+
   const enemies: DoomEnemyState[] = level.enemies.map((sp) => {
     const base = ENEMY_STATS[sp.kind];
     const maxHp = sp.kind === 'barrel' ? base.hp : Math.round(base.hp * hpMult);
+    const pos =
+      sp.kind === 'barrel'
+        ? { x: sp.x, y: sp.y }
+        : resolveEnemyWallOverlap(level.grid, doors, sp.x, sp.y);
     return {
       id: id++,
       kind: sp.kind,
-      x: sp.x,
-      y: sp.y,
+      x: pos.x,
+      y: pos.y,
       hp: maxHp,
       maxHp,
       alive: true,
@@ -160,20 +182,6 @@ function buildLevelEntities(
     y: p.y,
     collected: false,
   }));
-
-  const doors = new Map<string, DoorState>();
-  for (let y = 0; y < level.grid.length; y += 1) {
-    for (let x = 0; x < level.grid[y].length; x += 1) {
-      const tile = level.grid[y][x];
-      if (tile === 5 || tile === 7) {
-        doors.set(`${x},${y}`, {
-          openAmount: 0,
-          state: 'closed',
-          holdTimer: 0,
-        });
-      }
-    }
-  }
 
   const totalEnemies = enemies.filter((e) => e.kind !== 'barrel').length;
   return { enemies, pickups, doors, nextId: id, totalEnemies };
@@ -1151,6 +1159,18 @@ export function Doom1993Game({
 
       // Update sliding doors
       for (const [key, door] of w.doors.entries()) {
+        const [dxStr, dyStr] = key.split(',');
+        const dcx = Number(dxStr) + 0.5;
+        const dcy = Number(dyStr) + 0.5;
+        const isDoorwayOccupied = () => {
+          if (Math.hypot(w.playerX - dcx, w.playerY - dcy) <= 0.95) return true;
+          for (const e of w.enemies) {
+            if (!e.alive || e.kind === 'barrel') continue;
+            if (Math.hypot(e.x - dcx, e.y - dcy) <= 0.9) return true;
+          }
+          return false;
+        };
+
         if (door.state === 'opening') {
           door.openAmount = Math.min(1, door.openAmount + dt * 1.45);
           if (door.openAmount >= 1) {
@@ -1160,18 +1180,22 @@ export function Doom1993Game({
         } else if (door.state === 'open') {
           door.holdTimer -= dt;
           if (door.holdTimer <= 0) {
-            const [dxStr, dyStr] = key.split(',');
-            const dcx = Number(dxStr) + 0.5;
-            const dcy = Number(dyStr) + 0.5;
-            // Don't crush player standing in doorway
-            if (Math.hypot(w.playerX - dcx, w.playerY - dcy) > 0.95) {
+            // Don't crush player or enemies standing in doorway
+            if (!isDoorwayOccupied()) {
               door.state = 'closing';
+            } else {
+              door.holdTimer = 0.6;
             }
           }
         } else if (door.state === 'closing') {
-          door.openAmount = Math.max(0, door.openAmount - dt * 1.1);
-          if (door.openAmount <= 0) {
-            door.state = 'closed';
+          if (isDoorwayOccupied()) {
+            // Classic DOOM behavior: reverse door if someone enters while closing
+            door.state = 'opening';
+          } else {
+            door.openAmount = Math.max(0, door.openAmount - dt * 1.1);
+            if (door.openAmount <= 0) {
+              door.state = 'closed';
+            }
           }
         }
       }
@@ -1247,15 +1271,20 @@ export function Doom1993Game({
         const stats = ENEMY_STATS[e.kind];
         e.cooldown -= dt;
 
-        // Chase player when outside comfort range
+        // Chase player around walls/pillars/doorways with proper wall-radius clearance
         const desiredDist = e.kind === 'pinky' ? 0.72 : 2.3;
-        if (dist > desiredDist) {
-          const step = stats.speed * dt;
-          const nx = e.x + (dx / dist) * step;
-          const ny = e.y + (dy / dist) * step;
-          if (!isCellBlockedForWalk(w, Math.floor(nx), Math.floor(e.y))) e.x = nx;
-          if (!isCellBlockedForWalk(w, Math.floor(e.x), Math.floor(ny))) e.y = ny;
-        }
+        stepEnemyMovement({
+          grid: w.grid,
+          doors: w.doors,
+          enemies: w.enemies,
+          enemy: e,
+          playerX: w.playerX,
+          playerY: w.playerY,
+          speed: stats.speed,
+          dt,
+          desiredDist,
+          canSeePlayer: canSee,
+        });
 
         // Attack
         if (e.cooldown <= 0 && canSee && dist <= stats.range) {

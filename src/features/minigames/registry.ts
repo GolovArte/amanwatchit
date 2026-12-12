@@ -3,6 +3,7 @@ import type {
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
   MiniGameUserProgressDTO,
+  UserMiniGameCosmeticsDTO,
 } from '../../types';
 import { DinoRunnerGame } from './games/DinoRunnerGame';
 import { StackTowerGame } from './games/StackTowerGame';
@@ -15,6 +16,7 @@ import { MinesweeperGame } from './games/MinesweeperGame';
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
   progress: MiniGameUserProgressDTO;
+  cosmetics?: UserMiniGameCosmeticsDTO;
   onStartSession: () => Promise<string>;
   onSubmitRun: (payload: {
     session_token: string;

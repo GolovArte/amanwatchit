@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -6,19 +6,34 @@ import {
   Backpack,
   Check,
   Coins,
+  Palette,
+  Power,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import {
+  formatPercentValue,
+  formatShopItemPassiveMechanic,
+  getEffectSubwayColor,
+  getSubwayDinoColorOption,
+  isCosmeticEffect,
+  isCosmeticItemActive,
+  SHOP_CATEGORY_DISPLAY_ORDER,
+  SHOP_CATEGORY_SECTION_LABELS,
   SHOP_ITEM_CATEGORY_LABELS,
   type InventoryPassiveBonusStatusDTO,
+  type InventoryUserSummaryDTO,
+  type ShopItemCategory,
   type ShopItemDTO,
   type UserInventoryItemDTO,
+  type UserMiniGameCosmeticsDTO,
 } from '../../types';
 import { AdminShopPanel } from '../admin/AdminShopPanel';
 import { CreateTradeModal, SellItemModal, ShopItemThumb } from './ShopActionModals';
@@ -45,91 +60,108 @@ function ShopCatalogCard({
   const isSoldOut = item.max_reached || item.stock_sold_out;
   const notEnoughCoins = !isSoldOut && userBalance < item.price;
   const isDisabled = isPurchasing || isSoldOut || notEnoughCoins;
-  const categoryLabel = SHOP_ITEM_CATEGORY_LABELS[item.category] ?? 'Предмет';
   const effectiveLimit = !item.stackable ? 1 : item.max_per_user;
+  const mechanicSummary = formatShopItemPassiveMechanic(item);
 
   const perkParts: string[] = [];
   if (item.daily_passive_bonus > 0) {
-    perkParts.push(`+${item.daily_passive_bonus} Е/день`);
+    perkParts.push(`+${item.daily_passive_bonus} Е/д`);
   }
   if (item.sellable) {
-    perkParts.push(`продажа ${item.sell_price} Е`);
+    perkParts.push(`прод. ${item.sell_price} Е`);
   }
   if (item.tradable) {
     perkParts.push('обмен');
   }
 
+  const hasMeta =
+    effectiveLimit !== null || item.owned_quantity > 0 || item.stock_remaining !== null;
+
   return (
     <article
-      className={`group flex flex-col rounded-xl border bg-[#141419]/30 backdrop-blur-md overflow-hidden transition-all duration-200 ${
+      className={`group flex flex-col rounded-lg border bg-[#141419]/35 backdrop-blur-md overflow-hidden transition-all duration-200 ${
         isSoldOut
           ? 'border-white/10'
-          : 'border-white/15 hover:-translate-y-0.5 hover:bg-[#141419]/45 hover:border-[#D4A853]/45 hover:shadow-[0_12px_32px_rgba(0,0,0,0.45)]'
+          : 'border-white/15 hover:-translate-y-0.5 hover:bg-[#141419]/50 hover:border-[#D4A853]/45 hover:shadow-[0_8px_20px_rgba(0,0,0,0.45)]'
       }`}
     >
-      <div className="relative aspect-square w-full overflow-hidden bg-[#101015]/50 border-b border-white/[0.08]">
-        <ShopItemThumb
-          item={item}
-          dimmed={isSoldOut}
-          hoverZoom={!isSoldOut}
-        />
+      <div className="relative aspect-square w-full overflow-hidden bg-[#101015]/55 border-b border-white/[0.08]">
+        <ShopItemThumb item={item} dimmed={isSoldOut} hoverZoom={!isSoldOut} />
+        {item.owned_quantity > 0 && (
+          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-white/12 font-mono text-[10px] font-semibold tabular-nums text-[#D4A853] leading-none">
+            {effectiveLimit !== null
+              ? `${item.owned_quantity}/${effectiveLimit}`
+              : `×${item.owned_quantity}`}
+          </span>
+        )}
         {isSoldOut && (
-          <div className="absolute inset-x-0 bottom-0 bg-[#0B0B0E]/85 backdrop-blur-sm border-t border-white/10 py-2 text-center">
-            <span className="text-xs font-semibold uppercase tracking-widest text-[#9A968E]">
+          <div className="absolute inset-x-0 bottom-0 bg-[#0B0B0E]/85 backdrop-blur-sm border-t border-white/10 py-1 text-center">
+            <span className="text-[10px] font-semibold uppercase tracking-widest text-[#9A968E]">
               Распродано
             </span>
           </div>
         )}
       </div>
 
-      <div className="flex-1 flex flex-col p-4 sm:p-5">
-        <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
-          <span>{categoryLabel}</span>
-          {effectiveLimit !== null ? (
-            <>
-              {' · '}
+      <div className="flex-1 flex flex-col p-2.5 sm:p-3">
+        {hasMeta && (
+          <p className="text-[10px] leading-tight text-[#9A968E] truncate">
+            {effectiveLimit !== null ? (
               <span
                 className={`font-mono tabular-nums ${
                   item.max_reached ? 'text-[#9A968E]' : 'text-[#D4A853]'
                 }`}
               >
-                {item.owned_quantity} / {effectiveLimit}
+                Лимит {item.owned_quantity}/{effectiveLimit}
               </span>
-            </>
-          ) : item.owned_quantity > 0 ? (
-            <>
-              {' · '}
+            ) : item.owned_quantity > 0 ? (
               <span className="font-mono tabular-nums text-[#D4A853]">
-                В инвентаре: {item.owned_quantity}
+                Есть: {item.owned_quantity} шт.
               </span>
-            </>
-          ) : null}
-          {item.stock_remaining !== null && (
-            <>
-              {' · '}
-              <span
-                className={`font-mono tabular-nums ${
-                  item.stock_sold_out ? 'text-[#9A968E]' : 'text-[#F5F3EE]'
-                }`}
-              >
-                {item.stock_sold_out
-                  ? 'В наличии: 0'
-                  : `Осталось: ${item.stock_remaining} шт.`}
-              </span>
-            </>
-          )}
-        </p>
+            ) : null}
+            {item.stock_remaining !== null && (
+              <>
+                {(effectiveLimit !== null || item.owned_quantity > 0) && ' · '}
+                <span
+                  className={`font-mono tabular-nums ${
+                    item.stock_sold_out ? 'text-[#9A968E]' : 'text-[#F5F3EE]'
+                  }`}
+                >
+                  {item.stock_sold_out ? '0 шт.' : `Ост. ${item.stock_remaining}`}
+                </span>
+              </>
+            )}
+          </p>
+        )}
 
-        <h2 className="mt-1.5 font-display text-xl font-semibold text-[#F5F3EE] leading-snug">
+        <h3
+          title={item.name}
+          className={`${hasMeta ? 'mt-1' : ''} font-display text-sm sm:text-[15px] font-semibold text-[#F5F3EE] leading-snug line-clamp-1`}
+        >
           {item.name}
-        </h2>
+        </h3>
 
         {hasDescription && (
-          <p className="mt-2 text-sm text-[#9A968E] leading-relaxed">{item.description}</p>
+          <p
+            title={item.description}
+            className="mt-1 text-[11px] text-[#9A968E] leading-snug line-clamp-2"
+          >
+            {item.description}
+          </p>
+        )}
+
+        {mechanicSummary && (
+          <p
+            title={mechanicSummary}
+            className="mt-1.5 inline-flex items-start gap-1 text-[11px] font-medium text-[#D4A853] leading-tight"
+          >
+            <Sparkles className="w-3 h-3 mt-0.5 shrink-0" />
+            <span className="line-clamp-2">{mechanicSummary}</span>
+          </p>
         )}
 
         {perkParts.length > 0 && (
-          <p className="mt-2 text-xs text-[#C7C2B8]">
+          <p className="mt-1.5 text-[10px] text-[#C7C2B8] truncate">
             {perkParts.map((part, idx) => (
               <span key={part}>
                 {idx > 0 && <span className="text-[#68655F]"> · </span>}
@@ -147,31 +179,28 @@ function ShopCatalogCard({
           </p>
         )}
 
-        <div className="mt-auto pt-4 flex items-center justify-between gap-3 border-t border-white/[0.06]">
-          <div className="min-w-0">
-            <span className="block text-[11px] text-[#9A968E]">Цена</span>
-            <span className="inline-flex items-baseline gap-1 font-mono text-lg font-semibold tabular-nums text-[#D4A853]">
-              {item.price.toLocaleString('ru-RU')}
-              <span className="text-xs font-medium text-[#D4A853]/80">Е</span>
-            </span>
-          </div>
+        <div className="mt-auto pt-2 flex items-center justify-between gap-2 border-t border-white/[0.06]">
+          <span className="inline-flex items-baseline gap-0.5 font-mono text-sm font-semibold tabular-nums text-[#D4A853] min-w-0 truncate">
+            {item.price.toLocaleString('ru-RU')}
+            <span className="text-[10px] font-medium text-[#D4A853]/80">Е</span>
+          </span>
 
           <button
             type="button"
             disabled={isDisabled}
             onClick={() => onRequestPurchase(item)}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               isDisabled
                 ? 'bg-white/[0.05] text-[#68655F] border border-white/[0.08] cursor-not-allowed'
                 : 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] cursor-pointer'
             }`}
           >
             {isPurchasing
-              ? 'Покупка...'
+              ? '...'
               : isSoldOut
-                ? 'Распродано'
+                ? 'Нет'
                 : notEnoughCoins
-                  ? 'Недостаточно Е'
+                  ? 'Мало Е'
                   : 'Купить'}
           </button>
         </div>
@@ -207,17 +236,15 @@ function PurchaseConfirmModal({
   const effectiveLimit = !item.stackable ? 1 : item.max_per_user;
   const categoryLabel = SHOP_ITEM_CATEGORY_LABELS[item.category] ?? 'Предмет';
 
+  const backdropClose = useBackdropClose(onCancel, isPending);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="shop-confirm-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) {
-          onCancel();
-        }
-      }}
+      {...backdropClose}
     >
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141419]/80 backdrop-blur-xl shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
@@ -270,6 +297,11 @@ function PurchaseConfirmModal({
               {item.daily_passive_bonus > 0 && (
                 <p className="mt-0.5 text-xs text-[#22C55E] font-mono tabular-nums">
                   Пассивный доход: +{item.daily_passive_bonus} Е/день
+                </p>
+              )}
+              {formatShopItemPassiveMechanic(item) && (
+                <p className="mt-0.5 text-xs text-[#D4A853] font-medium">
+                  Механика: {formatShopItemPassiveMechanic(item)}
                 </p>
               )}
             </div>
@@ -329,12 +361,19 @@ function PassiveBonusBar({
   status,
   isClaiming,
   onClaim,
+  ownerUsername,
+  readOnly = false,
 }: {
   status: InventoryPassiveBonusStatusDTO | undefined;
   isClaiming: boolean;
   onClaim: () => void;
+  ownerUsername?: string;
+  readOnly?: boolean;
 }) {
-  if (!status || (status.total_daily_bonus <= 0 && !status.claimed_today)) {
+  if (!status) {
+    return null;
+  }
+  if (!readOnly && status.total_daily_bonus <= 0 && !status.claimed_today) {
     return null;
   }
 
@@ -343,26 +382,63 @@ function PassiveBonusBar({
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
           <h2 className="text-sm font-semibold text-[#F5F3EE]">
-            Пассивный ежедневный доход инвентаря
+            {readOnly && ownerUsername
+              ? `Пассивный доход · ${ownerUsername}`
+              : 'Пассивный ежедневный доход инвентаря'}
           </h2>
-          <span className="font-mono text-sm font-semibold tabular-nums text-[#22C55E]">
-            +{status.total_daily_bonus.toLocaleString('ru-RU')} Е / день
+          <span
+            className={`font-mono text-sm font-semibold tabular-nums ${
+              status.total_daily_bonus > 0 ? 'text-[#22C55E]' : 'text-[#9A968E]'
+            }`}
+          >
+            {status.total_daily_bonus > 0
+              ? `+${status.total_daily_bonus.toLocaleString('ru-RU')} Е / день`
+              : '0 Е / день'}
           </span>
+          {(status.global_percent_bonus ?? 0) > 0 && (
+            <span className="font-mono text-xs font-semibold tabular-nums text-[#D4A853]">
+              (+{formatPercentValue(status.global_percent_bonus ?? 0)}% от пепег)
+            </span>
+          )}
         </div>
-        {status.breakdown.length > 0 && (
-          <p className="text-xs text-[#9A968E]">
+        {status.breakdown.length > 0 ? (
+          <p className="text-xs text-[#9A968E] leading-relaxed">
             {status.breakdown.map((b, idx) => (
               <span key={b.item_id}>
                 {idx > 0 && ' · '}
-                {b.item_name} ×{b.quantity} (+{b.subtotal} Е)
+                {b.item_name} ×{b.quantity}
+                {b.subtotal > 0 ? ` (+${b.subtotal.toLocaleString('ru-RU')} Е)` : ''}
+                {b.effect_summary ? ` [${b.effect_summary}]` : ''}
               </span>
             ))}
           </p>
+        ) : (
+          readOnly && (
+            <p className="text-xs text-[#68655F]">
+              У этого участника пока нет предметов с пассивным доходом.
+            </p>
+          )
         )}
       </div>
 
       <div className="shrink-0">
-        {status.claimed_today ? (
+        {readOnly ? (
+          status.claimed_today ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E] whitespace-nowrap">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>
+                Сегодня получил:{' '}
+                <strong className="font-mono tabular-nums">
+                  +{status.claimed_amount_today.toLocaleString('ru-RU')} Е
+                </strong>
+              </span>
+            </span>
+          ) : status.total_daily_bonus > 0 ? (
+            <span className="text-xs text-[#9A968E] whitespace-nowrap">
+              Ещё не забирал сегодня
+            </span>
+          ) : null
+        ) : status.claimed_today ? (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E] whitespace-nowrap">
             <Check className="w-4 h-4 shrink-0" />
             <span>
@@ -392,19 +468,282 @@ function PassiveBonusBar({
   );
 }
 
+function InventoryUsersBar({
+  users,
+  currentUserId,
+  selectedUserId,
+  onSelectUser,
+}: {
+  users: InventoryUserSummaryDTO[];
+  currentUserId: number;
+  selectedUserId: number;
+  onSelectUser: (userId: number) => void;
+}) {
+  const orderedUsers = useMemo(() => {
+    const self = users.find((u) => u.id === currentUserId);
+    const others = users
+      .filter((u) => u.id !== currentUserId)
+      .sort((a, b) => {
+        if (b.total_daily_bonus !== a.total_daily_bonus) {
+          return b.total_daily_bonus - a.total_daily_bonus;
+        }
+        if (b.total_items_count !== a.total_items_count) {
+          return b.total_items_count - a.total_items_count;
+        }
+        return a.username.localeCompare(b.username, 'ru');
+      });
+    return self ? [self, ...others] : others;
+  }, [users, currentUserId]);
+
+  if (orderedUsers.length <= 1) {
+    return null;
+  }
+
+  return (
+    <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-3.5 sm:p-4 space-y-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs font-medium text-[#9A968E]">
+          <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+          <span>Инвентари участников клуба</span>
+        </div>
+        {selectedUserId !== currentUserId && (
+          <button
+            type="button"
+            onClick={() => onSelectUser(currentUserId)}
+            className="text-xs font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+          >
+            Вернуться к своему
+          </button>
+        )}
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="Выбор участника для просмотра инвентаря"
+        className="flex flex-wrap items-center gap-2"
+      >
+        {orderedUsers.map((member) => {
+          const isSelf = member.id === currentUserId;
+          const isSelected = member.id === selectedUserId;
+          return (
+            <button
+              key={member.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              onClick={() => onSelectUser(member.id)}
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                isSelected
+                  ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5F3EE] font-semibold'
+                  : 'border-white/12 bg-[#0B0B0E]/45 text-[#C7C2B8] hover:border-white/25 hover:text-[#F5F3EE]'
+              }`}
+            >
+              <span>{isSelf ? `Мой (${member.username})` : member.username}</span>
+              <span className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                {member.total_items_count} шт.
+              </span>
+              {member.total_daily_bonus > 0 && (
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-[#22C55E]">
+                  +{member.total_daily_bonus.toLocaleString('ru-RU')} Е/д
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function CosmeticLoadoutBar({
+  items,
+  cosmetics,
+  usingItemId,
+  onToggleItem,
+}: {
+  items: UserInventoryItemDTO[];
+  cosmetics: UserMiniGameCosmeticsDTO | undefined;
+  usingItemId: string | null;
+  onToggleItem: (entry: UserInventoryItemDTO) => void;
+}) {
+  const dinoSkinItems = useMemo(
+    () =>
+      items.filter(
+        (entry) =>
+          entry.item.category === 'cosmetic' &&
+          entry.item.effect_type === 'cosmetic_dino_nyan_cat'
+      ),
+    [items]
+  );
+
+  const subwayColorItems = useMemo(
+    () =>
+      items.filter(
+        (entry) =>
+          entry.item.category === 'cosmetic' &&
+          entry.item.effect_type === 'cosmetic_subway_dino_color'
+      ),
+    [items]
+  );
+
+  if (dinoSkinItems.length === 0 && subwayColorItems.length === 0) {
+    return null;
+  }
+
+  const activeDinoEntry = dinoSkinItems.find((entry) =>
+    isCosmeticItemActive(entry.item, cosmetics)
+  );
+  const activeSubwayEntry = subwayColorItems.find((entry) =>
+    isCosmeticItemActive(entry.item, cosmetics)
+  );
+  const isBusy = usingItemId !== null;
+
+  return (
+    <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Palette className="w-4 h-4 text-[#D4A853] shrink-0" />
+          <h2 className="text-sm font-semibold text-[#F5F3EE]">Оформление мини-игр</h2>
+        </div>
+        <span className="text-xs text-[#9A968E]">
+          Предметы остаются в инвентаре — переключайте в любой момент
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {dinoSkinItems.length > 0 && (
+          <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/45 p-3 space-y-2">
+            <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
+              Скин · «Динозаврик»
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy || !activeDinoEntry}
+                onClick={() => {
+                  if (activeDinoEntry) onToggleItem(activeDinoEntry);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                  !activeDinoEntry
+                    ? 'border-[#22C55E]/50 bg-[#22C55E]/15 text-[#22C55E]'
+                    : 'border-white/12 bg-[#141419]/60 text-[#C7C2B8] hover:border-white/30 hover:text-[#F5F3EE] cursor-pointer disabled:opacity-50'
+                }`}
+              >
+                {!activeDinoEntry && <Check className="w-3 h-3 shrink-0" />}
+                <span>Стандартный</span>
+              </button>
+
+              {dinoSkinItems.map((entry) => {
+                const isActive = isCosmeticItemActive(entry.item, cosmetics);
+                return (
+                  <button
+                    key={entry.item_id}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onToggleItem(entry)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      isActive
+                        ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#F5F3EE]'
+                        : 'border-white/12 bg-[#141419]/60 text-[#C7C2B8] hover:border-[#D4A853]/50 hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    {isActive && <Check className="w-3 h-3 text-[#D4A853] shrink-0" />}
+                    <span>{entry.item.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {subwayColorItems.length > 0 && (
+          <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/45 p-3 space-y-2">
+            <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
+              Расцветка · «Сабвей Дино»
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy || !activeSubwayEntry}
+                onClick={() => {
+                  if (activeSubwayEntry) onToggleItem(activeSubwayEntry);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                  !activeSubwayEntry
+                    ? 'border-[#22C55E]/50 bg-[#22C55E]/15 text-[#22C55E]'
+                    : 'border-white/12 bg-[#141419]/60 text-[#C7C2B8] hover:border-white/30 hover:text-[#F5F3EE] cursor-pointer disabled:opacity-50'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
+                  style={{ backgroundColor: '#E5BA5C' }}
+                />
+                <span>Стандартный</span>
+                {!activeSubwayEntry && <Check className="w-3 h-3 shrink-0" />}
+              </button>
+
+              {subwayColorItems.map((entry) => {
+                const colorKey = getEffectSubwayColor(entry.item.effect_payload);
+                const colorOption = getSubwayDinoColorOption(colorKey);
+                const isActive = isCosmeticItemActive(entry.item, cosmetics);
+                return (
+                  <button
+                    key={entry.item_id}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onToggleItem(entry)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      isActive
+                        ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#F5F3EE]'
+                        : 'border-white/12 bg-[#141419]/60 text-[#C7C2B8] hover:border-[#D4A853]/50 hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    {colorOption && (
+                      <span
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
+                        style={{ backgroundColor: colorOption.swatch }}
+                      />
+                    )}
+                    <span>{colorOption?.label ?? entry.item.name}</span>
+                    {isActive && <Check className="w-3 h-3 text-[#D4A853] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function InventorySlotGrid({
   items,
+  passiveStatus,
+  cosmetics,
   usingItemId,
+  readOnly = false,
+  ownerUsername,
+  canRequestTrade = false,
   onUse,
   onRequestSell,
   onRequestTrade,
+  onRequestTradeWithOwner,
   onGoToShop,
 }: {
   items: UserInventoryItemDTO[];
+  passiveStatus: InventoryPassiveBonusStatusDTO | undefined;
+  cosmetics?: UserMiniGameCosmeticsDTO;
   usingItemId: string | null;
+  readOnly?: boolean;
+  ownerUsername?: string;
+  canRequestTrade?: boolean;
   onUse: (entry: UserInventoryItemDTO) => void;
   onRequestSell: (entry: UserInventoryItemDTO) => void;
   onRequestTrade: (entry: UserInventoryItemDTO) => void;
+  onRequestTradeWithOwner?: (entry: UserInventoryItemDTO) => void;
   onGoToShop: () => void;
 }) {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(
@@ -417,6 +756,14 @@ function InventorySlotGrid({
     return items.find((e) => e.item_id === selectedItemId) ?? items[0];
   }, [items, selectedItemId]);
 
+  const breakdownByItemId = useMemo(() => {
+    const map = new Map<string, InventoryPassiveBonusStatusDTO['breakdown'][number]>();
+    for (const row of passiveStatus?.breakdown ?? []) {
+      map.set(row.item_id, row);
+    }
+    return map;
+  }, [passiveStatus]);
+
   const totalSlots = Math.max(
     INVENTORY_MIN_SLOTS,
     Math.ceil(items.length / INVENTORY_GRID_COLUMNS) * INVENTORY_GRID_COLUMNS
@@ -426,6 +773,25 @@ function InventorySlotGrid({
   const selectedAvailable = selectedEntry
     ? Math.max(0, selectedEntry.quantity - (selectedEntry.locked_quantity ?? 0))
     : 0;
+  const selectedBreakdown = selectedEntry ? breakdownByItemId.get(selectedEntry.item_id) : undefined;
+  const selectedMechanicText = selectedEntry
+    ? formatShopItemPassiveMechanic(selectedEntry.item)
+    : null;
+  const isSelectedCosmetic = Boolean(
+    selectedEntry &&
+      selectedEntry.item.category === 'cosmetic' &&
+      isCosmeticEffect(selectedEntry.item.effect_type)
+  );
+  const isSelectedCosmeticActive = Boolean(
+    selectedEntry && !readOnly && isCosmeticItemActive(selectedEntry.item, cosmetics)
+  );
+  const hasOtherSubwayColorActive = Boolean(
+    isSelectedCosmetic &&
+      selectedEntry?.item.effect_type === 'cosmetic_subway_dino_color' &&
+      !isSelectedCosmeticActive &&
+      cosmetics &&
+      cosmetics.subway_dino_color !== 'default'
+  );
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -433,6 +799,12 @@ function InventorySlotGrid({
       <div className="lg:col-span-8 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5">
         <div className="flex items-center justify-between gap-3 mb-4">
           <p className="text-xs text-[#9A968E]">
+            {readOnly && ownerUsername ? (
+              <>
+                Инвентарь <span className="font-semibold text-[#F5F3EE]">{ownerUsername}</span>
+                {' · '}
+              </>
+            ) : null}
             Занято ячеек:{' '}
             <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
               {items.length}
@@ -440,7 +812,9 @@ function InventorySlotGrid({
             <span className="font-mono tabular-nums text-[#68655F]">/ {totalSlots}</span>
           </p>
           {items.length > 0 && (
-            <p className="text-xs text-[#9A968E]">Нажмите на ячейку для управления</p>
+            <p className="text-xs text-[#9A968E]">
+              {readOnly ? 'Нажмите на ячейку для просмотра' : 'Нажмите на ячейку для управления'}
+            </p>
           )}
         </div>
 
@@ -451,6 +825,7 @@ function InventorySlotGrid({
         >
           {items.map((entry) => {
             const isSelected = selectedEntry?.item_id === entry.item_id;
+            const isCosmeticActive = !readOnly && isCosmeticItemActive(entry.item, cosmetics);
             return (
               <button
                 key={entry.id}
@@ -462,7 +837,9 @@ function InventorySlotGrid({
                 className={`group relative aspect-square rounded-xl border overflow-hidden bg-[#101015]/55 backdrop-blur-sm text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
                   isSelected
                     ? 'border-[#D4A853] ring-1 ring-[#D4A853]/40 shadow-[0_0_20px_rgba(212,168,83,0.16)]'
-                    : 'border-white/15 hover:border-[#D4A853]/50'
+                    : isCosmeticActive
+                      ? 'border-[#22C55E]/50 hover:border-[#22C55E]/80'
+                      : 'border-white/15 hover:border-[#D4A853]/50'
                 }`}
               >
                 <ShopItemThumb item={entry.item} hoverZoom />
@@ -472,12 +849,33 @@ function InventorySlotGrid({
                   ×{entry.quantity}
                 </span>
 
-                {/* Passive income subtle corner readout when > 0 */}
-                {entry.item.daily_passive_bonus > 0 && (
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#22C55E]/30 font-mono text-[10px] font-semibold tabular-nums text-[#22C55E] leading-none">
-                    +{entry.item.daily_passive_bonus * entry.quantity}Е
-                  </span>
-                )}
+                {/* Active cosmetic, passive income, or special mechanic corner readout */}
+                {(() => {
+                  if (isCosmeticActive) {
+                    return (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/90 border border-[#22C55E]/45 font-mono text-[10px] font-semibold text-[#22C55E] leading-none">
+                        Вкл
+                      </span>
+                    );
+                  }
+                  const liveRow = breakdownByItemId.get(entry.item_id);
+                  const liveBonus = liveRow?.subtotal ?? entry.item.daily_passive_bonus * entry.quantity;
+                  if (liveBonus > 0) {
+                    return (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#22C55E]/30 font-mono text-[10px] font-semibold tabular-nums text-[#22C55E] leading-none">
+                        +{liveBonus.toLocaleString('ru-RU')}Е
+                      </span>
+                    );
+                  }
+                  if (entry.item.effect_type !== 'none') {
+                    return (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#D4A853]/35 font-mono text-[10px] font-semibold text-[#D4A853] leading-none">
+                        ★
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
 
                 {/* Subtle bottom name label inside the cell */}
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0B0B0E]/95 via-[#0B0B0E]/70 to-transparent px-2 pt-4 pb-1.5">
@@ -553,20 +951,56 @@ function InventorySlotGrid({
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#9A968E]">Пассивный доход</span>
-                  {selectedEntry.item.daily_passive_bonus > 0 ? (
-                    <span className="font-mono font-semibold tabular-nums text-[#22C55E]">
-                      +{selectedEntry.item.daily_passive_bonus * selectedEntry.quantity} Е/день
-                      {selectedEntry.quantity > 1 && (
-                        <span className="font-normal text-[#9A968E]">
-                          {' '}
-                          ({selectedEntry.item.daily_passive_bonus}/шт.)
+                  {(() => {
+                    const liveSubtotal =
+                      selectedBreakdown?.subtotal ??
+                      selectedEntry.item.daily_passive_bonus * selectedEntry.quantity;
+                    if (liveSubtotal > 0) {
+                      return (
+                        <span className="font-mono font-semibold tabular-nums text-[#22C55E] text-right">
+                          +{liveSubtotal.toLocaleString('ru-RU')} Е/день
+                          {selectedEntry.item.effect_type === 'none' &&
+                            selectedEntry.quantity > 1 && (
+                              <span className="font-normal text-[#9A968E]">
+                                {' '}
+                                ({selectedEntry.item.daily_passive_bonus}/шт.)
+                              </span>
+                            )}
                         </span>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="text-[#68655F]">Нет</span>
-                  )}
+                      );
+                    }
+                    return <span className="text-[#68655F]">Нет</span>;
+                  })()}
                 </div>
+
+                {selectedMechanicText && (
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[#9A968E] shrink-0">
+                      {selectedEntry.item.category === 'cosmetic' ||
+                      selectedEntry.item.category === 'consumable'
+                        ? 'Эффект'
+                        : 'Особая механика'}
+                    </span>
+                    <span className="text-[#D4A853] font-medium text-right leading-snug">
+                      {selectedMechanicText}
+                    </span>
+                  </div>
+                )}
+
+                {isSelectedCosmetic && !readOnly && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9A968E]">Статус оформления</span>
+                    <span
+                      className={
+                        isSelectedCosmeticActive
+                          ? 'text-[#22C55E] font-semibold'
+                          : 'text-[#9A968E]'
+                      }
+                    >
+                      {isSelectedCosmeticActive ? 'Включено' : 'Выключено'}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#9A968E]">Продажа</span>
@@ -592,52 +1026,89 @@ function InventorySlotGrid({
               </div>
 
               {/* Actions */}
-              {(selectedEntry.item.usable ||
-                selectedEntry.item.sellable ||
-                selectedEntry.item.tradable) && (
-                <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
-                  {selectedEntry.item.usable && (
+              {readOnly ? (
+                selectedEntry.item.tradable &&
+                selectedAvailable > 0 &&
+                canRequestTrade &&
+                onRequestTradeWithOwner && (
+                  <div className="pt-3 border-t border-white/[0.08]">
                     <button
                       type="button"
-                      disabled={usingItemId === selectedEntry.item_id || selectedAvailable < 1}
-                      onClick={() => onUse(selectedEntry)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-50 text-[#0B0B0E] text-sm font-semibold transition-colors cursor-pointer"
+                      onClick={() => onRequestTradeWithOwner(selectedEntry)}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 hover:bg-[#D4A853]/20 hover:border-[#D4A853] text-[#D4A853] text-xs font-semibold transition-colors cursor-pointer"
                     >
-                      <Sparkles className="w-4 h-4" />
-                      <span>
-                        {usingItemId === selectedEntry.item_id
-                          ? 'Применение...'
-                          : 'Использовать'}
-                      </span>
+                      <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                      <span>Предложить обмен на этот предмет</span>
                     </button>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {selectedEntry.item.sellable && (
-                      <button
-                        type="button"
-                        disabled={selectedAvailable < 1}
-                        onClick={() => onRequestSell(selectedEntry)}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 hover:bg-[#D4A853]/20 hover:border-[#D4A853] disabled:opacity-45 text-[#D4A853] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <Coins className="w-3.5 h-3.5 shrink-0" />
-                        <span>Продать ({selectedEntry.item.sell_price} Е)</span>
-                      </button>
-                    )}
-
-                    {selectedEntry.item.tradable && (
-                      <button
-                        type="button"
-                        disabled={selectedAvailable < 1}
-                        onClick={() => onRequestTrade(selectedEntry)}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-white/15 bg-[#0B0B0E]/45 hover:border-white/30 hover:text-[#F5F3EE] disabled:opacity-45 text-[#F5F3EE] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
-                        <span>Обменять</span>
-                      </button>
-                    )}
                   </div>
-                </div>
+                )
+              ) : (
+                (selectedEntry.item.usable ||
+                  selectedEntry.item.sellable ||
+                  selectedEntry.item.tradable) && (
+                  <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+                    {selectedEntry.item.usable && (
+                      <button
+                        type="button"
+                        disabled={
+                          usingItemId === selectedEntry.item_id ||
+                          (!isSelectedCosmetic && selectedAvailable < 1)
+                        }
+                        onClick={() => onUse(selectedEntry)}
+                        className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelectedCosmeticActive
+                            ? 'border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] hover:border-white/35 text-[#F5F3EE]'
+                            : 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E]'
+                        }`}
+                      >
+                        {isSelectedCosmeticActive ? (
+                          <Power className="w-4 h-4" />
+                        ) : (
+                          <Sparkles className="w-4 h-4" />
+                        )}
+                        <span>
+                          {usingItemId === selectedEntry.item_id
+                            ? isSelectedCosmeticActive
+                              ? 'Отключение...'
+                              : 'Применение...'
+                            : isSelectedCosmetic
+                              ? isSelectedCosmeticActive
+                                ? 'Отключить'
+                                : hasOtherSubwayColorActive
+                                  ? 'Переключить на этот цвет'
+                                  : 'Включить'
+                              : 'Использовать'}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {selectedEntry.item.sellable && (
+                        <button
+                          type="button"
+                          disabled={selectedAvailable < 1}
+                          onClick={() => onRequestSell(selectedEntry)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 hover:bg-[#D4A853]/20 hover:border-[#D4A853] disabled:opacity-45 text-[#D4A853] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Coins className="w-3.5 h-3.5 shrink-0" />
+                          <span>Продать ({selectedEntry.item.sell_price} Е)</span>
+                        </button>
+                      )}
+
+                      {selectedEntry.item.tradable && (
+                        <button
+                          type="button"
+                          disabled={selectedAvailable < 1}
+                          onClick={() => onRequestTrade(selectedEntry)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-white/15 bg-[#0B0B0E]/45 hover:border-white/30 hover:text-[#F5F3EE] disabled:opacity-45 text-[#F5F3EE] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
+                          <span>Обменять</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
               )}
             </div>
           </>
@@ -648,20 +1119,26 @@ function InventorySlotGrid({
             </div>
             <div className="space-y-1">
               <h2 className="font-display text-lg font-semibold text-[#F5F3EE]">
-                Инвентарь пока пуст
+                {readOnly && ownerUsername
+                  ? `У ${ownerUsername} инвентарь пуст`
+                  : 'Инвентарь пока пуст'}
               </h2>
               <p className="text-sm text-[#9A968E]">
-                Купленные предметы появятся в ячейках инвентаря.
+                {readOnly
+                  ? 'Этот участник пока не купил предметы в магазине.'
+                  : 'Купленные предметы появятся в ячейках инвентаря.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onGoToShop}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors cursor-pointer"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span>Перейти в магазин</span>
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={onGoToShop}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>Перейти в магазин</span>
+              </button>
+            )}
           </div>
         )}
       </aside>
@@ -678,11 +1155,16 @@ export function ShopPage() {
   const [sellEntry, setSellEntry] = useState<UserInventoryItemDTO | null>(null);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
   const [tradeInitialItemId, setTradeInitialItemId] = useState<string | null>(null);
+  const [tradeInitialRecipientId, setTradeInitialRecipientId] = useState<number | null>(null);
+  const [tradeInitialRequestedItemId, setTradeInitialRequestedItemId] = useState<string | null>(
+    null
+  );
   const [purchasingItemId, setPurchasingItemId] = useState<string | null>(null);
   const [usingItemId, setUsingItemId] = useState<string | null>(null);
   const [busyTradeId, setBusyTradeId] = useState<number | null>(null);
 
   const isAdmin = user?.role === 'admin';
+  const currentUserId = user?.id ?? 0;
   const rawTab = searchParams.get('tab');
   const activeTab: ShopTab =
     rawTab === 'inventory'
@@ -693,12 +1175,34 @@ export function ShopPage() {
           ? 'admin'
           : 'shop';
 
+  const rawInventoryUserId = Number(searchParams.get('user'));
+  const viewedInventoryUserId =
+    Number.isInteger(rawInventoryUserId) && rawInventoryUserId > 0
+      ? rawInventoryUserId
+      : currentUserId;
+  const isViewingOtherUser =
+    activeTab === 'inventory' && viewedInventoryUserId > 0 && viewedInventoryUserId !== currentUserId;
+
   const setActiveTab = (nextTab: ShopTab) => {
     const next = new URLSearchParams(searchParams);
     if (nextTab === 'shop') {
       next.delete('tab');
     } else {
       next.set('tab', nextTab);
+    }
+    if (nextTab !== 'inventory') {
+      next.delete('user');
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const selectInventoryUser = (targetUserId: number) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'inventory');
+    if (targetUserId === currentUserId) {
+      next.delete('user');
+    } else {
+      next.set('user', String(targetUserId));
     }
     setSearchParams(next, { replace: true });
   };
@@ -718,6 +1222,23 @@ export function ShopPage() {
     queryFn: api.getInventoryPassiveBonusStatus,
   });
 
+  const cosmeticsQuery = useQuery({
+    queryKey: ['minigame-cosmetics'],
+    queryFn: api.getUserMiniGameCosmetics,
+  });
+
+  const inventoryUsersQuery = useQuery({
+    queryKey: ['shop-inventory-users'],
+    queryFn: api.listInventoryUsers,
+    enabled: activeTab === 'inventory',
+  });
+
+  const viewedUserInventoryQuery = useQuery({
+    queryKey: ['shop-user-inventory', viewedInventoryUserId],
+    queryFn: () => api.getUserInventoryOverview(viewedInventoryUserId),
+    enabled: isViewingOtherUser,
+  });
+
   const tradesQuery = useQuery({
     queryKey: ['shop-trades'],
     queryFn: api.listUserTrades,
@@ -729,15 +1250,89 @@ export function ShopPage() {
     enabled: tradeModalOpen || activeTab === 'trades',
   });
 
+  const notificationsQuery = useQuery({
+    queryKey: ['site-notifications', user?.id ?? null],
+    queryFn: api.getNotifications,
+    enabled: Boolean(user),
+    staleTime: 5_000,
+  });
+
+  const markedShopAnnouncementIdRef = useRef<number | null>(null);
+  const markedTradeIdRef = useRef<number | null>(null);
+
+  const activeShopAnnouncementId = notificationsQuery.data?.shop_notification.active
+    ? (notificationsQuery.data.shop_notification.announcement?.id ?? null)
+    : null;
+  const activeLatestTradeId = notificationsQuery.data?.trade_notification.active
+    ? notificationsQuery.data.trade_notification.latest_trade_id
+    : null;
+
+  useEffect(() => {
+    if (!user || activeTab !== 'shop' || activeShopAnnouncementId === null) {
+      return;
+    }
+    if (markedShopAnnouncementIdRef.current === activeShopAnnouncementId) {
+      return;
+    }
+    markedShopAnnouncementIdRef.current = activeShopAnnouncementId;
+    let cancelled = false;
+
+    api
+      .markShopNotificationSeen()
+      .then((updated) => {
+        if (!cancelled) {
+          queryClient.setQueryData(['site-notifications', user.id], updated);
+        }
+      })
+      .catch(() => {
+        markedShopAnnouncementIdRef.current = null;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeShopAnnouncementId, queryClient, user]);
+
+  useEffect(() => {
+    if (!user || activeTab !== 'trades' || activeLatestTradeId === null) {
+      return;
+    }
+    if (markedTradeIdRef.current === activeLatestTradeId) {
+      return;
+    }
+    markedTradeIdRef.current = activeLatestTradeId;
+    let cancelled = false;
+
+    api
+      .markTradesNotificationSeen()
+      .then((updated) => {
+        if (!cancelled) {
+          queryClient.setQueryData(['site-notifications', user.id], updated);
+          queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
+        }
+      })
+      .catch(() => {
+        markedTradeIdRef.current = null;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeLatestTradeId, queryClient, user]);
+
   const invalidateShopState = () => {
     queryClient.invalidateQueries({ queryKey: ['shop-items'] });
     queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
     queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-inventory-users'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-user-inventory'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
     queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-shop-items'] });
+    queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
+    queryClient.invalidateQueries({ queryKey: ['minigame-cosmetics'] });
   };
 
   const purchaseMutation = useMutation({
@@ -824,6 +1419,8 @@ export function ShopPage() {
     onSuccess: (trade) => {
       setTradeModalOpen(false);
       setTradeInitialItemId(null);
+      setTradeInitialRecipientId(null);
+      setTradeInitialRequestedItemId(null);
       invalidateShopState();
       notify(`Предложение обмена отправлено участнику ${trade.recipient_username}.`, 'success');
     },
@@ -880,7 +1477,41 @@ export function ShopPage() {
   const trades = tradesQuery.data ?? [];
   const totalOwnedCount = inventoryItems.reduce((sum, entry) => sum + entry.quantity, 0);
   const userBalance = user?.coins_balance ?? 0;
-  const currentUserId = user?.id ?? 0;
+
+  const groupedShopCategories = useMemo(() => {
+    const byCategory = new Map<ShopItemCategory, ShopItemDTO[]>();
+    for (const item of shopItems) {
+      const list = byCategory.get(item.category);
+      if (list) {
+        list.push(item);
+      } else {
+        byCategory.set(item.category, [item]);
+      }
+    }
+
+    const groups: { category: ShopItemCategory; label: string; items: ShopItemDTO[] }[] = [];
+    for (const category of SHOP_CATEGORY_DISPLAY_ORDER) {
+      const itemsInCategory = byCategory.get(category);
+      if (itemsInCategory && itemsInCategory.length > 0) {
+        groups.push({
+          category,
+          label: SHOP_CATEGORY_SECTION_LABELS[category] ?? SHOP_ITEM_CATEGORY_LABELS[category],
+          items: itemsInCategory,
+        });
+        byCategory.delete(category);
+      }
+    }
+    for (const [category, itemsInCategory] of byCategory.entries()) {
+      if (itemsInCategory.length > 0) {
+        groups.push({
+          category,
+          label: SHOP_CATEGORY_SECTION_LABELS[category] ?? SHOP_ITEM_CATEGORY_LABELS[category],
+          items: itemsInCategory,
+        });
+      }
+    }
+    return groups;
+  }, [shopItems]);
 
   const incomingPendingCount = useMemo(
     () => trades.filter((t) => t.status === 'pending' && t.recipient_id === currentUserId).length,
@@ -897,6 +1528,15 @@ export function ShopPage() {
 
   const openTradeForItem = (entry?: UserInventoryItemDTO) => {
     setTradeInitialItemId(entry?.item_id ?? null);
+    setTradeInitialRecipientId(null);
+    setTradeInitialRequestedItemId(null);
+    setTradeModalOpen(true);
+  };
+
+  const openTradeRequestingItem = (ownerUserId: number, entry: UserInventoryItemDTO) => {
+    setTradeInitialItemId(null);
+    setTradeInitialRecipientId(ownerUserId);
+    setTradeInitialRequestedItemId(entry.item_id);
     setTradeModalOpen(true);
   };
 
@@ -1046,19 +1686,19 @@ export function ShopPage() {
         {activeTab === 'shop' ? (
           <section aria-label="Каталог магазина">
             {shopItemsQuery.isLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {[0, 1, 2].map((idx) => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                {[0, 1, 2, 3, 4, 5].map((idx) => (
                   <div
                     key={idx}
-                    className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden animate-pulse"
+                    className="rounded-lg border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden animate-pulse"
                   >
                     <div className="aspect-square bg-white/[0.04]" />
-                    <div className="p-5 space-y-3">
-                      <div className="h-3 w-28 rounded bg-white/[0.06]" />
-                      <div className="h-6 w-36 rounded bg-white/[0.08]" />
-                      <div className="pt-4 border-t border-white/[0.06] flex items-center justify-between">
-                        <div className="h-6 w-16 rounded bg-white/[0.06]" />
-                        <div className="h-9 w-24 rounded-lg bg-white/[0.08]" />
+                    <div className="p-3 space-y-2">
+                      <div className="h-2.5 w-16 rounded bg-white/[0.06]" />
+                      <div className="h-4 w-24 rounded bg-white/[0.08]" />
+                      <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between">
+                        <div className="h-4 w-10 rounded bg-white/[0.06]" />
+                        <div className="h-6 w-14 rounded-md bg-white/[0.08]" />
                       </div>
                     </div>
                   </div>
@@ -1080,55 +1720,154 @@ export function ShopPage() {
                 <p className="text-sm text-[#9A968E]">В магазине пока нет доступных предметов.</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {shopItems.map((item) => (
-                  <ShopCatalogCard
-                    key={item.id}
-                    item={item}
-                    userBalance={userBalance}
-                    isPurchasing={purchasingItemId === item.id}
-                    onRequestPurchase={(target) => setConfirmItem(target)}
-                  />
+              <div className="space-y-8">
+                {groupedShopCategories.map((group) => (
+                  <div key={group.category} className="space-y-3.5">
+                    <div className="flex items-center gap-3">
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] shrink-0">
+                        {group.label}
+                      </h2>
+                      <span className="font-mono text-xs tabular-nums text-[#9A968E] shrink-0">
+                        ({group.items.length})
+                      </span>
+                      <div className="h-px flex-1 bg-white/[0.08]" />
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                      {group.items.map((item) => (
+                        <ShopCatalogCard
+                          key={item.id}
+                          item={item}
+                          userBalance={userBalance}
+                          isPurchasing={purchasingItemId === item.id}
+                          onRequestPurchase={(target) => setConfirmItem(target)}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
           </section>
         ) : activeTab === 'inventory' ? (
           <section aria-label="Инвентарь пользователя" className="space-y-6">
-            <PassiveBonusBar
-              status={passiveBonusQuery.data}
-              isClaiming={claimPassiveMutation.isPending}
-              onClaim={() => claimPassiveMutation.mutate()}
+            <InventoryUsersBar
+              users={inventoryUsersQuery.data ?? []}
+              currentUserId={currentUserId}
+              selectedUserId={viewedInventoryUserId}
+              onSelectUser={selectInventoryUser}
             />
 
-            {inventoryQuery.isLoading ? (
-              <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5">
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 animate-pulse">
-                  {Array.from({ length: INVENTORY_MIN_SLOTS }).map((_, idx) => (
-                    <div key={idx} className="aspect-square rounded-xl bg-white/[0.04]" />
-                  ))}
+            {isViewingOtherUser ? (
+              viewedUserInventoryQuery.isLoading ? (
+                <div className="space-y-6">
+                  <div className="h-20 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md animate-pulse" />
+                  <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 animate-pulse">
+                      {Array.from({ length: INVENTORY_MIN_SLOTS }).map((_, idx) => (
+                        <div key={idx} className="aspect-square rounded-xl bg-white/[0.04]" />
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ) : inventoryQuery.isError ? (
-              <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center space-y-3">
-                <p className="text-sm text-[#FCA5A5]">Не удалось загрузить инвентарь.</p>
-                <button
-                  type="button"
-                  onClick={() => inventoryQuery.refetch()}
-                  className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer"
-                >
-                  Попробовать снова
-                </button>
-              </div>
+              ) : viewedUserInventoryQuery.isError || !viewedUserInventoryQuery.data ? (
+                <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center space-y-3">
+                  <p className="text-sm text-[#FCA5A5]">
+                    Не удалось загрузить инвентарь выбранного участника.
+                  </p>
+                  <div className="flex items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => viewedUserInventoryQuery.refetch()}
+                      className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer"
+                    >
+                      Попробовать снова
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectInventoryUser(currentUserId)}
+                      className="px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-xs font-semibold text-[#0B0B0E] transition-colors cursor-pointer"
+                    >
+                      Мой инвентарь
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <PassiveBonusBar
+                    status={viewedUserInventoryQuery.data.passive_bonus}
+                    isClaiming={false}
+                    onClaim={() => {}}
+                    ownerUsername={viewedUserInventoryQuery.data.user.username}
+                    readOnly
+                  />
+
+                  <InventorySlotGrid
+                    key={`inv-user-${viewedUserInventoryQuery.data.user.id}`}
+                    items={viewedUserInventoryQuery.data.items}
+                    passiveStatus={viewedUserInventoryQuery.data.passive_bonus}
+                    usingItemId={null}
+                    readOnly
+                    ownerUsername={viewedUserInventoryQuery.data.user.username}
+                    canRequestTrade={canCreateTrade}
+                    onUse={() => {}}
+                    onRequestSell={() => {}}
+                    onRequestTrade={() => {}}
+                    onRequestTradeWithOwner={(target) =>
+                      openTradeRequestingItem(viewedUserInventoryQuery.data!.user.id, target)
+                    }
+                    onGoToShop={() => setActiveTab('shop')}
+                  />
+                </>
+              )
             ) : (
-              <InventorySlotGrid
-                items={inventoryItems}
-                usingItemId={usingItemId}
-                onUse={(target) => useMutationHook.mutate(target)}
-                onRequestSell={(target) => setSellEntry(target)}
-                onRequestTrade={(target) => openTradeForItem(target)}
-                onGoToShop={() => setActiveTab('shop')}
-              />
+              <>
+                <PassiveBonusBar
+                  status={passiveBonusQuery.data}
+                  isClaiming={claimPassiveMutation.isPending}
+                  onClaim={() => claimPassiveMutation.mutate()}
+                />
+
+                <CosmeticLoadoutBar
+                  items={inventoryItems}
+                  cosmetics={cosmeticsQuery.data}
+                  usingItemId={usingItemId}
+                  onToggleItem={(target) => useMutationHook.mutate(target)}
+                />
+
+                {inventoryQuery.isLoading ? (
+                  <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 animate-pulse">
+                      {Array.from({ length: INVENTORY_MIN_SLOTS }).map((_, idx) => (
+                        <div key={idx} className="aspect-square rounded-xl bg-white/[0.04]" />
+                      ))}
+                    </div>
+                  </div>
+                ) : inventoryQuery.isError ? (
+                  <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-10 text-center space-y-3">
+                    <p className="text-sm text-[#FCA5A5]">Не удалось загрузить инвентарь.</p>
+                    <button
+                      type="button"
+                      onClick={() => inventoryQuery.refetch()}
+                      className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer"
+                    >
+                      Попробовать снова
+                    </button>
+                  </div>
+                ) : (
+                  <InventorySlotGrid
+                    key={`inv-self-${currentUserId}`}
+                    items={inventoryItems}
+                    passiveStatus={passiveBonusQuery.data}
+                    cosmetics={cosmeticsQuery.data}
+                    usingItemId={usingItemId}
+                    onUse={(target) => useMutationHook.mutate(target)}
+                    onRequestSell={(target) => setSellEntry(target)}
+                    onRequestTrade={(target) => openTradeForItem(target)}
+                    onGoToShop={() => setActiveTab('shop')}
+                  />
+                )}
+              </>
             )}
           </section>
         ) : activeTab === 'admin' && isAdmin ? (
@@ -1181,10 +1920,14 @@ export function ShopPage() {
             inventoryItems={inventoryItems}
             partners={tradePartnersQuery.data ?? []}
             initialOfferedItemId={tradeInitialItemId}
+            initialRecipientId={tradeInitialRecipientId}
+            initialRequestedItemId={tradeInitialRequestedItemId}
             isPending={createTradeMutation.isPending}
             onCancel={() => {
               setTradeModalOpen(false);
               setTradeInitialItemId(null);
+              setTradeInitialRecipientId(null);
+              setTradeInitialRequestedItemId(null);
             }}
             onSubmit={(payload) => createTradeMutation.mutate(payload)}
           />

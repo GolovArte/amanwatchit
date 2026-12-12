@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
@@ -75,8 +76,11 @@ export function CatalogPage() {
     setBetAmount('');
   }, [isLuckySpinLocked]);
 
+  const closeDetailModal = useCallback(() => setSelectedDetailItemId(null), []);
+  const detailBackdropClose = useBackdropClose(closeDetailModal);
+
   useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem || watchedModalItem));
-  useModalBackNavigation(selectedDetailItemId !== null, () => setSelectedDetailItemId(null));
+  useModalBackNavigation(selectedDetailItemId !== null, closeDetailModal);
   useModalBackNavigation(Boolean(activeBetItem && !isLuckySpinLocked), closeBetModal);
   useModalBackNavigation(Boolean(watchedModalItem), () => setWatchedModalItem(null));
 
@@ -700,7 +704,7 @@ export function CatalogPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="title-detail-modal-heading"
-          onClick={() => setSelectedDetailItemId(null)}
+          {...detailBackdropClose}
         >
           <div
             className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"
@@ -1155,12 +1159,12 @@ export function CatalogPage() {
                               luckyMode ? 'text-[#F5D27B]' : 'text-[#9A968E]'
                             }`}
                           >
-                            ×0 · ×0.25 · ×0.5 · ×0.75 · ×1 · ×2 · ×3 · ×4
+                            ×0 · ×0.5 · ×0.75 · ×1 · ×2 · ×3 · ×4
                           </span>
                         </p>
                         <p className="text-[11px] text-[#9A968E] mt-0.5 leading-snug">
-                          Случайный множитель ставки через рулетку (можно как сгореть в 0, так и
-                          умножить до ×4)
+                          Случайный множитель ставки через рулетку (чаще ×1, реже ×0.75/×2,
+                          совсем редко ×0 и ×4)
                         </p>
                       </div>
                     </div>
@@ -1220,12 +1224,54 @@ export function CatalogPage() {
                 <p className="text-xs text-[#68655F]">Ставок пока нет — будьте первым.</p>
               ) : (
                 <ul className="space-y-1.5 text-xs">
-                  {(itemBetsQuery.data ?? []).slice(0, 12).map((b) => (
-                    <li key={b.id} className="flex items-center justify-between text-[#D4D0C8]">
-                      <span>{b.username}</span>
-                      <span className="font-mono tabular-nums text-[#D4A853]">+{b.amount}</span>
-                    </li>
-                  ))}
+                  {(itemBetsQuery.data ?? []).slice(0, 12).map((b) => {
+                    const mult = b.luck_multiplier ?? null;
+                    const luckyToneClass =
+                      mult === 0
+                        ? 'border-red-500/35 bg-red-950/50 text-red-300'
+                        : mult !== null && mult < 1
+                          ? 'border-orange-500/35 bg-orange-950/45 text-orange-300'
+                          : mult !== null && mult >= 2
+                            ? 'border-[#D4A853]/45 bg-[#D4A853]/15 text-[#FCE199]'
+                            : 'border-white/15 bg-white/[0.06] text-[#D4D0C8]';
+
+                    return (
+                      <li
+                        key={b.id}
+                        className="flex items-center justify-between gap-2 text-[#D4D0C8]"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0 truncate">
+                          <span className="truncate">{b.username}</span>
+                          {b.is_lucky && mult !== null && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums shrink-0 ${luckyToneClass}`}
+                            >
+                              <Dices className="w-2.5 h-2.5" />
+                              Удача ×{mult}
+                            </span>
+                          )}
+                        </span>
+                        <span className="flex items-center gap-1.5 font-mono tabular-nums shrink-0">
+                          {b.is_lucky && b.staked_amount != null && (
+                            <span className="text-[11px] text-[#9A968E]">
+                              {b.staked_amount.toLocaleString('ru-RU')} →
+                            </span>
+                          )}
+                          <span
+                            className={
+                              b.amount === 0
+                                ? 'text-red-400 font-semibold'
+                                : 'text-[#D4A853] font-semibold'
+                            }
+                          >
+                            {b.amount > 0
+                              ? `+${b.amount.toLocaleString('ru-RU')}`
+                              : '0'}
+                          </span>
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

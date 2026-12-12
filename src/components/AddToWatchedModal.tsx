@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bookmark, Check, CheckCircle2, Play, Star, X } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
+import { useBackdropClose } from '../hooks/useBackdropClose';
 import { useToast } from './Layout';
 import { PosterImage } from './PosterImage';
 import {
@@ -297,13 +298,15 @@ export function AddToWatchedModal({
   const HeaderIcon = getStatusIcon(watchStatus);
   const isReviewMode = watchStatus === 'watched';
 
+  const backdropClose = useBackdropClose(onClose);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-to-watched-modal-title"
-      onClick={onClose}
+      {...backdropClose}
     >
       <div
         className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl"

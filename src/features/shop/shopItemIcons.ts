@@ -6,11 +6,131 @@ import pepegaAmethystIconUrl from '../../assets/images/pepega_amethyst_icon_1796
 import pepegaShadowIconUrl from '../../assets/images/pepega_shadow_icon_1796977287376.jpg';
 import pepegaSakuraIconUrl from '../../assets/images/pepega_sakura_icon_1796977287753.jpg';
 
+import { SUBWAY_DINO_COLOR_OPTIONS } from '../../types';
+
 export interface ShopIconPreset {
   key: string;
   label: string;
   src: string;
 }
+
+function svgToDataUri(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+}
+
+const NYAN_CAT_ICON_URL = svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" shape-rendering="crispEdges">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E1535"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="url(#bg)"/>
+  <rect x="6" y="8" width="2" height="2" fill="#FDE68A"/>
+  <rect x="18" y="12" width="2" height="2" fill="#FFF"/>
+  <rect x="52" y="10" width="2" height="2" fill="#FFF"/>
+  <rect x="10" y="50" width="2" height="2" fill="#FDE68A"/>
+  <rect x="48" y="52" width="2" height="2" fill="#FFF"/>
+  <!-- Rainbow Trail -->
+  <rect x="0" y="20" width="26" height="4" fill="#FF3B30"/>
+  <rect x="0" y="24" width="26" height="4" fill="#FF9500"/>
+  <rect x="0" y="28" width="26" height="4" fill="#FFCC00"/>
+  <rect x="0" y="32" width="26" height="4" fill="#34C759"/>
+  <rect x="0" y="36" width="26" height="4" fill="#007AFF"/>
+  <rect x="0" y="40" width="26" height="4" fill="#AF52DE"/>
+  <!-- Tail -->
+  <rect x="16" y="33" width="6" height="3" fill="#9CA3AF"/>
+  <rect x="14" y="31" width="3" height="3" fill="#9CA3AF"/>
+  <!-- Pop-Tart Crust & Frosting -->
+  <rect x="20" y="19" width="26" height="24" fill="#111827"/>
+  <rect x="21" y="20" width="24" height="22" fill="#F6D096"/>
+  <rect x="23" y="22" width="20" height="18" fill="#FF9CE6"/>
+  <!-- Sprinkles -->
+  <rect x="25" y="24" width="2" height="2" fill="#EC4899"/>
+  <rect x="31" y="25" width="2" height="2" fill="#DB2777"/>
+  <rect x="37" y="24" width="2" height="2" fill="#EC4899"/>
+  <rect x="27" y="31" width="2" height="2" fill="#DB2777"/>
+  <rect x="34" y="33" width="2" height="2" fill="#EC4899"/>
+  <rect x="25" y="36" width="2" height="2" fill="#EC4899"/>
+  <!-- Paws -->
+  <rect x="22" y="43" width="5" height="4" fill="#9CA3AF"/>
+  <rect x="31" y="43" width="5" height="4" fill="#9CA3AF"/>
+  <rect x="42" y="42" width="5" height="4" fill="#9CA3AF"/>
+  <!-- Cat Head -->
+  <rect x="40" y="21" width="4" height="5" fill="#9CA3AF"/>
+  <rect x="52" y="21" width="4" height="5" fill="#9CA3AF"/>
+  <rect x="41" y="23" width="2" height="2" fill="#FCA5A5"/>
+  <rect x="53" y="23" width="2" height="2" fill="#FCA5A5"/>
+  <rect x="39" y="25" width="18" height="15" fill="#111827"/>
+  <rect x="40" y="26" width="16" height="13" fill="#9CA3AF"/>
+  <!-- Eyes -->
+  <rect x="43" y="30" width="3" height="3" fill="#111827"/>
+  <rect x="43" y="30" width="1" height="1" fill="#FFF"/>
+  <rect x="51" y="30" width="3" height="3" fill="#111827"/>
+  <rect x="51" y="30" width="1" height="1" fill="#FFF"/>
+  <!-- Cheeks & Smile -->
+  <rect x="41" y="34" width="3" height="2" fill="#FDA4AF"/>
+  <rect x="53" y="34" width="3" height="2" fill="#FDA4AF"/>
+  <rect x="47" y="34" width="2" height="2" fill="#111827"/>
+  <rect x="45" y="36" width="6" height="1" fill="#111827"/>
+</svg>
+`);
+
+function buildSubwayDyeIconUri(
+  top: string,
+  mid: string,
+  dark: string,
+  ridge: string,
+  belly: string
+): string {
+  return svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="${top}" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0B0B10"/>
+    </radialGradient>
+    <linearGradient id="liq" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${top}"/>
+      <stop offset="55%" stop-color="${mid}"/>
+      <stop offset="100%" stop-color="${dark}"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="#0D0D14"/>
+  <rect width="64" height="64" fill="url(#g)"/>
+  <!-- Glowing Flask Silhouette -->
+  <rect x="25" y="9" width="14" height="5" rx="2" fill="#D4A853"/>
+  <rect x="27" y="14" width="10" height="8" fill="#1E202B" stroke="#E5E7EB" stroke-opacity="0.35" stroke-width="1.5"/>
+  <path d="M26 22 L15 39 C12 44 15 54 23 54 L41 54 C49 54 52 44 49 39 L38 22 Z" fill="#151722" stroke="#F5F3EE" stroke-opacity="0.32" stroke-width="2"/>
+  <!-- Liquid Fill -->
+  <path d="M22 33 L17 41 C15 45 17 51 23 51 L41 51 C47 51 49 45 47 41 L42 33 Z" fill="url(#liq)"/>
+  <!-- Dino Silhouette Emblem Inside Flask -->
+  <g fill="${belly}" opacity="0.92">
+    <rect x="31" y="36" width="9" height="6" rx="1.5"/>
+    <rect x="28" y="40" width="8" height="7" rx="1.5"/>
+    <rect x="24" y="43" width="5" height="3" rx="1"/>
+    <rect x="29" y="46" width="2.5" height="4"/>
+    <rect x="33.5" y="46" width="2.5" height="4"/>
+  </g>
+  <circle cx="37.5" cy="38.2" r="1.1" fill="${dark}"/>
+  <!-- Dorsal Sparkles & Glass Highlight -->
+  <path d="M21 36 L19 42" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="48" cy="20" r="2.2" fill="${ridge}"/>
+  <circle cx="15" cy="24" r="1.6" fill="${top}"/>
+  <circle cx="51" cy="28" r="1.4" fill="#FFFFFF" opacity="0.7"/>
+</svg>
+`);
+}
+
+const CONSUMABLE_ICON_PRESETS: readonly ShopIconPreset[] = [
+  { key: 'consumable_nyan_cat', label: 'Нянкэт', src: NYAN_CAT_ICON_URL },
+  ...SUBWAY_DINO_COLOR_OPTIONS.map((opt) => ({
+    key: opt.iconKey,
+    label: `Краска: ${opt.label}`,
+    src: buildSubwayDyeIconUri(opt.skinTop, opt.skinMid, opt.skinDark, opt.ridgeColor, opt.bellyColor),
+  })),
+];
 
 /**
  * Standard built-in shop item icons available for selection when creating or editing items.
@@ -25,6 +145,7 @@ export const STANDARD_SHOP_ICON_PRESETS: readonly ShopIconPreset[] = [
   { key: 'pepega_amethyst', label: 'Аметист', src: pepegaAmethystIconUrl },
   { key: 'pepega_shadow', label: 'Теневая', src: pepegaShadowIconUrl },
   { key: 'pepega_sakura', label: 'Сакура', src: pepegaSakuraIconUrl },
+  ...CONSUMABLE_ICON_PRESETS,
 ];
 
 const SHOP_ITEM_ICON_MAP: Record<string, string> = Object.fromEntries(

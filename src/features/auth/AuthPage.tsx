@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Crown, ShieldCheck, UserPlus, X } from 'lucide-react';
 import { ApiError } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
@@ -25,6 +26,8 @@ export function AuthPage({ mode }: AuthPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [amanConfirmStep, setAmanConfirmStep] = useState<1 | 2 | null>(null);
+
+  const amanBackdropClose = useBackdropClose(() => setAmanConfirmStep(null));
 
   useBodyScrollLock(amanConfirmStep !== null);
   useModalBackNavigation(amanConfirmStep !== null, () => setAmanConfirmStep(null));
@@ -318,7 +321,7 @@ export function AuthPage({ mode }: AuthPageProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="aman-confirm-modal-title"
-          onClick={() => setAmanConfirmStep(null)}
+          {...amanBackdropClose}
         >
           <div
             className="relative w-full max-w-md rounded-2xl border border-[#D4A853]/35 bg-[#141419] p-6 shadow-2xl space-y-5"

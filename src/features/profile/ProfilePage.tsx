@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Snowflake } from 'lucide-react';
+import { Dices, Snowflake } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
@@ -284,19 +284,55 @@ export function ProfilePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06]">
-                {bets.map((b) => (
-                  <tr key={b.id} className="hover:bg-white/[0.02]">
-                    <td className="py-3.5 px-4 font-medium text-[#F5F3EE]">
-                      {b.title_name ?? `Позиция #${b.catalog_item_id}`}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-semibold tabular-nums text-[#D4A853]">
-                      {b.amount}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                      {new Date(`${b.created_at}Z`).toLocaleString('ru-RU')}
-                    </td>
-                  </tr>
-                ))}
+                {bets.map((b) => {
+                  const mult = b.luck_multiplier ?? null;
+                  const luckyToneClass =
+                    mult === 0
+                      ? 'border-red-500/35 bg-red-950/50 text-red-300'
+                      : mult !== null && mult < 1
+                        ? 'border-orange-500/35 bg-orange-950/45 text-orange-300'
+                        : mult !== null && mult >= 2
+                          ? 'border-[#D4A853]/45 bg-[#D4A853]/15 text-[#FCE199]'
+                          : 'border-white/15 bg-white/[0.06] text-[#D4D0C8]';
+
+                  return (
+                    <tr key={b.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3.5 px-4 font-medium text-[#F5F3EE]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{b.title_name ?? `Позиция #${b.catalog_item_id}`}</span>
+                          {b.is_lucky && mult !== null && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-mono tabular-nums ${luckyToneClass}`}
+                            >
+                              <Dices className="w-3 h-3" />
+                              Удача ×{mult}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums">
+                        <div className="flex flex-col items-end">
+                          <span
+                            className={`font-semibold ${
+                              b.amount === 0 ? 'text-red-400' : 'text-[#D4A853]'
+                            }`}
+                          >
+                            {b.amount > 0 ? `+${b.amount.toLocaleString('ru-RU')}` : '0'}
+                          </span>
+                          {b.is_lucky && b.staked_amount != null && mult !== null && (
+                            <span className="text-[11px] text-[#9A968E]">
+                              ставка {b.staked_amount.toLocaleString('ru-RU')} × {mult} →{' '}
+                              {b.amount.toLocaleString('ru-RU')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
+                        {new Date(`${b.created_at}Z`).toLocaleString('ru-RU')}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

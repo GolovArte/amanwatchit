@@ -39,6 +39,7 @@ import {
 } from '../../components/WatchedRewardHint';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
+import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import {
@@ -884,8 +885,11 @@ export function WatchedPage() {
     enabled: Boolean(selectedEntry),
   });
 
+  const closeSelectedEntry = useCallback(() => setSelectedEntry(null), []);
+  const detailBackdropClose = useBackdropClose(closeSelectedEntry);
+
   useBodyScrollLock(Boolean(selectedEntry));
-  useModalBackNavigation(Boolean(selectedEntry), () => setSelectedEntry(null));
+  useModalBackNavigation(Boolean(selectedEntry), closeSelectedEntry);
 
   // Reset inline note/review editor when switching or closing the modal
   useEffect(() => {
@@ -3979,7 +3983,7 @@ export function WatchedPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="watched-detail-modal-heading"
-          onClick={() => setSelectedEntry(null)}
+          {...detailBackdropClose}
         >
           <div
             className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"

@@ -16,9 +16,12 @@ import {
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
+  getSubwayDinoColorOption,
+  getSubwayDinoPalette,
   type MiniGameConfigDTO,
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
+  type SubwayDinoColorKey,
 } from '../../../types';
 import type { MiniGameComponentProps } from '../registry';
 
@@ -46,9 +49,9 @@ const PLAYER_HEIGHT = 1.12;
 const INITIAL_SPEED = 22;
 const MAX_SPEED = 45;
 const SPEED_ACCEL = 0.34;
-const GRAVITY = -35.5;
-const JUMP_VEL = 11.6;
-const JUMP_BUFFER_SEC = 0.12;
+const GRAVITY = -29.0;
+const JUMP_VEL = 13.0;
+const JUMP_BUFFER_SEC = 0.14;
 
 const SHIELD_DURATION = 10;
 const MAGNET_DURATION = 8.5;
@@ -343,7 +346,8 @@ function drawPixelSprite(
   bottomY: number,
   pixelSize: number,
   palette: Record<string, string>,
-  tiltRad = 0
+  tiltRad = 0,
+  outlineColor?: string
 ) {
   if (pixelSize < 0.35) return;
   const rows = matrix.length;
@@ -359,6 +363,24 @@ function drawPixelSprite(
   const startX = -totalW / 2;
   const startY = -totalH;
   const step = Math.ceil(pixelSize) + 0.35;
+
+  // Optional crisp dark contrast outline pass so obstacles pop sharply off the track & sky
+  if (outlineColor && pixelSize >= 0.9) {
+    const pad = Math.max(1.2, Math.min(2.6, pixelSize * 0.42));
+    ctx.fillStyle = outlineColor;
+    for (let r = 0; r < rows; r += 1) {
+      const line = matrix[r];
+      for (let c = 0; c < cols; c += 1) {
+        if (line[c] === '.') continue;
+        ctx.fillRect(
+          Math.floor(startX + c * pixelSize - pad),
+          Math.floor(startY + r * pixelSize - pad),
+          step + pad * 2,
+          step + pad * 2
+        );
+      }
+    }
+  }
 
   for (let r = 0; r < rows; r += 1) {
     const line = matrix[r];
@@ -614,6 +636,7 @@ function createRetroSoundPlayer() {
 export function SubwayDinoGame({
   config,
   progress,
+  cosmetics,
   onStartSession,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -627,10 +650,14 @@ export function SubwayDinoGame({
 
   const configRef = useRef<MiniGameConfigDTO>(config);
   const progressRef = useRef<MiniGameUserProgressDTO>(progress);
+  const dinoColorRef = useRef<'default' | SubwayDinoColorKey>(
+    cosmetics?.subway_dino_color ?? 'default'
+  );
   useEffect(() => {
     configRef.current = config;
     progressRef.current = progress;
-  }, [config, progress]);
+    dinoColorRef.current = cosmetics?.subway_dino_color ?? 'default';
+  }, [config, progress, cosmetics?.subway_dino_color]);
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [hudScore, setHudScore] = useState(0);
@@ -777,19 +804,23 @@ export function SubwayDinoGame({
   const pushObstacle = useCallback(
     (w: GameWorld, kind: ObstacleKind, lane: LaneIndex, z: number) => {
       let yBottom = 0;
-      let yTop = 0.74;
+      let yTop = 0.78;
       if (kind === 'cactus_cluster') {
         yBottom = 0;
-        yTop = 0.82;
+        yTop = 0.88;
       } else if (kind === 'cactus_tall') {
+        // Non-jumpable tall cactus (exceeds max jump height 2.91)
         yBottom = 0;
-        yTop = 2.0;
+        yTop = 3.35;
       } else if (kind === 'ptero_low') {
-        yBottom = 0.14;
-        yTop = 0.76;
+        // Very low flying bird skimming the sand — must jump over or dodge sideways
+        yBottom = 0.05;
+        yTop = 0.7;
       } else if (kind === 'ptero_high') {
-        yBottom = 0.88;
-        yTop = 1.62;
+        // Very high flying bird — safe to run right underneath (PLAYER_HEIGHT=1.12),
+        // impossible to jump over (yTop > max jump height 2.91)
+        yBottom = 1.48;
+        yTop = 3.65;
       }
       w.obstacles.push({
         id: w.nextEntityId++,
@@ -808,64 +839,103 @@ export function SubwayDinoGame({
     (w: GameWorld, baseZ: number) => {
       const lanes: LaneIndex[] = [-1, 0, 1];
       const shuffled = [...lanes].sort(() => Math.random() - 0.5);
-      const allowBirds = w.score >= 180 || w.distance >= 120;
+      const allowBirds = w.score >= 120 || w.distance >= 85;
       const allowTallCactus = w.score >= 90 || w.distance >= 65;
 
-      const roll = Math.random();
-      let waveLength = 20;
+      // Sweeping 7-coin jump arc matched to the longer jump trajectory
+      const spawnJumpCoinArc = (lane: LaneIndex, centerZ: number) => {
+        const arcCount = 7;
+        const arcSpacing = Math.max(2.3, Math.min(3.2, w.speed * 0.095));
+        const halfSpan = ((arcCount - 1) * arcSpacing) / 2;
+        spawnCoinLine(w, lane, centerZ - halfSpan, arcCount, arcSpacing, 0.92, 1.95);
+      };
 
-      if (roll < 0.28) {
-        // Pattern 1: Jumpable cactus on 1-2 lanes + open coin lane
+      const isPowerupSpotSafe = (lane: LaneIndex, z: number): boolean => {
+        let adjacentBusy = 0;
+        for (const obs of w.obstacles) {
+          const isBird = obs.kind === 'ptero_low' || obs.kind === 'ptero_high';
+          // Birds travel at 1.2x ground speed, so align arrival Z with ground items
+          const effectiveObsZ = isBird ? obs.z / 1.2 : obs.z;
+          const dz = Math.abs(effectiveObsZ - z);
+          if (obs.lane === lane && dz < 13.5) {
+            return false;
+          }
+          if (obs.lane !== lane && dz < 5.5) {
+            adjacentBusy += 1;
+          }
+        }
+        return adjacentBusy < 2;
+      };
+
+      const roll = Math.random();
+      let waveLength = 24;
+
+      if (roll < 0.3) {
+        // Pattern 1: Jumpable cactus on 1-2 lanes + big jump coin arc + open coin lane
         const jumpLaneA = shuffled[0];
         const jumpLaneB = shuffled[1];
         const openLane = shuffled[2];
 
         const kindA: ObstacleKind = Math.random() < 0.5 ? 'cactus_small' : 'cactus_cluster';
         pushObstacle(w, kindA, jumpLaneA, baseZ);
-        // Coin arc inviting a jump over the cactus!
-        spawnCoinLine(w, jumpLaneA, baseZ - 3.2, 5, 1.6, 0.45, 1.05);
+        spawnJumpCoinArc(jumpLaneA, baseZ);
 
-        if (Math.random() < 0.65) {
+        if (Math.random() < 0.62) {
           const kindB: ObstacleKind =
-            allowTallCactus && Math.random() < 0.45 ? 'cactus_tall' : 'cactus_small';
-          pushObstacle(w, kindB, jumpLaneB, baseZ + 2.5);
+            allowTallCactus && Math.random() < 0.4 ? 'cactus_tall' : 'cactus_small';
+          pushObstacle(w, kindB, jumpLaneB, baseZ + 3.0);
         }
-        spawnCoinLine(w, openLane, baseZ - 1.5, 5, 2.5, 0.45);
-        waveLength = 18;
-      } else if (roll < 0.54 && allowTallCactus) {
-        // Pattern 2: Tall cactus wall on 2 lanes -> guaranteed open lane (or jumpable cactus)
+        spawnCoinLine(w, openLane, baseZ - 3.5, 5, 2.7, 0.48);
+        waveLength = 24;
+      } else if (roll < 0.46 && allowTallCactus) {
+        // Pattern 2: Tall cactus wall on 2 lanes -> almost always completely open 3rd lane
+        // (full wall of 2 tall + 1 short cactus is now genuinely rare!)
         const tallA = shuffled[0];
         const tallB = shuffled[1];
         const escapeLane = shuffled[2];
 
         pushObstacle(w, 'cactus_tall', tallA, baseZ);
-        pushObstacle(w, 'cactus_tall', tallB, baseZ + (Math.random() < 0.5 ? 0 : 1.8));
+        pushObstacle(w, 'cactus_tall', tallB, baseZ + (Math.random() < 0.5 ? 0 : 2.2));
 
-        if (Math.random() < 0.45) {
-          // Escape lane has a jumpable small cactus with guiding jump-arc coins
+        if (w.score >= 350 && Math.random() < 0.1) {
+          // Rare full-wall challenge: 2 tall cacti + 1 jumpable short cactus
           pushObstacle(w, 'cactus_small', escapeLane, baseZ + 0.6);
-          spawnCoinLine(w, escapeLane, baseZ - 2.6, 5, 1.6, 0.45, 1.05);
+          spawnJumpCoinArc(escapeLane, baseZ + 0.6);
         } else {
-          spawnCoinLine(w, escapeLane, baseZ - 2, 5, 2.5, 0.45);
+          spawnCoinLine(w, escapeLane, baseZ - 3.5, 5, 2.7, 0.48);
         }
-        waveLength = 21;
-      } else if (roll < 0.8 && allowBirds) {
-        // Pattern 3: Pterodactyl squadron (low jumpable bird + high dodge bird + open lane)
-        const birdLaneA = shuffled[0];
-        const birdLaneB = shuffled[1];
-        const safeLane = shuffled[2];
+        waveLength = 25;
+      } else if (roll < 0.78 && allowBirds) {
+        // Pattern 3: Two distinct pterodactyl altitudes — very low (jump over) & very high (run under!)
+        const laneA = shuffled[0];
+        const laneB = shuffled[1];
+        const laneC = shuffled[2];
 
-        // Pteros fly faster so spawn them slightly further back to sync arrival cleanly
-        pushObstacle(w, 'ptero_low', birdLaneA, baseZ + 6);
-        spawnCoinLine(w, birdLaneA, baseZ - 1.5, 5, 1.6, 0.5, 1.05);
+        if (Math.random() < 0.52) {
+          // Low bird with big jump coin arc + High bird with ground coins underneath!
+          pushObstacle(w, 'ptero_low', laneA, baseZ * 1.2);
+          spawnJumpCoinArc(laneA, baseZ);
 
-        if (Math.random() < 0.72) {
-          const secondKind: ObstacleKind =
-            Math.random() < 0.55 ? 'ptero_high' : 'cactus_tall';
-          pushObstacle(w, secondKind, birdLaneB, secondKind === 'ptero_high' ? baseZ + 9 : baseZ + 2);
+          pushObstacle(w, 'ptero_high', laneB, (baseZ + 2) * 1.2);
+          spawnCoinLine(w, laneB, baseZ - 2.5, 5, 2.6, 0.45);
+        } else {
+          // High bird gate(s) you run right underneath + optional ground cactus on side lane
+          pushObstacle(w, 'ptero_high', laneA, baseZ * 1.2);
+          spawnCoinLine(w, laneA, baseZ - 3.0, 5, 2.6, 0.45);
+
+          if (Math.random() < 0.65) {
+            const sideKind: ObstacleKind =
+              Math.random() < 0.5 ? 'ptero_high' : allowTallCactus ? 'cactus_tall' : 'cactus_small';
+            pushObstacle(
+              w,
+              sideKind,
+              laneB,
+              sideKind === 'ptero_high' ? (baseZ + 1.5) * 1.2 : baseZ + 1.5
+            );
+          }
+          spawnCoinLine(w, laneC, baseZ - 2.0, 4, 2.6, 0.48);
         }
-        spawnCoinLine(w, safeLane, baseZ, 5, 2.5, 0.45);
-        waveLength = 22;
+        waveLength = 26;
       } else {
         // Pattern 4: Staggered slalom (switch lanes left/right through cactus/bird gates)
         const l0 = shuffled[0];
@@ -874,38 +944,56 @@ export function SubwayDinoGame({
 
         pushObstacle(
           w,
-          allowTallCactus && Math.random() < 0.5 ? 'cactus_tall' : 'cactus_cluster',
+          allowTallCactus && Math.random() < 0.45 ? 'cactus_tall' : 'cactus_cluster',
           l0,
           baseZ
         );
+        const secondKind: ObstacleKind =
+          allowBirds && Math.random() < 0.55
+            ? Math.random() < 0.5
+              ? 'ptero_low'
+              : 'ptero_high'
+            : 'cactus_small';
+        const secondZ = baseZ + 11;
         pushObstacle(
           w,
-          allowBirds && Math.random() < 0.45 ? 'ptero_low' : 'cactus_small',
+          secondKind,
           l1,
-          baseZ + 9.5
+          secondKind === 'ptero_low' || secondKind === 'ptero_high' ? secondZ * 1.2 : secondZ
         );
-        spawnCoinLine(w, l2, baseZ, 4, 2.4, 0.45);
-        spawnCoinLine(w, l0, baseZ + 8.5, 4, 2.4, 0.45);
-        waveLength = 24;
+        if (secondKind === 'cactus_small' || secondKind === 'ptero_low') {
+          spawnJumpCoinArc(l1, secondZ);
+        } else {
+          spawnCoinLine(w, l1, secondZ - 2.5, 4, 2.5, 0.45);
+        }
+        spawnCoinLine(w, l2, baseZ - 2.5, 5, 2.6, 0.48);
+        waveLength = 28;
       }
 
-      // Periodically spawn a bonus (Shield / Magnet / x2 Multiplier) in a safe spot
-      if (Math.random() < 0.25) {
-        const bonusLane = shuffled[2];
-        const kinds: PowerupKind[] = ['shield', 'magnet', 'multiplier'];
-        const kind = kinds[Math.floor(Math.random() * kinds.length)];
-        w.powerups.push({
-          id: w.nextEntityId++,
-          kind,
-          lane: bonusLane,
-          y: 0.62,
-          z: baseZ + waveLength * 0.58,
-          collected: false,
-        });
+      // Periodically spawn a bonus (Shield / Magnet / x2 Multiplier) in a guaranteed open stretch
+      let bonusBuffer = 0;
+      if (Math.random() < 0.28) {
+        const candidateZ = baseZ + waveLength + 4;
+        const candidateLanes: LaneIndex[] = [shuffled[2], shuffled[0], shuffled[1]];
+        const safeLane = candidateLanes.find((lane) => isPowerupSpotSafe(lane, candidateZ));
+        if (safeLane !== undefined) {
+          const kinds: PowerupKind[] = ['shield', 'magnet', 'multiplier'];
+          const kind = kinds[Math.floor(Math.random() * kinds.length)];
+          w.powerups.push({
+            id: w.nextEntityId++,
+            kind,
+            lane: safeLane,
+            y: 0.62,
+            z: candidateZ,
+            collected: false,
+          });
+          // Leave plenty of open space after the bonus before the next wave begins
+          bonusBuffer = 15;
+        }
       }
 
       const speedFactor = Math.max(0, (w.speed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED));
-      w.nextSpawnZ = baseZ + waveLength + speedFactor * 9;
+      w.nextSpawnZ = baseZ + waveLength + bonusBuffer + speedFactor * 10;
     },
     [pushObstacle, spawnCoinLine]
   );
@@ -1240,9 +1328,9 @@ export function SubwayDinoGame({
           coin.z += (0 - coin.z) * Math.min(1, dt * 10);
         }
         const hitDx = Math.abs(coin.x - w.playerX);
-        const hitDy = Math.abs(coin.y - (w.playerY + 0.56));
+        const hitDy = Math.abs(coin.y - (w.playerY + 0.6));
         const hitDz = Math.abs(coin.z);
-        if (hitDx < 0.82 && hitDy < 0.88 && hitDz < 1.35) {
+        if (hitDx < 0.86 && hitDy < 1.08 && hitDz < 1.45) {
           coin.collected = true;
           w.coins += 1;
           const pts = 10 * mult;
@@ -1451,11 +1539,11 @@ export function SubwayDinoGame({
         ctx.fillRect(Math.round(p.x - pw / 2), Math.round(p.y), Math.ceil(pw), Math.ceil(ph));
       }
 
-      // Distant decorative roadside pixel cacti far outside the 3 lanes
+      // Distant decorative roadside pixel cacti far outside the 3 lanes (subtly muted so track hazards pop)
       const sidePalette = {
-        '#': nf > 0.5 ? 'rgba(130, 128, 122, 0.32)' : 'rgba(148, 144, 136, 0.28)',
-        L: 'rgba(180, 176, 168, 0.25)',
-        D: 'rgba(80, 78, 74, 0.3)',
+        '#': nf > 0.5 ? 'rgba(110, 108, 104, 0.18)' : 'rgba(128, 124, 118, 0.17)',
+        L: 'rgba(150, 146, 140, 0.15)',
+        D: 'rgba(65, 64, 60, 0.2)',
       };
       const sortedProps = [...w.roadsideProps].sort((a, b) => b.z - a.z);
       for (const rp of sortedProps) {
@@ -1476,10 +1564,10 @@ export function SubwayDinoGame({
     ) => {
       if (wz < Z_NEAR || wz > Z_FAR) return;
       const p = projectPoint(wx, 0.01, wz, camX, camY);
-      const shrink = Math.max(0.35, 1 - heightAboveGround * 0.28);
+      const shrink = Math.max(0.35, 1 - heightAboveGround * 0.22);
       const rx = Math.max(3, radiusXWorld * p.scale * shrink);
       const ry = Math.max(1.8, rx * 0.28);
-      ctx.fillStyle = `rgba(0, 0, 0, ${(0.48 * shrink).toFixed(2)})`;
+      ctx.fillStyle = `rgba(0, 0, 0, ${(0.52 * shrink).toFixed(2)})`;
       ctx.beginPath();
       ctx.ellipse(p.x, p.y, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -1493,59 +1581,118 @@ export function SubwayDinoGame({
     ) => {
       if (obs.z < Z_NEAR || obs.z > Z_FAR) return;
       const wx = obs.lane * LANE_WIDTH;
-      const depthFade = Math.max(0.35, Math.min(1, 1 - (obs.z / Z_FAR) * 0.62));
-
-      const baseTone = nf > 0.5 ? '#D8D4CC' : '#C4C0B7';
-      const lightTone = '#ECE8E0';
-      const darkTone = '#73706A';
+      // Keep obstacles vivid and legible even at far distance
+      const depthFade = Math.max(0.76, Math.min(1, 1 - (obs.z / Z_FAR) * 0.24));
+      const outline = '#06070B';
 
       ctx.save();
       ctx.globalAlpha = depthFade;
 
       if (obs.kind === 'ptero_low' || obs.kind === 'ptero_high') {
+        const isHigh = obs.kind === 'ptero_high';
         // Ground shadow directly beneath flying pterodactyl so lane & height are instantly readable
-        drawGroundShadow(wx, obs.z, 0.52, obs.yBottom, camX, camY);
+        drawGroundShadow(wx, obs.z, isHigh ? 0.56 : 0.54, obs.yBottom, camX, camY);
 
-        const p = projectPoint(wx, obs.yBottom, obs.z, camX, camY);
+        const pGround = projectPoint(wx, 0.02, obs.z, camX, camY);
+        const p = projectPoint(wx, isHigh ? obs.yBottom + 0.12 : obs.yBottom, obs.z, camX, camY);
+
+        if (isHigh) {
+          // Subtle crimson altitude cue + open passage ring under high birds (walk right underneath!)
+          ctx.save();
+          ctx.strokeStyle = 'rgba(251, 113, 133, 0.42)';
+          ctx.lineWidth = Math.max(1.2, pGround.scale * 0.02);
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pGround.x, pGround.y);
+          ctx.lineTo(p.x, p.y - p.scale * 0.15);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        } else {
+          // Crisp golden ground danger halo under very low skimming bird (jump over!)
+          const ringRx = Math.max(4, pGround.scale * 0.42);
+          const ringRy = Math.max(2, ringRx * 0.28);
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.6)';
+          ctx.lineWidth = Math.max(1.2, pGround.scale * 0.024);
+          ctx.beginPath();
+          ctx.ellipse(pGround.x, pGround.y, ringRx, ringRy, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
         const sprite = Math.sin(obs.wingPhase) >= 0 ? PTERO_FRONT_UP : PTERO_FRONT_DOWN;
-        const pxSize = p.scale * 0.072;
-        drawPixelSprite(ctx, sprite, p.x, p.y, pxSize, {
-          '#': baseTone,
-          L: lightTone,
-          D: darkTone,
-          E: '#0B0B0E',
-          A: obs.kind === 'ptero_high' ? '#F87171' : '#D4A853',
-        });
+        const pxSize = p.scale * (isHigh ? 0.095 : 0.076);
+        drawPixelSprite(
+          ctx,
+          sprite,
+          p.x,
+          p.y,
+          pxSize,
+          isHigh
+            ? {
+                '#': '#F43F5E',
+                L: '#FECDD3',
+                D: '#881337',
+                E: '#0B0B0E',
+                A: '#FDE047',
+              }
+            : {
+                '#': '#FACC15',
+                L: '#FEF9C3',
+                D: '#854D0E',
+                E: '#0B0B0E',
+                A: '#EF4444',
+              },
+          0,
+          outline
+        );
       } else {
+        const isTall = obs.kind === 'cactus_tall';
         drawGroundShadow(
           wx,
           obs.z,
-          obs.kind === 'cactus_cluster' ? 0.62 : 0.44,
+          obs.kind === 'cactus_cluster' ? 0.66 : isTall ? 0.56 : 0.48,
           0,
           camX,
           camY
         );
         const p = projectPoint(wx, 0, obs.z, camX, camY);
+
+        // High-contrast base warning ring on the sand so lane occupancy reads instantly
+        const ringRx = Math.max(4, p.scale * (obs.kind === 'cactus_cluster' ? 0.54 : isTall ? 0.46 : 0.4));
+        const ringRy = Math.max(2, ringRx * 0.28);
+        ctx.strokeStyle = isTall ? 'rgba(249, 115, 22, 0.72)' : 'rgba(52, 211, 153, 0.62)';
+        ctx.lineWidth = Math.max(1.3, p.scale * 0.026);
+        ctx.beginPath();
+        ctx.ellipse(p.x, p.y, ringRx, ringRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const jumpCactusPalette = {
+          '#': nf > 0.5 ? '#34D399' : '#22C55E',
+          L: '#BBF7D0',
+          D: '#065F46',
+        };
+
         if (obs.kind === 'cactus_small') {
-          drawPixelSprite(ctx, CACTUS_SMALL_SPRITE, p.x, p.y, p.scale * 0.06, {
-            '#': baseTone,
-            L: lightTone,
-            D: darkTone,
-          });
+          drawPixelSprite(ctx, CACTUS_SMALL_SPRITE, p.x, p.y, p.scale * 0.064, jumpCactusPalette, 0, outline);
         } else if (obs.kind === 'cactus_cluster') {
-          drawPixelSprite(ctx, CACTUS_CLUSTER_SPRITE, p.x, p.y, p.scale * 0.064, {
-            '#': baseTone,
-            L: lightTone,
-            D: darkTone,
-          });
+          drawPixelSprite(ctx, CACTUS_CLUSTER_SPRITE, p.x, p.y, p.scale * 0.068, jumpCactusPalette, 0, outline);
         } else {
-          // Tall cactus (cannot jump over — dodge sideways!) with amber crown accent
-          drawPixelSprite(ctx, CACTUS_TALL_SPRITE, p.x, p.y, p.scale * 0.092, {
-            '#': baseTone,
-            L: lightTone,
-            D: darkTone,
-            A: '#D4A853',
-          });
+          // Tall non-jumpable cactus — vivid coral-orange danger palette with bright gold tips
+          drawPixelSprite(
+            ctx,
+            CACTUS_TALL_SPRITE,
+            p.x,
+            p.y,
+            p.scale * 0.106,
+            {
+              '#': '#F97316',
+              L: '#FED7AA',
+              D: '#7C2D12',
+              A: '#FDE047',
+            },
+            0,
+            outline
+          );
         }
       }
 
@@ -1718,15 +1865,16 @@ export function SubwayDinoGame({
             ? 0.14 + Math.sin(stride * 2) * 0.05
             : 0.08;
 
-      // Realistic desert-gold T-Rex palette (crimson on crash)
-      const skinTop = isDead ? '#EF4444' : '#E5BA5C';
-      const skinMid = isDead ? '#B91C1C' : '#C69638';
-      const skinDark = isDead ? '#7F1D1D' : '#8A641E';
-      const skinDeep = isDead ? '#5C1111' : '#634612';
-      const stripeColor = isDead ? '#4C0D0D' : '#583E10';
-      const bellyColor = isDead ? '#FCA5A5' : '#EFE0B9';
-      const ridgeColor = isDead ? '#F87171' : '#F6DF9C';
-      const outlineColor = isDead ? '#3B0A0A' : '#241806';
+      // Active T-Rex palette (custom dye from shop consumable or default desert-gold; crimson on crash)
+      const activePalette = getSubwayDinoPalette(dinoColorRef.current);
+      const skinTop = isDead ? '#EF4444' : activePalette.skinTop;
+      const skinMid = isDead ? '#B91C1C' : activePalette.skinMid;
+      const skinDark = isDead ? '#7F1D1D' : activePalette.skinDark;
+      const skinDeep = isDead ? '#5C1111' : activePalette.skinDeep;
+      const stripeColor = isDead ? '#4C0D0D' : activePalette.stripeColor;
+      const bellyColor = isDead ? '#FCA5A5' : activePalette.bellyColor;
+      const ridgeColor = isDead ? '#F87171' : activePalette.ridgeColor;
+      const outlineColor = isDead ? '#3B0A0A' : activePalette.outlineColor;
       const clawColor = '#F3EFE4';
       const mouthColor = '#3D1414';
 
@@ -1735,7 +1883,7 @@ export function SubwayDinoGame({
         const swirlAlpha = Math.sin(jumpT * Math.PI) * 0.46;
         if (swirlAlpha > 0.04) {
           ctx.save();
-          ctx.strokeStyle = `rgba(246, 223, 156, ${swirlAlpha.toFixed(2)})`;
+          ctx.strokeStyle = `rgba(${activePalette.swirlRgb}, ${swirlAlpha.toFixed(2)})`;
           ctx.lineWidth = Math.max(1.8, pBase.scale * 0.026);
           ctx.lineCap = 'round';
           const cy = pBase.y - pBase.scale * 0.64;
@@ -2534,6 +2682,21 @@ export function SubwayDinoGame({
               +{previewReward.coins_awarded} Е
             </span>
           </div>
+          {(() => {
+            const activeColorOpt = getSubwayDinoColorOption(cosmetics?.subway_dino_color);
+            if (!activeColorOpt) return null;
+            return (
+              <div className="flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
+                  style={{ backgroundColor: activeColorOpt.swatch }}
+                />
+                <span className="text-[#9A968E]">Цвет:</span>
+                <span className="font-medium text-[#F5F3EE]">{activeColorOpt.label}</span>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="flex items-center gap-3">

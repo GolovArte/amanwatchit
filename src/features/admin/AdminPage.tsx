@@ -21,6 +21,7 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
+import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 import { AdminTransactionsLedger } from './AdminTransactionsLedger';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
 import { useAuth } from '../../hooks/useAuth';
@@ -432,6 +433,8 @@ export function AdminPage() {
           </button>
         </div>
       </section>
+
+      <AdminShopAnnouncementCard surface="admin" />
 
       {/* TAB 1: Pending Requests */}
       {activeTab === 'requests' && (
