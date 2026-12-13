@@ -59,14 +59,11 @@ export function NotificationMarqueeBar() {
       return;
     }
 
-    let hasNewNotification = false;
-
     if (
       currentShopId !== null &&
       currentShopId !== lastShopAnnouncementIdRef.current &&
       data.shop_notification.announcement
     ) {
-      hasNewNotification = true;
       notify(`Магазин: ${data.shop_notification.announcement.message}`, 'info');
     }
 
@@ -75,16 +72,11 @@ export function NotificationMarqueeBar() {
       currentTradeId !== lastTradeIdRef.current &&
       data.trade_notification.message
     ) {
-      hasNewNotification = true;
       notify(`Обмен: ${data.trade_notification.message}`, 'info');
     }
 
     lastShopAnnouncementIdRef.current = currentShopId;
     lastTradeIdRef.current = currentTradeId;
-
-    if (hasNewNotification && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('ww:reveal-header'));
-    }
   }, [notificationsQuery.data, user, notify]);
 
   const items = useMemo<MarqueeItem[]>(() => {
@@ -136,12 +128,22 @@ export function NotificationMarqueeBar() {
 
   const hasTrade = items.some((item) => item.kind === 'trade');
   const hasShop = items.some((item) => item.kind === 'shop');
+
   const barToneClass =
     hasShop && !hasTrade
-      ? 'border-[#D4A853]/30 bg-gradient-to-r from-[#18130A]/92 via-[#21190D]/92 to-[#18130A]/92'
+      ? 'border-y border-[#FEF08A] bg-gradient-to-r from-[#F59E0B] via-[#FACC15] to-[#F59E0B] text-[#0B0B0E] shadow-[0_6px_28px_rgba(250,204,21,0.48)]'
       : hasTrade && !hasShop
-        ? 'border-[#38BDF8]/30 bg-gradient-to-r from-[#0B151D]/92 via-[#101E29]/92 to-[#0B151D]/92'
-        : 'border-[#D4A853]/30 bg-gradient-to-r from-[#0D161E]/92 via-[#1F180D]/92 to-[#18130A]/92';
+        ? 'border-y border-[#BAE6FD] bg-gradient-to-r from-[#0EA5E9] via-[#38BDF8] to-[#0EA5E9] text-[#06111B] shadow-[0_6px_28px_rgba(56,189,248,0.48)]'
+        : 'border-y border-[#FEF08A] bg-gradient-to-r from-[#38BDF8] via-[#FACC15] to-[#F59E0B] text-[#0B0B0E] shadow-[0_6px_28px_rgba(250,204,21,0.48)]';
+
+  const leftFadeClass =
+    hasTrade && !hasShop
+      ? 'from-[#0EA5E9]'
+      : hasTrade && hasShop
+        ? 'from-[#38BDF8]'
+        : 'from-[#F59E0B]';
+
+  const rightFadeClass = hasTrade && !hasShop ? 'from-[#0EA5E9]' : 'from-[#F59E0B]';
 
   const renderGroup = (groupKey: string, ariaHidden: boolean) => (
     <div
@@ -156,11 +158,13 @@ export function NotificationMarqueeBar() {
             <Link
               to={item.to}
               tabIndex={ariaHidden ? -1 : 0}
-              className="group inline-flex items-center gap-2 px-4 py-1 text-xs sm:text-[13px] leading-none text-[#F5F3EE] hover:text-white transition-colors whitespace-nowrap"
+              className="group inline-flex items-center gap-2.5 px-4 py-1.5 text-xs sm:text-sm leading-none text-[#0B0B0E] hover:opacity-85 transition-opacity whitespace-nowrap"
             >
               <span
-                className={`inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.08em] text-[10px] ${
-                  isTrade ? 'text-[#38BDF8]' : 'text-[#D4A853]'
+                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-extrabold uppercase tracking-[0.08em] text-[10px] sm:text-[11px] shadow-sm ${
+                  isTrade
+                    ? 'bg-[#06111B] text-[#7DD3FC]'
+                    : 'bg-[#0B0B0E] text-[#FDE047]'
                 }`}
               >
                 {isTrade ? (
@@ -170,13 +174,13 @@ export function NotificationMarqueeBar() {
                 )}
                 <span>{item.tag}</span>
               </span>
-              <span className="font-medium text-[#F5F3EE]/95 group-hover:underline underline-offset-4 decoration-[#D4A853]/70">
+              <span className="font-bold tracking-[0.01em] text-[#0B0B0E] group-hover:underline underline-offset-4 decoration-[#0B0B0E]/80 decoration-2">
                 {item.text}
               </span>
             </Link>
             <span
               aria-hidden="true"
-              className="text-[10px] text-[#D4A853]/45 select-none px-2"
+              className="text-xs font-black text-[#0B0B0E]/45 select-none px-2"
             >
               ◆
             </span>
@@ -191,15 +195,20 @@ export function NotificationMarqueeBar() {
       role="region"
       aria-label="Уведомления сайта"
       aria-live="polite"
-      className={`notification-marquee-viewport relative w-full h-9 overflow-hidden border-b backdrop-blur-md ${barToneClass}`}
+      className={`notification-marquee-viewport relative w-full h-11 overflow-hidden ${barToneClass}`}
     >
+      {/* Top specular highlight sheen for crisp luminous edge */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 w-8 sm:w-12 z-10 bg-gradient-to-r from-[#0B0B0E]/90 to-transparent"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-white/60 z-20"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 right-0 w-8 sm:w-12 z-10 bg-gradient-to-l from-[#0B0B0E]/90 to-transparent"
+        className={`pointer-events-none absolute inset-y-0 left-0 w-8 sm:w-12 z-10 bg-gradient-to-r ${leftFadeClass} to-transparent`}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-0 right-0 w-8 sm:w-12 z-10 bg-gradient-to-l ${rightFadeClass} to-transparent`}
       />
 
       <div

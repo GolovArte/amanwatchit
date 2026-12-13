@@ -6,6 +6,8 @@ export type MiniGameId =
   | 'subway'
   | 'doom'
   | 'minesweeper'
+  | 'flappy_dino'
+  | 'dino_arkanoid'
   | (string & {});
 
 export interface MiniGameCatalogMetadata {
@@ -142,6 +144,39 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     // Generous ceiling covering instant large flood-fill cascades + difficulty/speed victory bonuses while blocking instant fake scores.
     max_plausible_score_per_second: 180,
     plausible_score_grace: 1400,
+  },
+  {
+    game_id: 'flappy_dino',
+    title: 'Флаппи Дино',
+    subtitle: 'Полёт крылатого динозаврика через доисторический каньон',
+    description:
+      'Удерживайте динозаврика в воздухе, пролетайте между древними костяными колоннами и собирайте золотой янтарь — чем дальше полёт, тем больше е-баллов.',
+    controls_hint: 'Пробел / ↑ / W / клик / тап — взмах крыльями',
+    default_score_per_coin: 30,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 30,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Gates award 10 pts (+5 optional amber) roughly every 1.1-1.3s (~14 pts/sec max).
+    // 35 pts/sec + 80 grace leaves safe margin for jitter while blocking instant fake scores.
+    max_plausible_score_per_second: 35,
+    plausible_score_grace: 80,
+  },
+  {
+    game_id: 'dino_arkanoid',
+    title: 'Дино-Арканоид',
+    subtitle: 'Разбивайте доисторические блоки и ловите бонусы динозавров',
+    description:
+      'Отбивайте огненный метеор-яйцо костяным дино-щитом, разрушайте древние окаменелости и ловите падающие бонусы: тройной шар, метеор, широкий хвост и янтарь.',
+    controls_hint: 'Мышь / палец / ← → / A D — щит · Клик / тап / Пробел — запуск шара',
+    default_score_per_coin: 250,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 250,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering multiball + fireball combos + stage clear bonuses while blocking instant fake scores.
+    max_plausible_score_per_second: 450,
+    plausible_score_grace: 1200,
   },
 ];
 

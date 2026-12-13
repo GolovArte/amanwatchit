@@ -116,16 +116,8 @@ export function Layout() {
       }
     };
 
-    const handleRevealHeader = () => {
-      setHeaderHidden(false);
-    };
-
     window.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('ww:reveal-header', handleRevealHeader);
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('ww:reveal-header', handleRevealHeader);
-    };
+    return () => window.removeEventListener('scroll', handleScroll);
   }, [mobileMenuOpen]);
 
   const handleLogout = async () => {
@@ -166,7 +158,6 @@ export function Layout() {
             : 'border-white/[0.1] bg-[#0B0B0E]/50'
         }`}
       >
-        <NotificationMarqueeBar />
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <Link
@@ -273,6 +264,14 @@ export function Layout() {
         )}
         {newYearThemeEnabled && <NewYearHeaderGarland />}
       </header>
+
+      <div
+        className={`sticky z-30 transition-[top] duration-300 ease-out ${
+          headerHidden && !mobileMenuOpen ? 'top-0' : 'top-16'
+        }`}
+      >
+        <NotificationMarqueeBar />
+      </div>
 
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <Outlet />

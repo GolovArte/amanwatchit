@@ -125,9 +125,9 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (dino + stack + zuma + tetris + subway + doom + minesweeper)
+    // 1. List mini-games (9 games including flappy_dino and dino_arkanoid)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(7);
+    expect(listRes.body).toHaveLength(9);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
       'dino',
       'stack',
@@ -136,6 +136,8 @@ describe('Мини-игры и заработок е-баллов', () => {
       'subway',
       'doom',
       'minesweeper',
+      'flappy_dino',
+      'dino_arkanoid',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -332,7 +334,7 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. Admin sees all seven games in /api/v1/admin/minigames
+    // 1. Admin sees all nine games in /api/v1/admin/minigames
     const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
     expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
       'dino',
@@ -342,6 +344,8 @@ describe('Мини-игры и заработок е-баллов', () => {
       'subway',
       'doom',
       'minesweeper',
+      'flappy_dino',
+      'dino_arkanoid',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
@@ -801,6 +805,134 @@ describe('Мини-игры и заработок е-баллов', () => {
     expect(doomSummary.leaderboard[0]).toMatchObject({
       username: 'DoomSlayer',
       best_score: 2100,
+    });
+  });
+
+  it('поддерживает мини-игры Флаппи Дино и Дино-Арканоид с наградами, античитом и настройками админа', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+
+    const adminAgent = request.agent(app);
+    const playerAgent = request.agent(app);
+
+    await adminAgent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'ClubAdmin', password: 'password123' })
+      .expect(201);
+
+    const playerReg = await playerAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'DinoAce', password: 'password123' })
+      .expect(201);
+
+    const initialBalance: number = playerReg.body.coins_balance;
+
+    // 1. Flappy Dino: plausible 180-point run over 22s => 6 coins (default: 1 coin / 30 pts)
+    const flappySession = await playerAgent
+      .post('/api/v1/minigames/flappy_dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 22_000,
+      flappySession.body.session_token
+    );
+
+    const flappyRun = await playerAgent
+      .post('/api/v1/minigames/flappy_dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: flappySession.body.session_token,
+        score: 180,
+        duration_ms: 22_000,
+      })
+      .expect(201);
+
+    expect(flappyRun.body.game_id).toBe('flappy_dino');
+    expect(flappyRun.body.coins_awarded).toBe(6);
+    expect(flappyRun.body.coins_balance).toBe(initialBalance + 6);
+    expect(flappyRun.body.best_score).toBe(180);
+
+    // Flappy Dino anti-cheat rejects instant fake score
+    const flappyFake = await playerAgent
+      .post('/api/v1/minigames/flappy_dino/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/flappy_dino/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: flappyFake.body.session_token,
+        score: 9999,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 2. Dino Arkanoid: plausible 1250-point run over 30s => 5 coins (default: 1 coin / 250 pts)
+    const arkanoidSession = await playerAgent
+      .post('/api/v1/minigames/dino_arkanoid/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 30_000,
+      arkanoidSession.body.session_token
+    );
+
+    const arkanoidRun = await playerAgent
+      .post('/api/v1/minigames/dino_arkanoid/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: arkanoidSession.body.session_token,
+        score: 1250,
+        duration_ms: 30_000,
+      })
+      .expect(201);
+
+    expect(arkanoidRun.body.game_id).toBe('dino_arkanoid');
+    expect(arkanoidRun.body.coins_awarded).toBe(5);
+    expect(arkanoidRun.body.coins_balance).toBe(initialBalance + 11);
+    expect(arkanoidRun.body.best_score).toBe(1250);
+
+    // Dino Arkanoid anti-cheat rejects instant fake score
+    const arkanoidFake = await playerAgent
+      .post('/api/v1/minigames/dino_arkanoid/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/dino_arkanoid/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: arkanoidFake.body.session_token,
+        score: 500000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 3. Transaction ledger records both Russian game titles accurately
+    const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
+    const flappyTx = adminTxRes.body.find(
+      (t: { related_game_id?: string }) => t.related_game_id === 'flappy_dino'
+    );
+    const arkanoidTx = adminTxRes.body.find(
+      (t: { related_game_id?: string }) => t.related_game_id === 'dino_arkanoid'
+    );
+    expect(flappyTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 6,
+      related_game_title: 'Флаппи Дино',
+    });
+    expect(arkanoidTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 5,
+      related_game_title: 'Дино-Арканоид',
     });
   });
 

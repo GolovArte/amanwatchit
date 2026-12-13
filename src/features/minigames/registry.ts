@@ -12,6 +12,8 @@ import { TetrisGame } from './games/TetrisGame';
 import { SubwayDinoGame } from './games/SubwayDinoGame';
 import { Doom1993Game } from './games/Doom1993Game';
 import { MinesweeperGame } from './games/MinesweeperGame';
+import { FlappyDinoGame } from './games/FlappyDinoGame';
+import { DinoArkanoidGame } from './games/DinoArkanoidGame';
 
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
@@ -66,6 +68,14 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
   minesweeper: {
     id: 'minesweeper',
     component: MinesweeperGame,
+  },
+  flappy_dino: {
+    id: 'flappy_dino',
+    component: FlappyDinoGame,
+  },
+  dino_arkanoid: {
+    id: 'dino_arkanoid',
+    component: DinoArkanoidGame,
   },
 };
 
