@@ -37,7 +37,10 @@ const CATEGORY_TABS: Array<{
     key: 'shop_purchase',
     label: 'Магазин',
     matches: (r) =>
-      r === 'shop_purchase' || r === 'shop_sell' || r === 'inventory_passive_bonus',
+      r === 'shop_purchase' ||
+      r === 'shop_sell' ||
+      r === 'inventory_passive_bonus' ||
+      r === 'item_trade',
   },
   { key: 'refund', label: 'Возвраты', matches: (r) => r === 'refund' },
 ];
@@ -92,7 +95,8 @@ export function AdminTransactionsLedger() {
       else if (
         tx.reason === 'shop_purchase' ||
         tx.reason === 'shop_sell' ||
-        tx.reason === 'inventory_passive_bonus'
+        tx.reason === 'inventory_passive_bonus' ||
+        tx.reason === 'item_trade'
       ) {
         counts.shop_purchase += 1;
       }

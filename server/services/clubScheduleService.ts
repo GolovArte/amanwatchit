@@ -407,6 +407,14 @@ export async function createWatchedEntry(
     isGameRequest ? 'Дата прохождения' : 'Дата просмотра'
   );
   const rating = watchStatus === 'watched' ? parseOptionalRating(payload.rating) : null;
+  if (watchStatus === 'watched' && rating === null) {
+    throw new AppError(
+      400,
+      isGameRequest
+        ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
+        : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+    );
+  }
   const notes =
     typeof payload.notes === 'string' && payload.notes.trim()
       ? payload.notes.trim().slice(0, 1000)
@@ -641,6 +649,24 @@ export function updateWatchedEntry(
 
   const nextRating: number | null =
     payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.rating;
+
+  if (nextStatus === 'watched' && nextRating === null) {
+    const isTransitioningToWatched = existing.watch_status !== 'watched';
+    const isClearingExistingRating = existing.rating !== null;
+    const isAuthorSubmittingEmptyRating =
+      existing.rating === null &&
+      payload.rating !== undefined &&
+      actorUserId === existing.added_by_user_id;
+
+    if (isTransitioningToWatched || isClearingExistingRating || isAuthorSubmittingEmptyRating) {
+      throw new AppError(
+        400,
+        nextCategory === 'game'
+          ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
+          : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+      );
+    }
+  }
 
   const nextNotes: string | null =
     payload.notes !== undefined

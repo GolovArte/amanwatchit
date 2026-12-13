@@ -1,3 +1,5 @@
+import { generateSolvableMineLayout, solveBoardLogically } from './solver';
+
 export type MinesweeperDifficultyId = 'beginner' | 'intermediate' | 'expert';
 
 export interface MinesweeperDifficultyConfig {
@@ -127,9 +129,11 @@ export function getNeighbors(
 }
 
 /**
- * Places `minesCount` mines using Fisher-Yates shuffle while guaranteeing a
- * mine-free 3×3 zone centered on `(safeRow, safeCol)` so the opening click
- * always produces a fair, playable opening cascade.
+ * Places `minesCount` mines while guaranteeing:
+ * 1. A mine-free 3×3 zone centered on `(safeRow, safeCol)` (when space permits)
+ *    so the opening click produces a playable opening cascade.
+ * 2. 100% logical solvability (zero 50/50 guessing deadlocks) from `(safeRow, safeCol)`
+ *    using exact deductive verification and targeted local perturbation repair.
  */
 export function placeMinesOnBoard(
   board: MineBoard,
@@ -142,39 +146,19 @@ export function placeMinesOnBoard(
   const cols = board[0]?.length ?? 0;
   const next = cloneBoard(board);
 
-  const safeZone = new Set<string>();
-  safeZone.add(`${safeRow},${safeCol}`);
-  for (const [nr, nc] of getNeighbors(rows, cols, safeRow, safeCol)) {
-    safeZone.add(`${nr},${nc}`);
-  }
+  const layout = generateSolvableMineLayout(
+    rows,
+    cols,
+    minesCount,
+    safeRow,
+    safeCol,
+    randomFn
+  );
 
-  const candidates: Array<[number, number]> = [];
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
-      if (!safeZone.has(`${r},${c}`)) {
-        candidates.push([r, c]);
-      }
+      next[r][c].isMine = layout[r * cols + c] === 1;
     }
-  }
-
-  // Fallback if board is tiny: allow non-clicked neighbors
-  if (candidates.length < minesCount) {
-    for (const [nr, nc] of getNeighbors(rows, cols, safeRow, safeCol)) {
-      candidates.push([nr, nc]);
-    }
-  }
-
-  for (let i = candidates.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(randomFn() * (i + 1));
-    const tmp = candidates[i];
-    candidates[i] = candidates[j];
-    candidates[j] = tmp;
-  }
-
-  const totalToPlace = Math.min(minesCount, candidates.length);
-  for (let i = 0; i < totalToPlace; i += 1) {
-    const [mr, mc] = candidates[i];
-    next[mr][mc].isMine = true;
   }
 
   // Compute adjacent mine counts
@@ -193,6 +177,40 @@ export function placeMinesOnBoard(
   }
 
   return next;
+}
+
+/**
+ * Checks whether a board can be cleared 100% by pure logical deduction
+ * starting from `(startRow, startCol)` without ever facing a 50/50 guess.
+ */
+export function isBoardLogicallySolvable(
+  board: MineBoard,
+  startRow: number,
+  startCol: number
+): boolean {
+  const rows = board.length;
+  const cols = board[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) return false;
+
+  const mines = new Uint8Array(rows * cols);
+  let totalMines = 0;
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (board[r][c].isMine) {
+        mines[r * cols + c] = 1;
+        totalMines += 1;
+      }
+    }
+  }
+
+  const result = solveBoardLogically(
+    rows,
+    cols,
+    mines,
+    totalMines,
+    startRow * cols + startCol
+  );
+  return result.solved;
 }
 
 function getCellBasePoints(adjacentMines: number): number {

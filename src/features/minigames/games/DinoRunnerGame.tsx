@@ -1138,29 +1138,29 @@ export function DinoRunnerGame({
 
   return (
     <div className="rounded-2xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
-      {/* Unobtrusive Top HUD Bar */}
-      <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
-          <div>
-            <span className="text-[#9A968E]">Счёт: </span>
-            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-sm">
+      {/* Unobtrusive Top HUD Bar (fixed height so mobile canvas never jumps) */}
+      <div className="h-[56px] px-3 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-2 sm:gap-3 overflow-hidden">
+        <div className="grid grid-cols-3 flex-1 min-w-0 gap-2 sm:flex sm:flex-none sm:items-center sm:gap-5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:text-xs text-[#9A968E] whitespace-nowrap">Счёт</span>
+            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-xs sm:text-sm truncate">
               {liveScore.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div>
-            <span className="text-[#9A968E]">Рекорд: </span>
-            <span className="font-mono font-semibold tabular-nums text-[#D4A853] text-sm">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:text-xs text-[#9A968E] whitespace-nowrap">Рекорд</span>
+            <span className="font-mono font-semibold tabular-nums text-[#D4A853] text-xs sm:text-sm truncate">
               {effectiveBest.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div>
-            <span className="text-[#9A968E]">За этот забег: </span>
-            <span className="font-mono font-semibold tabular-nums text-[#86EFAC] text-sm">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:text-xs text-[#9A968E] whitespace-nowrap">Награда</span>
+            <span className="font-mono font-semibold tabular-nums text-[#86EFAC] text-xs sm:text-sm truncate">
               +{previewReward.coins_awarded} Е
             </span>
           </div>
           {cosmetics?.dino_skin === 'nyan_cat' && (
-            <div className="inline-flex items-center gap-1.5">
+            <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
               <span
                 aria-hidden="true"
                 className="w-3.5 h-2 rounded-xs shrink-0"
@@ -1182,7 +1182,7 @@ export function DinoRunnerGame({
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          <span>{muted ? 'Звук выкл' : 'Звук вкл'}</span>
+          <span className="hidden sm:inline">{muted ? 'Звук выкл' : 'Звук вкл'}</span>
         </button>
       </div>
 

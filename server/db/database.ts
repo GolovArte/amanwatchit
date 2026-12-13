@@ -169,7 +169,8 @@ export function runMigrations(db: AppDatabase): void {
         'watched_milestone_bonus',
         'shop_purchase',
         'shop_sell',
-        'inventory_passive_bonus'
+        'inventory_passive_bonus',
+        'item_trade'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -396,10 +397,12 @@ export function runMigrations(db: AppDatabase): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      offered_item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE RESTRICT,
-      offered_quantity INTEGER NOT NULL CHECK (offered_quantity > 0),
+      offered_item_id TEXT REFERENCES shop_items(id) ON DELETE RESTRICT,
+      offered_quantity INTEGER NOT NULL DEFAULT 0 CHECK (offered_quantity >= 0),
+      offered_coins INTEGER NOT NULL DEFAULT 0 CHECK (offered_coins >= 0),
       requested_item_id TEXT REFERENCES shop_items(id) ON DELETE RESTRICT,
       requested_quantity INTEGER NOT NULL DEFAULT 0 CHECK (requested_quantity >= 0),
+      requested_coins INTEGER NOT NULL DEFAULT 0 CHECK (requested_coins >= 0),
       note TEXT,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -669,7 +672,8 @@ export function runMigrations(db: AppDatabase): void {
       !coinTxSchemaRow.sql.includes("'watched_milestone_bonus'") ||
       !coinTxSchemaRow.sql.includes("'shop_purchase'") ||
       !coinTxSchemaRow.sql.includes("'shop_sell'") ||
-      !coinTxSchemaRow.sql.includes("'inventory_passive_bonus'"))
+      !coinTxSchemaRow.sql.includes("'inventory_passive_bonus'") ||
+      !coinTxSchemaRow.sql.includes("'item_trade'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
@@ -698,7 +702,8 @@ export function runMigrations(db: AppDatabase): void {
               'watched_milestone_bonus',
               'shop_purchase',
               'shop_sell',
-              'inventory_passive_bonus'
+              'inventory_passive_bonus',
+              'item_trade'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -882,6 +887,67 @@ export function runMigrations(db: AppDatabase): void {
       ON coin_transactions(user_id, reason, granted_date)
       WHERE reason = 'inventory_passive_bonus' AND granted_date IS NOT NULL;
   `);
+
+  // Idempotent migration for item_trades: support coins-for-items trades (nullable offered_item_id + offered_coins / requested_coins)
+  const itemTradesSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'item_trades'")
+    .get() as { sql: string } | undefined;
+
+  if (
+    itemTradesSchemaRow?.sql &&
+    (!itemTradesSchemaRow.sql.includes('offered_coins') ||
+      !itemTradesSchemaRow.sql.includes('requested_coins') ||
+      /offered_item_id\s+TEXT\s+NOT\s+NULL/i.test(itemTradesSchemaRow.sql))
+  ) {
+    const tradeCols = db
+      .prepare('PRAGMA table_info(item_trades)')
+      .all() as Array<{ name: string }>;
+    const hasOfferedCoins = tradeCols.some((c) => c.name === 'offered_coins');
+    const hasRequestedCoins = tradeCols.some((c) => c.name === 'requested_coins');
+
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateItemTrades = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE item_trades_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            offered_item_id TEXT REFERENCES shop_items(id) ON DELETE RESTRICT,
+            offered_quantity INTEGER NOT NULL DEFAULT 0 CHECK (offered_quantity >= 0),
+            offered_coins INTEGER NOT NULL DEFAULT 0 CHECK (offered_coins >= 0),
+            requested_item_id TEXT REFERENCES shop_items(id) ON DELETE RESTRICT,
+            requested_quantity INTEGER NOT NULL DEFAULT 0 CHECK (requested_quantity >= 0),
+            requested_coins INTEGER NOT NULL DEFAULT 0 CHECK (requested_coins >= 0),
+            note TEXT,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            resolved_at TEXT,
+            CHECK (sender_id != recipient_id)
+          );
+          INSERT INTO item_trades_new (
+            id, sender_id, recipient_id,
+            offered_item_id, offered_quantity, offered_coins,
+            requested_item_id, requested_quantity, requested_coins,
+            note, status, created_at, resolved_at
+          )
+          SELECT
+            id, sender_id, recipient_id,
+            offered_item_id, offered_quantity, ${hasOfferedCoins ? 'COALESCE(offered_coins, 0)' : '0'},
+            requested_item_id, requested_quantity, ${hasRequestedCoins ? 'COALESCE(requested_coins, 0)' : '0'},
+            note, status, created_at, resolved_at
+          FROM item_trades;
+          DROP TABLE item_trades;
+          ALTER TABLE item_trades_new RENAME TO item_trades;
+          CREATE INDEX IF NOT EXISTS idx_item_trades_sender_status ON item_trades(sender_id, status);
+          CREATE INDEX IF NOT EXISTS idx_item_trades_recipient_status ON item_trades(recipient_id, status);
+        `);
+      });
+      migrateItemTrades.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   // Idempotent migration for lot_bets: store lucky bet metadata and allow amount = 0 (×0 burns)
   const lotBetsSchemaRow = db

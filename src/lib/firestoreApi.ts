@@ -3602,6 +3602,14 @@ export const firestoreApi = {
       isGameRequest ? 'Дата прохождения' : 'Дата просмотра'
     );
     const rating = watchStatus === 'watched' ? parseOptionalRating(payload.rating) : null;
+    if (watchStatus === 'watched' && rating === null) {
+      throw new ApiError(
+        400,
+        isGameRequest
+          ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
+          : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+      );
+    }
     const notes =
       typeof payload.notes === 'string' && payload.notes.trim()
         ? payload.notes.trim().slice(0, 1000)
@@ -3831,6 +3839,24 @@ export const firestoreApi = {
 
     const nextRating =
       payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.data.rating;
+
+    if (nextStatus === 'watched' && nextRating === null) {
+      const isTransitioningToWatched = existing.data.watch_status !== 'watched';
+      const isClearingExistingRating = existing.data.rating !== null;
+      const isAuthorSubmittingEmptyRating =
+        existing.data.rating === null &&
+        payload.rating !== undefined &&
+        me.id === existing.data.added_by_user_id;
+
+      if (isTransitioningToWatched || isClearingExistingRating || isAuthorSubmittingEmptyRating) {
+        throw new ApiError(
+          400,
+          nextCategory === 'game'
+            ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
+            : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+        );
+      }
+    }
 
     const nextNotes =
       payload.notes !== undefined

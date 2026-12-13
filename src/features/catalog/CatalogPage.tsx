@@ -730,26 +730,26 @@ export function CatalogPage() {
       {/* Expanded Title Detail Modal (~67% viewport) */}
       {selectedDetailItem && (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="title-detail-modal-heading"
           {...detailBackdropClose}
         >
           <div
-            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"
+            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/60 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Optional subtle cinema backdrop banner */}
+            {/* Cinema backdrop banner */}
             {selectedDetailItem.title.backdrop_url && (
-              <div className="relative h-24 sm:h-32 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
+              <div className="relative h-32 sm:h-40 w-full shrink-0 overflow-hidden bg-transparent">
                 <img
                   src={selectedDetailItem.title.backdrop_url}
                   alt=""
                   aria-hidden="true"
-                  className="w-full h-full object-cover opacity-35"
+                  className="w-full h-full object-cover object-center opacity-85"
                 />
-                <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/20 via-[#141419]/65 to-[#141419]" />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent via-55% to-[#141419]/75" />
               </div>
             )}
 
@@ -759,13 +759,13 @@ export function CatalogPage() {
                 titleName={selectedDetailItem.title.name}
                 category={selectedDetailItem.category}
                 title={selectedDetailItem.title}
-                className="bg-[#0B0B0E]/80 backdrop-blur-sm py-2 px-3"
+                className="bg-[#0B0B0E]/70 backdrop-blur-md py-2 px-3"
               />
               <button
                 type="button"
                 onClick={() => setSelectedDetailItemId(null)}
                 aria-label="Закрыть карточку тайтла"
-                className="p-2 rounded-lg bg-[#0B0B0E]/75 border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+                className="p-2 rounded-lg bg-[#0B0B0E]/70 backdrop-blur-md border border-white/15 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/30 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -774,7 +774,7 @@ export function CatalogPage() {
             {/* Scrollable body */}
             <div
               className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-7 pb-6 ${
-                selectedDetailItem.title.backdrop_url ? '-mt-12 sm:-mt-14 relative z-[1]' : 'pt-6'
+                selectedDetailItem.title.backdrop_url ? '-mt-14 sm:-mt-16 relative z-[1]' : 'pt-6'
               }`}
             >
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-start">
@@ -813,7 +813,7 @@ export function CatalogPage() {
                   {/* Club reviews directly visible without scrolling */}
                   <section
                     aria-label="Отзывы пользователей"
-                    className="rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] p-3.5 space-y-2.5"
+                    className="rounded-xl bg-[#0B0B0E]/40 backdrop-blur-md border border-white/10 p-3.5 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="inline-flex items-center gap-1.5">
@@ -829,8 +829,8 @@ export function CatalogPage() {
 
                     {allWatchedReviewsQuery.isLoading ? (
                       <div className="space-y-2">
-                        <div className="h-14 rounded-lg bg-[#141419]/80 animate-pulse border border-white/[0.05]" />
-                        <div className="h-14 rounded-lg bg-[#141419]/80 animate-pulse border border-white/[0.05]" />
+                        <div className="h-14 rounded-lg bg-[#141419]/50 animate-pulse border border-white/[0.06]" />
+                        <div className="h-14 rounded-lg bg-[#141419]/50 animate-pulse border border-white/[0.06]" />
                       </div>
                     ) : allWatchedReviewsQuery.isError ? (
                       <p className="text-xs text-[#FCA5A5]">
@@ -859,7 +859,7 @@ export function CatalogPage() {
                           return (
                             <div
                               key={review.id}
-                              className="p-2.5 rounded-lg bg-[#141419]/85 border border-white/[0.06] space-y-1.5"
+                              className="p-2.5 rounded-lg bg-[#141419]/45 border border-white/[0.08] space-y-1.5"
                             >
                               <div className="flex items-center justify-between gap-2 text-xs">
                                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1092,7 +1092,7 @@ export function CatalogPage() {
                   </div>
 
                   {/* Auction / Investment Panel moved directly under "Почему стоит посмотреть" */}
-                  <div className="mt-5 p-4 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] space-y-3">
+                  <div className="mt-5 p-4 rounded-xl bg-[#0B0B0E]/40 backdrop-blur-md border border-white/10 space-y-3">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                       <div className="flex items-baseline gap-2">
                         <span className="text-xs text-[#9A968E]">Инвестировано</span>

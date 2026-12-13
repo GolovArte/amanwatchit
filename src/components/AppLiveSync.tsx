@@ -1,0 +1,320 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
+
+interface VersionPayload {
+  version?: string;
+  built_at?: string;
+}
+
+interface NotificationEventPayload {
+  scope?: 'shop' | 'trades' | 'all';
+  action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
+  announcement_id?: number;
+  trade_id?: number;
+}
+
+const CLIENT_BUILD_VERSION =
+  typeof __APP_BUILD_VERSION__ !== 'undefined' ? __APP_BUILD_VERSION__ : 'dev';
+
+const RELOAD_GUARD_STORAGE_KEY = 'ww_auto_reload_guard';
+const RELOAD_GUARD_WINDOW_MS = 30_000;
+const AUTO_RELOAD_COUNTDOWN_SEC = 3;
+const FALLBACK_POLL_INTERVAL_MS = 30_000;
+const FOCUS_CHECK_THROTTLE_MS = 5_000;
+
+function wasRecentlyReloadedFor(version: string): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(RELOAD_GUARD_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { version?: string; ts?: number };
+    return (
+      parsed.version === version &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts < RELOAD_GUARD_WINDOW_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markReloadAttempted(version: string): void {
+  try {
+    window.sessionStorage.setItem(
+      RELOAD_GUARD_STORAGE_KEY,
+      JSON.stringify({ version, ts: Date.now() })
+    );
+  } catch {
+    // ignore private browsing / storage quota errors
+  }
+}
+
+function clearReloadGuard(): void {
+  try {
+    window.sessionStorage.removeItem(RELOAD_GUARD_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Keeps every open browser tab synchronized with the server in real time:
+ * 1. Connects to `/api/v1/events` (SSE) with resilient fallback polling of `/api/v1/version`
+ *    and `/version.json`. As soon as a new build/version is deployed on the server, displays
+ *    a brief update notice and automatically reloads the page (immediately for hidden tabs).
+ * 2. Listens for server-pushed `notifications:updated` events (new shop announcements,
+ *    incoming/updated trades) and immediately refreshes notification queries without requiring
+ *    a manual page refresh.
+ */
+export function AppLiveSync() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  const [pendingVersion, setPendingVersion] = useState<string | null>(null);
+  const [countdown, setCountdown] = useState<number>(AUTO_RELOAD_COUNTDOWN_SEC);
+  const [autoReloadPaused, setAutoReloadPaused] = useState<boolean>(false);
+
+  const baselineVersionRef = useRef<string | null>(
+    CLIENT_BUILD_VERSION !== 'dev' ? CLIENT_BUILD_VERSION : null
+  );
+  const triggeredVersionRef = useRef<string | null>(null);
+  const lastCheckMsRef = useRef<number>(0);
+
+  const performReload = useCallback((version: string) => {
+    markReloadAttempted(version);
+    window.location.reload();
+  }, []);
+
+  const handleDetectedVersion = useCallback(
+    (incomingRaw: unknown) => {
+      if (typeof incomingRaw !== 'string') return;
+      const serverVersion = incomingRaw.trim();
+      if (!serverVersion) return;
+
+      // In dev mode (unbundled Vite), adopt the first server version as baseline so
+      // normal page loads never reload, while server restarts/redeploys still trigger update.
+      if (baselineVersionRef.current === null) {
+        baselineVersionRef.current = serverVersion;
+        return;
+      }
+
+      if (serverVersion === baselineVersionRef.current) {
+        clearReloadGuard();
+        return;
+      }
+
+      if (triggeredVersionRef.current === serverVersion) {
+        return;
+      }
+      triggeredVersionRef.current = serverVersion;
+
+      // Guard against reload loops if an upstream proxy serves stale HTML temporarily
+      if (wasRecentlyReloadedFor(serverVersion)) {
+        setAutoReloadPaused(true);
+        setPendingVersion(serverVersion);
+        return;
+      }
+
+      // Background tabs refresh immediately so they are already up to date when focused
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        performReload(serverVersion);
+        return;
+      }
+
+      setAutoReloadPaused(false);
+      setCountdown(AUTO_RELOAD_COUNTDOWN_SEC);
+      setPendingVersion(serverVersion);
+    },
+    [performReload]
+  );
+
+  // Automatic countdown & reload once a new deploy is detected on an active tab
+  useEffect(() => {
+    if (!pendingVersion || autoReloadPaused) return;
+
+    if (countdown <= 0) {
+      performReload(pendingVersion);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setCountdown((prev) => prev - 1);
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [pendingVersion, autoReloadPaused, countdown, performReload]);
+
+  // Fallback version check (API endpoint first, then static /version.json)
+  const checkServerVersion = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastCheckMsRef.current < FOCUS_CHECK_THROTTLE_MS) {
+        return;
+      }
+      lastCheckMsRef.current = now;
+
+      const endpoints = [`/api/v1/version?t=${now}`, `/version.json?t=${now}`];
+      for (const url of endpoints) {
+        try {
+          const res = await fetch(url, {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) continue;
+          const contentType = res.headers.get('content-type') ?? '';
+          if (!contentType.includes('application/json')) continue;
+          const data = (await res.json()) as VersionPayload;
+          if (typeof data?.version === 'string' && data.version.trim()) {
+            handleDetectedVersion(data.version);
+            return;
+          }
+        } catch {
+          // Try next fallback endpoint silently
+        }
+      }
+    },
+    [handleDetectedVersion]
+  );
+
+  // Live SSE connection for instant deploy detection & real-time notification push
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return;
+    }
+
+    let closed = false;
+    let hasOpenedBefore = false;
+    const source = new EventSource('/api/v1/events', { withCredentials: true });
+
+    const onOpen = () => {
+      if (closed) return;
+      if (hasOpenedBefore && user) {
+        // Re-sync notifications after any reconnect so nothing pushed during downtime is missed
+        void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
+      }
+      hasOpenedBefore = true;
+    };
+
+    const onVersion = (event: MessageEvent) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(String(event.data ?? '{}')) as VersionPayload;
+        handleDetectedVersion(parsed.version);
+      } catch {
+        // ignore malformed event
+      }
+    };
+
+    const onNotificationsUpdated = (event: MessageEvent) => {
+      if (closed) return;
+      let payload: NotificationEventPayload = {};
+      try {
+        payload = JSON.parse(String(event.data ?? '{}')) as NotificationEventPayload;
+      } catch {
+        payload = {};
+      }
+
+      void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
+      if (payload.scope === 'shop' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['admin-shop-announcement'] });
+      }
+      if (payload.scope === 'trades' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+      }
+    };
+
+    source.addEventListener('open', onOpen);
+    source.addEventListener('version', onVersion as EventListener);
+    source.addEventListener('notifications:updated', onNotificationsUpdated as EventListener);
+
+    return () => {
+      closed = true;
+      source.removeEventListener('open', onOpen);
+      source.removeEventListener('version', onVersion as EventListener);
+      source.removeEventListener('notifications:updated', onNotificationsUpdated as EventListener);
+      source.close();
+    };
+  }, [user?.id, queryClient, handleDetectedVersion]);
+
+  // Fallback version checks on visibility/focus/online, periodic safety check, and stale-chunk recovery
+  useEffect(() => {
+    void checkServerVersion(true);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkServerVersion(false);
+        if (user) {
+          void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
+        }
+      }
+    };
+
+    const onFocusOrOnline = () => {
+      void checkServerVersion(false);
+    };
+
+    const onPreloadError = () => {
+      // Dynamic JS chunk disappeared after a new deploy -> verify version & reload
+      void checkServerVersion(true);
+    };
+
+    const pollId = window.setInterval(() => {
+      void checkServerVersion(true);
+    }, FALLBACK_POLL_INTERVAL_MS);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+    window.addEventListener('vite:preloadError', onPreloadError);
+
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+      window.removeEventListener('vite:preloadError', onPreloadError);
+    };
+  }, [checkServerVersion, queryClient, user]);
+
+  if (!pendingVersion) {
+    return null;
+  }
+
+  return (
+    <div
+      role="status"
+      aria-live="assertive"
+      className="fixed top-4 right-4 z-[70] max-w-sm w-[calc(100vw-2rem)] rounded-xl border border-[#D4A853]/45 bg-[#14141A]/95 backdrop-blur-xl px-4 py-3.5 shadow-2xl text-[#F5F3EE]"
+    >
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 w-8 h-8 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/12 text-[#D4A853] flex items-center justify-center shrink-0">
+          <RefreshCw className={`w-4 h-4 ${autoReloadPaused ? '' : 'animate-spin'}`} />
+        </div>
+        <div className="min-w-0 flex-1 space-y-2">
+          <div>
+            <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+              Вышла новая версия сайта
+            </p>
+            <p className="mt-0.5 text-xs text-[#9A968E] leading-relaxed">
+              {autoReloadPaused
+                ? 'Нажмите кнопку ниже, чтобы загрузить актуальную версию.'
+                : `Страница автоматически обновится через ${Math.max(1, countdown)} сек…`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => performReload(pendingVersion)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Обновить сейчас</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

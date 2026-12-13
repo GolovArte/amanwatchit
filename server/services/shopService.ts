@@ -171,16 +171,18 @@ interface TradeJoinedRow {
   sender_username: string;
   recipient_id: number;
   recipient_username: string;
-  offered_item_id: string;
-  offered_item_name: string;
-  offered_item_icon_key: string;
+  offered_item_id: string | null;
+  offered_item_name: string | null;
+  offered_item_icon_key: string | null;
   offered_item_icon_url: string | null;
   offered_quantity: number;
+  offered_coins: number;
   requested_item_id: string | null;
   requested_item_name: string | null;
   requested_item_icon_key: string | null;
   requested_item_icon_url: string | null;
   requested_quantity: number;
+  requested_coins: number;
   note: string | null;
   created_at: string;
   resolved_at: string | null;
@@ -385,6 +387,28 @@ function getLockedOutgoingQuantity(db: AppDatabase, userId: number, itemId: stri
     )
     .get(userId, itemId) as { locked: number } | undefined;
   return row?.locked ?? 0;
+}
+
+function getLockedOutgoingCoins(db: AppDatabase, userId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(offered_coins), 0) AS locked
+       FROM item_trades
+       WHERE sender_id = ? AND status = 'pending'`
+    )
+    .get(userId) as { locked: number } | undefined;
+  return row?.locked ?? 0;
+}
+
+function validateTradeCoins(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return 0;
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 0 || num > 1_000_000) {
+    throw new AppError(400, 'Сумма е-баллов в обмене должна быть целым числом от 0 до 1 000 000.');
+  }
+  return num;
 }
 
 function getOwnedQuantity(db: AppDatabase, userId: number, itemId: string): number {
@@ -1273,18 +1297,20 @@ function getTradeByIdHydrated(db: AppDatabase, tradeId: number): ItemTradeDTO {
          osi.icon_key AS offered_item_icon_key,
          osi.icon_url AS offered_item_icon_url,
          it.offered_quantity,
+         it.offered_coins,
          it.requested_item_id,
          rsi.name AS requested_item_name,
          rsi.icon_key AS requested_item_icon_key,
          rsi.icon_url AS requested_item_icon_url,
          it.requested_quantity,
+         it.requested_coins,
          it.note,
          it.created_at,
          it.resolved_at
        FROM item_trades it
        JOIN users su ON su.id = it.sender_id
        JOIN users ru ON ru.id = it.recipient_id
-       JOIN shop_items osi ON osi.id = it.offered_item_id
+       LEFT JOIN shop_items osi ON osi.id = it.offered_item_id
        LEFT JOIN shop_items rsi ON rsi.id = it.requested_item_id
        WHERE it.id = ?`
     )
@@ -1301,16 +1327,18 @@ function getTradeByIdHydrated(db: AppDatabase, tradeId: number): ItemTradeDTO {
     sender_username: row.sender_username,
     recipient_id: row.recipient_id,
     recipient_username: row.recipient_username,
-    offered_item_id: row.offered_item_id,
-    offered_item_name: row.offered_item_name,
-    offered_item_icon_key: row.offered_item_icon_key,
+    offered_item_id: row.offered_item_id ?? null,
+    offered_item_name: row.offered_item_name ?? null,
+    offered_item_icon_key: row.offered_item_icon_key ?? null,
     offered_item_icon_url: row.offered_item_icon_url ?? null,
-    offered_quantity: row.offered_quantity,
+    offered_quantity: row.offered_quantity ?? 0,
+    offered_coins: row.offered_coins ?? 0,
     requested_item_id: row.requested_item_id ?? null,
     requested_item_name: row.requested_item_name ?? null,
     requested_item_icon_key: row.requested_item_icon_key ?? null,
     requested_item_icon_url: row.requested_item_icon_url ?? null,
     requested_quantity: row.requested_quantity ?? 0,
+    requested_coins: row.requested_coins ?? 0,
     note: row.note ?? null,
     created_at: row.created_at,
     resolved_at: row.resolved_at ?? null,
@@ -1415,18 +1443,20 @@ export function listUserTrades(db: AppDatabase, userId: number, limit = 100): It
          osi.icon_key AS offered_item_icon_key,
          osi.icon_url AS offered_item_icon_url,
          it.offered_quantity,
+         it.offered_coins,
          it.requested_item_id,
          rsi.name AS requested_item_name,
          rsi.icon_key AS requested_item_icon_key,
          rsi.icon_url AS requested_item_icon_url,
          it.requested_quantity,
+         it.requested_coins,
          it.note,
          it.created_at,
          it.resolved_at
        FROM item_trades it
        JOIN users su ON su.id = it.sender_id
        JOIN users ru ON ru.id = it.recipient_id
-       JOIN shop_items osi ON osi.id = it.offered_item_id
+       LEFT JOIN shop_items osi ON osi.id = it.offered_item_id
        LEFT JOIN shop_items rsi ON rsi.id = it.requested_item_id
        WHERE it.sender_id = ? OR it.recipient_id = ?
        ORDER BY CASE WHEN it.status = 'pending' THEN 0 ELSE 1 END ASC, it.id DESC
@@ -1441,16 +1471,18 @@ export function listUserTrades(db: AppDatabase, userId: number, limit = 100): It
     sender_username: row.sender_username,
     recipient_id: row.recipient_id,
     recipient_username: row.recipient_username,
-    offered_item_id: row.offered_item_id,
-    offered_item_name: row.offered_item_name,
-    offered_item_icon_key: row.offered_item_icon_key,
+    offered_item_id: row.offered_item_id ?? null,
+    offered_item_name: row.offered_item_name ?? null,
+    offered_item_icon_key: row.offered_item_icon_key ?? null,
     offered_item_icon_url: row.offered_item_icon_url ?? null,
-    offered_quantity: row.offered_quantity,
+    offered_quantity: row.offered_quantity ?? 0,
+    offered_coins: row.offered_coins ?? 0,
     requested_item_id: row.requested_item_id ?? null,
     requested_item_name: row.requested_item_name ?? null,
     requested_item_icon_key: row.requested_item_icon_key ?? null,
     requested_item_icon_url: row.requested_item_icon_url ?? null,
     requested_quantity: row.requested_quantity ?? 0,
+    requested_coins: row.requested_coins ?? 0,
     note: row.note ?? null,
     created_at: row.created_at,
     resolved_at: row.resolved_at ?? null,
@@ -1461,23 +1493,25 @@ function assertTransferLimits(
   db: AppDatabase,
   senderId: number,
   recipientId: number,
-  offeredDef: ShopItemDefinition,
+  offeredDef: ShopItemDefinition | null,
   offeredQty: number,
   requestedDef: ShopItemDefinition | null,
   requestedQty: number
 ): void {
-  const sameItem = Boolean(requestedDef && requestedDef.id === offeredDef.id);
+  const sameItem = Boolean(offeredDef && requestedDef && requestedDef.id === offeredDef.id);
 
   // Check recipient's resulting quantity of offered item
-  const recipientOfferedLimit = getEffectiveLimit(offeredDef);
-  if (recipientOfferedLimit !== null) {
-    const recipientCurrent = getOwnedQuantity(db, recipientId, offeredDef.id);
-    const recipientAfter = recipientCurrent + offeredQty - (sameItem ? requestedQty : 0);
-    if (recipientAfter > recipientOfferedLimit) {
-      throw new AppError(
-        400,
-        `У получателя будет превышен лимит владения предметом «${offeredDef.name}» (максимум ${recipientOfferedLimit} шт.).`
-      );
+  if (offeredDef && offeredQty > 0) {
+    const recipientOfferedLimit = getEffectiveLimit(offeredDef);
+    if (recipientOfferedLimit !== null) {
+      const recipientCurrent = getOwnedQuantity(db, recipientId, offeredDef.id);
+      const recipientAfter = recipientCurrent + offeredQty - (sameItem ? requestedQty : 0);
+      if (recipientAfter > recipientOfferedLimit) {
+        throw new AppError(
+          400,
+          `У получателя будет превышен лимит владения предметом «${offeredDef.name}» (максимум ${recipientOfferedLimit} шт.).`
+        );
+      }
     }
   }
 
@@ -1504,8 +1538,10 @@ export function createItemTrade(
     recipient_user_id?: unknown;
     offered_item_id?: unknown;
     offered_quantity?: unknown;
+    offered_coins?: unknown;
     requested_item_id?: unknown;
     requested_quantity?: unknown;
+    requested_coins?: unknown;
     note?: unknown;
   }
 ): ItemTradeDTO {
@@ -1517,8 +1553,18 @@ export function createItemTrade(
     throw new AppError(400, 'Нельзя отправить предложение обмена самому себе.');
   }
 
-  const offeredItemId = validateItemId(payload.offered_item_id);
-  const offeredQuantity = validateQuantity(payload.offered_quantity);
+  let offeredItemId: string | null = null;
+  let offeredQuantity = 0;
+  if (
+    payload.offered_item_id !== undefined &&
+    payload.offered_item_id !== null &&
+    String(payload.offered_item_id).trim() !== ''
+  ) {
+    offeredItemId = validateItemId(payload.offered_item_id);
+    offeredQuantity = validateQuantity(payload.offered_quantity);
+  }
+
+  const offeredCoins = validateTradeCoins(payload.offered_coins);
 
   let requestedItemId: string | null = null;
   let requestedQuantity = 0;
@@ -1531,7 +1577,30 @@ export function createItemTrade(
     requestedQuantity = validateQuantity(payload.requested_quantity);
   }
 
-  if (requestedItemId === offeredItemId && requestedQuantity === offeredQuantity) {
+  const requestedCoins = validateTradeCoins(payload.requested_coins);
+
+  if (!offeredItemId && offeredCoins <= 0) {
+    throw new AppError(400, 'Укажите предмет или сумму е-баллов, которую вы отдаёте.');
+  }
+
+  if (offeredCoins > 0 && requestedCoins > 0) {
+    throw new AppError(400, 'Нельзя указывать е-баллы с обеих сторон обмена одновременно.');
+  }
+
+  if (!offeredItemId && offeredCoins > 0 && !requestedItemId) {
+    throw new AppError(
+      400,
+      'Чтобы обменять е-баллы, выберите предмет участника, который хотите получить взамен.'
+    );
+  }
+
+  if (
+    offeredItemId &&
+    requestedItemId === offeredItemId &&
+    requestedQuantity === offeredQuantity &&
+    offeredCoins === 0 &&
+    requestedCoins === 0
+  ) {
     throw new AppError(400, 'Нельзя обменять одинаковые предметы в равном количестве.');
   }
 
@@ -1549,8 +1618,8 @@ export function createItemTrade(
 
   const tx = db.transaction(() => {
     const sender = db
-      .prepare('SELECT id, is_active FROM users WHERE id = ?')
-      .get(senderId) as { id: number; is_active: number } | undefined;
+      .prepare('SELECT id, is_active, coins_balance FROM users WHERE id = ?')
+      .get(senderId) as { id: number; is_active: number; coins_balance: number } | undefined;
     if (!sender || !sender.is_active) {
       throw new AppError(403, 'Ваш аккаунт недоступен для обмена.');
     }
@@ -1574,27 +1643,43 @@ export function createItemTrade(
       );
     }
 
-    const offeredRow = db
-      .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
-      .get(offeredItemId) as ShopItemRow | undefined;
-    if (!offeredRow) {
-      throw new AppError(404, 'Предлагаемый предмет не найден.');
-    }
-    const offeredDef = mapRowToDefinition(offeredRow);
-    if (!offeredDef.tradable) {
-      throw new AppError(400, `Предмет «${offeredDef.name}» нельзя обменивать между игроками.`);
+    if (offeredCoins > 0) {
+      const lockedCoins = getLockedOutgoingCoins(db, senderId);
+      const availableCoins = Math.max(0, sender.coins_balance - lockedCoins);
+      if (availableCoins < offeredCoins) {
+        throw new AppError(
+          400,
+          availableCoins <= 0
+            ? 'У вас нет свободных е-баллов для обмена.'
+            : `Для обмена доступно только ${availableCoins.toLocaleString('ru-RU')} Е.`
+        );
+      }
     }
 
-    const senderOwned = getOwnedQuantity(db, senderId, offeredItemId);
-    const senderLocked = getLockedOutgoingQuantity(db, senderId, offeredItemId);
-    const senderAvailable = senderOwned - senderLocked;
-    if (senderAvailable < offeredQuantity) {
-      throw new AppError(
-        400,
-        senderAvailable <= 0
-          ? 'У вас нет свободных экземпляров этого предмета для обмена.'
-          : `Для обмена доступно только ${senderAvailable} шт. этого предмета.`
-      );
+    let offeredDef: ShopItemDefinition | null = null;
+    if (offeredItemId) {
+      const offeredRow = db
+        .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+        .get(offeredItemId) as ShopItemRow | undefined;
+      if (!offeredRow) {
+        throw new AppError(404, 'Предлагаемый предмет не найден.');
+      }
+      offeredDef = mapRowToDefinition(offeredRow);
+      if (!offeredDef.tradable) {
+        throw new AppError(400, `Предмет «${offeredDef.name}» нельзя обменивать между игроками.`);
+      }
+
+      const senderOwned = getOwnedQuantity(db, senderId, offeredItemId);
+      const senderLocked = getLockedOutgoingQuantity(db, senderId, offeredItemId);
+      const senderAvailable = senderOwned - senderLocked;
+      if (senderAvailable < offeredQuantity) {
+        throw new AppError(
+          400,
+          senderAvailable <= 0
+            ? 'У вас нет свободных экземпляров этого предмета для обмена.'
+            : `Для обмена доступно только ${senderAvailable} шт. этого предмета.`
+        );
+      }
     }
 
     let requestedDef: ShopItemDefinition | null = null;
@@ -1634,19 +1719,21 @@ export function createItemTrade(
       .prepare(
         `INSERT INTO item_trades (
            sender_id, recipient_id,
-           offered_item_id, offered_quantity,
-           requested_item_id, requested_quantity,
+           offered_item_id, offered_quantity, offered_coins,
+           requested_item_id, requested_quantity, requested_coins,
            note, status
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
       )
       .run(
         senderId,
         recipientId,
         offeredItemId,
         offeredQuantity,
+        offeredCoins,
         requestedItemId,
         requestedQuantity,
+        requestedCoins,
         cleanNote
       );
 
@@ -1665,10 +1752,12 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
           id: number;
           sender_id: number;
           recipient_id: number;
-          offered_item_id: string;
+          offered_item_id: string | null;
           offered_quantity: number;
+          offered_coins: number;
           requested_item_id: string | null;
           requested_quantity: number;
+          requested_coins: number;
           status: ItemTradeStatus;
         }
       | undefined;
@@ -1683,15 +1772,21 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
       throw new AppError(400, 'Этот обмен уже завершён или отменён.');
     }
 
-    const offeredRow = db
-      .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
-      .get(trade.offered_item_id) as ShopItemRow | undefined;
-    if (!offeredRow) {
-      throw new AppError(404, 'Предлагаемый предмет больше не существует.');
-    }
-    const offeredDef = mapRowToDefinition(offeredRow);
-    if (!offeredDef.tradable) {
-      throw new AppError(400, `Администратор отключил обмен для предмета «${offeredDef.name}».`);
+    const offeredCoins = trade.offered_coins ?? 0;
+    const requestedCoins = trade.requested_coins ?? 0;
+
+    let offeredDef: ShopItemDefinition | null = null;
+    if (trade.offered_item_id && trade.offered_quantity > 0) {
+      const offeredRow = db
+        .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si WHERE si.id = ?`)
+        .get(trade.offered_item_id) as ShopItemRow | undefined;
+      if (!offeredRow) {
+        throw new AppError(404, 'Предлагаемый предмет больше не существует.');
+      }
+      offeredDef = mapRowToDefinition(offeredRow);
+      if (!offeredDef.tradable) {
+        throw new AppError(400, `Администратор отключил обмен для предмета «${offeredDef.name}».`);
+      }
     }
 
     let requestedDef: ShopItemDefinition | null = null;
@@ -1712,9 +1807,14 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
     }
 
     // Verify both parties still own the required quantities
-    const senderOwned = getOwnedQuantity(db, trade.sender_id, trade.offered_item_id);
-    if (senderOwned < trade.offered_quantity) {
-      throw new AppError(400, 'У отправителя больше нет нужного количества предлагаемого предмета.');
+    if (offeredDef && trade.offered_quantity > 0) {
+      const senderOwned = getOwnedQuantity(db, trade.sender_id, offeredDef.id);
+      if (senderOwned < trade.offered_quantity) {
+        throw new AppError(
+          400,
+          'У отправителя больше нет нужного количества предлагаемого предмета.'
+        );
+      }
     }
 
     if (requestedDef && trade.requested_quantity > 0) {
@@ -1724,6 +1824,31 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
         throw new AppError(
           400,
           `У вас недостаточно свободных экземпляров предмета «${requestedDef.name}» для завершения обмена.`
+        );
+      }
+    }
+
+    // Verify balances when coins are part of the trade
+    if (offeredCoins > 0) {
+      const senderRow = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(trade.sender_id) as { coins_balance: number } | undefined;
+      if (!senderRow || senderRow.coins_balance < offeredCoins) {
+        throw new AppError(
+          400,
+          'У отправителя недостаточно е-баллов на балансе для завершения обмена.'
+        );
+      }
+    }
+
+    if (requestedCoins > 0) {
+      const recipientRow = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(recipientId) as { coins_balance: number } | undefined;
+      if (!recipientRow || recipientRow.coins_balance < requestedCoins) {
+        throw new AppError(
+          400,
+          `У вас недостаточно е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
         );
       }
     }
@@ -1750,16 +1875,73 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
       throw new AppError(400, 'Этот обмен уже был обработан.');
     }
 
-    // Perform atomic swap
-    decrementInventory(db, trade.sender_id, trade.offered_item_id, trade.offered_quantity);
-    incrementInventory(db, recipientId, trade.offered_item_id, trade.offered_quantity);
+    // Perform atomic item swap
+    if (offeredDef && trade.offered_quantity > 0) {
+      decrementInventory(db, trade.sender_id, offeredDef.id, trade.offered_quantity);
+      incrementInventory(db, recipientId, offeredDef.id, trade.offered_quantity);
+    }
 
     if (requestedDef && trade.requested_quantity > 0) {
       decrementInventory(db, recipientId, requestedDef.id, trade.requested_quantity);
       incrementInventory(db, trade.sender_id, requestedDef.id, trade.requested_quantity);
     }
 
-    if (isCosmeticEffect(offeredDef.effect_type)) {
+    // Perform atomic coin transfer + audit ledger entries
+    if (offeredCoins > 0) {
+      const debitRes = db
+        .prepare(
+          'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
+        )
+        .run(offeredCoins, trade.sender_id, offeredCoins);
+      if (debitRes.changes !== 1) {
+        throw new AppError(
+          400,
+          'У отправителя недостаточно е-баллов на балансе для завершения обмена.'
+        );
+      }
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        offeredCoins,
+        recipientId
+      );
+      const relatedItemId = requestedDef?.id ?? offeredDef?.id ?? null;
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+         VALUES (?, ?, 'item_trade', ?)`
+      ).run(trade.sender_id, -offeredCoins, relatedItemId);
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+         VALUES (?, ?, 'item_trade', ?)`
+      ).run(recipientId, offeredCoins, relatedItemId);
+    }
+
+    if (requestedCoins > 0) {
+      const debitRes = db
+        .prepare(
+          'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
+        )
+        .run(requestedCoins, recipientId, requestedCoins);
+      if (debitRes.changes !== 1) {
+        throw new AppError(
+          400,
+          `У вас недостаточно е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
+        );
+      }
+      db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+        requestedCoins,
+        trade.sender_id
+      );
+      const relatedItemId = offeredDef?.id ?? requestedDef?.id ?? null;
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+         VALUES (?, ?, 'item_trade', ?)`
+      ).run(recipientId, -requestedCoins, relatedItemId);
+      db.prepare(
+        `INSERT INTO coin_transactions (user_id, amount, reason, related_shop_item_id)
+         VALUES (?, ?, 'item_trade', ?)`
+      ).run(trade.sender_id, requestedCoins, relatedItemId);
+    }
+
+    if (offeredDef && isCosmeticEffect(offeredDef.effect_type)) {
       reconcileUserMiniGameCosmetics(db, trade.sender_id);
     }
     if (requestedDef && isCosmeticEffect(requestedDef.effect_type)) {

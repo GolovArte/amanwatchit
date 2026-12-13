@@ -7,6 +7,7 @@ import { createApiApp } from './server/app.ts';
 import { createDatabase } from './server/db/database.ts';
 import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
+import { RealtimeHub } from './server/services/realtimeHub.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
 async function startServer() {
@@ -27,7 +28,8 @@ async function startServer() {
   // Start idempotent daily bonus scheduler
   startDailyBonusScheduler(db);
 
-  const app = createApiApp(db);
+  const realtimeHub = new RealtimeHub();
+  const app = createApiApp(db, { realtimeHub });
 
   const isProd = process.env.NODE_ENV === 'production';
 
@@ -39,10 +41,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.endsWith('/index.html') || normalized.endsWith('/version.json')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         res.sendFile(indexPath);
       } else {
         res.status(404).json({ detail: 'Фронтенд не собран. Выполните npm run build.' });
@@ -59,6 +77,7 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Получен сигнал ${signal}, завершаем работу сервера...`);
+    realtimeHub.closeAll();
     server.close(() => {
       try {
         db.close();

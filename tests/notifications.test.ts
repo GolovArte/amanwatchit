@@ -1,7 +1,9 @@
+import http from 'http';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
+import { RealtimeHub } from '../server/services/realtimeHub.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -188,5 +190,90 @@ describe('Система уведомлений сайта (обмены и но
     const bobAfterCancel = await bobAgent.get('/api/v1/notifications').expect(200);
     expect(bobAfterCancel.body.trade_notification.active).toBe(false);
     expect(bobAfterCancel.body.trade_notification.pending_count).toBe(0);
+  });
+
+  it('отдаёт актуальную версию приложения с no-store и мгновенно пушит события версий и уведомлений по SSE', async () => {
+    const db = createDatabase(':memory:');
+    let currentVersion = { version: 'build-v1', built_at: '2026-12-13T10:00:00.000Z' };
+    const realtimeHub = new RealtimeHub(() => currentVersion);
+    const app = createApiApp(db, {
+      realtimeHub,
+      getVersion: () => currentVersion,
+    });
+
+    // 1. Version endpoint returns uncached authoritative version
+    const versionRes = await request(app).get('/api/v1/version').expect(200);
+    expect(versionRes.body).toEqual(currentVersion);
+    expect(versionRes.headers['cache-control']).toContain('no-store');
+
+    // Set up admin + Alice + Bob on real ephemeral HTTP server for live SSE stream testing
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const adminAgent = request.agent(server);
+      await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'sse_admin', password: 'password123' })
+        .expect(201);
+
+      const bobAgent = request.agent(server);
+      const bobReg = await bobAgent
+        .post('/api/v1/auth/register')
+        .send({ username: 'sse_bob', password: 'password123', accepted_terms: true })
+        .expect(201);
+      const rawSetCookie = bobReg.headers['set-cookie'] as string | string[] | undefined;
+      const firstCookie = Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie;
+      const bobCookie = firstCookie?.split(';')[0] ?? '';
+      expect(bobCookie).toContain('ww_session=');
+
+      const receivedChunks: string[] = [];
+      const sseConnected = new Promise<void>((resolve, reject) => {
+        const req = http.get(
+          `${baseUrl}/api/v1/events`,
+          { headers: { Cookie: bobCookie } },
+          (res) => {
+            expect(res.statusCode).toBe(200);
+            expect(res.headers['content-type']).toContain('text/event-stream');
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => {
+              receivedChunks.push(chunk);
+              if (receivedChunks.join('').includes('build-v1')) {
+                resolve();
+              }
+            });
+          }
+        );
+        req.on('error', reject);
+      });
+
+      await sseConnected;
+
+      // 2. Admin publishes a shop announcement -> Bob receives instant SSE push without manual refresh
+      await adminAgent
+        .post('/api/v1/admin/notifications/shop')
+        .send({ message: 'Срочное обновление витрины!' })
+        .expect(201);
+
+      // 3. New deploy version arrives -> all connected SSE clients immediately receive `event: version`
+      currentVersion = { version: 'build-v2', built_at: '2026-12-13T10:05:00.000Z' };
+      realtimeHub.broadcastVersion(currentVersion);
+
+      // Wait briefly for chunks to flush over loopback
+      await new Promise((r) => setTimeout(r, 80));
+
+      const fullStream = receivedChunks.join('');
+      expect(fullStream).toContain('event: version');
+      expect(fullStream).toContain('"version":"build-v1"');
+      expect(fullStream).toContain('event: notifications:updated');
+      expect(fullStream).toContain('"scope":"shop"');
+      expect(fullStream).toContain('"action":"published"');
+      expect(fullStream).toContain('"version":"build-v2"');
+    } finally {
+      realtimeHub.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

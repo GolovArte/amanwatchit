@@ -1,9 +1,10 @@
-import { useMemo, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
+import { useToast } from './Layout';
 
 interface MarqueeItem {
   id: string;
@@ -15,15 +16,76 @@ interface MarqueeItem {
 
 export function NotificationMarqueeBar() {
   const { user } = useAuth();
+  const { notify } = useToast();
+
+  const initializedRef = useRef(false);
+  const lastShopAnnouncementIdRef = useRef<number | null>(null);
+  const lastTradeIdRef = useRef<number | null>(null);
 
   const notificationsQuery = useQuery({
     queryKey: ['site-notifications', user?.id ?? null],
     queryFn: api.getNotifications,
     enabled: Boolean(user),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
     refetchOnWindowFocus: true,
-    staleTime: 5_000,
+    staleTime: 0,
   });
+
+  // Reset tracking when switching user session
+  useEffect(() => {
+    initializedRef.current = false;
+    lastShopAnnouncementIdRef.current = null;
+    lastTradeIdRef.current = null;
+  }, [user?.id]);
+
+  // Automatically surface newly pushed notifications (reveal sticky header + show toast)
+  // without requiring any manual page refresh.
+  useEffect(() => {
+    const data = notificationsQuery.data;
+    if (!user || !data) return;
+
+    const currentShopId =
+      data.shop_notification.active && data.shop_notification.announcement
+        ? data.shop_notification.announcement.id
+        : null;
+    const currentTradeId = data.trade_notification.active
+      ? (data.trade_notification.latest_trade_id ?? null)
+      : null;
+
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      lastShopAnnouncementIdRef.current = currentShopId;
+      lastTradeIdRef.current = currentTradeId;
+      return;
+    }
+
+    let hasNewNotification = false;
+
+    if (
+      currentShopId !== null &&
+      currentShopId !== lastShopAnnouncementIdRef.current &&
+      data.shop_notification.announcement
+    ) {
+      hasNewNotification = true;
+      notify(`Магазин: ${data.shop_notification.announcement.message}`, 'info');
+    }
+
+    if (
+      currentTradeId !== null &&
+      currentTradeId !== lastTradeIdRef.current &&
+      data.trade_notification.message
+    ) {
+      hasNewNotification = true;
+      notify(`Обмен: ${data.trade_notification.message}`, 'info');
+    }
+
+    lastShopAnnouncementIdRef.current = currentShopId;
+    lastTradeIdRef.current = currentTradeId;
+
+    if (hasNewNotification && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ww:reveal-header'));
+    }
+  }, [notificationsQuery.data, user, notify]);
 
   const items = useMemo<MarqueeItem[]>(() => {
     const data = notificationsQuery.data;

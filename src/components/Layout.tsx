@@ -116,8 +116,16 @@ export function Layout() {
       }
     };
 
+    const handleRevealHeader = () => {
+      setHeaderHidden(false);
+    };
+
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    window.addEventListener('ww:reveal-header', handleRevealHeader);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('ww:reveal-header', handleRevealHeader);
+    };
   }, [mobileMenuOpen]);
 
   const handleLogout = async () => {

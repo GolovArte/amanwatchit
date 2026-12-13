@@ -129,6 +129,8 @@ import {
   markTradesNotificationSeen,
   publishShopAnnouncement,
 } from './services/notificationService.ts';
+import { RealtimeHub } from './services/realtimeHub.ts';
+import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -138,6 +140,8 @@ export interface CreateAppOptions {
   tmdbClient?: TmdbClient;
   igdbClient?: IgdbClient;
   shopImageFetcher?: ShopImageFetcher;
+  realtimeHub?: RealtimeHub;
+  getVersion?: () => AppVersionInfo;
 }
 
 function parsePositiveIntParam(raw: string | string[] | undefined, label: string): number {
@@ -157,6 +161,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const app = express();
   const tmdbClient = options.tmdbClient ?? new TmdbClient();
   const igdbClient = options.igdbClient ?? new IgdbClient();
+  const getVersion = options.getVersion ?? getCurrentAppVersion;
+  const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -292,6 +298,18 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       igdb_configured: igdbClient.isConfigured(),
       daily_coins_amount: getDailyCoinsAmount(),
     });
+  });
+
+  // Authoritative build/deploy version endpoint (always uncached)
+  router.get('/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.json(getVersion());
+  });
+
+  // Real-time Server-Sent Events stream (deploy version sync + live notifications)
+  router.get('/events', (req: AuthenticatedRequest, res) => {
+    realtimeHub.attachClient(req, res, req.currentUser?.id ?? null);
   });
 
   // Setup status for first-run admin bootstrap
@@ -1227,7 +1245,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post('/shop/trades', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
-      res.status(201).json(createItemTrade(db, req.currentUser!.id, req.body ?? {}));
+      const created = createItemTrade(db, req.currentUser!.id, req.body ?? {});
+      realtimeHub.notifyUsers([created.recipient_id, created.sender_id], {
+        scope: 'trades',
+        action: 'created',
+        trade_id: created.id,
+      });
+      res.status(201).json(created);
     } catch (err) {
       next(err);
     }
@@ -1236,7 +1260,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/shop/trades/:tradeId/accept', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
-      res.json(acceptItemTrade(db, req.currentUser!.id, tradeId));
+      const updated = acceptItemTrade(db, req.currentUser!.id, tradeId);
+      realtimeHub.notifyUsers([updated.sender_id, updated.recipient_id], {
+        scope: 'trades',
+        action: 'updated',
+        trade_id: updated.id,
+      });
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1245,7 +1275,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/shop/trades/:tradeId/reject', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
-      res.json(rejectItemTrade(db, req.currentUser!.id, tradeId));
+      const updated = rejectItemTrade(db, req.currentUser!.id, tradeId);
+      realtimeHub.notifyUsers([updated.sender_id, updated.recipient_id], {
+        scope: 'trades',
+        action: 'updated',
+        trade_id: updated.id,
+      });
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1254,7 +1290,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/shop/trades/:tradeId/cancel', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const tradeId = parsePositiveIntParam(req.params.tradeId, 'trade_id');
-      res.json(cancelItemTrade(db, req.currentUser!.id, tradeId));
+      const updated = cancelItemTrade(db, req.currentUser!.id, tradeId);
+      realtimeHub.notifyUsers([updated.sender_id, updated.recipient_id], {
+        scope: 'trades',
+        action: 'updated',
+        trade_id: updated.id,
+      });
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1321,7 +1363,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post('/notifications/trades/seen', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
-      res.json(markTradesNotificationSeen(db, req.currentUser!.id));
+      const updated = markTradesNotificationSeen(db, req.currentUser!.id);
+      realtimeHub.notifyUsers([req.currentUser!.id], { scope: 'trades', action: 'seen' });
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1329,7 +1373,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post('/notifications/shop/seen', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
-      res.json(markShopNotificationSeen(db, req.currentUser!.id));
+      const updated = markShopNotificationSeen(db, req.currentUser!.id);
+      realtimeHub.notifyUsers([req.currentUser!.id], { scope: 'shop', action: 'seen' });
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1346,6 +1392,11 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/admin/notifications/shop', requireAdmin, (req: AuthenticatedRequest, res, next) => {
     try {
       const announcement = publishShopAnnouncement(db, req.currentUser!.id, req.body?.message);
+      realtimeHub.notifyAllAuthenticated({
+        scope: 'shop',
+        action: 'published',
+        announcement_id: announcement.id,
+      });
       res.status(201).json({ announcement });
     } catch (err) {
       next(err);
@@ -1354,7 +1405,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.delete('/admin/notifications/shop', requireAdmin, (_req, res, next) => {
     try {
-      res.json(clearShopAnnouncement(db));
+      const result = clearShopAnnouncement(db);
+      realtimeHub.notifyAllAuthenticated({
+        scope: 'shop',
+        action: 'cleared',
+      });
+      res.json(result);
     } catch (err) {
       next(err);
     }

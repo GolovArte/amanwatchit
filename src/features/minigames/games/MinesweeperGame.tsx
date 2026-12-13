@@ -525,9 +525,9 @@ export function MinesweeperGame({
   return (
     <div className="rounded-xl border border-white/15 bg-[#12131A]/85 backdrop-blur-md overflow-hidden shadow-2xl">
       {/* Top Bar: Difficulty Switcher + Numeric Telemetry + Audio/Reset */}
-      <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#0D0E14]/90 flex flex-wrap items-center justify-between gap-4">
+      <div className="h-[100px] lg:h-[60px] px-3 sm:px-5 py-2 lg:py-0 border-b border-white/[0.08] bg-[#0D0E14]/90 flex flex-col justify-between lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4 overflow-hidden">
         {/* Difficulty segmented control */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#191B24] border border-white/[0.08]">
+        <div className="grid grid-cols-3 lg:flex items-center gap-1 p-1 rounded-lg bg-[#191B24] border border-white/[0.08] w-full lg:w-auto shrink-0">
           {DIFFICULTY_LIST.map((id, idx) => {
             const opt = MINESWEEPER_DIFFICULTIES[id];
             const active = id === difficultyId;
@@ -536,14 +536,18 @@ export function MinesweeperGame({
                 key={id}
                 type="button"
                 onClick={() => startNewGame(id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer text-center ${
                   active
                     ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                     : 'text-[#9A968E] hover:text-[#F5F3EE]'
                 }`}
               >
                 {opt.label}{' '}
-                <span className={active ? 'text-[#0B0B0E]/75 font-mono' : 'text-[#68655F] font-mono'}>
+                <span
+                  className={`hidden sm:inline font-mono ${
+                    active ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
+                  }`}
+                >
                   ({opt.cols}×{opt.rows})
                 </span>
                 <span className="sr-only">Клавиша {idx + 1}</span>
@@ -553,47 +557,49 @@ export function MinesweeperGame({
         </div>
 
         {/* Clean tabular HUD strip */}
-        <div className="flex items-center gap-5 text-xs">
-          <div className="flex items-center gap-1.5" title="Осталось отметить мин">
-            <Bomb className="w-3.5 h-3.5 text-red-400 shrink-0" />
-            <span className="text-[#9A968E]">Мины:</span>
-            <span
-              className={`font-mono font-bold tabular-nums text-sm ${
-                minesRemaining < 0 ? 'text-red-400' : 'text-[#F5F3EE]'
-              }`}
-            >
-              {minesRemaining}
-            </span>
+        <div className="h-9 flex items-center justify-between lg:justify-end gap-2 sm:gap-4 text-xs min-w-0">
+          <div className="grid grid-cols-4 lg:flex lg:items-center gap-2 sm:gap-4 flex-1 lg:flex-none min-w-0">
+            <div className="flex items-center gap-1 min-w-0" title="Осталось отметить мин">
+              <Bomb className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span className="hidden xl:inline text-[#9A968E]">Мины:</span>
+              <span
+                className={`font-mono font-bold tabular-nums text-xs sm:text-sm truncate ${
+                  minesRemaining < 0 ? 'text-red-400' : 'text-[#F5F3EE]'
+                }`}
+              >
+                {minesRemaining}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 min-w-0" title="Время партии">
+              <Clock className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+              <span className="font-mono font-semibold tabular-nums text-xs sm:text-sm text-[#F5F3EE] truncate">
+                {formatTimer(elapsedSec)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 min-w-0" title="Текущие очки">
+              <Trophy className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+              <span className="font-mono font-bold tabular-nums text-xs sm:text-sm text-[#D4A853] truncate">
+                {score.toLocaleString('ru-RU')}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 min-w-0" title="Прогноз награды за партию">
+              <Coins className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+              <span className="font-mono font-semibold tabular-nums text-xs sm:text-sm text-[#FCE199] truncate">
+                +{rewardPreview.coins_awarded} Е
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5" title="Время партии">
-            <Clock className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
-            <span className="font-mono font-semibold tabular-nums text-sm text-[#F5F3EE]">
-              {formatTimer(elapsedSec)}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5" title="Текущие очки">
-            <Trophy className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-            <span className="font-mono font-bold tabular-nums text-sm text-[#D4A853]">
-              {score.toLocaleString('ru-RU')}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5" title="Прогноз награды за партию">
-            <Coins className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-            <span className="font-mono font-semibold tabular-nums text-sm text-[#FCE199]">
-              +{rewardPreview.coins_awarded} Е
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 pl-2 border-l border-white/[0.08]">
+          <div className="flex items-center gap-1.5 pl-2 border-l border-white/[0.08] shrink-0">
             <button
               type="button"
               onClick={handleToggleMute}
               title={muted ? 'Включить звук (M)' : 'Выключить звук (M)'}
               aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-              className="p-2 rounded-lg border border-white/10 bg-[#191B24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+              className="p-2 rounded-lg border border-white/10 bg-[#191B24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer shrink-0"
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
@@ -601,10 +607,11 @@ export function MinesweeperGame({
               type="button"
               onClick={() => startNewGame()}
               title="Новая партия (R)"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/12 bg-[#191B24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Новая партия"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-white/12 bg-[#191B24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Заново</span>
+              <span className="hidden sm:inline">Заново</span>
             </button>
           </div>
         </div>

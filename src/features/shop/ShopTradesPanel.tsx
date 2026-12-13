@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Check, Gift, Plus, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Coins, Gift, Plus, X } from 'lucide-react';
 import { ITEM_TRADE_STATUS_LABELS, type ItemTradeDTO } from '../../types';
 import { ShopItemThumb } from './ShopActionModals';
 
@@ -7,12 +7,14 @@ function TradeItemChip({
   iconKey,
   iconUrl,
   quantity,
+  extraCoins = 0,
   label,
 }: {
   name: string;
   iconKey: string;
   iconUrl: string | null;
   quantity: number;
+  extraCoins?: number;
   label: string;
 }) {
   return (
@@ -25,6 +27,47 @@ function TradeItemChip({
         <p className="text-sm font-medium text-[#F5F3EE] truncate">
           {name}{' '}
           <span className="font-mono font-semibold tabular-nums text-[#D4A853]">×{quantity}</span>
+          {extraCoins > 0 && (
+            <span className="font-mono font-semibold tabular-nums text-[#D4A853]">
+              {' '}
+              + {extraCoins.toLocaleString('ru-RU')} Е
+            </span>
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function TradeCoinsChip({
+  coins,
+  label,
+  tone = 'gold',
+}: {
+  coins: number;
+  label: string;
+  tone?: 'gold' | 'green';
+}) {
+  const isGreen = tone === 'green';
+  return (
+    <div className="flex items-center gap-3 min-w-0">
+      <div
+        className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 ${
+          isGreen
+            ? 'border-[#22C55E]/30 bg-[#22C55E]/10 text-[#22C55E]'
+            : 'border-[#D4A853]/30 bg-[#D4A853]/10 text-[#D4A853]'
+        }`}
+      >
+        <Coins className="w-5 h-5" />
+      </div>
+      <div className="min-w-0">
+        <p className="text-[11px] text-[#9A968E]">{label}</p>
+        <p
+          className={`text-sm font-mono font-semibold tabular-nums truncate ${
+            isGreen ? 'text-[#22C55E]' : 'text-[#D4A853]'
+          }`}
+        >
+          {coins.toLocaleString('ru-RU')} Е
         </p>
       </div>
     </div>
@@ -81,15 +124,24 @@ function TradeRowCard({
           </span>
         </p>
 
-        {/* Exchange items row */}
+        {/* Exchange items / points row */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-5">
-          <TradeItemChip
-            name={trade.offered_item_name}
-            iconKey={trade.offered_item_icon_key}
-            iconUrl={trade.offered_item_icon_url}
-            quantity={trade.offered_quantity}
-            label={isIncoming ? 'Вы получите' : 'Вы отдаёте'}
-          />
+          {trade.offered_item_id && trade.offered_item_name && trade.offered_item_icon_key ? (
+            <TradeItemChip
+              name={trade.offered_item_name}
+              iconKey={trade.offered_item_icon_key}
+              iconUrl={trade.offered_item_icon_url}
+              quantity={trade.offered_quantity}
+              extraCoins={trade.offered_coins}
+              label={isIncoming ? 'Вы получите' : 'Вы отдаёте'}
+            />
+          ) : (
+            <TradeCoinsChip
+              coins={trade.offered_coins}
+              label={isIncoming ? 'Вы получите' : 'Вы отдаёте'}
+              tone={isIncoming ? 'green' : 'gold'}
+            />
+          )}
 
           <ArrowLeftRight className="w-4 h-4 text-[#68655F] shrink-0 hidden sm:block" />
 
@@ -99,7 +151,14 @@ function TradeRowCard({
               iconKey={trade.requested_item_icon_key}
               iconUrl={trade.requested_item_icon_url}
               quantity={trade.requested_quantity}
+              extraCoins={trade.requested_coins}
               label={isIncoming ? 'Взамен отдаёте' : 'Вы получите'}
+            />
+          ) : trade.requested_coins > 0 ? (
+            <TradeCoinsChip
+              coins={trade.requested_coins}
+              label={isIncoming ? 'Взамен отдаёте' : 'Вы получите'}
+              tone={isIncoming ? 'gold' : 'green'}
             />
           ) : (
             <div className="flex items-center gap-2 text-xs text-[#9A968E]">
@@ -217,11 +276,11 @@ export function ShopTradesPanel({
       <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="min-w-0">
           <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-            Обмен предметами с участниками
+            Обмен предметами и е-баллами
           </h2>
           <p className="mt-1 text-xs sm:text-sm text-[#9A968E]">
-            Обменивайтесь предметами из инвентаря или дарите их другим участникам клуба. Предметы
-            переходят мгновенно после подтверждения получателем.
+            Обменивайтесь предметами и е-баллами с участниками клуба или дарите предметы из
+            инвентаря. Перевод происходит мгновенно после подтверждения получателем.
           </p>
         </div>
 
@@ -290,8 +349,8 @@ export function ShopTradesPanel({
           <p className="font-display text-lg font-semibold text-[#F5F3EE]">Обменов пока нет</p>
           <p className="text-sm text-[#9A968E]">
             {canCreateTrade
-              ? 'Нажмите «Предложить обмен», чтобы обменяться предметом или сделать подарок.'
-              : 'Купите предмет в магазине, чтобы предложить обмен другим участникам.'}
+              ? 'Нажмите «Предложить обмен», чтобы обменять предметы, предложить е-баллы за предмет или сделать подарок.'
+              : 'Купите предмет в магазине или накопите е-баллы, чтобы предложить обмен другим участникам.'}
           </p>
         </div>
       ) : historyTrades.length > 0 ? (

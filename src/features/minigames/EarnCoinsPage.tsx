@@ -147,11 +147,13 @@ export function EarnCoinsPage() {
         aria-hidden="true"
         className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
       >
-        <img
-          src={EARN_PAGE_BG_URL}
-          alt=""
-          className="w-full h-full object-cover object-[center_25%] opacity-50"
-        />
+        <div className="absolute inset-0 bg-white opacity-50">
+          <img
+            src={EARN_PAGE_BG_URL}
+            alt=""
+            className="w-full h-full object-contain object-center"
+          />
+        </div>
         <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/70 via-[#0B0B0E]/48 to-[#0B0B0E]/85" />
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.68)_100%)]" />
       </div>

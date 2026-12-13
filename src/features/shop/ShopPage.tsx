@@ -1147,7 +1147,7 @@ function InventorySlotGrid({
 }
 
 export function ShopPage() {
-  const { user, updateBalanceLocal } = useAuth();
+  const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1434,6 +1434,7 @@ export function ShopPage() {
     mutationFn: (tradeId: number) => api.acceptItemTrade(tradeId),
     onMutate: (tradeId) => setBusyTradeId(tradeId),
     onSuccess: (trade) => {
+      void refreshUser();
       invalidateShopState();
       notify(`Обмен с ${trade.sender_username} успешно завершён!`, 'success');
     },
@@ -1463,7 +1464,7 @@ export function ShopPage() {
     onMutate: (tradeId) => setBusyTradeId(tradeId),
     onSuccess: () => {
       invalidateShopState();
-      notify('Предложение обмена отменено, предметы снова свободны.', 'info');
+      notify('Предложение обмена отменено, предметы и е-баллы снова свободны.', 'info');
     },
     onError: (err) => {
       const msg = err instanceof ApiError ? err.detail : 'Не удалось отменить обмен.';
@@ -1518,12 +1519,24 @@ export function ShopPage() {
     [trades, currentUserId]
   );
 
+  const lockedOutgoingCoins = useMemo(
+    () =>
+      trades.reduce(
+        (sum, t) =>
+          t.status === 'pending' && t.sender_id === currentUserId
+            ? sum + (t.offered_coins ?? 0)
+            : sum,
+        0
+      ),
+    [trades, currentUserId]
+  );
+
   const canCreateTrade = useMemo(
     () =>
       inventoryItems.some(
         (e) => e.item.tradable && e.quantity - (e.locked_quantity ?? 0) > 0
-      ),
-    [inventoryItems]
+      ) || userBalance - lockedOutgoingCoins > 0,
+    [inventoryItems, userBalance, lockedOutgoingCoins]
   );
 
   const openTradeForItem = (entry?: UserInventoryItemDTO) => {
@@ -1919,6 +1932,8 @@ export function ShopPage() {
           <CreateTradeModal
             inventoryItems={inventoryItems}
             partners={tradePartnersQuery.data ?? []}
+            userBalance={userBalance}
+            lockedOutgoingCoins={lockedOutgoingCoins}
             initialOfferedItemId={tradeInitialItemId}
             initialRecipientId={tradeInitialRecipientId}
             initialRequestedItemId={tradeInitialRequestedItemId}

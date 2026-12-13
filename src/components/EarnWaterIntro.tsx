@@ -29,8 +29,8 @@ const FRAGMENT_SHADER_SRC = `
 
   varying vec2 v_uv;
 
-  // Exact CSS object-cover + object-[center_25%] UV mapping
-  vec2 coverUv(vec2 screenUv, vec2 res, vec2 imgSize) {
+  // Exact CSS object-contain + object-center UV mapping
+  vec2 containUv(vec2 screenUv, vec2 res, vec2 imgSize) {
     float viewAspect = res.x / max(res.y, 1.0);
     float imgAspect = imgSize.x / max(imgSize.y, 1.0);
     // Flip Y so sy=0 is top of screen, sy=1 is bottom
@@ -38,13 +38,13 @@ const FRAGMENT_SHADER_SRC = `
     float sy = 1.0 - screenUv.y;
 
     if (viewAspect > imgAspect) {
-      float visH = imgAspect / viewAspect;
-      float topOffset = (1.0 - visH) * 0.25;
-      return vec2(sx, topOffset + sy * visH);
+      float drawW = imgAspect / viewAspect;
+      float leftOffset = (1.0 - drawW) * 0.5;
+      return vec2((sx - leftOffset) / drawW, sy);
     } else {
-      float visW = viewAspect / imgAspect;
-      float leftOffset = (1.0 - visW) * 0.5;
-      return vec2(leftOffset + sx * visW, sy);
+      float drawH = viewAspect / imgAspect;
+      float topOffset = (1.0 - drawH) * 0.5;
+      return vec2(sx, (sy - topOffset) / drawH);
     }
   }
 
@@ -94,28 +94,35 @@ const FRAGMENT_SHADER_SRC = `
     vec2 refractOffset = vec2(dir.x / aspect, dir.y) * totalSlope * 0.024 + vec2(swellX, swellY);
 
     // Subtle chromatic aquatic dispersion along strong wave crests
+    vec3 cinemaBg = vec3(11.0 / 255.0, 11.0 / 255.0, 14.0 / 255.0);
     vec2 caOffset = refractOffset * 0.14;
-    vec2 uvR = clamp(coverUv(zoomedScreenUv + refractOffset + caOffset, u_res, u_imgSize), 0.001, 0.999);
-    vec2 uvG = clamp(coverUv(zoomedScreenUv + refractOffset, u_res, u_imgSize), 0.001, 0.999);
-    vec2 uvB = clamp(coverUv(zoomedScreenUv + refractOffset - caOffset, u_res, u_imgSize), 0.001, 0.999);
+    vec2 rawUvR = containUv(zoomedScreenUv + refractOffset + caOffset, u_res, u_imgSize);
+    vec2 rawUvG = containUv(zoomedScreenUv + refractOffset, u_res, u_imgSize);
+    vec2 rawUvB = containUv(zoomedScreenUv + refractOffset - caOffset, u_res, u_imgSize);
 
-    vec3 col = vec3(
-      texture2D(u_tex, uvR).r,
-      texture2D(u_tex, uvG).g,
-      texture2D(u_tex, uvB).b
-    );
+    vec3 col = vec3(1.0);
+    if (rawUvG.x >= 0.0 && rawUvG.x <= 1.0 && rawUvG.y >= 0.0 && rawUvG.y <= 1.0) {
+      vec2 uvR = clamp(rawUvR, 0.001, 0.999);
+      vec2 uvG = clamp(rawUvG, 0.001, 0.999);
+      vec2 uvB = clamp(rawUvB, 0.001, 0.999);
 
-    // Shimmering glossy specular highlights & cool-gold water caustics on wave crests
-    float spec = pow(clamp(totalCrest * 1.15, 0.0, 1.0), 1.65);
-    vec3 waterGlint = mix(vec3(0.76, 0.92, 1.0), vec3(0.98, 0.88, 0.66), 0.35);
-    col += waterGlint * spec * 0.34;
+      col = vec3(
+        texture2D(u_tex, uvR).r,
+        texture2D(u_tex, uvG).g,
+        texture2D(u_tex, uvB).b
+      );
 
-    // Gentle liquid shadow in wave troughs for depth
-    float trough = max(0.0, -totalSlope) * 0.16;
-    col *= (1.0 - trough);
+      // Shimmering glossy specular highlights & cool-gold water caustics on wave crests
+      float spec = pow(clamp(totalCrest * 1.15, 0.0, 1.0), 1.65);
+      vec3 waterGlint = mix(vec3(0.76, 0.92, 1.0), vec3(0.98, 0.88, 0.66), 0.35);
+      col += waterGlint * spec * 0.34;
+
+      // Gentle liquid shadow in wave troughs for depth
+      float trough = max(0.0, -totalSlope) * 0.16;
+      col *= (1.0 - trough);
+    }
 
     // Smoothly transition from vivid foreground artwork into the exact resting page backdrop
-    vec3 cinemaBg = vec3(11.0 / 255.0, 11.0 / 255.0, 14.0 / 255.0);
 
     // 1. Resting image opacity-50 over #0B0B0E
     vec3 dimmedImg = mix(cinemaBg, col, mix(1.0, 0.5, u_recede));
@@ -249,19 +256,22 @@ export function EarnWaterIntro({ imageUrl, onRevealUi, onComplete }: EarnWaterIn
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = '#0B0B0E';
+        ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
 
         if (img && img.naturalWidth > 0) {
-          const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom;
+          const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight) * zoom;
           const dw = img.naturalWidth * scale;
           const dh = img.naturalHeight * scale;
           const dx = (w - dw) * 0.5;
-          const dy = (h - dh) * 0.25;
+          const dy = (h - dh) * 0.5;
 
-          ctx.globalAlpha = 1 - 0.5 * recede;
           ctx.drawImage(img, dx, dy, dw, dh);
-          ctx.globalAlpha = 1;
+        }
+
+        if (recede > 0) {
+          ctx.fillStyle = `rgba(11, 11, 14, ${(0.5 * recede).toFixed(3)})`;
+          ctx.fillRect(0, 0, w, h);
         }
 
         // Expanding luminous water ripple rings

@@ -1774,40 +1774,47 @@ export function Doom1993Game({
   return (
     <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
       {/* Compact Top Bar */}
-      <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E]">Очки:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+      <div className="h-[92px] lg:h-[56px] px-3 sm:px-5 py-2 lg:py-0 border-b border-white/[0.08] flex flex-col justify-between lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 overflow-hidden">
+        <div className="grid grid-cols-5 lg:flex lg:items-center gap-1.5 lg:gap-5 min-w-0 text-xs sm:text-sm">
+          <div className="min-w-0 flex flex-col lg:flex-row lg:items-center lg:gap-1.5 leading-tight">
+            <span className="text-[10px] lg:text-xs text-[#9A968E] truncate">Очки</span>
+            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-xs sm:text-sm truncate">
               {hudScore.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <Skull className="w-3.5 h-3.5 text-[#EF4444]" />
-            <span className="font-mono font-semibold tabular-nums text-[#FCA5A5]">
-              {hudKills}
+          <div className="min-w-0 flex flex-col lg:flex-row lg:items-center lg:gap-1.5 leading-tight">
+            <span className="text-[10px] lg:hidden text-[#9A968E] truncate">Фраги</span>
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <Skull className="w-3 h-3 lg:w-3.5 lg:h-3.5 text-[#EF4444] shrink-0" />
+              <span className="font-mono font-semibold tabular-nums text-[#FCA5A5] text-xs sm:text-sm truncate">
+                {hudKills}
+              </span>
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E]">Карта:</span>
-            <span className="font-mono font-semibold text-[#FACC15]">{hudLevel}</span>
+          <div className="min-w-0 flex flex-col lg:flex-row lg:items-center lg:gap-1.5 leading-tight">
+            <span className="text-[10px] lg:text-xs text-[#9A968E] truncate">Карта</span>
+            <span className="font-mono font-semibold text-[#FACC15] text-xs sm:text-sm truncate">
+              {hudLevel}
+            </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <Trophy className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span className="text-[#9A968E]">Рекорд:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#D4A853]">
+          <div className="min-w-0 flex flex-col lg:flex-row lg:items-center lg:gap-1.5 leading-tight">
+            <span className="text-[10px] lg:text-xs text-[#9A968E] inline-flex items-center gap-1 truncate">
+              <Trophy className="hidden lg:inline w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+              <span>Рекорд</span>
+            </span>
+            <span className="font-mono font-semibold tabular-nums text-[#D4A853] text-xs sm:text-sm truncate">
               {localBest.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E]">Награда:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#22C55E]">
+          <div className="min-w-0 flex flex-col lg:flex-row lg:items-center lg:gap-1.5 leading-tight">
+            <span className="text-[10px] lg:text-xs text-[#9A968E] truncate">Награда</span>
+            <span className="font-mono font-semibold tabular-nums text-[#22C55E] text-xs sm:text-sm truncate">
               +{previewReward.coins_awarded} Е
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="h-9 flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
           {phase === 'PLAYING' && (
             <>
               <button
@@ -1828,7 +1835,7 @@ export function Doom1993Game({
                 type="button"
                 onClick={toggleAutomap}
                 aria-label="Переключить карту"
-                className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                   showMap
                     ? 'border-[#D4A853]/40 text-[#D4A853] bg-[#D4A853]/10'
                     : 'border-white/10 text-[#9A968E] hover:text-[#F5F3EE]'
@@ -1840,7 +1847,7 @@ export function Doom1993Game({
               <button
                 type="button"
                 onClick={handleFinishEarly}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Flag className="w-3.5 h-3.5" />
                 <span>Закончить</span>
@@ -1853,7 +1860,7 @@ export function Doom1993Game({
             onClick={() => setMusicOn((m) => !m)}
             aria-label={musicOn ? 'Выключить музыку' : 'Включить музыку'}
             title={musicOn ? 'Выключить E1M1 рифф' : 'Включить E1M1 рифф'}
-            className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+            className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
               musicOn && !muted
                 ? 'border-white/15 text-[#D4A853] hover:border-white/30'
                 : 'border-white/10 text-[#9A968E] hover:text-[#F5F3EE]'
@@ -1866,7 +1873,7 @@ export function Doom1993Game({
             type="button"
             onClick={() => setMuted((m) => !m)}
             aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="p-2 rounded-lg border border-white/10 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+            className="p-2 rounded-lg border border-white/10 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer shrink-0"
           >
             {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>

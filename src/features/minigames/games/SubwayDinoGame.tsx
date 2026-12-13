@@ -2654,31 +2654,37 @@ export function SubwayDinoGame({
 
   return (
     <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
-      {/* Unobtrusive Top HUD Bar */}
-      <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E]">Очки:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+      {/* Unobtrusive Top HUD Bar (fixed height so mobile canvas never jumps) */}
+      <div className="h-[88px] sm:h-[56px] px-3 sm:px-5 py-2 sm:py-0 border-b border-white/[0.08] flex flex-col justify-between sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3 overflow-hidden">
+        <div className="grid grid-cols-4 sm:flex sm:items-center gap-2 sm:gap-x-5 min-w-0 text-xs sm:text-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:text-xs text-[#9A968E] whitespace-nowrap">Очки</span>
+            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-xs sm:text-sm truncate">
               {hudScore.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <Coins className="w-3.5 h-3.5 text-[#FACC15]" />
-            <span className="font-mono font-semibold tabular-nums text-[#FACC15]">
-              {hudCoins}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:hidden text-[#9A968E] whitespace-nowrap">Монеты</span>
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#FACC15] shrink-0" />
+              <span className="font-mono font-semibold tabular-nums text-[#FACC15] text-xs sm:text-sm truncate">
+                {hudCoins}
+              </span>
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <Trophy className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span className="text-[#9A968E]">Рекорд:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#D4A853]">
-              {localBest.toLocaleString('ru-RU')}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:hidden text-[#9A968E] whitespace-nowrap">Рекорд</span>
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#D4A853] shrink-0" />
+              <span className="hidden sm:inline text-[#9A968E]">Рекорд:</span>
+              <span className="font-mono font-semibold tabular-nums text-[#D4A853] text-xs sm:text-sm truncate">
+                {localBest.toLocaleString('ru-RU')}
+              </span>
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E]">Награда:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#22C55E]">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1.5 min-w-0 leading-tight">
+            <span className="text-[10px] sm:text-xs text-[#9A968E] whitespace-nowrap">Награда</span>
+            <span className="font-mono font-semibold tabular-nums text-[#22C55E] text-xs sm:text-sm truncate">
               +{previewReward.coins_awarded} Е
             </span>
           </div>
@@ -2686,7 +2692,7 @@ export function SubwayDinoGame({
             const activeColorOpt = getSubwayDinoColorOption(cosmetics?.subway_dino_color);
             if (!activeColorOpt) return null;
             return (
-              <div className="flex items-center gap-1.5">
+              <div className="hidden lg:flex items-center gap-1.5 shrink-0">
                 <span
                   aria-hidden="true"
                   className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
@@ -2699,47 +2705,51 @@ export function SubwayDinoGame({
           })()}
         </div>
 
-        <div className="flex items-center gap-3">
-          {/* Active Bonus Timers (unboxed clean inline telemetry) */}
-          {phase === 'PLAYING' && hudPowerups.shield > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#D4A853]">
-              <Shield className="w-3.5 h-3.5" />
-              Щит {hudPowerups.shield}с
-            </span>
-          )}
-          {phase === 'PLAYING' && hudPowerups.magnet > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#38BDF8]">
-              <Magnet className="w-3.5 h-3.5" />
-              Магнит {hudPowerups.magnet}с
-            </span>
-          )}
-          {phase === 'PLAYING' && hudPowerups.multiplier > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#22C55E]">
-              <Zap className="w-3.5 h-3.5" />
-              ×2 ({hudPowerups.multiplier}с)
-            </span>
-          )}
+        <div className="h-8 flex items-center justify-between sm:justify-end gap-2 sm:gap-3 shrink-0 min-w-0">
+          {/* Active Bonus Timers (fixed-height inline telemetry, never wraps) */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
+            {phase === 'PLAYING' && hudPowerups.shield > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-mono tabular-nums text-[#D4A853] whitespace-nowrap shrink-0">
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span>{hudPowerups.shield}с</span>
+              </span>
+            )}
+            {phase === 'PLAYING' && hudPowerups.magnet > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-mono tabular-nums text-[#38BDF8] whitespace-nowrap shrink-0">
+                <Magnet className="w-3.5 h-3.5 shrink-0" />
+                <span>{hudPowerups.magnet}с</span>
+              </span>
+            )}
+            {phase === 'PLAYING' && hudPowerups.multiplier > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-mono tabular-nums text-[#22C55E] whitespace-nowrap shrink-0">
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>×2 {hudPowerups.multiplier}с</span>
+              </span>
+            )}
+          </div>
 
-          {phase === 'PLAYING' && (
+          <div className="flex items-center gap-2 shrink-0">
+            {phase === 'PLAYING' && (
+              <button
+                type="button"
+                onClick={handleFinishEarly}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>Закончить</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleFinishEarly}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/20 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={toggleMute}
+              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Flag className="w-3.5 h-3.5" />
-              <span>Закончить</span>
+              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{muted ? 'Звук выкл' : 'Звук вкл'}</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={toggleMute}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{muted ? 'Звук выкл' : 'Звук вкл'}</span>
-          </button>
+          </div>
         </div>
       </div>
 

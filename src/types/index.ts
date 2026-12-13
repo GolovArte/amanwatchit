@@ -24,7 +24,8 @@ export type TransactionReason =
   | 'watched_milestone_bonus'
   | 'shop_purchase'
   | 'shop_sell'
-  | 'inventory_passive_bonus';
+  | 'inventory_passive_bonus'
+  | 'item_trade';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -581,6 +582,7 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   shop_purchase: 'Покупка в магазине',
   shop_sell: 'Продажа из инвентаря',
   inventory_passive_bonus: 'Пассивный бонус инвентаря',
+  item_trade: 'Обмен предметами',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {

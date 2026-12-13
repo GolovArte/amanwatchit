@@ -50,9 +50,17 @@ interface StarRatingInputProps {
   id?: string;
   value: number | null;
   onChange: (next: number | null) => void;
+  required?: boolean;
+  invalid?: boolean;
 }
 
-function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
+function StarRatingInput({
+  id,
+  value,
+  onChange,
+  required = false,
+  invalid = false,
+}: StarRatingInputProps) {
   const [hoverValue, setHoverValue] = useState<number | null>(null);
   const displayValue = hoverValue ?? value ?? 0;
 
@@ -61,8 +69,14 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
       id={id}
       role="radiogroup"
       aria-label="Оценка от 0.5 до 5 звёзд"
+      aria-required={required}
+      aria-invalid={invalid}
       onMouseLeave={() => setHoverValue(null)}
-      className="w-full px-3 py-2 min-h-[42px] rounded-lg bg-[#0B0B0E] border border-white/12 focus-within:border-[#D4A853] transition-colors flex items-center justify-between gap-2"
+      className={`w-full px-3 py-2 min-h-[42px] rounded-lg bg-[#0B0B0E] border transition-colors flex items-center justify-between gap-2 ${
+        invalid
+          ? 'border-[#EF4444]/75 focus-within:border-[#EF4444]'
+          : 'border-white/12 focus-within:border-[#D4A853]'
+      }`}
     >
       <div className="flex items-center gap-1.5">
         {[1, 2, 3, 4, 5].map((starIndex) => {
@@ -104,7 +118,7 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
                 onMouseEnter={() => setHoverValue(halfStep)}
                 onFocus={() => setHoverValue(halfStep)}
                 onBlur={() => setHoverValue(null)}
-                onClick={() => onChange(value === halfStep ? null : halfStep)}
+                onClick={() => onChange(required ? halfStep : value === halfStep ? null : halfStep)}
                 className="absolute inset-y-0 left-0 w-1/2 cursor-pointer focus:outline-none"
               />
               <button
@@ -115,7 +129,7 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
                 onMouseEnter={() => setHoverValue(fullStep)}
                 onFocus={() => setHoverValue(fullStep)}
                 onBlur={() => setHoverValue(null)}
-                onClick={() => onChange(value === fullStep ? null : fullStep)}
+                onClick={() => onChange(required ? fullStep : value === fullStep ? null : fullStep)}
                 className="absolute inset-y-0 right-0 w-1/2 cursor-pointer focus:outline-none"
               />
             </div>
@@ -126,12 +140,20 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
       <div className="flex items-center gap-1.5 shrink-0">
         <span
           className={`font-mono text-xs tabular-nums transition-colors duration-150 ${
-            displayValue > 0 ? 'font-semibold text-[#D4A853]' : 'text-[#68655F]'
+            displayValue > 0
+              ? 'font-semibold text-[#D4A853]'
+              : invalid
+                ? 'text-[#FCA5A5]'
+                : 'text-[#68655F]'
           }`}
         >
-          {displayValue > 0 ? `${formatStars(displayValue)} / 5` : 'Без оценки'}
+          {displayValue > 0
+            ? `${formatStars(displayValue)} / 5`
+            : required
+              ? 'Выберите оценку'
+              : 'Без оценки'}
         </span>
-        {value !== null && (
+        {!required && value !== null && (
           <button
             type="button"
             onClick={() => {
@@ -199,10 +221,12 @@ export function AddToWatchedModal({
   );
   const [watchedDate, setWatchedDate] = useState<string>(initialDate);
   const [rating, setRating] = useState<number | null>(existingEntry?.rating ?? null);
+  const [ratingError, setRatingError] = useState(false);
   const [notes, setNotes] = useState<string>(existingEntry?.notes ?? '');
 
   useEffect(() => {
     setWatchStatus(initialStatus);
+    setRatingError(false);
   }, [initialStatus, title?.id, customName]);
 
   useEffect(() => {
@@ -213,6 +237,7 @@ export function AddToWatchedModal({
     setIncludeDay(/^\d{4}-\d{2}-\d{2}$/.test(nextDate));
     setWatchedDate(nextDate);
     setRating(existingEntry?.rating ?? null);
+    setRatingError(false);
     setNotes(existingEntry?.notes ?? '');
   }, [title?.id, customName, existingEntry]);
 
@@ -291,6 +316,17 @@ export function AddToWatchedModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (watchStatus === 'watched' && rating === null) {
+      setRatingError(true);
+      notify(
+        isGame
+          ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
+          : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+        'error'
+      );
+      return;
+    }
+    setRatingError(false);
     saveMutation.mutate();
   };
 
@@ -385,7 +421,10 @@ export function AddToWatchedModal({
                     <button
                       key={statusOption}
                       type="button"
-                      onClick={() => setWatchStatus(statusOption)}
+                      onClick={() => {
+                        setWatchStatus(statusOption);
+                        if (statusOption !== 'watched') setRatingError(false);
+                      }}
                       className={`px-2.5 py-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                         isActive
                           ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
@@ -407,16 +446,37 @@ export function AddToWatchedModal({
             </div>
           )}
 
-          {/* Star Rating (only for Watched / Completed) */}
+          {/* Star Rating (required for Watched / Completed) */}
           {isReviewMode && (
             <div>
               <label
                 htmlFor="quick-watched-rating"
                 className="block text-xs font-medium text-[#9A968E] mb-1.5"
               >
-                Ваша оценка (необязательно)
+                Ваша оценка <span className="text-[#D4A853]">*</span>
               </label>
-              <StarRatingInput id="quick-watched-rating" value={rating} onChange={setRating} />
+              <StarRatingInput
+                id="quick-watched-rating"
+                value={rating}
+                onChange={(next) => {
+                  setRating(next);
+                  if (next !== null) setRatingError(false);
+                }}
+                required
+                invalid={ratingError}
+              />
+              {ratingError ? (
+                <p className="mt-1 text-[11px] text-[#FCA5A5]">
+                  Оценка обязательна для раздела «{statusLabel}».
+                </p>
+              ) : existingEntry &&
+                existingEntry.watch_status === 'watched' &&
+                existingEntry.rating === null &&
+                rating === null ? (
+                <p className="mt-1 text-[11px] text-[#D4A853]/90">
+                  У этой записи ещё нет оценки — выберите звёзды, чтобы сохранить.
+                </p>
+              ) : null}
             </div>
           )}
 

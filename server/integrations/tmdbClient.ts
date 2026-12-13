@@ -246,18 +246,56 @@ export class TmdbClient {
       return cached.value;
     }
 
-    const data = await this.requestJson<{ results?: RawTmdbSearchItem[] }>('/search/multi', {
+    const firstPage = await this.requestJson<{
+      results?: RawTmdbSearchItem[];
+      total_pages?: number;
+    }>('/search/multi', {
       query: cleanQuery,
       language: 'ru-RU',
       include_adult: 'false',
       page: '1',
     });
 
-    const items = (data.results ?? [])
+    const totalPages =
+      typeof firstPage.total_pages === 'number' && firstPage.total_pages > 1
+        ? Math.min(firstPage.total_pages, 3)
+        : 1;
+
+    const rawResults: RawTmdbSearchItem[] = [...(firstPage.results ?? [])];
+
+    if (totalPages > 1) {
+      const extraPages = await Promise.allSettled(
+        Array.from({ length: totalPages - 1 }, (_, idx) =>
+          this.requestJson<{ results?: RawTmdbSearchItem[] }>('/search/multi', {
+            query: cleanQuery,
+            language: 'ru-RU',
+            include_adult: 'false',
+            page: String(idx + 2),
+          })
+        )
+      );
+      for (const settled of extraPages) {
+        if (settled.status === 'fulfilled' && Array.isArray(settled.value.results)) {
+          rawResults.push(...settled.value.results);
+        }
+      }
+    }
+
+    const seenKeys = new Set<string>();
+    const items = rawResults
       .filter((item): item is RawTmdbSearchItem & { id: number; media_type: 'movie' | 'tv' } => {
-        return typeof item.id === 'number' && (item.media_type === 'movie' || item.media_type === 'tv');
+        if (
+          typeof item.id !== 'number' ||
+          (item.media_type !== 'movie' && item.media_type !== 'tv')
+        ) {
+          return false;
+        }
+        const key = `${item.media_type}:${item.id}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
       })
-      .slice(0, 16)
+      .slice(0, 50)
       .map((item): TmdbSearchResultDTO => {
         const genreIds = Array.isArray(item.genre_ids) ? item.genre_ids : [];
         const posterPath = sanitizeTmdbImagePath(item.poster_path);

@@ -184,9 +184,17 @@ interface StarRatingInputProps {
   id?: string;
   value: number | null;
   onChange: (next: number | null) => void;
+  required?: boolean;
+  invalid?: boolean;
 }
 
-function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
+function StarRatingInput({
+  id,
+  value,
+  onChange,
+  required = false,
+  invalid = false,
+}: StarRatingInputProps) {
   const [hoverValue, setHoverValue] = useState<number | null>(null);
   const displayValue = hoverValue ?? value ?? 0;
 
@@ -195,8 +203,14 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
       id={id}
       role="radiogroup"
       aria-label="Оценка от 0.5 до 5 звёзд"
+      aria-required={required}
+      aria-invalid={invalid}
       onMouseLeave={() => setHoverValue(null)}
-      className="w-full px-3 py-1.5 min-h-[38px] rounded-lg bg-[#0B0B0E] border border-white/12 focus-within:border-[#D4A853] transition-colors flex items-center justify-between gap-2"
+      className={`w-full px-3 py-1.5 min-h-[38px] rounded-lg bg-[#0B0B0E] border transition-colors flex items-center justify-between gap-2 ${
+        invalid
+          ? 'border-[#EF4444]/75 focus-within:border-[#EF4444]'
+          : 'border-white/12 focus-within:border-[#D4A853]'
+      }`}
     >
       <div className="flex items-center gap-1">
         {[1, 2, 3, 4, 5].map((starIndex) => {
@@ -243,7 +257,7 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
                 onMouseEnter={() => setHoverValue(halfStep)}
                 onFocus={() => setHoverValue(halfStep)}
                 onBlur={() => setHoverValue(null)}
-                onClick={() => onChange(value === halfStep ? null : halfStep)}
+                onClick={() => onChange(required ? halfStep : value === halfStep ? null : halfStep)}
                 className="absolute inset-y-0 left-0 w-1/2 cursor-pointer focus:outline-none"
               />
 
@@ -256,7 +270,7 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
                 onMouseEnter={() => setHoverValue(fullStep)}
                 onFocus={() => setHoverValue(fullStep)}
                 onBlur={() => setHoverValue(null)}
-                onClick={() => onChange(value === fullStep ? null : fullStep)}
+                onClick={() => onChange(required ? fullStep : value === fullStep ? null : fullStep)}
                 className="absolute inset-y-0 right-0 w-1/2 cursor-pointer focus:outline-none"
               />
             </div>
@@ -267,12 +281,20 @@ function StarRatingInput({ id, value, onChange }: StarRatingInputProps) {
       <div className="flex items-center gap-1.5 shrink-0">
         <span
           className={`font-mono text-xs tabular-nums transition-colors duration-150 ${
-            displayValue > 0 ? 'font-semibold text-[#D4A853]' : 'text-[#68655F]'
+            displayValue > 0
+              ? 'font-semibold text-[#D4A853]'
+              : invalid
+                ? 'text-[#FCA5A5]'
+                : 'text-[#68655F]'
           }`}
         >
-          {displayValue > 0 ? `${formatStars(displayValue)} / 5` : 'Без оценки'}
+          {displayValue > 0
+            ? `${formatStars(displayValue)} / 5`
+            : required
+              ? 'Выберите оценку'
+              : 'Без оценки'}
         </span>
-        {value !== null && (
+        {!required && value !== null && (
           <button
             type="button"
             onClick={() => {
@@ -574,6 +596,7 @@ export function WatchedPage() {
   );
   const [movingEntry, setMovingEntry] = useState<WatchedEntryDTO | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<WatchedEntryDTO | null>(null);
+  const [compactBackdropUrl, setCompactBackdropUrl] = useState<string | null>(null);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [editNotesDraft, setEditNotesDraft] = useState('');
   const [editRatingDraft, setEditRatingDraft] = useState<number | null>(null);
@@ -671,6 +694,8 @@ export function WatchedPage() {
   const [watchedDate, setWatchedDate] = useState(getCurrentMonthIso);
   const [includeWatchedDay, setIncludeWatchedDay] = useState(false);
   const [rating, setRating] = useState<number | null>(null);
+  const [ratingError, setRatingError] = useState(false);
+  const [editRatingError, setEditRatingError] = useState(false);
   const [notes, setNotes] = useState('');
 
   const switchMediaDomain = useCallback(
@@ -1204,6 +1229,7 @@ export function WatchedPage() {
     setIgdbError(null);
     setIgdbHasSearched(false);
     setRating(null);
+    setRatingError(false);
     setNotes('');
     setCategory(isGamesDomain ? 'game' : 'movie');
     setManualSeasonsCount('');
@@ -1289,6 +1315,7 @@ export function WatchedPage() {
     setEditingEntryId(target.id);
     setEditNotesDraft(target.notes ?? '');
     setEditRatingDraft(target.rating ?? null);
+    setEditRatingError(false);
     const initialDate = target.watched_date || getCurrentMonthIso();
     setEditWatchedDateDraft(initialDate);
     setEditIncludeWatchedDay(/^\d{4}-\d{2}-\d{2}$/.test(initialDate));
@@ -1298,6 +1325,7 @@ export function WatchedPage() {
     setEditingEntryId(null);
     setEditNotesDraft('');
     setEditRatingDraft(null);
+    setEditRatingError(false);
     setEditWatchedDateDraft('');
     setEditIncludeWatchedDay(false);
   };
@@ -1314,7 +1342,7 @@ export function WatchedPage() {
         notes: vars.notes,
         ...(vars.isReview
           ? {
-              rating: vars.rating ?? null,
+              ...(vars.rating !== undefined ? { rating: vars.rating } : {}),
               ...(vars.watched_date ? { watched_date: vars.watched_date } : {}),
             }
           : {}),
@@ -1619,6 +1647,7 @@ export function WatchedPage() {
     setWatchedDate(getCurrentMonthIso());
     setIncludeWatchedDay(false);
     setRating(entry.rating ?? null);
+    setRatingError(false);
     setNotes(entry.notes ?? '');
     setPickerOpen(false);
     setTmdbResults([]);
@@ -1709,7 +1738,23 @@ export function WatchedPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const ratingVal = formTargetStatus === 'watched' ? rating : null;
+    const requiresRating = Boolean(movingEntry) || formTargetStatus === 'watched';
+    if (requiresRating && rating === null) {
+      setRatingError(true);
+      const isGameSubmit = movingEntry
+        ? isGameEntry(movingEntry.category, movingEntry.title)
+        : isGamesDomain;
+      notify(
+        isGameSubmit
+          ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
+          : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+        'error'
+      );
+      return;
+    }
+    setRatingError(false);
+
+    const ratingVal = requiresRating ? rating : null;
     const effectiveDate = formTargetStatus === 'watched' ? watchedDate : getCurrentMonthIso();
     const cleanedNotes = notes.trim() || undefined;
     const effectiveCategory: TitleCategory = isGamesDomain ? 'game' : category;
@@ -3176,8 +3221,8 @@ export function WatchedPage() {
                                 : 'В TMDB ничего не найдено — при сохранении добавится без привязки к базе фильмов.'}
                             </div>
                           ) : (
-                            <div className="max-h-56 overflow-y-auto divide-y divide-white/[0.06]">
-                              {filteredTmdbResults.slice(0, 6).map((item) => (
+                            <div className="max-h-96 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredTmdbResults.map((item) => (
                                 <button
                                   key={`${item.media_type}-${item.tmdb_id}`}
                                   type="button"
@@ -3353,9 +3398,23 @@ export function WatchedPage() {
                     htmlFor="watched-rating"
                     className="block text-xs font-medium text-[#9A968E] mb-1.5"
                   >
-                    Оценка (необязательно)
+                    Оценка <span className="text-[#D4A853]">*</span>
                   </label>
-                  <StarRatingInput id="watched-rating" value={rating} onChange={setRating} />
+                  <StarRatingInput
+                    id="watched-rating"
+                    value={rating}
+                    onChange={(next) => {
+                      setRating(next);
+                      if (next !== null) setRatingError(false);
+                    }}
+                    required
+                    invalid={ratingError}
+                  />
+                  {ratingError && (
+                    <p className="mt-1 text-[11px] text-[#FCA5A5]">
+                      Укажите оценку для раздела «{isGamesDomain ? 'Пройдено' : 'Просмотрено'}».
+                    </p>
+                  )}
                 </div>
               </>
             )}
@@ -3977,28 +4036,46 @@ export function WatchedPage() {
         const canManageSelected = Boolean(
           user?.role === 'admin' || (user && user.id === selectedEntry.added_by_user_id)
         );
+        const backdropUrl = selectedEntry.title?.backdrop_url ?? null;
+        const isFullCardBackdrop = Boolean(backdropUrl && backdropUrl !== compactBackdropUrl);
         return (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="watched-detail-modal-heading"
           {...detailBackdropClose}
         >
           <div
-            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl flex flex-col"
+            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Cinema backdrop banner */}
-            {selectedEntry.title?.backdrop_url && (
-              <div className="relative h-36 sm:h-48 w-full shrink-0 overflow-hidden bg-[#0B0B0E]">
+            {/* Cinema backdrop underlay */}
+            {backdropUrl && (
+              <div
+                className={`absolute inset-x-0 top-0 pointer-events-none overflow-hidden ${
+                  isFullCardBackdrop ? 'bottom-0' : 'h-[58%]'
+                }`}
+              >
                 <img
-                  src={selectedEntry.title.backdrop_url}
+                  src={backdropUrl}
                   alt=""
                   aria-hidden="true"
-                  className="w-full h-full object-cover object-center opacity-85"
+                  onLoad={(e) => {
+                    const { naturalWidth, naturalHeight } = e.currentTarget;
+                    if (naturalWidth > 0 && (naturalWidth < 640 || naturalHeight < 360)) {
+                      setCompactBackdropUrl(backdropUrl);
+                    }
+                  }}
+                  className="w-full h-full object-cover object-center opacity-55"
                 />
-                <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[#141419]/35 via-60% to-[#141419]" />
+                <div
+                  className={`absolute inset-0 ${
+                    isFullCardBackdrop
+                      ? 'bg-gradient-to-b from-[#0B0B0E]/20 via-[#141419]/55 via-45% to-[#141419]/75'
+                      : 'bg-gradient-to-b from-[#0B0B0E]/15 via-[#141419]/55 via-65% to-[#141419]/90'
+                  }`}
+                />
               </div>
             )}
 
@@ -4011,7 +4088,7 @@ export function WatchedPage() {
                   onClick={() => deleteMutation.mutate(selectedEntry.id)}
                   title={`Удалить «${selectedEntry.name}»`}
                   aria-label={`Удалить ${selectedEntry.name}`}
-                  className="p-2 rounded-lg bg-[#0B0B0E]/75 backdrop-blur-sm border border-white/12 text-[#9A968E] hover:text-[#EF4444] hover:border-[#EF4444]/40 disabled:opacity-45 transition-colors cursor-pointer"
+                  className="p-2 rounded-lg bg-[#0B0B0E]/60 backdrop-blur-md border border-white/15 text-[#9A968E] hover:text-[#EF4444] hover:border-[#EF4444]/40 disabled:opacity-45 transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-5 h-5" />
                 </button>
@@ -4024,28 +4101,24 @@ export function WatchedPage() {
                 titleName={selectedEntry.name}
                 category={selectedEntry.category}
                 title={selectedEntry.title}
-                className="bg-[#0B0B0E]/80 backdrop-blur-sm py-2 px-3"
+                className="bg-[#0B0B0E]/65 backdrop-blur-md py-2 px-3"
               />
               <button
                 type="button"
                 onClick={() => setSelectedEntry(null)}
                 aria-label="Закрыть карточку тайтла"
-                className="p-2 rounded-lg bg-[#0B0B0E]/75 backdrop-blur-sm border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer"
+                className="p-2 rounded-lg bg-[#0B0B0E]/60 backdrop-blur-md border border-white/15 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/30 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Scrollable body */}
-            <div
-              className={`flex-1 overflow-y-auto overscroll-contain px-6 sm:px-8 pb-7 ${
-                selectedEntry.title?.backdrop_url ? '-mt-16 sm:-mt-20 relative z-[1]' : 'pt-16'
-              }`}
-            >
+            <div className="relative z-[1] flex-1 overflow-y-auto overscroll-contain px-6 sm:px-8 pt-16 sm:pt-20 pb-7">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
                 {/* Left column: Poster + Club Rating Summary */}
                 <div className="md:col-span-4 space-y-4">
-                  <div className="w-40 sm:w-48 md:w-full mx-auto md:mx-0 aspect-[2/3] rounded-xl overflow-hidden bg-[#0B0B0E] border border-white/10 shadow-xl">
+                  <div className="w-40 sm:w-48 md:w-full mx-auto md:mx-0 aspect-[2/3] rounded-xl overflow-hidden bg-[#0B0B0E]/80 border border-white/15 shadow-xl">
                     <PosterImage
                       src={selectedEntry.title?.poster_url ?? null}
                       alt={selectedEntry.name}
@@ -4053,13 +4126,7 @@ export function WatchedPage() {
                     />
                   </div>
 
-                  <div className="p-4 rounded-xl bg-[#0B0B0E]/70 border border-white/[0.08] space-y-2.5">
-                    <div className="flex items-baseline justify-between gap-2 text-xs">
-                      <span className="text-[#9A968E]">Раздел</span>
-                      <span className="font-medium text-[#F5F3EE]">
-                        {getWatchStatusLabel(selectedEntry.watch_status, selectedIsGame)}
-                      </span>
-                    </div>
+                  <div className="p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md border border-white/12 space-y-2.5">
                     <div className="flex items-baseline justify-between gap-2 text-xs">
                       <span className="text-[#9A968E]">
                         {selectedIsGame ? 'Прошли' : 'Посмотрели'}
@@ -4077,91 +4144,6 @@ export function WatchedPage() {
                         </span>
                       </div>
                     )}
-
-                    {(user?.role === 'admin' || user?.id === selectedEntry.added_by_user_id) &&
-                      selectedEntry.watch_status !== 'watched' && (
-                        <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
-                          <span className="block text-[11px] font-medium text-[#9A968E]">
-                            {selectedIsGame ? 'Перенести игру' : 'Перенести тайтл'}
-                          </span>
-                          <div className="flex flex-wrap gap-2">
-                            {selectedEntry.watch_status === 'plan_to_watch' && (
-                              <button
-                                type="button"
-                                disabled={moveStatusMutation.isPending}
-                                onClick={() =>
-                                  moveStatusMutation.mutate({
-                                    entryId: selectedEntry.id,
-                                    payload: { watch_status: 'watching' },
-                                  })
-                                }
-                                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
-                              >
-                                <Play className="w-3.5 h-3.5 shrink-0" />
-                                <span>{getWatchStatusLabel('watching', selectedIsGame)}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={moveStatusMutation.isPending}
-                              onClick={() => handleStartMoveToWatched(selectedEntry)}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>{getWatchStatusLabel('watched', selectedIsGame)}</span>
-                            </button>
-                            {selectedEntry.watch_status === 'watching' && (
-                              <button
-                                type="button"
-                                disabled={moveStatusMutation.isPending}
-                                onClick={() =>
-                                  moveStatusMutation.mutate({
-                                    entryId: selectedEntry.id,
-                                    payload: { watch_status: 'plan_to_watch' },
-                                  })
-                                }
-                                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer"
-                              >
-                                <Bookmark className="w-3.5 h-3.5 shrink-0" />
-                                <span>В «Запланировано»</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                    {user &&
-                      selectedEntry.added_by_user_id === user.id &&
-                      selectedEntry.watch_status === 'watched' && (
-                        <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
-                          <span className="block text-[11px] font-medium text-[#9A968E]">
-                            {selectedIsGame ? 'Перенести игру' : 'Перенести тайтл'}
-                          </span>
-                          <QuickAddToListMenu
-                            titleName={selectedEntry.name}
-                            mode="move"
-                            currentOwnStatus={selectedEntry.watch_status}
-                            isGame={selectedIsGame}
-                            isPending={
-                              moveStatusMutation.isPending &&
-                              moveStatusMutation.variables?.entryId === selectedEntry.id
-                            }
-                            pendingStatus={
-                              moveStatusMutation.isPending &&
-                              moveStatusMutation.variables?.entryId === selectedEntry.id
-                                ? (moveStatusMutation.variables?.payload.watch_status ?? null)
-                                : null
-                            }
-                            onSelectStatus={(watch_status) =>
-                              moveStatusMutation.mutate({
-                                entryId: selectedEntry.id,
-                                payload: { watch_status },
-                              })
-                            }
-                            fullWidth
-                          />
-                        </div>
-                      )}
 
                     {user && selectedEntry.added_by_user_id !== user.id && (
                       <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
@@ -4190,80 +4172,10 @@ export function WatchedPage() {
                         />
                       </div>
                     )}
-
-                    <div className="pt-2.5 border-t border-white/[0.08] space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-[#9A968E]">Статус в аукционе</span>
-                        {selectedEntry.lot_status === 'winner' ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#86EFAC]">
-                            <Trophy className="w-3.5 h-3.5 shrink-0" />
-                            <span>Победитель</span>
-                          </span>
-                        ) : selectedEntry.lot_status === 'in_lots' ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
-                            <Gavel className="w-3.5 h-3.5 shrink-0" />
-                            <span>В аукционе</span>
-                          </span>
-                        ) : (
-                          <span className="text-[#68655F]">Не в аукционе</span>
-                        )}
-                      </div>
-
-                      {selectedEntry.lot_status === 'winner' ? (
-                        <div className="space-y-2">
-                          <p className="text-[11px] text-[#86EFAC]/80 leading-relaxed">
-                            {selectedIsGame
-                              ? 'Эта игра уже побеждала в аукционе. Можно вернуть её в активные лоты для нового раунда с 0 е-баллов.'
-                              : 'Этот тайтл уже побеждал в аукционе. Можно вернуть его в активные лоты для нового раунда с 0 е-баллов.'}
-                          </p>
-                          <button
-                            type="button"
-                            disabled={
-                              promoteLotMutation.isPending &&
-                              promoteLotMutation.variables === selectedEntry.id
-                            }
-                            onClick={() => promoteLotMutation.mutate(selectedEntry.id)}
-                            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-[#D4A853]/50 bg-[#D4A853]/12 text-[#D4A853] text-xs font-semibold hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              {promoteLotMutation.isPending &&
-                              promoteLotMutation.variables === selectedEntry.id
-                                ? 'Возвращаем...'
-                                : 'Вернуть в лоты'}
-                            </span>
-                          </button>
-                        </div>
-                      ) : selectedEntry.lot_status === 'in_lots' ? (
-                        <p className="text-[11px] text-[#D4A853]/85 leading-relaxed">
-                          {selectedIsGame
-                            ? 'Игра уже добавлена в лоты и участвует в аукционе на главной странице.'
-                            : 'Тайтл уже добавлен в лоты и участвует в аукционе на главной странице.'}
-                        </p>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={
-                            promoteLotMutation.isPending &&
-                            promoteLotMutation.variables === selectedEntry.id
-                          }
-                          onClick={() => promoteLotMutation.mutate(selectedEntry.id)}
-                          className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {promoteLotMutation.isPending &&
-                            promoteLotMutation.variables === selectedEntry.id
-                              ? 'Добавляем...'
-                              : 'Добавить лот'}
-                          </span>
-                        </button>
-                      )}
-                    </div>
                   </div>
                 </div>
 
-                {/* Right column: Full title metadata & description */}
+                {/* Right column: Full title metadata, description, and user reviews */}
                 <div className="md:col-span-8 flex flex-col min-w-0 pt-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E] mb-2">
                     <span className="text-[#D4A853] font-medium">
@@ -4308,46 +4220,334 @@ export function WatchedPage() {
 
                   <h2
                     id="watched-detail-modal-heading"
-                    className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] leading-tight pr-8"
+                    className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] leading-tight pr-8 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
                   >
                     {selectedEntry.name}
                   </h2>
 
                   {selectedEntry.title?.original_name &&
                     selectedEntry.title.original_name !== selectedEntry.name && (
-                      <p className="mt-1 text-sm text-[#68655F]">
+                      <p className="mt-1 text-sm text-[#9A968E]">
                         {selectedEntry.title.original_name}
                       </p>
                     )}
 
                   {selectedPlatforms.length > 0 && (
-                    <p className="mt-2.5 text-xs text-[#D4A853]/90">
+                    <p className="mt-2.5 text-xs text-[#D4A853]/95">
                       Платформы: {selectedPlatforms.join(' · ')}
                     </p>
                   )}
 
                   {selectedEntry.title && selectedEntry.title.genres.length > 0 && (
-                    <p className="mt-2 text-xs text-[#9A968E]">
+                    <p className="mt-2 text-xs text-[#B8B3AA]">
                       {selectedEntry.title.genres.join(' · ')}
                     </p>
                   )}
 
                   <div className="mt-4">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A968E] mb-1.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#B8B3AA] mb-1.5">
                       Описание
                     </h3>
                     {selectedEntry.title?.overview ? (
-                      <p className="text-sm text-[#D4D0C8] leading-relaxed whitespace-pre-line">
+                      <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
                         {selectedEntry.title.overview}
                       </p>
                     ) : (
-                      <p className="text-sm text-[#68655F] italic">
+                      <p className="text-sm text-[#9A968E] italic">
                         {selectedIsGame
                           ? 'Описание для этой игры не указано.'
                           : 'Описание для этого тайтла не указано.'}
                       </p>
                     )}
                   </div>
+
+                  {/* Stacked multi-user reviews directly under Описание */}
+                  <section
+                    aria-label="Отзывы пользователей"
+                    className="mt-6 pt-5 border-t border-white/15 space-y-4"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                        Отзывы пользователей
+                      </h3>
+                      <span className="text-xs font-mono tabular-nums text-[#B8B3AA]">
+                        {reviewsQuery.isLoading ? '...' : `Всего записей: ${modalReviews.length}`}
+                      </span>
+                    </div>
+
+                    {reviewsQuery.isLoading ? (
+                      <div className="space-y-3">
+                        <div className="h-20 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md animate-pulse border border-white/10" />
+                        <div className="h-20 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md animate-pulse border border-white/10" />
+                      </div>
+                    ) : reviewsQuery.isError ? (
+                      <div className="p-4 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/15 backdrop-blur-md text-xs text-[#FCA5A5]">
+                        Не удалось загрузить отзывы пользователей.
+                      </div>
+                    ) : modalReviews.length === 0 ? (
+                      <div className="p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md border border-white/12 text-xs text-[#B8B3AA]">
+                        {selectedIsGame
+                          ? 'Пока никто из участников не отметил эту игру пройденной.'
+                          : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {modalReviews.map((review) => {
+                          const isOwnReview = user?.id === review.added_by_user_id;
+                          const canEditReview = Boolean(
+                            user && (user.role === 'admin' || user.id === review.added_by_user_id)
+                          );
+                          const isEditingThisReview = editingEntryId === review.id;
+                          const reviewDate = formatDateRu(review.watched_date);
+
+                          return (
+                            <div
+                              key={review.id}
+                              className={`p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md border space-y-2.5 ${
+                                isEditingThisReview ? 'border-[#D4A853]/50' : 'border-white/12'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-semibold text-[#F5F3EE]">
+                                    {review.added_by_username}
+                                  </span>
+                                  {isOwnReview && (
+                                    <span className="text-[#D4A853] font-medium">(Вы)</span>
+                                  )}
+                                  <span className="text-[#68655F]" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[#B8B3AA]">
+                                    {reviewDate}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {!isEditingThisReview &&
+                                    (review.rating !== null ? (
+                                      <StarRatingDisplay rating={review.rating} />
+                                    ) : (
+                                      <span className="text-[11px] text-[#9A968E]/80 italic">
+                                        Без оценки
+                                      </span>
+                                    ))}
+                                  {canEditReview && !isEditingThisReview && (
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditingEntryNotes(review)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/15 bg-[#141419]/60 backdrop-blur-sm text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/15 transition-colors cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {review.notes
+                                          ? 'Изменить'
+                                          : review.rating === null
+                                            ? 'Оценить'
+                                            : 'Добавить отзыв'}
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {isEditingThisReview ? (
+                                <div className="space-y-3 pt-1">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                      <span className="block text-[11px] font-medium text-[#9A968E]">
+                                        Оценка{' '}
+                                        {(isOwnReview || review.rating !== null) && (
+                                          <span className="text-[#D4A853]">*</span>
+                                        )}
+                                      </span>
+                                      <StarRatingInput
+                                        id={`edit-review-rating-${review.id}`}
+                                        value={editRatingDraft}
+                                        onChange={(next) => {
+                                          setEditRatingDraft(next);
+                                          if (next !== null) setEditRatingError(false);
+                                        }}
+                                        required={isOwnReview || review.rating !== null}
+                                        invalid={editRatingError}
+                                      />
+                                      {editRatingError ? (
+                                        <p className="text-[11px] text-[#FCA5A5]">
+                                          Поставьте оценку от 0.5 до 5 звёзд.
+                                        </p>
+                                      ) : isOwnReview &&
+                                        review.rating === null &&
+                                        editRatingDraft === null ? (
+                                        <p className="text-[11px] text-[#D4A853]/90">
+                                          У этой записи ещё нет оценки — выберите звёзды, чтобы
+                                          сохранить.
+                                        </p>
+                                      ) : null}
+                                    </div>
+
+                                    <div className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <label
+                                          htmlFor={`edit-review-date-${review.id}`}
+                                          className="block text-[11px] font-medium text-[#9A968E]"
+                                        >
+                                          {selectedIsGame
+                                            ? editIncludeWatchedDay
+                                              ? 'Дата прохождения'
+                                              : 'Месяц прохождения'
+                                            : editIncludeWatchedDay
+                                              ? 'Дата просмотра'
+                                              : 'Месяц просмотра'}
+                                        </label>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (editIncludeWatchedDay) {
+                                              setEditIncludeWatchedDay(false);
+                                              setEditWatchedDateDraft(
+                                                (prev) => prev.slice(0, 7) || getCurrentMonthIso()
+                                              );
+                                            } else {
+                                              setEditIncludeWatchedDay(true);
+                                              setEditWatchedDateDraft((prev) => {
+                                                if (/^\d{4}-\d{2}-\d{2}$/.test(prev)) return prev;
+                                                const monthPart = /^\d{4}-\d{2}$/.test(prev)
+                                                  ? prev
+                                                  : getCurrentMonthIso();
+                                                const today = getTodayIso();
+                                                return monthPart === today.slice(0, 7)
+                                                  ? today
+                                                  : `${monthPart}-01`;
+                                              });
+                                            }
+                                          }}
+                                          className="text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+                                        >
+                                          {editIncludeWatchedDay ? 'Только месяц' : '+ Указать день'}
+                                        </button>
+                                      </div>
+                                      <input
+                                        id={`edit-review-date-${review.id}`}
+                                        type={editIncludeWatchedDay ? 'date' : 'month'}
+                                        required
+                                        value={editWatchedDateDraft}
+                                        onChange={(e) => setEditWatchedDateDraft(e.target.value)}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-[#141419] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <textarea
+                                    rows={3}
+                                    maxLength={1000}
+                                    value={editNotesDraft}
+                                    onChange={(e) => setEditNotesDraft(e.target.value)}
+                                    placeholder={
+                                      selectedIsGame
+                                        ? 'Поделитесь впечатлениями после прохождения...'
+                                        : 'Поделитесь впечатлениями после просмотра...'
+                                    }
+                                    className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
+                                  />
+
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-3">
+                                      <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                        {editNotesDraft.length}/1000
+                                      </span>
+                                      {isOwnReview && (
+                                        <WatchedReviewCharHint
+                                          text={editNotesDraft}
+                                          progress={rewardStatusQuery.data}
+                                          titleId={review.title_id}
+                                        />
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={updateNotesMutation.isPending}
+                                        onClick={cancelEditingEntryNotes}
+                                        className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
+                                      >
+                                        Отмена
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          updateNotesMutation.isPending || !editWatchedDateDraft
+                                        }
+                                        onClick={() => {
+                                          const mustHaveRating =
+                                            isOwnReview || review.rating !== null;
+                                          if (mustHaveRating && editRatingDraft === null) {
+                                            setEditRatingError(true);
+                                            notify(
+                                              selectedIsGame
+                                                ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
+                                                : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+                                              'error'
+                                            );
+                                            return;
+                                          }
+                                          setEditRatingError(false);
+                                          updateNotesMutation.mutate({
+                                            entryId: review.id,
+                                            notes: editNotesDraft.trim() || null,
+                                            rating:
+                                              !mustHaveRating && editRatingDraft === null
+                                                ? undefined
+                                                : editRatingDraft,
+                                            watched_date: editWatchedDateDraft,
+                                            isReview: true,
+                                          });
+                                        }}
+                                        className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+                                      >
+                                        {updateNotesMutation.isPending
+                                          ? 'Сохраняем...'
+                                          : 'Сохранить'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : review.notes ? (
+                                <div className="space-y-1.5">
+                                  <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
+                                    {review.notes}
+                                  </p>
+                                  {isOwnReview && (
+                                    <WatchedReviewShortNudge
+                                      text={review.notes}
+                                      progress={rewardStatusQuery.data}
+                                      titleId={review.title_id}
+                                      onEdit={() => startEditingEntryNotes(review)}
+                                    />
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs text-[#68655F] italic">
+                                    {selectedIsGame
+                                      ? 'Отмечено пройденной без текстового отзыва.'
+                                      : 'Отмечено просмотренным без текстового отзыва.'}
+                                  </p>
+                                  {isOwnReview && (
+                                    <WatchedReviewShortNudge
+                                      text={null}
+                                      progress={rewardStatusQuery.data}
+                                      titleId={review.title_id}
+                                      onEdit={() => startEditingEntryNotes(review)}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
 
                   {!selectedIsGame &&
                     selectedEntry.watch_status !== 'watched' &&
@@ -4467,243 +4667,6 @@ export function WatchedPage() {
                     )}
                 </div>
               </div>
-
-              {/* Horizontal divider above stacked reviews */}
-              <hr className="border-0 h-px bg-white/10 my-6" />
-
-              {/* Stacked multi-user reviews */}
-              <section aria-label="Отзывы пользователей" className="space-y-4">
-                <div className="flex items-baseline justify-between gap-2">
-                  <h3 className="font-display text-xl font-semibold text-[#F5F3EE]">
-                    Отзывы пользователей
-                  </h3>
-                  <span className="text-xs font-mono tabular-nums text-[#9A968E]">
-                    {reviewsQuery.isLoading ? '...' : `Всего записей: ${modalReviews.length}`}
-                  </span>
-                </div>
-
-                {reviewsQuery.isLoading ? (
-                  <div className="space-y-3">
-                    <div className="h-20 rounded-xl bg-[#0B0B0E]/70 animate-pulse border border-white/[0.06]" />
-                    <div className="h-20 rounded-xl bg-[#0B0B0E]/70 animate-pulse border border-white/[0.06]" />
-                  </div>
-                ) : reviewsQuery.isError ? (
-                  <div className="p-4 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
-                    Не удалось загрузить отзывы пользователей.
-                  </div>
-                ) : modalReviews.length === 0 ? (
-                  <div className="p-4 rounded-xl bg-[#0B0B0E]/60 border border-white/[0.08] text-xs text-[#9A968E]">
-                    {selectedIsGame
-                      ? 'Пока никто из участников не отметил эту игру пройденной.'
-                      : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {modalReviews.map((review) => {
-                      const isOwnReview = user?.id === review.added_by_user_id;
-                      const canEditReview = Boolean(
-                        user && (user.role === 'admin' || user.id === review.added_by_user_id)
-                      );
-                      const isEditingThisReview = editingEntryId === review.id;
-                      const reviewDate = formatDateRu(review.watched_date);
-
-                      return (
-                        <div
-                          key={review.id}
-                          className={`p-4 rounded-xl bg-[#0B0B0E]/75 border space-y-2.5 ${
-                            isEditingThisReview ? 'border-[#D4A853]/40' : 'border-white/[0.08]'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-semibold text-[#F5F3EE]">
-                                {review.added_by_username}
-                              </span>
-                              {isOwnReview && (
-                                <span className="text-[#D4A853] font-medium">(Вы)</span>
-                              )}
-                              <span className="text-[#68655F]" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="font-mono tabular-nums text-[#9A968E]">
-                                {reviewDate}
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              {!isEditingThisReview && review.rating !== null && (
-                                <StarRatingDisplay rating={review.rating} />
-                              )}
-                              {canEditReview && !isEditingThisReview && (
-                                <button
-                                  type="button"
-                                  onClick={() => startEditingEntryNotes(review)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/12 bg-[#141419] text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3 shrink-0" />
-                                  <span>{review.notes ? 'Изменить' : 'Добавить отзыв'}</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {isEditingThisReview ? (
-                            <div className="space-y-3 pt-1">
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div className="space-y-1">
-                                  <span className="block text-[11px] font-medium text-[#9A968E]">
-                                    Оценка (необязательно)
-                                  </span>
-                                  <StarRatingInput
-                                    id={`edit-review-rating-${review.id}`}
-                                    value={editRatingDraft}
-                                    onChange={setEditRatingDraft}
-                                  />
-                                </div>
-
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`edit-review-date-${review.id}`}
-                                      className="block text-[11px] font-medium text-[#9A968E]"
-                                    >
-                                      {selectedIsGame
-                                        ? editIncludeWatchedDay
-                                          ? 'Дата прохождения'
-                                          : 'Месяц прохождения'
-                                        : editIncludeWatchedDay
-                                          ? 'Дата просмотра'
-                                          : 'Месяц просмотра'}
-                                    </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (editIncludeWatchedDay) {
-                                          setEditIncludeWatchedDay(false);
-                                          setEditWatchedDateDraft(
-                                            (prev) => prev.slice(0, 7) || getCurrentMonthIso()
-                                          );
-                                        } else {
-                                          setEditIncludeWatchedDay(true);
-                                          setEditWatchedDateDraft((prev) => {
-                                            if (/^\d{4}-\d{2}-\d{2}$/.test(prev)) return prev;
-                                            const monthPart = /^\d{4}-\d{2}$/.test(prev)
-                                              ? prev
-                                              : getCurrentMonthIso();
-                                            const today = getTodayIso();
-                                            return monthPart === today.slice(0, 7)
-                                              ? today
-                                              : `${monthPart}-01`;
-                                          });
-                                        }
-                                      }}
-                                      className="text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
-                                    >
-                                      {editIncludeWatchedDay ? 'Только месяц' : '+ Указать день'}
-                                    </button>
-                                  </div>
-                                  <input
-                                    id={`edit-review-date-${review.id}`}
-                                    type={editIncludeWatchedDay ? 'date' : 'month'}
-                                    required
-                                    value={editWatchedDateDraft}
-                                    onChange={(e) => setEditWatchedDateDraft(e.target.value)}
-                                    className="w-full px-3 py-1.5 rounded-lg bg-[#141419] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
-                                  />
-                                </div>
-                              </div>
-
-                              <textarea
-                                rows={3}
-                                maxLength={1000}
-                                value={editNotesDraft}
-                                onChange={(e) => setEditNotesDraft(e.target.value)}
-                                placeholder={
-                                  selectedIsGame
-                                    ? 'Поделитесь впечатлениями после прохождения...'
-                                    : 'Поделитесь впечатлениями после просмотра...'
-                                }
-                                className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
-                              />
-
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-3">
-                                  <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
-                                    {editNotesDraft.length}/1000
-                                  </span>
-                                  {isOwnReview && (
-                                    <WatchedReviewCharHint
-                                      text={editNotesDraft}
-                                      progress={rewardStatusQuery.data}
-                                      titleId={review.title_id}
-                                    />
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={updateNotesMutation.isPending}
-                                    onClick={cancelEditingEntryNotes}
-                                    className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
-                                  >
-                                    Отмена
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={updateNotesMutation.isPending || !editWatchedDateDraft}
-                                    onClick={() =>
-                                      updateNotesMutation.mutate({
-                                        entryId: review.id,
-                                        notes: editNotesDraft.trim() || null,
-                                        rating: editRatingDraft,
-                                        watched_date: editWatchedDateDraft,
-                                        isReview: true,
-                                      })
-                                    }
-                                    className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
-                                  >
-                                    {updateNotesMutation.isPending ? 'Сохраняем...' : 'Сохранить'}
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          ) : review.notes ? (
-                            <div className="space-y-1.5">
-                              <p className="text-sm text-[#E8E4DC] leading-relaxed whitespace-pre-line">
-                                {review.notes}
-                              </p>
-                              {isOwnReview && (
-                                <WatchedReviewShortNudge
-                                  text={review.notes}
-                                  progress={rewardStatusQuery.data}
-                                  titleId={review.title_id}
-                                  onEdit={() => startEditingEntryNotes(review)}
-                                />
-                              )}
-                            </div>
-                          ) : (
-                            <div className="space-y-1.5">
-                              <p className="text-xs text-[#68655F] italic">
-                                {selectedIsGame
-                                  ? 'Отмечено пройденной без текстового отзыва.'
-                                  : 'Отмечено просмотренным без текстового отзыва.'}
-                              </p>
-                              {isOwnReview && (
-                                <WatchedReviewShortNudge
-                                  text={null}
-                                  progress={rewardStatusQuery.data}
-                                  titleId={review.title_id}
-                                  onEdit={() => startEditingEntryNotes(review)}
-                                />
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
             </div>
           </div>
         </div>

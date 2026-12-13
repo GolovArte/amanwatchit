@@ -809,10 +809,12 @@ export const api = {
 
   createItemTrade(payload: {
     recipient_user_id: number;
-    offered_item_id: string;
-    offered_quantity: number;
+    offered_item_id?: string | null;
+    offered_quantity?: number;
+    offered_coins?: number;
     requested_item_id?: string | null;
     requested_quantity?: number;
+    requested_coins?: number;
     note?: string;
   }): Promise<ItemTradeDTO> {
     return requestJson<ItemTradeDTO>('/shop/trades', {

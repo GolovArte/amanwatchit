@@ -7,6 +7,7 @@ import {
   chordCellAt,
   countBoardStats,
   createEmptyBoard,
+  isBoardLogicallySolvable,
   placeMinesOnBoard,
   revealCellsAt,
   toggleFlagAt,
@@ -33,6 +34,66 @@ describe('Мини-игра «Дино-Сапёр»', () => {
     const opening = revealCellsAt(board, [[8, 8]], cfg);
     expect(opening.hitMine).toBe(false);
     expect(opening.newlyRevealedCount).toBeGreaterThanOrEqual(9);
+    expect(isBoardLogicallySolvable(board, 8, 8)).toBe(true);
+  });
+
+  it('распознаёт тупики 50/50 (включая 2×2 у края и 2-клеточный карман) как нерешаемые логически', () => {
+    // 2×2 top-edge checkerboard trap (two diagonal mine solutions satisfy all clues & mine count)
+    const checkerboard = createEmptyBoard(5, 7);
+    const trapMines: Array<[number, number]> = [
+      [1, 2],
+      [2, 2],
+      [2, 5],
+      [3, 5],
+      [4, 5],
+      [4, 6],
+      [0, 3],
+      [1, 4],
+    ];
+    for (const [r, c] of trapMines) {
+      checkerboard[r][c].isMine = true;
+    }
+    expect(isBoardLogicallySolvable(checkerboard, 4, 0)).toBe(false);
+
+    // Moving [1,4] -> [0,4] breaks the diagonal symmetry and makes it cleanly solvable
+    checkerboard[1][4].isMine = false;
+    checkerboard[0][4].isMine = true;
+    expect(isBoardLogicallySolvable(checkerboard, 4, 0)).toBe(true);
+
+    // Classic 2-cell wall 50/50 pocket
+    const twoCellTrap = createEmptyBoard(4, 5);
+    twoCellTrap[0][0].isMine = true;
+    twoCellTrap[0][2].isMine = true;
+    twoCellTrap[1][2].isMine = true;
+    expect(isBoardLogicallySolvable(twoCellTrap, 3, 4)).toBe(false);
+  });
+
+  it('генерирует 100% логически решаемые поля без 50/50 на всех уровнях сложности', () => {
+    const difficulties = [
+      MINESWEEPER_DIFFICULTIES.beginner,
+      MINESWEEPER_DIFFICULTIES.intermediate,
+      MINESWEEPER_DIFFICULTIES.expert,
+    ];
+
+    for (const cfg of difficulties) {
+      const openingPoints: Array<[number, number]> = [
+        [0, 0], // corner
+        [0, Math.floor(cfg.cols / 2)], // top edge
+        [Math.floor(cfg.rows / 2), Math.floor(cfg.cols / 2)], // center
+        [cfg.rows - 1, cfg.cols - 1], // opposite corner
+        [Math.floor(cfg.rows / 3), Math.floor(cfg.cols / 4)],
+      ];
+
+      for (const [sr, sc] of openingPoints) {
+        const empty = createEmptyBoard(cfg.rows, cfg.cols);
+        const board = placeMinesOnBoard(empty, cfg.mines, sr, sc);
+        const stats = countBoardStats(board);
+
+        expect(stats.minesCount).toBe(cfg.mines);
+        expect(board[sr][sc].isMine).toBe(false);
+        expect(isBoardLogicallySolvable(board, sr, sc)).toBe(true);
+      }
+    }
   });
 
   it('корректно выполняет быстрое раскрытие (аккорд), победу и подрыв с пометкой неверных флагов', () => {
