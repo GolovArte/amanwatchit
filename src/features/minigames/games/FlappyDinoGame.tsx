@@ -527,7 +527,165 @@ export function FlappyDinoGame({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const drawDino = (
+    // Pre-render a high-resolution procedural realistic wood-bark texture tile once
+    const createWoodBarkTexture = (): HTMLCanvasElement => {
+      const texW = 160;
+      const texH = 320;
+      const off = document.createElement('canvas');
+      off.width = texW;
+      off.height = texH;
+      const tc = off.getContext('2d');
+      if (!tc) return off;
+
+      // Deterministic PRNG for repeatable organic bark grain
+      let seed = 13379;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      // Rich organic redwood / aged oak base fill
+      const base = tc.createLinearGradient(0, 0, texW, 0);
+      base.addColorStop(0, '#4E301D');
+      base.addColorStop(0.35, '#684127');
+      base.addColorStop(0.7, '#54331F');
+      base.addColorStop(1, '#4E301D');
+      tc.fillStyle = base;
+      tc.fillRect(0, 0, texW, texH);
+
+      // Subtle vertical wood-fiber bands
+      for (let i = 0; i < 140; i++) {
+        const bx = rand() * texW;
+        const bw = 0.8 + rand() * 3.2;
+        const tone = rand();
+        tc.fillStyle =
+          tone < 0.35
+            ? `rgba(34, 18, 9, ${(0.18 + rand() * 0.25).toFixed(3)})`
+            : tone < 0.72
+              ? `rgba(128, 84, 52, ${(0.14 + rand() * 0.2).toFixed(3)})`
+              : `rgba(176, 126, 84, ${(0.12 + rand() * 0.16).toFixed(3)})`;
+        tc.fillRect(bx, 0, bw, texH);
+      }
+
+      // Fine wavy fibrous wood grain strands running continuously top-to-bottom
+      const knots = [
+        { x: 42, y: 74, rx: 11, ry: 18 },
+        { x: 118, y: 175, rx: 13, ry: 21 },
+        { x: 64, y: 262, rx: 10, ry: 16 },
+      ];
+
+      for (let col = 0; col < texW; col += 2.6) {
+        const phase = rand() * Math.PI * 2;
+        const amp = 1.2 + rand() * 2.2;
+        const isDark = rand() < 0.55;
+        tc.strokeStyle = isDark
+          ? `rgba(26, 13, 6, ${(0.22 + rand() * 0.34).toFixed(3)})`
+          : `rgba(184, 136, 92, ${(0.14 + rand() * 0.22).toFixed(3)})`;
+        tc.lineWidth = 0.7 + rand() * 1.1;
+        tc.beginPath();
+        for (let y = 0; y <= texH; y += 8) {
+          let x = col + Math.sin((y / texH) * Math.PI * 4 + phase) * amp;
+          // Deflect grain naturally around wood knots
+          for (const kn of knots) {
+            const dx = x - kn.x;
+            const dy = y - kn.y;
+            const dist = Math.hypot(dx / (kn.rx * 1.7), dy / (kn.ry * 1.6));
+            if (dist < 1.25 && dist > 0.05) {
+              const push = (1.25 - dist) * (dx >= 0 ? 5.5 : -5.5);
+              x += push;
+            }
+          }
+          if (y === 0) tc.moveTo(x, y);
+          else tc.lineTo(x, y);
+        }
+        tc.stroke();
+      }
+
+      // Deep craggy bark fissures + raised sunlit ridge plates beside each crack
+      for (let f = 0; f < 34; f++) {
+        const fx = rand() * texW;
+        const fy = rand() * texH;
+        const flen = 36 + rand() * 88;
+        const drift = (rand() - 0.5) * 10;
+
+        // Raised sunlit bark ridge edge (left of crack)
+        tc.strokeStyle = `rgba(196, 148, 102, ${(0.22 + rand() * 0.2).toFixed(3)})`;
+        tc.lineWidth = 1.4 + rand() * 1.4;
+        tc.beginPath();
+        tc.moveTo(fx - 1.6, fy);
+        tc.quadraticCurveTo(fx - 1.6 + drift * 0.6, fy + flen * 0.5, fx - 1.6 + drift, fy + flen);
+        tc.stroke();
+
+        // Deep dark recessed bark furrow
+        tc.strokeStyle = `rgba(16, 8, 4, ${(0.55 + rand() * 0.32).toFixed(3)})`;
+        tc.lineWidth = 1.1 + rand() * 1.9;
+        tc.beginPath();
+        tc.moveTo(fx, fy);
+        tc.quadraticCurveTo(fx + drift * 0.6, fy + flen * 0.5, fx + drift, fy + flen);
+        tc.stroke();
+      }
+
+      // Detailed organic wood knots (concentric dark heartwood whorls + outer rim)
+      for (const kn of knots) {
+        // Outer raised bark lip
+        tc.strokeStyle = 'rgba(182, 134, 90, 0.36)';
+        tc.lineWidth = 2.2;
+        tc.beginPath();
+        tc.ellipse(kn.x - 1, kn.y, kn.rx + 2, kn.ry + 2, 0.06, 0, Math.PI * 2);
+        tc.stroke();
+
+        // Dark recessed knot pit
+        const kGrad = tc.createRadialGradient(kn.x - 2, kn.y - 2, 1, kn.x, kn.y, kn.ry);
+        kGrad.addColorStop(0, '#1A0E07');
+        kGrad.addColorStop(0.45, '#3B2214');
+        kGrad.addColorStop(0.8, '#5C3822');
+        kGrad.addColorStop(1, '#221209');
+        tc.fillStyle = kGrad;
+        tc.beginPath();
+        tc.ellipse(kn.x, kn.y, kn.rx, kn.ry, 0.06, 0, Math.PI * 2);
+        tc.fill();
+
+        // Concentric growth whorls inside knot
+        for (let r = 0.28; r <= 0.85; r += 0.24) {
+          tc.strokeStyle = r < 0.5 ? 'rgba(14, 7, 3, 0.7)' : 'rgba(168, 118, 76, 0.34)';
+          tc.lineWidth = 1.1;
+          tc.beginPath();
+          tc.ellipse(kn.x, kn.y, kn.rx * r, kn.ry * r, 0.06, 0, Math.PI * 2);
+          tc.stroke();
+        }
+      }
+
+      // Subtle horizontal bark lenticels & weathered micro-flakes
+      for (let l = 0; l < 48; l++) {
+        const lx = rand() * texW;
+        const ly = rand() * texH;
+        const lw = 4 + rand() * 11;
+        tc.fillStyle =
+          l % 2 === 0 ? 'rgba(20, 10, 5, 0.34)' : 'rgba(185, 145, 106, 0.2)';
+        tc.fillRect(lx, ly, lw, 1.3);
+      }
+
+      // Occasional damp forest moss & lichen patches in bark crevices
+      for (let m = 0; m < 10; m++) {
+        const mx = rand() * texW;
+        const my = rand() * texH;
+        const mr = 4 + rand() * 8;
+        const mGrad = tc.createRadialGradient(mx, my, 1, mx, my, mr);
+        mGrad.addColorStop(0, 'rgba(101, 163, 13, 0.38)');
+        mGrad.addColorStop(0.6, 'rgba(63, 98, 18, 0.24)');
+        mGrad.addColorStop(1, 'rgba(54, 83, 20, 0)');
+        tc.fillStyle = mGrad;
+        tc.beginPath();
+        tc.ellipse(mx, my, mr * 0.75, mr * 1.25, (rand() - 0.5) * 0.5, 0, Math.PI * 2);
+        tc.fill();
+      }
+
+      return off;
+    };
+
+    const woodBarkCanvas = createWoodBarkTexture();
+
+    const drawPterodactyl = (
       c: CanvasRenderingContext2D,
       x: number,
       y: number,
@@ -541,637 +699,656 @@ export function FlappyDinoGame({
       c.translate(x, y);
       c.rotate(rot);
 
-      // Soft ambient drop shadow below hero
-      const shadowGrad = c.createRadialGradient(-2, 20, 2, -2, 20, 20);
-      shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.34)');
+      // Soft ambient flight shadow
+      const shadowGrad = c.createRadialGradient(-2, 18, 2, -2, 18, 22);
+      shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.28)');
       shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       c.fillStyle = shadowGrad;
       c.beginPath();
-      c.ellipse(-2, 20, 20, 5.5, 0, 0, Math.PI * 2);
+      c.ellipse(-2, 18, 22, 5, 0, 0, Math.PI * 2);
       c.fill();
 
-      // --- 1. FAR / BACK WING (shaded darker for true 3D depth) ---
+      // Flap cycle: wingAmt in [0..1] drives dramatic full-stroke wing beats
+      const flapLift = 1 - wingAmt * 1.75; // +1 = high upstroke glide, -0.75 = powerful downstroke
+
+      // --- 1. FAR / BACK PTEROSAUR WING (recessed shadow for 3D depth) ---
       c.save();
-      c.translate(-3, -4);
-      c.rotate(-0.42 + wingAmt * 0.92);
-      const backWingGrad = c.createLinearGradient(0, -18, -28, 6);
-      backWingGrad.addColorStop(0, pal.dark);
-      backWingGrad.addColorStop(1, '#0F172A');
-      c.fillStyle = backWingGrad;
+      c.translate(-1, -4);
+      const backTipX = -20 - flapLift * 11;
+      const backTipY = -12 - flapLift * 24;
+      const backElbowX = -9;
+      const backElbowY = -11 - flapLift * 14;
+
+      const backMemGrad = c.createLinearGradient(0, -16, backTipX, backTipY);
+      backMemGrad.addColorStop(0, pal.dark);
+      backMemGrad.addColorStop(0.65, '#1E293B');
+      backMemGrad.addColorStop(1, '#0F172A');
+      c.fillStyle = backMemGrad;
       c.beginPath();
-      c.moveTo(2, 0);
-      c.bezierCurveTo(-8, -22, -23, -22, -30, -7);
-      c.quadraticCurveTo(-22, -4, -18, 2);
-      c.quadraticCurveTo(-11, -1, -8, 4);
-      c.quadraticCurveTo(-2, 2, 2, 4);
+      c.moveTo(4, -2);
+      c.quadraticCurveTo(backElbowX, backElbowY - 4, backTipX, backTipY);
+      c.quadraticCurveTo(backTipX + 9, backTipY + 14, -12, 1);
+      c.quadraticCurveTo(-4, 2, 4, 2);
       c.closePath();
       c.fill();
-      c.strokeStyle = 'rgba(0,0,0,0.45)';
+      c.strokeStyle = 'rgba(0, 0, 0, 0.45)';
       c.lineWidth = 1.2;
       c.stroke();
       c.restore();
 
-      // --- 2. SCULPTED VOLUMETRIC TAIL ---
-      const tailGrad = c.createLinearGradient(-34, -4, -6, 14);
-      tailGrad.addColorStop(0, pal.body);
-      tailGrad.addColorStop(0.55, pal.body);
-      tailGrad.addColorStop(1, pal.dark);
-      c.fillStyle = tailGrad;
-      c.beginPath();
-      c.moveTo(-9, 1);
-      c.bezierCurveTo(-20, 3, -29, 0, -36, -6);
-      c.bezierCurveTo(-30, 8, -20, 15, -7, 13);
-      c.closePath();
-      c.fill();
-      c.strokeStyle = 'rgba(10, 15, 12, 0.55)';
-      c.lineWidth = 1.3;
-      c.stroke();
-
-      // Sunlit rim highlight along top of tail
-      c.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-      c.lineWidth = 1.4;
-      c.beginPath();
-      c.moveTo(-12, 1.5);
-      c.quadraticCurveTo(-24, 1.5, -33, -4);
-      c.stroke();
-
-      // --- 3. 3D BEVELED DORSAL CREST PLATES ---
-      const spines = [
-        { sx: -28, sy: -2, w: 4.5, h: 6.5, ang: -0.45 },
-        { sx: -20, sy: 0, w: 5.5, h: 7.5, ang: -0.35 },
-        { sx: -12, sy: -4, w: 6, h: 8.5, ang: -0.25 },
-        { sx: -5, sy: -11, w: 6.5, h: 9.5, ang: -0.15 },
-        { sx: 3, sy: -16.5, w: 6, h: 8, ang: 0.08 },
-        { sx: 10, sy: -18.5, w: 5, h: 6.5, ang: 0.2 },
-      ];
-      for (const sp of spines) {
-        c.save();
-        c.translate(sp.sx, sp.sy);
-        c.rotate(sp.ang);
-        // Lit left facet
-        c.fillStyle = '#FEF08A';
+      // --- 2. STREAMLINED TRAILING LEGS & CLAWED FEET ---
+      const drawTrailingLeg = (oy: number, color: string) => {
+        c.strokeStyle = color;
+        c.lineWidth = 2.6;
+        c.lineCap = 'round';
         c.beginPath();
-        c.moveTo(-sp.w * 0.55, 3);
-        c.lineTo(0, -sp.h);
-        c.lineTo(0, 3);
-        c.closePath();
-        c.fill();
-        // Shaded right facet
-        c.fillStyle = pal.crest;
-        c.beginPath();
-        c.moveTo(0, 3);
-        c.lineTo(0, -sp.h);
-        c.lineTo(sp.w * 0.55, 3);
-        c.closePath();
-        c.fill();
-        c.strokeStyle = 'rgba(20, 12, 6, 0.55)';
-        c.lineWidth = 1;
-        c.beginPath();
-        c.moveTo(-sp.w * 0.55, 3);
-        c.lineTo(0, -sp.h);
-        c.lineTo(sp.w * 0.55, 3);
+        c.moveTo(-12, 4 + oy);
+        c.quadraticCurveTo(-22, 6 + oy, -30, 3 + oy);
         c.stroke();
-        c.restore();
-      }
+        // Tiny spread pterosaur toes/claws
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(-30, 3 + oy);
+        c.lineTo(-35, 1 + oy);
+        c.moveTo(-30, 3 + oy);
+        c.lineTo(-35, 4 + oy);
+        c.moveTo(-30, 3 + oy);
+        c.lineTo(-34, 7 + oy);
+        c.stroke();
+      };
+      drawTrailingLeg(-1.5, pal.dark);
+      drawTrailingLeg(1.5, pal.body);
 
-      // --- 4. BACK HIND LEG (recessed shadow) ---
+      // Tiny pointed pterodactyl tail stub
       c.fillStyle = pal.dark;
       c.beginPath();
-      c.ellipse(5, 13.5, 5.5, 3.2, 0.28, 0, Math.PI * 2);
+      c.moveTo(-14, 1);
+      c.lineTo(-24, -1.5);
+      c.lineTo(-15, 5);
+      c.closePath();
       c.fill();
 
-      // --- 5. VOLUMETRIC TORSO & MUSCULAR NECK ---
-      const bodyGrad = c.createRadialGradient(-4, -5, 2, 0, 3, 22);
-      bodyGrad.addColorStop(0, '#D9F99D');
+      // --- 3. AERODYNAMIC SCULPTED TORSO & CURVED NECK ---
+      const bodyGrad = c.createRadialGradient(0, -4, 2, -2, 2, 20);
+      bodyGrad.addColorStop(0, '#E2F8B8');
       bodyGrad.addColorStop(0.28, pal.body);
-      bodyGrad.addColorStop(0.82, pal.dark);
+      bodyGrad.addColorStop(0.8, pal.dark);
       bodyGrad.addColorStop(1, '#0F172A');
       c.fillStyle = bodyGrad;
       c.beginPath();
-      c.ellipse(-1, 2.5, 18.5, 14, -0.14, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = 'rgba(10, 14, 12, 0.65)';
-      c.lineWidth = 1.4;
-      c.stroke();
-
-      // Subtle overlapping dorsal scale texture
-      c.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-      c.lineWidth = 1;
-      for (const [scx, scy] of [
-        [-11, -2],
-        [-6, -5],
-        [-1, -2],
-        [-8, 3],
-      ]) {
-        c.beginPath();
-        c.arc(scx, scy, 3.2, 0.3, Math.PI - 0.3);
-        c.stroke();
-      }
-
-      // 3D-shaded pleated belly scutes
-      const bellyGrad = c.createLinearGradient(0, -1, 6, 15);
-      bellyGrad.addColorStop(0, '#FFFBEB');
-      bellyGrad.addColorStop(0.55, pal.belly);
-      bellyGrad.addColorStop(1, '#D97706');
-      c.fillStyle = bellyGrad;
-      c.beginPath();
-      c.ellipse(3.5, 6.8, 12.2, 8.2, -0.1, 0, Math.PI * 2);
-      c.fill();
-
-      // Belly scale ribs with subtle highlight + shadow pair
-      for (const by of [3.5, 7, 10.5]) {
-        c.strokeStyle = 'rgba(120, 65, 15, 0.35)';
-        c.lineWidth = 1.2;
-        c.beginPath();
-        c.moveTo(-4, by);
-        c.quadraticCurveTo(4, by + 1.8, 11.5, by - 0.5);
-        c.stroke();
-      }
-
-      // --- 6. SCULPTED 3D HEAD, BROW RIDGE & JAW ---
-      // Lower jaw
-      const jawGrad = c.createLinearGradient(8, -5, 14, 3);
-      jawGrad.addColorStop(0, pal.body);
-      jawGrad.addColorStop(1, pal.dark);
-      c.fillStyle = jawGrad;
-      c.beginPath();
-      c.roundRect(9, -5.5, 18, 6.8, [2, 3, 5, 4]);
-      c.fill();
-      c.strokeStyle = 'rgba(10, 14, 12, 0.6)';
-      c.lineWidth = 1.2;
-      c.stroke();
-
-      // Open mouth interior recess
-      c.fillStyle = '#450A0A';
-      c.beginPath();
-      c.roundRect(14, -5.5, 12, 3.5, 1.5);
-      c.fill();
-
-      // Upper cranium & chunky T-Rex snout with 3D radial shading
-      const headGrad = c.createRadialGradient(13, -15, 2, 16, -9, 18);
-      headGrad.addColorStop(0, '#ECFCCB');
-      headGrad.addColorStop(0.3, pal.body);
-      headGrad.addColorStop(0.88, pal.dark);
-      headGrad.addColorStop(1, '#0F172A');
-      c.fillStyle = headGrad;
-      c.beginPath();
-      c.moveTo(4, -7);
-      c.bezierCurveTo(3, -18, 10, -21, 18, -19.5);
-      c.bezierCurveTo(25, -18.5, 30, -15, 29.5, -8.5);
-      c.bezierCurveTo(29, -4.5, 24, -4, 15, -4.5);
-      c.lineTo(6, -4.5);
+      c.moveTo(-16, 2);
+      c.bezierCurveTo(-15, -7, -3, -9, 6, -7);
+      c.bezierCurveTo(12, -6, 14, -2, 12, 4);
+      c.bezierCurveTo(8, 10, -8, 11, -16, 4);
       c.closePath();
       c.fill();
-      c.strokeStyle = 'rgba(10, 14, 12, 0.65)';
-      c.lineWidth = 1.4;
+      c.strokeStyle = 'rgba(10, 14, 12, 0.62)';
+      c.lineWidth = 1.3;
       c.stroke();
 
-      // Snout specular ridge highlight
-      c.strokeStyle = 'rgba(255, 255, 255, 0.42)';
-      c.lineWidth = 1.6;
-      c.lineCap = 'round';
+      // Warm shaded pale chest & throat
+      const chestGrad = c.createLinearGradient(0, 0, 8, 10);
+      chestGrad.addColorStop(0, '#FFFBEB');
+      chestGrad.addColorStop(0.55, pal.belly);
+      chestGrad.addColorStop(1, '#B45309');
+      c.fillStyle = chestGrad;
       c.beginPath();
-      c.moveTo(11, -17.5);
-      c.quadraticCurveTo(20, -17.5, 26, -13.5);
+      c.ellipse(2, 5.5, 10.5, 4.6, -0.18, 0, Math.PI * 2);
+      c.fill();
+
+      // --- 4. ICONIC PTERODACTYL HEAD, BACKWARD CRANIAL CREST & LONG POINTED BEAK ---
+      // Swept-back volumetric bony head crest
+      const crestGrad = c.createLinearGradient(-15, -24, 14, -9);
+      crestGrad.addColorStop(0, '#FEF08A');
+      crestGrad.addColorStop(0.32, pal.crest);
+      crestGrad.addColorStop(0.78, pal.body);
+      crestGrad.addColorStop(1, pal.dark);
+      c.fillStyle = crestGrad;
+      c.beginPath();
+      c.moveTo(15, -13);
+      c.bezierCurveTo(4, -20, -10, -24, -21, -21);
+      c.bezierCurveTo(-11, -14, -1, -10, 8, -7);
+      c.closePath();
+      c.fill();
+
+      // Sunlit upper ridge along head crest
+      c.strokeStyle = 'rgba(255, 250, 220, 0.55)';
+      c.lineWidth = 1.5;
+      c.beginPath();
+      c.moveTo(13, -13.5);
+      c.quadraticCurveTo(0, -20, -18, -20.5);
       c.stroke();
 
-      // 3D enamel dino fangs
-      const teethX = [17.5, 22, 26];
-      for (let ti = 0; ti < teethX.length; ti++) {
-        const tx = teethX[ti];
-        const th = ti === 1 ? 3.8 : 3;
-        c.fillStyle = '#FFFDF7';
+      c.strokeStyle = 'rgba(15, 12, 10, 0.6)';
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.moveTo(15, -13);
+      c.bezierCurveTo(4, -20, -10, -24, -21, -21);
+      c.bezierCurveTo(-11, -14, -1, -10, 8, -7);
+      c.stroke();
+
+      // Cranium & muscular cheek
+      const headGrad = c.createRadialGradient(11, -12, 1.5, 12, -9, 11);
+      headGrad.addColorStop(0, '#ECFCCB');
+      headGrad.addColorStop(0.38, pal.body);
+      headGrad.addColorStop(1, pal.dark);
+      c.fillStyle = headGrad;
+      c.beginPath();
+      c.ellipse(11, -9, 8.5, 6.2, -0.15, 0, Math.PI * 2);
+      c.fill();
+
+      // Lower pointed mandible (opens slightly on strong flap!)
+      const mouthOpen = clamp(wingAmt * 2.6, 0, 2.5);
+      const lowerBeakGrad = c.createLinearGradient(15, -8, 36, -3);
+      lowerBeakGrad.addColorStop(0, '#D97706');
+      lowerBeakGrad.addColorStop(0.7, '#92400E');
+      lowerBeakGrad.addColorStop(1, '#451A03');
+      c.fillStyle = lowerBeakGrad;
+      c.beginPath();
+      c.moveTo(14, -6.5);
+      c.lineTo(35, -6.5 + mouthOpen * 1.15);
+      c.lineTo(14, -3.5 + mouthOpen * 0.45);
+      c.closePath();
+      c.fill();
+
+      // Dark mouth cavity glint when beak opens
+      if (mouthOpen > 0.4) {
+        c.fillStyle = '#450A0A';
         c.beginPath();
-        c.moveTo(tx - 1.6, -4.8);
-        c.lineTo(tx, -4.8 + th);
-        c.lineTo(tx + 1.6, -4.8);
+        c.moveTo(16, -7.2);
+        c.lineTo(31, -7.2 + mouthOpen * 0.65);
+        c.lineTo(16, -5.8 + mouthOpen * 0.35);
         c.closePath();
         c.fill();
       }
 
-      // Flared sculpted nostril with highlight rim
-      c.fillStyle = '#0F172A';
+      // Upper sculpted long pointed Pterodactyl Beak
+      const upperBeakGrad = c.createLinearGradient(15, -13.5, 38, -7);
+      upperBeakGrad.addColorStop(0, '#FEF3C7');
+      upperBeakGrad.addColorStop(0.32, '#F59E0B');
+      upperBeakGrad.addColorStop(0.82, '#B45309');
+      upperBeakGrad.addColorStop(1, '#78350F');
+      c.fillStyle = upperBeakGrad;
       c.beginPath();
-      c.ellipse(25.2, -11.5, 1.8, 1.3, -0.35, 0, Math.PI * 2);
+      c.moveTo(14, -13.2);
+      c.quadraticCurveTo(26, -12, 38.5, -8.5);
+      c.lineTo(14.5, -6.4);
+      c.closePath();
       c.fill();
-      c.strokeStyle = 'rgba(255,255,255,0.3)';
-      c.lineWidth = 0.8;
+
+      // Crisp specular highlight along upper beak ridge
+      c.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+      c.lineWidth = 1.2;
       c.beginPath();
-      c.arc(25.2, -11.8, 2.2, Math.PI * 1.1, Math.PI * 1.85);
+      c.moveTo(16, -12.3);
+      c.quadraticCurveTo(25, -11.4, 34, -9.2);
       c.stroke();
 
-      // Cheek blush / warm scale patch
-      c.fillStyle = 'rgba(251, 146, 60, 0.28)';
+      // Slanted aerodynamic nostril on beak
+      c.fillStyle = '#451A03';
       c.beginPath();
-      c.ellipse(11.5, -6.5, 3.2, 2, 0, 0, Math.PI * 2);
+      c.ellipse(21.5, -9.7, 2.2, 0.9, 0.14, 0, Math.PI * 2);
       c.fill();
 
-      // Glossy Multi-layered Expressive Eye
-      const ex = 15.2;
-      const ey = -11.6;
+      // Outline on beak
+      c.strokeStyle = 'rgba(28, 15, 6, 0.72)';
+      c.lineWidth = 1.1;
+      c.beginPath();
+      c.moveTo(14, -13.2);
+      c.quadraticCurveTo(26, -12, 38.5, -8.5);
+      c.lineTo(14.5, -6.4);
+      c.stroke();
+
+      // Glossy Reptile Eye
+      const ex = 12.2;
+      const ey = -10.2;
       if (isDead) {
         c.strokeStyle = '#FEF2F2';
-        c.lineWidth = 2.4;
+        c.lineWidth = 2.2;
         c.beginPath();
-        c.moveTo(ex - 3.2, ey - 3.2);
-        c.lineTo(ex + 3.2, ey + 3.2);
-        c.moveTo(ex + 3.2, ey - 3.2);
-        c.lineTo(ex - 3.2, ey + 3.2);
+        c.moveTo(ex - 2.8, ey - 2.8);
+        c.lineTo(ex + 2.8, ey + 2.8);
+        c.moveTo(ex + 2.8, ey - 2.8);
+        c.lineTo(ex - 2.8, ey + 2.8);
         c.stroke();
       } else if (isBlinking) {
         c.strokeStyle = '#0F172A';
-        c.lineWidth = 2.2;
+        c.lineWidth = 2;
         c.beginPath();
-        c.moveTo(ex - 3.8, ey);
-        c.quadraticCurveTo(ex, ey + 1.6, ex + 3.8, ey);
+        c.moveTo(ex - 3.2, ey);
+        c.quadraticCurveTo(ex, ey + 1.4, ex + 3.2, ey);
         c.stroke();
       } else {
-        // Eye socket shadow
-        c.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        c.fillStyle = 'rgba(0, 0, 0, 0.4)';
         c.beginPath();
-        c.arc(ex, ey, 5.4, 0, Math.PI * 2);
+        c.arc(ex, ey, 4.3, 0, Math.PI * 2);
         c.fill();
 
-        // Sclera sphere gradient
-        const scleraGrad = c.createRadialGradient(ex - 1, ey - 1.5, 1, ex, ey, 4.9);
-        scleraGrad.addColorStop(0, '#FFFFFF');
-        scleraGrad.addColorStop(0.78, '#F1F5F9');
-        scleraGrad.addColorStop(1, '#94A3B8');
-        c.fillStyle = scleraGrad;
-        c.beginPath();
-        c.arc(ex, ey, 4.7, 0, Math.PI * 2);
-        c.fill();
-
-        // Amber-gold reptile iris
-        const irisGrad = c.createRadialGradient(ex + 1.2, ey, 0.5, ex + 1.2, ey, 3.2);
-        irisGrad.addColorStop(0, '#FDE047');
-        irisGrad.addColorStop(0.65, '#EA580C');
-        irisGrad.addColorStop(1, '#7C2D12');
+        const irisGrad = c.createRadialGradient(ex + 0.5, ey - 0.5, 0.5, ex, ey, 3.6);
+        irisGrad.addColorStop(0, '#FEF08A');
+        irisGrad.addColorStop(0.55, '#F59E0B');
+        irisGrad.addColorStop(1, '#9A3412');
         c.fillStyle = irisGrad;
         c.beginPath();
-        c.arc(ex + 1.2, ey, 2.9, 0, Math.PI * 2);
+        c.arc(ex, ey, 3.6, 0, Math.PI * 2);
         c.fill();
 
-        // Deep pupil
+        // Sharp vertical predator slit pupil
         c.fillStyle = '#09090B';
         c.beginPath();
-        c.ellipse(ex + 1.5, ey, 1.5, 2.0, 0, 0, Math.PI * 2);
+        c.ellipse(ex + 0.8, ey, 1.15, 2.5, 0, 0, Math.PI * 2);
         c.fill();
 
-        // Dual glossy catchlights
+        // Specular catchlight
         c.fillStyle = '#FFFFFF';
         c.beginPath();
-        c.arc(ex + 0.3, ey - 1.5, 1.15, 0, Math.PI * 2);
-        c.arc(ex + 2.4, ey + 1.2, 0.55, 0, Math.PI * 2);
+        c.arc(ex - 0.8, ey - 1.3, 1.05, 0, Math.PI * 2);
         c.fill();
       }
 
-      // --- 7. SCULPTED FRONT HIND LEG & TINY T-REX ARM ---
-      // Front thigh & clawed foot
-      const legGrad = c.createRadialGradient(-7, 10, 1, -6, 13, 8);
-      legGrad.addColorStop(0, pal.body);
-      legGrad.addColorStop(1, pal.dark);
-      c.fillStyle = legGrad;
-      c.beginPath();
-      c.ellipse(-6, 13.5, 6.2, 3.6, 0.15, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = 'rgba(10,14,12,0.55)';
-      c.lineWidth = 1.1;
-      c.stroke();
-      // Little ivory claws
-      c.fillStyle = '#FEF3C7';
-      c.beginPath();
-      c.moveTo(-1, 14.5);
-      c.lineTo(1.5, 15.8);
-      c.lineTo(-1, 16.5);
-      c.closePath();
-      c.fill();
-
-      // Cute sculpted tiny T-Rex arm with two little claws
-      c.strokeStyle = pal.dark;
-      c.lineWidth = 3.2;
-      c.lineCap = 'round';
-      c.beginPath();
-      c.moveTo(10, 4.5);
-      c.lineTo(15.5, 6.5);
-      c.lineTo(14.5, 9.5);
-      c.stroke();
-      c.strokeStyle = pal.body;
-      c.lineWidth = 1.8;
-      c.beginPath();
-      c.moveTo(10, 4.5);
-      c.lineTo(15.5, 6.5);
-      c.stroke();
-
-      // --- 8. VOLUMETRIC FRONT PTEROSAUR-DRAGON WING ---
+      // --- 5. DRAMATIC SWEEPING VOLUMETRIC FRONT PTEROSAUR WING ---
       c.save();
-      c.translate(-2, 0.5);
-      c.rotate(-0.58 + wingAmt * 1.42);
+      c.translate(-1, 0);
+      // Articulated shoulder -> wrist -> sweeping elongated 4th wing-finger tip
+      const wristX = 1;
+      const wristY = -4 - flapLift * 14;
+      const tipX = -26 - Math.abs(flapLift) * 8;
+      const tipY = -4 - flapLift * 29;
+      const midTrailX = -15;
+      const midTrailY = 5 - flapLift * 7;
 
-      // Sunlit translucent membrane gradient
-      const wingMemGrad = c.createLinearGradient(-4, -22, -26, 6);
-      wingMemGrad.addColorStop(0, '#FEF08A');
-      wingMemGrad.addColorStop(0.38, pal.crest);
-      wingMemGrad.addColorStop(0.85, '#B45309');
-      wingMemGrad.addColorStop(1, '#78350F');
-      c.fillStyle = wingMemGrad;
+      // Rich backlit translucent leathery wing membrane (patagium)
+      const wingGrad = c.createLinearGradient(wristX, wristY, tipX, tipY + 12);
+      wingGrad.addColorStop(0, '#FEF08A');
+      wingGrad.addColorStop(0.3, pal.crest);
+      wingGrad.addColorStop(0.75, '#C2410C');
+      wingGrad.addColorStop(1, '#7C2D12');
+      c.fillStyle = wingGrad;
       c.beginPath();
-      c.moveTo(1, 0);
-      c.bezierCurveTo(-9, -25, -23, -24, -32, -8);
-      c.quadraticCurveTo(-24, -5, -20, 3);
-      c.quadraticCurveTo(-13, -1, -9, 6);
-      c.quadraticCurveTo(-3, 2, 1, 5);
+      c.moveTo(2, 0);
+      c.quadraticCurveTo(wristX + 2, wristY - 2, wristX, wristY);
+      c.quadraticCurveTo((wristX + tipX) * 0.45, (wristY + tipY) * 0.55 - 4, tipX, tipY);
+      // Scalloped aerodynamic trailing wing edge
+      c.quadraticCurveTo(tipX + 10, (tipY + midTrailY) * 0.55 + 4, midTrailX, midTrailY);
+      c.quadraticCurveTo(-7, 7 - flapLift * 2, -10, 5);
       c.closePath();
       c.fill();
 
-      // Subtle membrane shadow folds
-      c.strokeStyle = 'rgba(120, 40, 10, 0.45)';
-      c.lineWidth = 1.3;
+      // Subtle translucent membrane veins (actinofibrils) radiating from wrist spar
+      c.strokeStyle = 'rgba(124, 45, 18, 0.42)';
+      c.lineWidth = 1.1;
       c.beginPath();
-      c.moveTo(-4, -5);
-      c.lineTo(-20, 2.5);
-      c.moveTo(-3, -2);
-      c.lineTo(-9, 5.5);
+      c.moveTo(wristX - 1, wristY + 1);
+      c.lineTo(midTrailX, midTrailY);
+      c.moveTo((wristX + tipX) * 0.42, (wristY + tipY) * 0.48);
+      c.lineTo(midTrailX - 5, midTrailY - flapLift * 4);
+      c.moveTo(wristX, wristY + 2);
+      c.lineTo(-8, 5);
       c.stroke();
 
-      // Sculpted wing leading arm bone & wing claw
+      // Wing membrane outer shadow outline
+      c.strokeStyle = 'rgba(20, 10, 6, 0.62)';
+      c.lineWidth = 1.25;
+      c.beginPath();
+      c.moveTo(2, 0);
+      c.quadraticCurveTo(wristX + 2, wristY - 2, wristX, wristY);
+      c.quadraticCurveTo((wristX + tipX) * 0.45, (wristY + tipY) * 0.55 - 4, tipX, tipY);
+      c.quadraticCurveTo(tipX + 10, (tipY + midTrailY) * 0.55 + 4, midTrailX, midTrailY);
+      c.quadraticCurveTo(-7, 7 - flapLift * 2, -10, 5);
+      c.stroke();
+
+      // Sculpted volumetric wing leading bone arm (humerus -> forearm -> elongated wing finger)
       c.strokeStyle = pal.dark;
-      c.lineWidth = 3.6;
+      c.lineWidth = 4.2;
       c.lineCap = 'round';
       c.beginPath();
-      c.moveTo(1, 1);
-      c.quadraticCurveTo(-10, -15, -24, -14);
-      c.lineTo(-31, -8);
+      c.moveTo(1, 0);
+      c.lineTo(wristX, wristY);
+      c.quadraticCurveTo((wristX + tipX) * 0.45, (wristY + tipY) * 0.55 - 4, tipX, tipY);
       c.stroke();
 
       c.strokeStyle = pal.body;
-      c.lineWidth = 2;
-      c.beginPath();
-      c.moveTo(1, 1);
-      c.quadraticCurveTo(-10, -15, -24, -14);
-      c.stroke();
-
-      // Tiny ivory wing-thumb claw
-      c.fillStyle = '#FFFBEB';
-      c.beginPath();
-      c.moveTo(-16, -15);
-      c.lineTo(-18, -20);
-      c.lineTo(-13, -15.5);
-      c.closePath();
-      c.fill();
-
-      c.strokeStyle = 'rgba(20, 12, 6, 0.6)';
-      c.lineWidth = 1.2;
+      c.lineWidth = 2.2;
       c.beginPath();
       c.moveTo(1, 0);
-      c.bezierCurveTo(-9, -25, -23, -24, -32, -8);
-      c.quadraticCurveTo(-24, -5, -20, 3);
-      c.quadraticCurveTo(-13, -1, -9, 6);
-      c.quadraticCurveTo(-3, 2, 1, 5);
+      c.lineTo(wristX, wristY);
+      c.quadraticCurveTo((wristX + tipX) * 0.45, (wristY + tipY) * 0.55 - 4, tipX + 3, tipY + 1);
       c.stroke();
+
+      // Sunlit highlight on bone edge
+      c.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+      c.lineWidth = 0.9;
+      c.beginPath();
+      c.moveTo(1, -0.8);
+      c.lineTo(wristX, wristY - 0.8);
+      c.stroke();
+
+      // Three tiny iconic ivory pterosaur wrist claws!
+      c.fillStyle = '#FFFBEB';
+      for (let ci = 0; ci < 3; ci++) {
+        const ang = -0.35 + ci * 0.34;
+        c.beginPath();
+        c.moveTo(wristX, wristY);
+        c.lineTo(wristX + Math.cos(ang) * 5.2, wristY + Math.sin(ang) * 5.2 - 1.5);
+        c.lineTo(wristX + Math.cos(ang + 0.25) * 2.5, wristY + Math.sin(ang + 0.25) * 2.5);
+        c.closePath();
+        c.fill();
+      }
 
       c.restore();
       c.restore();
     };
 
-    const drawPrehistoricPillar = (c: CanvasRenderingContext2D, p: Pillar, time: number) => {
+    const drawPrehistoricTree = (c: CanvasRenderingContext2D, p: Pillar, time: number) => {
       const topH = Math.max(0, p.gapY - p.gapH / 2);
       const bottomY = p.gapY + p.gapH / 2;
       const bottomH = Math.max(0, PLAYABLE_H - bottomY);
-      const capH = 30;
-      const capExtra = 8;
+      const crownH = 26;
+      const crownExtra = 7;
 
-      const drawColumnShaft = (x: number, y: number, w: number, h: number, isTop: boolean) => {
+      const drawTexturedTrunk = (x: number, y: number, w: number, h: number, isTop: boolean) => {
         if (h <= 0) return;
 
-        // Cylindrical 3D basalt stone shading (sunlit left -> dark core -> warm rim bounce on right)
-        const grad = c.createLinearGradient(x, y, x + w, y);
-        grad.addColorStop(0, '#5E4F45');
-        grad.addColorStop(0.14, '#786558');
-        grad.addColorStop(0.32, '#4D3F37');
-        grad.addColorStop(0.72, '#2B221D');
-        grad.addColorStop(0.9, '#1D1714');
-        grad.addColorStop(1, '#3A2E27');
-        c.fillStyle = grad;
-        c.fillRect(x, y, w, h);
+        c.save();
+        // Slightly organic trunk path with subtle flared root/canopy base
+        const flare = Math.min(10, h * 0.16);
+        c.beginPath();
+        if (isTop) {
+          c.moveTo(x - flare, y);
+          c.lineTo(x + w + flare, y);
+          c.quadraticCurveTo(x + w + 1, y + Math.min(36, h * 0.45), x + w, y + h);
+          c.lineTo(x, y + h);
+          c.quadraticCurveTo(x - 1, y + Math.min(36, h * 0.45), x - flare, y);
+        } else {
+          c.moveTo(x, y);
+          c.lineTo(x + w, y);
+          c.quadraticCurveTo(x + w + 1, y + h - Math.min(38, h * 0.45), x + w + flare, y + h);
+          c.lineTo(x - flare, y + h);
+          c.quadraticCurveTo(x - 1, y + h - Math.min(38, h * 0.45), x, y);
+        }
+        c.closePath();
+        c.clip();
 
-        // Chiseled stacked masonry blocks with 3D beveled seams
-        const blockH = 38;
-        const startY = isTop ? y + h - blockH : y;
-        const step = isTop ? -blockH : blockH;
-        for (
-          let by = startY, idx = 0;
-          isTop ? by + blockH > y : by < y + h;
-          by += step, idx++
-        ) {
-          const clampTop = Math.max(y, by);
-          const clampBot = Math.min(y + h, by + blockH);
-          const bh = clampBot - clampTop;
-          if (bh <= 4) continue;
-
-          // Recessed mortar shadow + sunlit top lip
-          c.fillStyle = 'rgba(0, 0, 0, 0.42)';
-          c.fillRect(x + 1, clampTop, w - 2, 2);
-          c.fillStyle = 'rgba(255, 232, 200, 0.12)';
-          c.fillRect(x + 2, clampTop + 2, w - 4, 1.5);
-
-          // Embedded recessed fossil relief (ammonite spiral or carved claw) on alternating stones
-          if (bh >= 24 && (idx + p.id) % 2 === 0) {
-            const cx = x + w * 0.46;
-            const cy = clampTop + bh * 0.52;
-            c.strokeStyle = 'rgba(15, 10, 8, 0.45)';
-            c.lineWidth = 2.4;
-            c.beginPath();
-            c.arc(cx, cy, 8, 0, Math.PI * 1.65);
-            c.stroke();
-            c.strokeStyle = 'rgba(235, 215, 185, 0.16)';
-            c.lineWidth = 1.2;
-            c.beginPath();
-            c.arc(cx - 0.8, cy - 0.8, 7.6, 0.1, Math.PI * 1.55);
-            c.stroke();
-          }
+        // Tile the high-detail procedural realistic wood-bark canvas with per-tree variation
+        const texOffX = (p.id * 43) % 72;
+        const texOffY = (p.id * 89) % 160;
+        const tileH = woodBarkCanvas.height;
+        const drawX = x - flare;
+        const drawW = w + flare * 2;
+        for (let ty = y - texOffY; ty < y + h; ty += tileH) {
+          c.drawImage(
+            woodBarkCanvas,
+            texOffX,
+            0,
+            Math.min(woodBarkCanvas.width - texOffX, 88),
+            tileH,
+            drawX,
+            ty,
+            drawW,
+            tileH
+          );
         }
 
-        // Ambient occlusion shadow cast by the overhanging bone capital
+        // 3D Cylindrical Directional Lighting Overlay (warm sunlight left -> deep bark shadow right)
+        const cylGrad = c.createLinearGradient(x - flare, y, x + w + flare, y);
+        cylGrad.addColorStop(0, 'rgba(255, 224, 175, 0.24)');
+        cylGrad.addColorStop(0.18, 'rgba(255, 212, 155, 0.16)');
+        cylGrad.addColorStop(0.42, 'rgba(0, 0, 0, 0)');
+        cylGrad.addColorStop(0.76, 'rgba(18, 8, 3, 0.48)');
+        cylGrad.addColorStop(0.93, 'rgba(10, 4, 2, 0.66)');
+        cylGrad.addColorStop(1, 'rgba(65, 42, 24, 0.22)');
+        c.fillStyle = cylGrad;
+        c.fillRect(drawX, y, drawW, h);
+
+        // Ambient occlusion shadow under crown rim or canopy overhang
+        const aoH = Math.min(h, 24);
         const aoGrad = isTop
-          ? c.createLinearGradient(x, y + h - 18, x, y + h)
-          : c.createLinearGradient(x, y, x, y + 18);
+          ? c.createLinearGradient(x, y + h - aoH, x, y + h)
+          : c.createLinearGradient(x, y, x, y + aoH);
         if (isTop) {
           aoGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-          aoGrad.addColorStop(1, 'rgba(0, 0, 0, 0.62)');
+          aoGrad.addColorStop(1, 'rgba(10, 5, 2, 0.62)');
           c.fillStyle = aoGrad;
-          c.fillRect(x, Math.max(y, y + h - 18), w, Math.min(h, 18));
+          c.fillRect(drawX, y + h - aoH, drawW, aoH);
         } else {
-          aoGrad.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
+          aoGrad.addColorStop(0, 'rgba(10, 5, 2, 0.66)');
           aoGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
           c.fillStyle = aoGrad;
-          c.fillRect(x, y, w, Math.min(h, 18));
+          c.fillRect(drawX, y, drawW, aoH);
         }
 
-        // Specular left stone edge & dark right edge
-        c.fillStyle = 'rgba(255, 240, 215, 0.16)';
-        c.fillRect(x + 2, y, 3, h);
-        c.strokeStyle = '#120E0C';
-        c.lineWidth = 2;
-        c.strokeRect(x, y, w, h);
-      };
-
-      const drawBoneCap = (x: number, y: number, w: number, h: number, facingDown: boolean) => {
-        // Volumetric cylindrical ivory-bone shading
-        const capGrad = c.createLinearGradient(x, y, x + w, y);
-        capGrad.addColorStop(0, '#C7B496');
-        capGrad.addColorStop(0.18, '#FAF3E3');
-        capGrad.addColorStop(0.45, '#E4D3B5');
-        capGrad.addColorStop(0.78, '#AE997B');
-        capGrad.addColorStop(1, '#75634D');
-        c.fillStyle = capGrad;
-        c.beginPath();
-        c.roundRect(x, y, w, h, 7);
-        c.fill();
-
-        // Vertical bevel shading (top sunlit lip, bottom deep shadow)
-        const vBevel = c.createLinearGradient(x, y, x, y + h);
-        vBevel.addColorStop(0, 'rgba(255, 255, 255, 0.35)');
-        vBevel.addColorStop(0.22, 'rgba(255, 255, 255, 0)');
-        vBevel.addColorStop(0.76, 'rgba(30, 18, 10, 0)');
-        vBevel.addColorStop(1, 'rgba(25, 16, 10, 0.42)');
-        c.fillStyle = vBevel;
-        c.beginPath();
-        c.roundRect(x, y, w, h, 7);
-        c.fill();
-
-        // Sculpted recessed bone collar grooves on flanks
-        for (const gx of [x + 11, x + w - 16]) {
-          c.fillStyle = 'rgba(65, 45, 26, 0.45)';
+        // Sculpted flared root ridges at the forest floor (bottom tree)
+        if (!isTop && h > 34) {
+          c.strokeStyle = 'rgba(18, 9, 4, 0.55)';
+          c.lineWidth = 2.4;
           c.beginPath();
-          c.roundRect(gx, y + 5, 5, h - 10, 2.5);
-          c.fill();
-          c.fillStyle = 'rgba(255, 250, 240, 0.32)';
-          c.fillRect(gx + 4, y + 6, 1.2, h - 12);
-        }
-
-        // 3D Carved Enamel Teeth inlaid along the jaw rim (flush with hitbox edge)
-        const toothBaseY = facingDown ? y + h - 7 : y + 7;
-        for (let tx = x + 18; tx <= x + w - 18; tx += 15) {
-          const tipY = facingDown ? y + h - 1.5 : y + 1.5;
-          // Left lit tooth half
-          c.fillStyle = '#FFFFFF';
-          c.beginPath();
-          c.moveTo(tx - 4.5, toothBaseY);
-          c.lineTo(tx, tipY);
-          c.lineTo(tx, toothBaseY);
-          c.closePath();
-          c.fill();
-          // Right shaded tooth half
-          c.fillStyle = '#D6C5A9';
-          c.beginPath();
-          c.moveTo(tx, toothBaseY);
-          c.lineTo(tx, tipY);
-          c.lineTo(tx + 4.5, toothBaseY);
-          c.closePath();
-          c.fill();
-          c.strokeStyle = 'rgba(60, 42, 24, 0.5)';
-          c.lineWidth = 0.8;
+          c.moveTo(x + w * 0.26, y + h - 26);
+          c.quadraticCurveTo(x + w * 0.2, y + h - 8, x + w * 0.08, y + h);
+          c.moveTo(x + w * 0.72, y + h - 22);
+          c.quadraticCurveTo(x + w * 0.78, y + h - 7, x + w * 0.9, y + h);
           c.stroke();
         }
 
-        // Centerpiece: Faceted 3D Amber Jewel set in dark bronze bezel
-        const cx = x + w / 2;
-        const cy = y + h / 2;
-        c.fillStyle = '#2B1F16';
-        c.beginPath();
-        c.moveTo(cx, cy - 9.5);
-        c.lineTo(cx + 9.5, cy);
-        c.lineTo(cx, cy + 9.5);
-        c.lineTo(cx - 9.5, cy);
-        c.closePath();
-        c.fill();
+        c.restore();
 
-        const gemGrad = c.createRadialGradient(cx - 2, cy - 2, 1, cx, cy, 8);
-        gemGrad.addColorStop(0, '#FEF9C3');
-        gemGrad.addColorStop(0.45, '#F59E0B');
-        gemGrad.addColorStop(1, '#B45309');
-        c.fillStyle = gemGrad;
+        // Crisp organic bark silhouette outline
+        c.strokeStyle = '#190E08';
+        c.lineWidth = 1.9;
         c.beginPath();
-        c.moveTo(cx, cy - 7);
-        c.lineTo(cx + 7, cy);
-        c.lineTo(cx, cy + 7);
-        c.lineTo(cx - 7, cy);
-        c.closePath();
-        c.fill();
-
-        // Crisp specular glint on crystal
-        c.fillStyle = 'rgba(255, 255, 255, 0.88)';
-        c.beginPath();
-        c.moveTo(cx - 1, cy - 4.5);
-        c.lineTo(cx + 2, cy - 1.5);
-        c.lineTo(cx - 1, cy - 0.5);
-        c.lineTo(cx - 3.5, cy - 2);
-        c.closePath();
-        c.fill();
-
-        // Lush moss tufts perched on top of bottom cap
-        if (!facingDown) {
-          c.fillStyle = '#365314';
-          c.beginPath();
-          c.ellipse(x + 15, y + 1, 9, 4, 0, Math.PI, Math.PI * 2);
-          c.ellipse(x + w - 16, y + 1, 8, 3.5, 0, Math.PI, Math.PI * 2);
-          c.fill();
-          c.fillStyle = '#65A30D';
-          c.beginPath();
-          c.ellipse(x + 14, y, 6.5, 2.5, 0, Math.PI, Math.PI * 2);
-          c.ellipse(x + w - 17, y, 5.5, 2.2, 0, Math.PI, Math.PI * 2);
-          c.fill();
+        if (isTop) {
+          c.moveTo(x - flare, y);
+          c.quadraticCurveTo(x - 1, y + Math.min(36, h * 0.45), x, y + h);
+          c.lineTo(x + w, y + h);
+          c.quadraticCurveTo(x + w + 1, y + Math.min(36, h * 0.45), x + w + flare, y);
+        } else {
+          c.moveTo(x - flare, y + h);
+          c.quadraticCurveTo(x - 1, y + h - Math.min(38, h * 0.45), x, y);
+          c.lineTo(x + w, y);
+          c.quadraticCurveTo(x + w + 1, y + h - Math.min(38, h * 0.45), x + w + flare, y + h);
         }
+        c.stroke();
+      };
 
-        // Crisp dark outline
-        c.strokeStyle = '#231A12';
-        c.lineWidth = 2;
+      const drawWoodCrownCollar = (
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        facingDown: boolean
+      ) => {
+        c.save();
+        // Rounded gnarled bark collar silhouette
+        c.beginPath();
+        c.roundRect(x, y, w, h, 7);
+        c.clip();
+
+        // Fill with realistic bark grain texture
+        const texOffX = (p.id * 29 + (facingDown ? 17 : 51)) % 72;
+        c.drawImage(woodBarkCanvas, texOffX, 20, 88, 90, x, y, w, h);
+
+        // Cylindrical lighting on timber collar
+        const colGrad = c.createLinearGradient(x, y, x + w, y);
+        colGrad.addColorStop(0, 'rgba(255, 224, 178, 0.3)');
+        colGrad.addColorStop(0.24, 'rgba(255, 212, 160, 0.14)');
+        colGrad.addColorStop(0.65, 'rgba(20, 10, 4, 0.35)');
+        colGrad.addColorStop(1, 'rgba(12, 6, 3, 0.65)');
+        c.fillStyle = colGrad;
+        c.fillRect(x, y, w, h);
+
+        // Vertical bevel on timber collar
+        const vGrad = c.createLinearGradient(x, y, x, y + h);
+        vGrad.addColorStop(0, 'rgba(255, 238, 205, 0.28)');
+        vGrad.addColorStop(0.25, 'rgba(0, 0, 0, 0)');
+        vGrad.addColorStop(0.75, 'rgba(0, 0, 0, 0)');
+        vGrad.addColorStop(1, 'rgba(12, 6, 2, 0.55)');
+        c.fillStyle = vGrad;
+        c.fillRect(x, y, w, h);
+
+        // Realistic exposed cut heartwood & concentric annual tree rings on the gap-facing rim!
+        const ringY = facingDown ? y + h - 4.5 : y + 4.5;
+        const ringRx = w * 0.43;
+        const ringRy = 4.6;
+        const heartGrad = c.createRadialGradient(
+          x + w * 0.46,
+          ringY,
+          2,
+          x + w * 0.5,
+          ringY,
+          ringRx
+        );
+        heartGrad.addColorStop(0, '#8A5832');
+        heartGrad.addColorStop(0.35, '#C48D56');
+        heartGrad.addColorStop(0.72, '#E5BC84');
+        heartGrad.addColorStop(0.92, '#BA864F');
+        heartGrad.addColorStop(1, '#472917');
+        c.fillStyle = heartGrad;
+        c.beginPath();
+        c.ellipse(x + w / 2, ringY, ringRx, ringRy, 0, 0, Math.PI * 2);
+        c.fill();
+
+        // Concentric annual growth rings + subtle radial seasoning crack
+        for (const frac of [0.28, 0.52, 0.74, 0.9]) {
+          c.strokeStyle = 'rgba(84, 46, 22, 0.52)';
+          c.lineWidth = 0.85;
+          c.beginPath();
+          c.ellipse(x + w / 2, ringY, ringRx * frac, ringRy * frac, 0, 0, Math.PI * 2);
+          c.stroke();
+        }
+        c.strokeStyle = 'rgba(42, 22, 10, 0.65)';
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(x + w / 2, ringY);
+        c.lineTo(x + w / 2 + ringRx * 0.75, ringY + 1.2);
+        c.stroke();
+
+        c.restore();
+
+        // Lush layered moss cushion & fern fronds along the side edges (never protruding into gap!)
+        const mossY = facingDown ? y + 2 : y + h - 2;
+        const drawLeafCluster = (lx: number, ly: number, dir: number) => {
+          c.save();
+          c.translate(lx, ly);
+          c.fillStyle = '#1A2E05';
+          c.beginPath();
+          c.ellipse(dir * 5, 1, 9, 4.5, dir * 0.25, 0, Math.PI * 2);
+          c.fill();
+          const leafGrad = c.createLinearGradient(0, -4, dir * 10, 4);
+          leafGrad.addColorStop(0, '#84CC16');
+          leafGrad.addColorStop(0.6, '#4D7C0F');
+          leafGrad.addColorStop(1, '#365314');
+          c.fillStyle = leafGrad;
+          c.beginPath();
+          c.ellipse(dir * 4.5, -0.5, 8, 3.6, dir * 0.22, 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+        };
+        drawLeafCluster(x + 6, mossY, -1);
+        drawLeafCluster(x + w - 6, mossY, 1);
+
+        // Crisp dark bark rim border
+        c.strokeStyle = '#1B0F08';
+        c.lineWidth = 1.9;
         c.beginPath();
         c.roundRect(x, y, w, h, 7);
         c.stroke();
       };
 
-      // Top column
+      // Top hanging giant jungle canopy tree trunk
       if (topH > 0) {
-        drawColumnShaft(p.x, 0, PILLAR_WIDTH, Math.max(0, topH - capH), true);
-        drawBoneCap(p.x - capExtra, topH - capH, PILLAR_WIDTH + capExtra * 2, capH, true);
+        const shaftH = Math.max(0, topH - crownH);
+        drawTexturedTrunk(p.x, 0, PILLAR_WIDTH, shaftH, true);
 
-        // Detailed swaying jungle vine with tiny shaded leaves
-        const sway = Math.sin(time * 2.4 + p.vineSeed) * 3.5;
-        const vineTop = Math.max(0, topH - capH - 48);
-        const vineBot = topH - capH + 2;
-        c.strokeStyle = '#3F6212';
-        c.lineWidth = 2.2;
-        c.beginPath();
-        c.moveTo(p.x + 10, vineTop);
-        c.quadraticCurveTo(p.x + 2 + sway, (vineTop + vineBot) / 2, p.x + 12 + sway, vineBot);
-        c.stroke();
-        // Little glowing moss leaves along vine
-        for (let lv = 0; lv < 3; lv++) {
-          const t = 0.25 + lv * 0.26;
-          const lx = p.x + 8 + sway * t;
-          const ly = lerp(vineTop, vineBot, t);
-          c.fillStyle = lv % 2 === 0 ? '#65A30D' : '#84CC16';
+        // Dense prehistoric leafy canopy clusters framing top ceiling
+        if (topH > 22) {
+          for (const [fx, fy, fr] of [
+            [p.x - 4, 8, 22],
+            [p.x + PILLAR_WIDTH * 0.5, 6, 26],
+            [p.x + PILLAR_WIDTH + 4, 10, 21],
+          ]) {
+            const fGrad = c.createRadialGradient(fx - 5, fy - 4, 3, fx, fy, fr);
+            fGrad.addColorStop(0, '#65A30D');
+            fGrad.addColorStop(0.55, '#365314');
+            fGrad.addColorStop(1, '#1A2E05');
+            c.fillStyle = fGrad;
+            c.beginPath();
+            c.arc(fx, fy, fr, 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+
+        // Twisted woody aerial root / vine hugging the upper trunk
+        if (shaftH > 32) {
+          const sway = Math.sin(time * 2.3 + p.vineSeed) * 3;
+          const vineTop = Math.max(0, shaftH - 64);
+          const vineBot = shaftH + 2;
+          c.strokeStyle = '#3F6212';
+          c.lineWidth = 2.4;
           c.beginPath();
-          c.ellipse(lx + (lv % 2 === 0 ? -4 : 4), ly, 4.5, 2.2, lv % 2 === 0 ? -0.4 : 0.4, 0, Math.PI * 2);
+          c.moveTo(p.x + 11, vineTop);
+          c.quadraticCurveTo(p.x + 2 + sway, (vineTop + vineBot) / 2, p.x + 14 + sway, vineBot);
+          c.stroke();
+          for (let lv = 0; lv < 4; lv++) {
+            const t = 0.2 + lv * 0.22;
+            const lx = p.x + 9 + sway * t;
+            const ly = lerp(vineTop, vineBot, t);
+            c.fillStyle = lv % 2 === 0 ? '#84CC16' : '#4D7C0F';
+            c.beginPath();
+            c.ellipse(
+              lx + (lv % 2 === 0 ? -4.5 : 4.5),
+              ly,
+              5,
+              2.3,
+              lv % 2 === 0 ? -0.45 : 0.45,
+              0,
+              Math.PI * 2
+            );
+            c.fill();
+          }
+        }
+
+        drawWoodCrownCollar(p.x - crownExtra, topH - crownH, PILLAR_WIDTH + crownExtra * 2, crownH, true);
+      }
+
+      // Bottom towering ancient sequoia / redwood trunk
+      if (bottomH > 0) {
+        const shaftH = Math.max(0, bottomH - crownH);
+        drawTexturedTrunk(p.x, bottomY + crownH, PILLAR_WIDTH, shaftH, false);
+
+        // Small woody side twig with shaded prehistoric leaves sprouting midway on taller trunks
+        if (shaftH > 58) {
+          const side = p.id % 2 === 0 ? -1 : 1;
+          const bx = side < 0 ? p.x + 2 : p.x + PILLAR_WIDTH - 2;
+          const by = bottomY + crownH + shaftH * 0.42;
+          c.strokeStyle = '#3D2314';
+          c.lineWidth = 4;
+          c.lineCap = 'round';
+          c.beginPath();
+          c.moveTo(bx, by);
+          c.quadraticCurveTo(bx + side * 11, by - 5, bx + side * 16, by - 12);
+          c.stroke();
+          c.strokeStyle = '#7D5031';
+          c.lineWidth = 1.6;
+          c.beginPath();
+          c.moveTo(bx, by - 1);
+          c.quadraticCurveTo(bx + side * 10, by - 6, bx + side * 15, by - 12);
+          c.stroke();
+          // Shaded prehistoric fern leaf cluster on twig
+          const lx = bx + side * 16;
+          const ly = by - 13;
+          const lGrad = c.createRadialGradient(lx - 2, ly - 2, 1, lx, ly, 10);
+          lGrad.addColorStop(0, '#A3E635');
+          lGrad.addColorStop(0.55, '#4D7C0F');
+          lGrad.addColorStop(1, '#1A2E05');
+          c.fillStyle = lGrad;
+          c.beginPath();
+          c.ellipse(lx, ly, 9, 5, side * -0.35, 0, Math.PI * 2);
           c.fill();
         }
+
+        drawWoodCrownCollar(p.x - crownExtra, bottomY, PILLAR_WIDTH + crownExtra * 2, crownH, false);
       }
 
-      // Bottom column
-      if (bottomH > 0) {
-        drawColumnShaft(
-          p.x,
-          bottomY + capH,
-          PILLAR_WIDTH,
-          Math.max(0, bottomH - capH),
-          false
-        );
-        drawBoneCap(p.x - capExtra, bottomY, PILLAR_WIDTH + capExtra * 2, capH, false);
-      }
-
-      // Volumetric Faceted Golden Amber Pickup inside the gap
+      // Volumetric Faceted Golden Amber Sap Drop floating between the trees
       if (p.hasAmber && !p.amberCollected) {
         const ax = p.x + PILLAR_WIDTH / 2;
         const ay = p.gapY + p.amberOffsetY + Math.sin(time * 4.2 + p.id) * 6;
@@ -1180,7 +1357,6 @@ export function FlappyDinoGame({
         c.translate(ax, ay);
         c.scale(pulse, pulse);
 
-        // Luminous volumetric aura
         const halo = c.createRadialGradient(0, 0, 3, 0, 0, 24);
         halo.addColorStop(0, 'rgba(253, 224, 71, 0.7)');
         halo.addColorStop(0.55, 'rgba(245, 158, 11, 0.28)');
@@ -1190,7 +1366,6 @@ export function FlappyDinoGame({
         c.arc(0, 0, 24, 0, Math.PI * 2);
         c.fill();
 
-        // Deep 3D honey-amber teardrop body
         const ambGrad = c.createRadialGradient(-3, -4, 1.5, 0, 2, 14);
         ambGrad.addColorStop(0, '#FEF9C3');
         ambGrad.addColorStop(0.35, '#FBBF24');
@@ -1204,7 +1379,6 @@ export function FlappyDinoGame({
         c.closePath();
         c.fill();
 
-        // Faceted inner crystal planes
         c.fillStyle = 'rgba(255, 251, 235, 0.26)';
         c.beginPath();
         c.moveTo(0, -12);
@@ -1214,13 +1388,11 @@ export function FlappyDinoGame({
         c.closePath();
         c.fill();
 
-        // Suspended prehistoric fossil leaf/amber core inside
         c.fillStyle = 'rgba(92, 34, 8, 0.72)';
         c.beginPath();
         c.ellipse(0.5, 2, 2.8, 4.2, 0.25, 0, Math.PI * 2);
         c.fill();
 
-        // Razor-sharp glass specular highlight
         c.fillStyle = 'rgba(255, 255, 255, 0.9)';
         c.beginPath();
         c.ellipse(-3.8, -3.5, 2, 4.2, -0.35, 0, Math.PI * 2);
@@ -1707,9 +1879,9 @@ export function FlappyDinoGame({
         }
       }
 
-      // Draw volumetric prehistoric pillars & floating amber
+      // Draw realistic wood-textured prehistoric trees & floating amber sap
       for (const p of s.pillars) {
-        drawPrehistoricPillar(ctx, p, s.elapsed);
+        drawPrehistoricTree(ctx, p, s.elapsed);
       }
 
       // Rich Layered 3D Prehistoric Ground
@@ -1784,9 +1956,9 @@ export function FlappyDinoGame({
       }
       ctx.globalAlpha = 1;
 
-      // Hero Volumetric Winged Dino
+      // Hero Volumetric Pterodactyl
       const wingAmt = activePhase === 'PLAYING' ? Math.sin((s.wingTimer / 0.22) * Math.PI) : s.wingTimer * 4;
-      drawDino(
+      drawPterodactyl(
         ctx,
         DINO_X,
         s.dinoY,
@@ -1850,7 +2022,7 @@ export function FlappyDinoGame({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E] text-xs uppercase tracking-wider">Колонны</span>
+            <span className="text-[#9A968E] text-xs uppercase tracking-wider">Деревья</span>
             <span className="font-mono text-sm font-semibold tabular-nums text-[#E5E1D8]">
               {gatesPassed}
             </span>
@@ -1922,7 +2094,7 @@ export function FlappyDinoGame({
                   Флаппи Дино
                 </h2>
                 <p className="mt-1.5 text-sm text-[#A9A49A]">
-                  Пролетайте крылатым динозавриком между древними костяными колоннами (+10 очков) и собирайте золотой янтарь (+5 очков).
+                  Пролетайте птеродактилем между древними деревьями (+10 очков) и собирайте золотой янтарь (+5 очков).
                 </p>
               </div>
               <div className="text-xs text-[#9A968E] border-y border-white/[0.08] py-2.5">
@@ -1953,7 +2125,7 @@ export function FlappyDinoGame({
                   {score.toLocaleString('ru-RU')} очков
                 </h3>
                 <p className="mt-1 text-xs text-[#9A968E]">
-                  Колонн пройдено: {gatesPassed} · Янтаря собрано: {ambersCollected}
+                  Деревьев пройдено: {gatesPassed} · Янтаря собрано: {ambersCollected}
                 </p>
               </div>
 

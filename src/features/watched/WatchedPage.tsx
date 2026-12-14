@@ -75,7 +75,7 @@ const PLAYING_GAMES_BG_URL = '/assets/aistudio/e28b0602-15bd-4b75-bd3c-929674abb
 const PLANNED_GAMES_BG_URL =
   '/assets/aistudio/in-ace-combat-8-wings-of-theve-every-time-she-is-on-the-v0-qrnp3vpvby6g1_479c118e.webp';
 const TAB_BG_URLS: Record<WatchStatus, string> = {
-  watched: '/assets/aistudio/images__1__9ec27a64.jpg',
+  watched: '/assets/aistudio/oBYAbeask6xobOUjsdcT6PHVLaO_2b37ce3c.webp',
   watching: '/assets/aistudio/images__3__5fdaa34c.jpg',
   plan_to_watch: '/assets/aistudio/Peacemaker_-_Title_Card_36da1911.webp',
 };

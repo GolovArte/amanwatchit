@@ -57,6 +57,7 @@ export function CatalogPage() {
     Partial<Record<TitleCategory, boolean>>
   >({});
   const [selectedDetailItemId, setSelectedDetailItemId] = useState<number | null>(null);
+  const [compactBackdropUrl, setCompactBackdropUrl] = useState<string | null>(null);
   const [activeBetItem, setActiveBetItem] = useState<CatalogItemDTO | null>(null);
   const [watchedModalItem, setWatchedModalItem] = useState<CatalogItemDTO | null>(null);
   const [betAmount, setBetAmount] = useState<string>('');
@@ -728,7 +729,10 @@ export function CatalogPage() {
       <AuctionSection embedded />
 
       {/* Expanded Title Detail Modal (~67% viewport) */}
-      {selectedDetailItem && (
+      {selectedDetailItem && (() => {
+        const backdropUrl = selectedDetailItem.title.backdrop_url ?? null;
+        const isFullCardBackdrop = Boolean(backdropUrl && backdropUrl !== compactBackdropUrl);
+        return (
         <div
           className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 sm:p-6 overscroll-contain"
           role="dialog"
@@ -737,19 +741,35 @@ export function CatalogPage() {
           {...detailBackdropClose}
         >
           <div
-            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/60 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
+            className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Cinema backdrop banner */}
-            {selectedDetailItem.title.backdrop_url && (
-              <div className="relative h-32 sm:h-40 w-full shrink-0 overflow-hidden bg-transparent">
+            {/* Cinema backdrop underlay */}
+            {backdropUrl && (
+              <div
+                className={`absolute inset-x-0 top-0 pointer-events-none overflow-hidden ${
+                  isFullCardBackdrop ? 'bottom-0' : 'h-[58%]'
+                }`}
+              >
                 <img
-                  src={selectedDetailItem.title.backdrop_url}
+                  src={backdropUrl}
                   alt=""
                   aria-hidden="true"
-                  className="w-full h-full object-cover object-center opacity-85"
+                  onLoad={(e) => {
+                    const { naturalWidth, naturalHeight } = e.currentTarget;
+                    if (naturalWidth > 0 && (naturalWidth < 640 || naturalHeight < 360)) {
+                      setCompactBackdropUrl(backdropUrl);
+                    }
+                  }}
+                  className="w-full h-full object-cover object-center opacity-55"
                 />
-                <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent via-55% to-[#141419]/75" />
+                <div
+                  className={`absolute inset-0 ${
+                    isFullCardBackdrop
+                      ? 'bg-gradient-to-b from-[#0B0B0E]/20 via-[#141419]/55 via-45% to-[#141419]/75'
+                      : 'bg-gradient-to-b from-[#0B0B0E]/15 via-[#141419]/55 via-65% to-[#141419]/90'
+                  }`}
+                />
               </div>
             )}
 
@@ -759,24 +779,20 @@ export function CatalogPage() {
                 titleName={selectedDetailItem.title.name}
                 category={selectedDetailItem.category}
                 title={selectedDetailItem.title}
-                className="bg-[#0B0B0E]/70 backdrop-blur-md py-2 px-3"
+                className="bg-[#0B0B0E]/65 backdrop-blur-md py-2 px-3"
               />
               <button
                 type="button"
                 onClick={() => setSelectedDetailItemId(null)}
                 aria-label="Закрыть карточку тайтла"
-                className="p-2 rounded-lg bg-[#0B0B0E]/70 backdrop-blur-md border border-white/15 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/30 transition-colors cursor-pointer"
+                className="p-2 rounded-lg bg-[#0B0B0E]/60 backdrop-blur-md border border-white/15 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/30 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Scrollable body */}
-            <div
-              className={`flex-1 overflow-y-auto overscroll-contain px-5 sm:px-7 pb-6 ${
-                selectedDetailItem.title.backdrop_url ? '-mt-14 sm:-mt-16 relative z-[1]' : 'pt-6'
-              }`}
-            >
+            <div className="relative z-[1] flex-1 overflow-y-auto overscroll-contain px-5 sm:px-7 pt-16 sm:pt-20 pb-6">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-start">
                 {/* Left column: Compact Poster + Immediate Club Reviews */}
                 <div className="md:col-span-5 space-y-4">
@@ -1160,7 +1176,8 @@ export function CatalogPage() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Bet modal */}
       {activeBetItem && (
