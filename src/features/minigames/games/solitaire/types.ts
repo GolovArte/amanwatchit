@@ -20,6 +20,11 @@ export interface SolitaireHint {
   to: { zone: 'foundation'; index: number } | { zone: 'tableau'; col: number };
 }
 
+export type SolitaireHintResult =
+  | { type: 'move'; move: SolitaireHint }
+  | { type: 'draw'; drawsNeeded: number }
+  | { type: 'no_moves' };
+
 export interface SolitaireSnapshot {
   stock: SolitaireCard[];
   waste: SolitaireCard[];

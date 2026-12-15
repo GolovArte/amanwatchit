@@ -25,7 +25,7 @@ import {
   canPlaceOnTableau,
   createInitialGame,
   drawFromStock,
-  findBestHint,
+  findBestHintResult,
   getMovingCards,
   isGameWon,
   moveCards,
@@ -87,6 +87,7 @@ export function DinoSolitaireGame({
   const [selected, setSelected] = useState<PileLocation | null>(null);
   const [hint, setHint] = useState<SolitaireHint | null>(null);
   const [stockHintPulse, setStockHintPulse] = useState<boolean>(false);
+  const [noMovesNotice, setNoMovesNotice] = useState<boolean>(false);
   const [autoCompleting, setAutoCompleting] = useState<boolean>(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -217,6 +218,7 @@ export function DinoSolitaireGame({
       ensureSessionStarted();
       setHint(null);
       setStockHintPulse(false);
+      setNoMovesNotice(false);
       setSelected(null);
       setGame(nextState);
 
@@ -255,6 +257,7 @@ export function DinoSolitaireGame({
     setSelected(null);
     setHint(null);
     setStockHintPulse(false);
+    setNoMovesNotice(false);
     setAutoCompleting(false);
     setDrag(null);
     setRunResult(null);
@@ -271,6 +274,8 @@ export function DinoSolitaireGame({
     if (phase === 'WON' || phase === 'FINISHED' || autoCompleting) return;
     setSelected(null);
     setHint(null);
+    setStockHintPulse(false);
+    setNoMovesNotice(false);
     setGame((prev) => undoLastMove(prev));
   }, [autoCompleting, phase]);
 
@@ -297,21 +302,29 @@ export function DinoSolitaireGame({
     if (hintTimerRef.current !== null) {
       window.clearTimeout(hintTimerRef.current);
     }
-    const found = findBestHint(game);
-    if (found) {
-      setHint(found);
+    const result = findBestHintResult(game);
+    if (result.type === 'move') {
+      setHint(result.move);
       setStockHintPulse(false);
-    } else if (game.stock.length > 0 || game.waste.length > 0) {
+      setNoMovesNotice(false);
+      hintTimerRef.current = window.setTimeout(() => {
+        setHint(null);
+      }, 2400);
+    } else if (result.type === 'draw') {
       setHint(null);
       setStockHintPulse(true);
+      setNoMovesNotice(false);
+      hintTimerRef.current = window.setTimeout(() => {
+        setStockHintPulse(false);
+      }, 2400);
     } else {
       setHint(null);
       setStockHintPulse(false);
+      setNoMovesNotice(true);
+      hintTimerRef.current = window.setTimeout(() => {
+        setNoMovesNotice(false);
+      }, 4200);
     }
-    hintTimerRef.current = window.setTimeout(() => {
-      setHint(null);
-      setStockHintPulse(false);
-    }, 2200);
   }, [autoCompleting, config.enabled, game, phase]);
 
   const handleFinishEarly = useCallback(() => {
@@ -619,6 +632,17 @@ export function DinoSolitaireGame({
           </button>
         </div>
       </div>
+
+      {noMovesNotice && (
+        <div
+          role="status"
+          className="px-4 sm:px-5 py-2 border-b border-[#F59E0B]/25 bg-[#F59E0B]/10 text-xs text-[#FDE68A] flex items-center justify-between gap-3"
+        >
+          <span>
+            Полезных ходов не осталось — попробуйте «Отменить» (Ctrl+Z) или начните «Новую игру».
+          </span>
+        </div>
+      )}
 
       {/* Main Felt Card Table */}
       <div

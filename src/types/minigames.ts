@@ -8,6 +8,7 @@ export type MiniGameId =
   | 'minesweeper'
   | 'flappy_dino'
   | 'solitaire'
+  | 'dino_memory'
   | 'dino_arkanoid'
   | (string & {});
 
@@ -181,6 +182,23 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     // Generous ceiling covering rapid auto-complete cascades + victory/speed bonuses while still blocking instant fake scores.
     max_plausible_score_per_second: 160,
     plausible_score_grace: 1500,
+  },
+  {
+    game_id: 'dino_memory',
+    title: 'Найди пару',
+    subtitle: 'Мемори с динозаврами и сериями комбо',
+    description:
+      'Открывайте карточки с доисторическими ящерами — от Ти-Рекса и Трицератопса до Плезиозавра и Карнотавра. Запоминайте пары, собирайте серии без промахов на трёх уровнях сложности и зарабатывайте е-баллы.',
+    controls_hint:
+      'Клик / тап — открыть карту · Стрелки + Пробел — выбор с клавиатуры · R — новая игра',
+    default_score_per_coin: 250,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 250,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering fast perfect 6x4 memory runs + accuracy/speed victory bonuses while blocking instant fake scores.
+    max_plausible_score_per_second: 320,
+    plausible_score_grace: 1600,
   },
   {
     // Archived & hidden from all UIs (source file DinoArkanoidGame.tsx preserved for easy restoration).

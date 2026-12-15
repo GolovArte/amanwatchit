@@ -125,9 +125,9 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (9 active games including flappy_dino and solitaire; archived dino_arkanoid hidden)
+    // 1. List mini-games (10 active games including flappy_dino, solitaire, and dino_memory; archived dino_arkanoid hidden)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(9);
+    expect(listRes.body).toHaveLength(10);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
       'dino',
       'stack',
@@ -138,6 +138,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'minesweeper',
       'flappy_dino',
       'solitaire',
+      'dino_memory',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -334,7 +335,7 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. Admin sees all nine active games in /api/v1/admin/minigames (archived dino_arkanoid hidden)
+    // 1. Admin sees all ten active games in /api/v1/admin/minigames (archived dino_arkanoid hidden)
     const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
     expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
       'dino',
@@ -346,6 +347,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'minesweeper',
       'flappy_dino',
       'solitaire',
+      'dino_memory',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
@@ -922,13 +924,57 @@ describe('Мини-игры и заработок е-баллов', () => {
       })
       .expect(400);
 
-    // 4. Transaction ledger records both Russian game titles accurately
+    // 3b. Plausible Dino Memory run (score 1750 over 35s -> 7 coins)
+    const memorySession = await playerAgent
+      .post('/api/v1/minigames/dino_memory/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      Date.now() - 35_000,
+      memorySession.body.session_token
+    );
+
+    const memoryRun = await playerAgent
+      .post('/api/v1/minigames/dino_memory/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: memorySession.body.session_token,
+        score: 1750,
+        duration_ms: 35_000,
+      })
+      .expect(201);
+
+    expect(memoryRun.body.game_id).toBe('dino_memory');
+    expect(memoryRun.body.coins_awarded).toBe(7);
+    expect(memoryRun.body.coins_balance).toBe(initialBalance + 18);
+    expect(memoryRun.body.best_score).toBe(1750);
+
+    const memoryFake = await playerAgent
+      .post('/api/v1/minigames/dino_memory/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(201);
+
+    await playerAgent
+      .post('/api/v1/minigames/dino_memory/runs')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        session_token: memoryFake.body.session_token,
+        score: 500000,
+        duration_ms: 100,
+      })
+      .expect(400);
+
+    // 4. Transaction ledger records all Russian game titles accurately
     const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
     const flappyTx = adminTxRes.body.find(
       (t: { related_game_id?: string }) => t.related_game_id === 'flappy_dino'
     );
     const solitaireTx = adminTxRes.body.find(
       (t: { related_game_id?: string }) => t.related_game_id === 'solitaire'
+    );
+    const memoryTx = adminTxRes.body.find(
+      (t: { related_game_id?: string }) => t.related_game_id === 'dino_memory'
     );
     expect(flappyTx).toMatchObject({
       reason: 'minigame_reward',
@@ -939,6 +985,11 @@ describe('Мини-игры и заработок е-баллов', () => {
       reason: 'minigame_reward',
       amount: 5,
       related_game_title: 'Дино Пасьянс',
+    });
+    expect(memoryTx).toMatchObject({
+      reason: 'minigame_reward',
+      amount: 7,
+      related_game_title: 'Найди пару',
     });
   });
 

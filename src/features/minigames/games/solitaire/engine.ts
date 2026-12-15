@@ -5,10 +5,17 @@ import {
   type SolitaireCard,
   type SolitaireGameState,
   type SolitaireHint,
+  type SolitaireHintResult,
   type SolitaireRank,
   type SolitaireSnapshot,
   type SolitaireSuit,
 } from './types';
+import {
+  buildGuaranteedFallbackDeck,
+  createSeededRng,
+  solveFromSnapshot,
+  solveSolitaireDeal,
+} from './solver';
 
 export const SCORE_FOUNDATION = 50;
 export const SCORE_REVEAL_TABLEAU = 25;
@@ -69,10 +76,13 @@ export function createDeck(): SolitaireCard[] {
   return deck;
 }
 
-export function shuffleDeck(deck: SolitaireCard[]): SolitaireCard[] {
+export function shuffleDeck(
+  deck: SolitaireCard[],
+  rng: () => number = Math.random
+): SolitaireCard[] {
   const arr = cloneCards(deck);
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     const tmp = arr[i];
     arr[i] = arr[j];
     arr[j] = tmp;
@@ -80,8 +90,7 @@ export function shuffleDeck(deck: SolitaireCard[]): SolitaireCard[] {
   return arr;
 }
 
-export function createInitialGame(): SolitaireGameState {
-  const deck = shuffleDeck(createDeck());
+function dealDeckIntoState(deck: SolitaireCard[]): SolitaireGameState {
   const tableau: SolitaireGameState['tableau'] = [[], [], [], [], [], [], []];
 
   let cursor = 0;
@@ -104,6 +113,33 @@ export function createInitialGame(): SolitaireGameState {
     scoredEvents: [],
     history: [],
   };
+}
+
+const MAX_SOLVABLE_DEAL_ATTEMPTS = 40;
+
+/**
+ * Generates a Klondike Turn-1 deal that is mathematically verified solvable by the solver.
+ * Optional `seed` makes the deal deterministic while still guaranteeing solvability for every seed.
+ */
+export function createInitialGame(seed?: number): SolitaireGameState {
+  const baseSeed =
+    seed !== undefined
+      ? seed >>> 0
+      : Math.floor(Math.random() * 0xffffffff) >>> 0;
+  const rng = createSeededRng(baseSeed);
+  const baseDeck = createDeck();
+
+  for (let attempt = 0; attempt < MAX_SOLVABLE_DEAL_ATTEMPTS; attempt++) {
+    const candidateDeck = shuffleDeck(baseDeck, rng);
+    const candidateState = dealDeckIntoState(candidateDeck);
+    if (solveSolitaireDeal(candidateState.tableau, candidateState.stock) !== null) {
+      return candidateState;
+    }
+  }
+
+  // Deterministic guaranteed-solvable fallback (statistically never needed under normal operation)
+  const fallbackDeck = buildGuaranteedFallbackDeck(rng);
+  return dealDeckIntoState(fallbackDeck);
 }
 
 export function canPlaceOnFoundation(
@@ -328,11 +364,53 @@ export function undoLastMove(state: SolitaireGameState): SolitaireGameState {
   };
 }
 
+function canCardBePlayedAnywhere(state: SolitaireSnapshot, card: SolitaireCard): boolean {
+  const fIdx = getFoundationIndexForSuit(card.suit);
+  if (fIdx >= 0 && canPlaceOnFoundation(card, state.foundations[fIdx], fIdx)) {
+    return true;
+  }
+  for (let dst = 0; dst < 7; dst++) {
+    if (canPlaceOnTableau(card, state.tableau[dst])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Finds the best helpful legal move for the Hint button.
+ * Finds the best helpful, non-looping hint for the current board:
+ * 1. First queries the Klondike solver from the exact live snapshot so hints follow a real
+ *    winning move sequence (including partial stack splits and exact stock draws).
+ * 2. Falls back to strictly productive legal moves (never ping-ponging stacks or cycling
+ *    an unplayable stock pile in an infinite circle).
  */
-export function findBestHint(state: SolitaireSnapshot): SolitaireHint | null {
-  // 1. Any exposed tableau card to foundation
+export function findBestHintResult(state: SolitaireSnapshot): SolitaireHintResult {
+  if (isGameWon(state)) {
+    return { type: 'no_moves' };
+  }
+
+  // 1. Solver-guided winning move from the exact current position
+  const winningPlan = solveFromSnapshot(state, 1200);
+  if (winningPlan && winningPlan.length > 0) {
+    const firstStep = winningPlan[0];
+    if (firstStep.type === 'move') {
+      return {
+        type: 'move',
+        move: {
+          from: firstStep.from,
+          to: firstStep.to,
+        },
+      };
+    }
+    return {
+      type: 'draw',
+      drawsNeeded: firstStep.count,
+    };
+  }
+
+  // 2. Fallback heuristic: only strictly productive moves (no pointless shuffling)
+
+  // 2a. Any exposed tableau card to foundation
   for (let col = 0; col < 7; col++) {
     const pile = state.tableau[col];
     if (pile.length === 0) continue;
@@ -341,61 +419,142 @@ export function findBestHint(state: SolitaireSnapshot): SolitaireHint | null {
     const fIdx = getFoundationIndexForSuit(top.suit);
     if (canPlaceOnFoundation(top, state.foundations[fIdx], fIdx)) {
       return {
-        from: { zone: 'tableau', col, cardIndex: topIdx },
-        to: { zone: 'foundation', index: fIdx },
+        type: 'move',
+        move: {
+          from: { zone: 'tableau', col, cardIndex: topIdx },
+          to: { zone: 'foundation', index: fIdx },
+        },
       };
     }
   }
 
-  // 2. Top waste card to foundation
+  // 2b. Top waste card to foundation
   if (state.waste.length > 0) {
     const top = state.waste[state.waste.length - 1];
     const fIdx = getFoundationIndexForSuit(top.suit);
     if (canPlaceOnFoundation(top, state.foundations[fIdx], fIdx)) {
       return {
-        from: { zone: 'waste' },
-        to: { zone: 'foundation', index: fIdx },
+        type: 'move',
+        move: {
+          from: { zone: 'waste' },
+          to: { zone: 'foundation', index: fIdx },
+        },
       };
     }
   }
 
-  // 3. Tableau stack move that reveals a face-down card or frees an empty column for a King
+  // 2c. Full face-up tableau stack move that reveals a face-down card
+  for (let col = 0; col < 7; col++) {
+    const pile = state.tableau[col];
+    const firstFaceUp = pile.findIndex((c) => c.faceUp);
+    if (firstFaceUp <= 0) continue;
+    const lead = pile[firstFaceUp];
+    for (let dst = 0; dst < 7; dst++) {
+      if (dst === col) continue;
+      if (canPlaceOnTableau(lead, state.tableau[dst])) {
+        return {
+          type: 'move',
+          move: {
+            from: { zone: 'tableau', col, cardIndex: firstFaceUp },
+            to: { zone: 'tableau', col: dst },
+          },
+        };
+      }
+    }
+  }
+
+  // 2d. Partial tableau split that exposes a card ready for foundation
   for (let col = 0; col < 7; col++) {
     const pile = state.tableau[col];
     const firstFaceUp = pile.findIndex((c) => c.faceUp);
     if (firstFaceUp < 0) continue;
-    const lead = pile[firstFaceUp];
-    const revealsHidden = firstFaceUp > 0;
-
-    for (let dst = 0; dst < 7; dst++) {
-      if (dst === col) continue;
-      // Avoid shuffling a King from an already empty-base column into another empty column
-      if (lead.rank === 13 && firstFaceUp === 0 && state.tableau[dst].length === 0) {
-        continue;
-      }
-      if (canPlaceOnTableau(lead, state.tableau[dst])) {
-        if (revealsHidden || state.tableau[dst].length > 0) {
+    for (let splitIdx = firstFaceUp + 1; splitIdx < pile.length; splitIdx++) {
+      const below = pile[splitIdx - 1];
+      const fIdx = getFoundationIndexForSuit(below.suit);
+      if (!canPlaceOnFoundation(below, state.foundations[fIdx], fIdx)) continue;
+      const splitLead = pile[splitIdx];
+      for (let dst = 0; dst < 7; dst++) {
+        if (dst === col) continue;
+        if (canPlaceOnTableau(splitLead, state.tableau[dst])) {
           return {
-            from: { zone: 'tableau', col, cardIndex: firstFaceUp },
-            to: { zone: 'tableau', col: dst },
+            type: 'move',
+            move: {
+              from: { zone: 'tableau', col, cardIndex: splitIdx },
+              to: { zone: 'tableau', col: dst },
+            },
           };
         }
       }
     }
   }
 
-  // 4. Waste top card onto tableau
+  // 2e. Clear a non-King base column ONLY if a King is actually waiting to take that empty spot
+  const hasWaitingKing =
+    state.tableau.some((col) => {
+      const idx = col.findIndex((c) => c.faceUp);
+      return idx > 0 && col[idx].rank === 13;
+    }) ||
+    state.stock.some((c) => c.rank === 13) ||
+    state.waste.some((c) => c.rank === 13);
+
+  if (hasWaitingKing) {
+    for (let col = 0; col < 7; col++) {
+      const pile = state.tableau[col];
+      if (pile.length === 0 || !pile[0].faceUp || pile[0].rank === 13) continue;
+      for (let dst = 0; dst < 7; dst++) {
+        if (dst === col || state.tableau[dst].length === 0) continue;
+        if (canPlaceOnTableau(pile[0], state.tableau[dst])) {
+          return {
+            type: 'move',
+            move: {
+              from: { zone: 'tableau', col, cardIndex: 0 },
+              to: { zone: 'tableau', col: dst },
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // 2f. Waste top card onto tableau
   if (state.waste.length > 0) {
     const top = state.waste[state.waste.length - 1];
     for (let dst = 0; dst < 7; dst++) {
       if (canPlaceOnTableau(top, state.tableau[dst])) {
         return {
-          from: { zone: 'waste' },
-          to: { zone: 'tableau', col: dst },
+          type: 'move',
+          move: {
+            from: { zone: 'waste' },
+            to: { zone: 'tableau', col: dst },
+          },
         };
       }
     }
   }
 
-  return null;
+  // 2g. Only recommend drawing from stock if at least one card in stock/waste can actually be played!
+  for (let step = 1; step <= state.stock.length; step++) {
+    const card = state.stock[state.stock.length - step];
+    if (canCardBePlayedAnywhere(state, card)) {
+      return { type: 'draw', drawsNeeded: step };
+    }
+  }
+  if (state.waste.length > 1) {
+    const recycleStep = state.stock.length + 1;
+    for (let i = 0; i < state.waste.length - 1; i++) {
+      if (canCardBePlayedAnywhere(state, state.waste[i])) {
+        return { type: 'draw', drawsNeeded: recycleStep + i + 1 };
+      }
+    }
+  }
+
+  return { type: 'no_moves' };
+}
+
+/**
+ * Convenience wrapper returning the highlighted move (or null when a stock draw or no moves apply).
+ */
+export function findBestHint(state: SolitaireSnapshot): SolitaireHint | null {
+  const res = findBestHintResult(state);
+  return res.type === 'move' ? res.move : null;
 }
