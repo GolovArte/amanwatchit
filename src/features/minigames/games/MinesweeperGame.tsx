@@ -7,8 +7,6 @@ import {
   Monitor,
   RotateCcw,
   Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
@@ -594,15 +592,6 @@ export function MinesweeperGame({
           </div>
 
           <div className="flex items-center gap-1.5 pl-2 border-l border-white/[0.08] shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              title={muted ? 'Включить звук (M)' : 'Выключить звук (M)'}
-              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-              className="p-2 rounded-lg border border-white/10 bg-[#191B24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer shrink-0"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
             <button
               type="button"
               onClick={() => startNewGame()}

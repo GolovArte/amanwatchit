@@ -7,8 +7,6 @@ import {
   RotateCcw,
   Sparkles,
   Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
@@ -2058,14 +2056,6 @@ export function FlappyDinoGame({
               Закончить
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="p-2 rounded-lg border border-white/10 bg-white/[0.04] hover:bg-white/[0.1] text-[#D7D2C8] transition-colors cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
         </div>
       </div>
 

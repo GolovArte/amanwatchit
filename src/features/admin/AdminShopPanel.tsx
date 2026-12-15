@@ -29,6 +29,7 @@ import {
   isCachedServerImageUrl,
   resolveShopItemIconUrl,
 } from '../shop/shopItemIcons';
+import { AdminCraftRecipesCard } from './AdminCraftRecipesCard';
 import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 
 interface ItemDraft {
@@ -48,7 +49,7 @@ interface ItemDraft {
   effect_color: SubwayDinoColorKey;
 }
 
-type ToggleField = 'is_active' | 'sellable' | 'tradable';
+type ToggleField = 'is_active' | 'sellable' | 'tradable' | 'wall_mountable';
 
 const SHOP_CATEGORIES: ShopItemCategory[] = ['pepega', 'collectible', 'consumable', 'cosmetic', 'boost'];
 
@@ -475,6 +476,7 @@ function CreateShopItemModal({
     is_active: boolean;
     sellable: boolean;
     tradable: boolean;
+    wall_mountable: boolean;
     effect_type: ShopItemEffectType;
     effect_payload: Record<string, unknown>;
   }) => void;
@@ -495,6 +497,7 @@ function CreateShopItemModal({
   const [isActive, setIsActive] = useState(true);
   const [sellable, setSellable] = useState(true);
   const [tradable, setTradable] = useState(true);
+  const [wallMountable, setWallMountable] = useState(false);
   const [effectType, setEffectType] = useState<ShopItemEffectType>('none');
   const [targetItemId, setTargetItemId] = useState<string>(pepegaCandidates[0]?.id ?? '');
   const [effectPercent, setEffectPercent] = useState<string>('10');
@@ -611,6 +614,7 @@ function CreateShopItemModal({
       is_active: isActive,
       sellable,
       tradable,
+      wall_mountable: category === 'collectible' ? wallMountable : false,
       effect_type: effectiveEffectType,
       effect_payload: parsedEffectPayload,
     });
@@ -983,6 +987,15 @@ function CreateShopItemModal({
                 ariaLabel="Разрешить обмен нового предмета между игроками"
                 onToggle={() => setTradable((v) => !v)}
               />
+              {category === 'collectible' && (
+                <AdminSwitch
+                  label={wallMountable ? 'На стену в Берлоге' : 'Не вешается на стену'}
+                  checked={wallMountable}
+                  activeTone="text-[#D4A853]"
+                  ariaLabel="Разрешить вешать предмет на стену в Берлоге"
+                  onToggle={() => setWallMountable((v) => !v)}
+                />
+              )}
             </div>
           </div>
 
@@ -1029,6 +1042,7 @@ export function AdminShopPanel() {
     queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
     queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
+    queryClient.invalidateQueries({ queryKey: ['den-state'] });
   };
 
   const createMutation = useMutation({
@@ -1066,6 +1080,7 @@ export function AdminShopPanel() {
         sell_price?: number;
         daily_passive_bonus?: number;
         tradable?: boolean;
+        wall_mountable?: boolean;
         effect_type?: ShopItemEffectType;
         effect_payload?: Record<string, unknown>;
       };
@@ -1107,6 +1122,13 @@ export function AdminShopPanel() {
           updated.tradable
             ? `Обмен предметом «${updated.name}» между игроками включён.`
             : `Обмен предметом «${updated.name}» между игроками отключён.`,
+          'success'
+        );
+      } else if (isOnlyToggle && u.wall_mountable !== undefined) {
+        notify(
+          updated.wall_mountable
+            ? `Предмет «${updated.name}» теперь можно повесить на стену в Берлоге.`
+            : `Предмет «${updated.name}» больше нельзя вешать на стену в Берлоге.`,
           'success'
         );
       } else {
@@ -1312,6 +1334,8 @@ export function AdminShopPanel() {
 
       <AdminShopAnnouncementCard surface="shop" />
 
+      <AdminCraftRecipesCard items={items} />
+
       {itemsQuery.isLoading ? (
         <div className="p-8 rounded-xl border border-white/15 bg-[#141419]/40 backdrop-blur-md text-sm text-[#9A968E]">
           Загрузка предметов магазина...
@@ -1445,6 +1469,16 @@ export function AdminShopPanel() {
                       ariaLabel={`Возможность обмена предметом ${item.name} между игроками`}
                       onToggle={() => handleToggleBoolean(item, 'tradable')}
                     />
+                    {item.category === 'collectible' && (
+                      <AdminSwitch
+                        label={item.wall_mountable ? 'На стену в Берлоге' : 'Не вешается'}
+                        checked={Boolean(item.wall_mountable)}
+                        activeTone="text-[#D4A853]"
+                        disabled={togglingKey === `${item.id}:wall_mountable`}
+                        ariaLabel={`Разрешить вешать предмет ${item.name} на стену в Берлоге`}
+                        onToggle={() => handleToggleBoolean(item, 'wall_mountable')}
+                      />
+                    )}
                   </div>
                 </div>
 

@@ -10,8 +10,6 @@ import {
   RotateCcw,
   Shield,
   Trophy,
-  Volume2,
-  VolumeX,
   Zap,
 } from 'lucide-react';
 import {
@@ -2806,16 +2804,6 @@ export function SubwayDinoGame({
                 <span>Закончить</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{muted ? 'Звук выкл' : 'Звук вкл'}</span>
-            </button>
           </div>
         </div>
       </div>

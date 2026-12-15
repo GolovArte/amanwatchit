@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
   Backpack,
   Check,
+  ChevronDown,
+  ChevronUp,
   Coins,
+  Hammer,
+  Maximize2,
   Palette,
   Power,
   ShoppingBag,
@@ -37,9 +42,11 @@ import {
 } from '../../types';
 import { AdminShopPanel } from '../admin/AdminShopPanel';
 import { CreateTradeModal, SellItemModal, ShopItemThumb } from './ShopActionModals';
+import { ShopCraftPanel } from './ShopCraftPanel';
 import { ShopTradesPanel } from './ShopTradesPanel';
+import { resolveShopItemIconUrl } from './shopItemIcons';
 
-type ShopTab = 'shop' | 'inventory' | 'trades' | 'admin';
+type ShopTab = 'shop' | 'inventory' | 'crafts' | 'trades' | 'admin';
 
 const SHOP_PAGE_BG_URL = '/assets/aistudio/HY-0eIeWoAIBwmn_472bca50.jpg';
 const INVENTORY_GRID_COLUMNS = 6;
@@ -57,6 +64,22 @@ function ShopCatalogCard({
   onRequestPurchase: (item: ShopItemDTO) => void;
 }) {
   const hasDescription = item.description.trim().length > 0;
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const [descriptionOverflows, setDescriptionOverflows] = useState(false);
+  const descriptionRef = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    if (!hasDescription || descriptionExpanded) return;
+    const measure = () => {
+      const el = descriptionRef.current;
+      if (!el) return;
+      setDescriptionOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [hasDescription, item.description, descriptionExpanded]);
+
   const isSoldOut = item.max_reached || item.stock_sold_out;
   const notEnoughCoins = !isSoldOut && userBalance < item.price;
   const isDisabled = isPurchasing || isSoldOut || notEnoughCoins;
@@ -73,6 +96,9 @@ function ShopCatalogCard({
   if (item.tradable) {
     perkParts.push('обмен');
   }
+  if (item.wall_mountable) {
+    perkParts.push('на стену');
+  }
 
   const hasMeta =
     effectiveLimit !== null || item.owned_quantity > 0 || item.stock_remaining !== null;
@@ -85,8 +111,8 @@ function ShopCatalogCard({
           : 'border-white/15 hover:-translate-y-0.5 hover:bg-[#141419]/50 hover:border-[#D4A853]/45 hover:shadow-[0_8px_20px_rgba(0,0,0,0.45)]'
       }`}
     >
-      <div className="relative aspect-square w-full overflow-hidden bg-[#101015]/55 border-b border-white/[0.08]">
-        <ShopItemThumb item={item} dimmed={isSoldOut} hoverZoom={!isSoldOut} />
+      <div className="relative w-full overflow-hidden bg-[#101015]/55 border-b border-white/[0.08]">
+        <ShopItemThumb item={item} dimmed={isSoldOut} hoverZoom={!isSoldOut} fit="natural" />
         {item.owned_quantity > 0 && (
           <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-white/12 font-mono text-[10px] font-semibold tabular-nums text-[#D4A853] leading-none">
             {effectiveLimit !== null
@@ -103,7 +129,7 @@ function ShopCatalogCard({
         )}
       </div>
 
-      <div className="flex-1 flex flex-col p-2.5 sm:p-3">
+      <div className="flex flex-col p-2.5 sm:p-3">
         {hasMeta && (
           <p className="text-[10px] leading-tight text-[#9A968E] truncate">
             {effectiveLimit !== null ? (
@@ -135,19 +161,47 @@ function ShopCatalogCard({
         )}
 
         <h3
-          title={item.name}
-          className={`${hasMeta ? 'mt-1' : ''} font-display text-sm sm:text-[15px] font-semibold text-[#F5F3EE] leading-snug line-clamp-1`}
+          className={`${hasMeta ? 'mt-1' : ''} font-display text-sm sm:text-[15px] font-semibold text-[#F5F3EE] leading-snug break-words`}
         >
           {item.name}
         </h3>
 
         {hasDescription && (
-          <p
-            title={item.description}
-            className="mt-1 text-[11px] text-[#9A968E] leading-snug line-clamp-2"
-          >
-            {item.description}
-          </p>
+          <div className="mt-1.5">
+            <p
+              ref={descriptionRef}
+              title={!descriptionExpanded ? item.description : undefined}
+              onClick={
+                descriptionOverflows || descriptionExpanded
+                  ? () => setDescriptionExpanded((prev) => !prev)
+                  : undefined
+              }
+              className={`text-[11.5px] text-[#9A968E] leading-relaxed whitespace-pre-line ${
+                descriptionExpanded ? '' : 'line-clamp-3'
+              } ${
+                descriptionOverflows || descriptionExpanded
+                  ? 'cursor-pointer hover:text-[#C7C2B8] transition-colors'
+                  : ''
+              }`}
+            >
+              {item.description}
+            </p>
+            {(descriptionOverflows || descriptionExpanded) && (
+              <button
+                type="button"
+                aria-expanded={descriptionExpanded}
+                onClick={() => setDescriptionExpanded((prev) => !prev)}
+                className="mt-1 inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+              >
+                <span>{descriptionExpanded ? 'Свернуть' : 'Развернуть'}</span>
+                {descriptionExpanded ? (
+                  <ChevronUp className="w-3 h-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                )}
+              </button>
+            )}
+          </div>
         )}
 
         {mechanicSummary && (
@@ -179,7 +233,7 @@ function ShopCatalogCard({
           </p>
         )}
 
-        <div className="mt-auto pt-2 flex items-center justify-between gap-2 border-t border-white/[0.06]">
+        <div className="mt-2.5 pt-2 flex items-center justify-between gap-2 border-t border-white/[0.06]">
           <span className="inline-flex items-baseline gap-0.5 font-mono text-sm font-semibold tabular-nums text-[#D4A853] min-w-0 truncate">
             {item.price.toLocaleString('ru-RU')}
             <span className="text-[10px] font-medium text-[#D4A853]/80">Е</span>
@@ -749,12 +803,31 @@ function InventorySlotGrid({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(
     items[0]?.item_id ?? null
   );
+  const [fullscreenPreview, setFullscreenPreview] = useState<{
+    src: string;
+    name: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!fullscreenPreview) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFullscreenPreview(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [fullscreenPreview]);
 
   // Keep selection synced if inventory changes
   const selectedEntry = useMemo(() => {
     if (items.length === 0) return null;
     return items.find((e) => e.item_id === selectedItemId) ?? items[0];
   }, [items, selectedItemId]);
+
+  const selectedImageSrc = selectedEntry
+    ? resolveShopItemIconUrl(selectedEntry.item.icon_key, selectedEntry.item.icon_url)
+    : null;
 
   const breakdownByItemId = useMemo(() => {
     const map = new Map<string, InventoryPassiveBonusStatusDTO['breakdown'][number]>();
@@ -903,11 +976,45 @@ function InventorySlotGrid({
       <aside className="lg:col-span-4 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
         {selectedEntry ? (
           <>
-            <div className="relative aspect-square w-full bg-[#101015]/50 border-b border-white/[0.08]">
-              <ShopItemThumb item={selectedEntry.item} />
+            <div
+              role={selectedImageSrc ? 'button' : undefined}
+              tabIndex={selectedImageSrc ? 0 : undefined}
+              aria-label={
+                selectedImageSrc
+                  ? `Открыть изображение «${selectedEntry.item.name}» на весь экран`
+                  : undefined
+              }
+              onClick={() => {
+                if (selectedImageSrc) {
+                  setFullscreenPreview({
+                    src: selectedImageSrc,
+                    name: selectedEntry.item.name,
+                  });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (selectedImageSrc && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  setFullscreenPreview({
+                    src: selectedImageSrc,
+                    name: selectedEntry.item.name,
+                  });
+                }
+              }}
+              className={`group relative aspect-square w-full bg-[#101015]/50 border-b border-white/[0.08] overflow-hidden ${
+                selectedImageSrc ? 'cursor-zoom-in' : ''
+              }`}
+            >
+              <ShopItemThumb item={selectedEntry.item} hoverZoom={Boolean(selectedImageSrc)} />
               <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-white/12 backdrop-blur-sm font-mono text-xs font-semibold tabular-nums text-[#D4A853]">
                 ×{selectedEntry.quantity}
               </div>
+              {selectedImageSrc && (
+                <div className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/15 backdrop-blur-sm text-[11px] font-medium text-[#F5F3EE]/90 opacity-85 group-hover:opacity-100 group-hover:border-[#D4A853]/55 group-hover:text-[#D4A853] transition-all pointer-events-none">
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>На весь экран</span>
+                </div>
+              )}
             </div>
 
             <div className="p-5 space-y-4">
@@ -1142,6 +1249,43 @@ function InventorySlotGrid({
           </div>
         )}
       </aside>
+
+      {fullscreenPreview &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={fullscreenPreview.name}
+            onClick={() => setFullscreenPreview(null)}
+            className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/92 backdrop-blur-md p-4 sm:p-6 cursor-zoom-out"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="fixed top-4 inset-x-4 sm:inset-x-6 flex items-center justify-between gap-4 pointer-events-none"
+            >
+              <p className="pointer-events-auto font-display text-base sm:text-lg font-semibold text-[#F5F3EE] bg-[#0B0B0E]/75 border border-white/12 backdrop-blur-sm px-3.5 py-1.5 rounded-lg truncate max-w-[75vw]">
+                {fullscreenPreview.name}
+              </p>
+              <button
+                type="button"
+                onClick={() => setFullscreenPreview(null)}
+                aria-label="Закрыть просмотр на весь экран"
+                className="pointer-events-auto p-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <img
+              src={fullscreenPreview.src}
+              alt={fullscreenPreview.name}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-[96vw] max-h-[86vh] w-auto h-auto object-contain rounded-lg shadow-[0_24px_80px_rgba(0,0,0,0.85)] select-none cursor-default"
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -1169,11 +1313,13 @@ export function ShopPage() {
   const activeTab: ShopTab =
     rawTab === 'inventory'
       ? 'inventory'
-      : rawTab === 'trades'
-        ? 'trades'
-        : rawTab === 'admin' && isAdmin
-          ? 'admin'
-          : 'shop';
+      : rawTab === 'crafts'
+        ? 'crafts'
+        : rawTab === 'trades'
+          ? 'trades'
+          : rawTab === 'admin' && isAdmin
+            ? 'admin'
+            : 'shop';
 
   const rawInventoryUserId = Number(searchParams.get('user'));
   const viewedInventoryUserId =
@@ -1242,6 +1388,11 @@ export function ShopPage() {
   const tradesQuery = useQuery({
     queryKey: ['shop-trades'],
     queryFn: api.listUserTrades,
+  });
+
+  const craftRecipesQuery = useQuery({
+    queryKey: ['shop-craft-recipes'],
+    queryFn: api.listShopCraftRecipes,
   });
 
   const tradePartnersQuery = useQuery({
@@ -1331,6 +1482,8 @@ export function ShopPage() {
     queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-shop-items'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-craft-recipes'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-shop-craft-recipes'] });
     queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
     queryClient.invalidateQueries({ queryKey: ['minigame-cosmetics'] });
   };
@@ -1476,6 +1629,7 @@ export function ShopPage() {
   const shopItems = shopItemsQuery.data ?? [];
   const inventoryItems = inventoryQuery.data ?? [];
   const trades = tradesQuery.data ?? [];
+  const craftRecipes = craftRecipesQuery.data ?? [];
   const totalOwnedCount = inventoryItems.reduce((sum, entry) => sum + entry.quantity, 0);
   const userBalance = user?.coins_balance ?? 0;
 
@@ -1648,6 +1802,28 @@ export function ShopPage() {
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === 'crafts'}
+              onClick={() => setActiveTab('crafts')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'crafts'
+                  ? 'bg-[#D4A853] text-[#0B0B0E]'
+                  : 'text-[#9A968E] hover:text-[#F5F3EE]'
+              }`}
+            >
+              <Hammer className="w-4 h-4 shrink-0" />
+              <span>Крафты</span>
+              <span
+                className={`font-mono text-xs tabular-nums ${
+                  activeTab === 'crafts' ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
+                }`}
+              >
+                ({craftRecipes.length})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === 'trades'}
               onClick={() => setActiveTab('trades')}
               className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
@@ -1746,7 +1922,7 @@ export function ShopPage() {
                       <div className="h-px flex-1 bg-white/[0.08]" />
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 items-start">
                       {group.items.map((item) => (
                         <ShopCatalogCard
                           key={item.id}
@@ -1882,6 +2058,21 @@ export function ShopPage() {
                 )}
               </>
             )}
+          </section>
+        ) : activeTab === 'crafts' ? (
+          <section aria-label="Крафт коллекционных предметов">
+            <ShopCraftPanel
+              recipes={craftRecipes}
+              inventoryItems={inventoryItems}
+              isLoading={craftRecipesQuery.isLoading || inventoryQuery.isLoading}
+              isError={craftRecipesQuery.isError}
+              onRetry={() => craftRecipesQuery.refetch()}
+              onCraftSuccess={() => {
+                invalidateShopState();
+              }}
+              onGoToInventory={() => setActiveTab('inventory')}
+              onGoToShop={() => setActiveTab('shop')}
+            />
           </section>
         ) : activeTab === 'admin' && isAdmin ? (
           <AdminShopPanel />

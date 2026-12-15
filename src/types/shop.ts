@@ -394,6 +394,8 @@ export interface ShopItemDefinition {
   daily_passive_bonus: number;
   /** Whether users may offer/request this item in peer-to-peer trades. */
   tradable: boolean;
+  /** Whether this collectible item can be hung on the gallery wall in the player's Den («Берлога»). */
+  wall_mountable?: boolean;
   sort_order: number;
 }
 
@@ -539,6 +541,43 @@ export interface AdminShopItemDTO extends ShopItemDefinition {
   owners_count: number;
   admin_customized: boolean;
   updated_at: string;
+}
+
+export interface ShopCraftIngredientInput {
+  item_id: string;
+  quantity: number;
+}
+
+export interface ShopCraftIngredientDTO {
+  item_id: string;
+  quantity: number;
+  item: ShopItemDefinition;
+}
+
+export interface ShopCraftRecipeDTO {
+  id: number;
+  result_item_id: string;
+  result_quantity: number;
+  result_item: ShopItemDefinition;
+  ingredients: ShopCraftIngredientDTO[];
+  /** Total individual slots required (sum of ingredient quantities). */
+  total_slots: number;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShopCraftExecuteResponseDTO {
+  recipe_id: number;
+  crafted_item: ShopItemDefinition;
+  crafted_quantity: number;
+  new_owned_quantity: number;
+  consumed_ingredients: Array<{
+    item_id: string;
+    name: string;
+    quantity: number;
+  }>;
 }
 
 export const SHOP_CATEGORY_DISPLAY_ORDER: readonly ShopItemCategory[] = [

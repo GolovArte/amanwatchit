@@ -3,6 +3,7 @@ import type { AuctionType } from './auctionModes';
 export * from './auctionModes';
 export * from './minigames';
 export * from './shop';
+export * from './den';
 
 export type UserRole = 'user' | 'premium' | 'admin';
 

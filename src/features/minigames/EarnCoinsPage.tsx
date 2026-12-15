@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'motion/react';
-import { Coins, Gamepad2, Monitor, Trophy } from 'lucide-react';
+import { ChevronDown, Coins, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
@@ -40,6 +40,7 @@ export function EarnCoinsPage() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [selectedGameId, setSelectedGameId] = useState<string>('');
+  const [rewardRulesOpen, setRewardRulesOpen] = useState<boolean>(false);
   const [introDone, setIntroDone] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -224,81 +225,45 @@ export function EarnCoinsPage() {
         </div>
       ) : (
         <>
-          {/* Modular Game Selector — scales cleanly as more mini-games are registered */}
-          <section aria-label="Выбор мини-игры" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* Modular Game Selector — compact cards with title and coins only */}
+          <section
+            aria-label="Выбор мини-игры"
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5"
+          >
             {games.map((item) => {
               const isSelected = selectedGame?.config.game_id === item.config.game_id;
               const isDesktopLocked = Boolean(item.config.desktop_only && !isDesktopViewport);
-              const limitLabel =
+              const coinsLabel =
                 item.config.daily_coins_limit > 0
-                  ? `${item.user_progress.earned_today}/${item.config.daily_coins_limit} Е сегодня`
-                  : `${item.user_progress.earned_today} Е сегодня`;
+                  ? `${item.user_progress.earned_today}/${item.config.daily_coins_limit} Е`
+                  : `${item.user_progress.earned_today} Е`;
 
               return (
                 <button
                   key={item.config.game_id}
                   type="button"
                   disabled={isDesktopLocked}
+                  title={isDesktopLocked ? 'Доступно только на ПК' : undefined}
                   onClick={() => {
                     if (!isDesktopLocked) {
                       setSelectedGameId(item.config.game_id);
                     }
                   }}
-                  className={`text-left rounded-xl border p-4 backdrop-blur-md transition-colors ${
+                  className={`text-left rounded-xl border px-3.5 py-2.5 backdrop-blur-md transition-colors flex items-center justify-between gap-2.5 ${
                     isDesktopLocked
-                      ? 'border-white/10 bg-[#141419]/25 opacity-60 cursor-not-allowed'
+                      ? 'border-white/10 bg-[#141419]/25 opacity-55 cursor-not-allowed'
                       : isSelected
-                        ? 'border-[#D4A853]/70 bg-[#1A1814]/45 cursor-pointer'
+                        ? 'border-[#D4A853]/75 bg-[#1A1814]/55 cursor-pointer'
                         : 'border-white/15 bg-[#141419]/30 hover:border-white/25 hover:bg-[#141419]/45 cursor-pointer'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        {item.config.desktop_only ? (
-                          <Monitor
-                            className={`w-4 h-4 shrink-0 ${
-                              isSelected && !isDesktopLocked ? 'text-[#D4A853]' : 'text-[#9A968E]'
-                            }`}
-                          />
-                        ) : (
-                          <Gamepad2
-                            className={`w-4 h-4 shrink-0 ${
-                              isSelected ? 'text-[#D4A853]' : 'text-[#9A968E]'
-                            }`}
-                          />
-                        )}
-                        <span className="font-display text-lg font-semibold text-[#F5F3EE] truncate">
-                          {item.config.title}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-[#9A968E] truncate">
-                        {item.config.subtitle}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                        isDesktopLocked
-                          ? 'text-[#D4A853]'
-                          : item.config.enabled
-                            ? 'text-[#22C55E]'
-                            : 'text-[#EF4444]'
-                      }`}
-                    >
-                      {isDesktopLocked
-                        ? 'Только ПК'
-                        : item.config.enabled
-                          ? 'Доступна'
-                          : 'На паузе'}
-                    </span>
-                  </div>
-
-                  <div className="mt-3 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2 text-xs text-[#9A968E]">
-                    <span className="font-mono tabular-nums text-[#D4D0C8]">
-                      Рекорд: {item.user_progress.best_score.toLocaleString('ru-RU')}
-                    </span>
-                    <span className="font-mono tabular-nums text-[#D4A853]">{limitLabel}</span>
-                  </div>
+                  <span className="font-display text-sm sm:text-base font-semibold text-[#F5F3EE] truncate min-w-0">
+                    {item.config.title}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#D4A853] whitespace-nowrap shrink-0">
+                    <Coins className="w-3 h-3 shrink-0" />
+                    <span>{coinsLabel}</span>
+                  </span>
                 </button>
               );
             })}
@@ -322,61 +287,82 @@ export function EarnCoinsPage() {
                 </div>
               )}
 
-              {/* Reward rules & Club leaderboard */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Reward rules (collapsible tab) & Club leaderboard */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 {/* Reward rules & user stats */}
-                <div className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-5 sm:p-6 space-y-5">
-                  <div>
-                    <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                <div className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={rewardRulesOpen}
+                    onClick={() => setRewardRulesOpen((open) => !open)}
+                    className="w-full px-5 sm:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE]">
                       Условия награды
                     </h2>
-                    <p className="mt-1 text-xs text-[#9A968E] leading-relaxed">
-                      {selectedGame.config.description}
-                    </p>
-                  </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-[#D4A853]">
+                        +{selectedGame.config.coins_per_step} Е /{' '}
+                        {selectedGame.config.score_per_coin.toLocaleString('ru-RU')} очк.
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#9A968E] transition-transform duration-200 ${
+                          rewardRulesOpen ? 'rotate-180 text-[#D4A853]' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
 
-                  <dl className="divide-y divide-white/[0.06] text-sm">
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-[#9A968E]">Курс награды</dt>
-                      <dd className="font-mono font-semibold tabular-nums text-[#D4A853] text-right">
-                        +{selectedGame.config.coins_per_step} Е за каждые{' '}
-                        {selectedGame.config.score_per_coin.toLocaleString('ru-RU')} очков
-                      </dd>
-                    </div>
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-[#9A968E]">Минимум очков для награды</dt>
-                      <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
-                        {selectedGame.config.min_score_for_reward.toLocaleString('ru-RU')}
-                      </dd>
-                    </div>
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-[#9A968E]">Максимум за один забег</dt>
-                      <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
-                        {selectedGame.config.max_coins_per_run > 0
-                          ? `${selectedGame.config.max_coins_per_run.toLocaleString('ru-RU')} Е`
-                          : 'Без лимита'}
-                      </dd>
-                    </div>
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-[#9A968E]">Дневной лимит (сегодня)</dt>
-                      <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
-                        {selectedGame.config.daily_coins_limit > 0
-                          ? `${selectedGame.user_progress.earned_today.toLocaleString('ru-RU')} / ${selectedGame.config.daily_coins_limit.toLocaleString('ru-RU')} Е`
-                          : `${selectedGame.user_progress.earned_today.toLocaleString('ru-RU')} Е (без лимита)`}
-                      </dd>
-                    </div>
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-[#9A968E]">Ваша статистика в игре</dt>
-                      <dd className="font-mono tabular-nums text-[#D4D0C8] text-right">
-                        {selectedGame.user_progress.total_runs.toLocaleString('ru-RU')} забегов ·{' '}
-                        {selectedGame.user_progress.total_coins_earned.toLocaleString('ru-RU')} Е
-                      </dd>
-                    </div>
-                  </dl>
+                  {rewardRulesOpen && (
+                    <div className="px-5 sm:px-6 pb-5 sm:pb-6 pt-1 border-t border-white/[0.06] space-y-5">
+                      <p className="text-xs text-[#9A968E] leading-relaxed pt-3">
+                        {selectedGame.config.description}
+                      </p>
 
-                  <p className="text-xs text-[#9A968E] pt-1">
-                    Управление: {selectedGame.config.controls_hint}
-                  </p>
+                      <dl className="divide-y divide-white/[0.06] text-sm">
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#9A968E]">Курс награды</dt>
+                          <dd className="font-mono font-semibold tabular-nums text-[#D4A853] text-right">
+                            +{selectedGame.config.coins_per_step} Е за каждые{' '}
+                            {selectedGame.config.score_per_coin.toLocaleString('ru-RU')} очков
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#9A968E]">Минимум очков для награды</dt>
+                          <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
+                            {selectedGame.config.min_score_for_reward.toLocaleString('ru-RU')}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#9A968E]">Максимум за один забег</dt>
+                          <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
+                            {selectedGame.config.max_coins_per_run > 0
+                              ? `${selectedGame.config.max_coins_per_run.toLocaleString('ru-RU')} Е`
+                              : 'Без лимита'}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#9A968E]">Дневной лимит (сегодня)</dt>
+                          <dd className="font-mono tabular-nums text-[#F5F3EE] text-right">
+                            {selectedGame.config.daily_coins_limit > 0
+                              ? `${selectedGame.user_progress.earned_today.toLocaleString('ru-RU')} / ${selectedGame.config.daily_coins_limit.toLocaleString('ru-RU')} Е`
+                              : `${selectedGame.user_progress.earned_today.toLocaleString('ru-RU')} Е (без лимита)`}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#9A968E]">Ваша статистика в игре</dt>
+                          <dd className="font-mono tabular-nums text-[#D4D0C8] text-right">
+                            {selectedGame.user_progress.total_runs.toLocaleString('ru-RU')} забегов ·{' '}
+                            {selectedGame.user_progress.total_coins_earned.toLocaleString('ru-RU')} Е
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <p className="text-xs text-[#9A968E] pt-1">
+                        Управление: {selectedGame.config.controls_hint}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Club Leaderboard */}

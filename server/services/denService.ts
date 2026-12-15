@@ -1,0 +1,518 @@
+import type { AppDatabase } from '../db/database.ts';
+import {
+  DEN_FRAME_STYLES,
+  type DenFrameStyle,
+  type DenPlayerSummaryDTO,
+  type DenRoomViewDTO,
+  type DenStateDTO,
+  type DenWallAvailableItemDTO,
+  type DenWallPlacementDTO,
+} from '../../src/types/den.ts';
+import { AppError } from '../core/errors.ts';
+
+const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
+const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const MAX_WALL_PLACEMENTS_PER_USER = 40;
+
+const MIN_X_PERCENT = 2;
+const MAX_X_PERCENT = 98;
+const MIN_Y_PERCENT = 5;
+const MAX_Y_PERCENT = 95;
+const MIN_WIDTH_PERCENT = 8;
+const MAX_WIDTH_PERCENT = 55;
+
+interface RawPlacementRow {
+  id: number;
+  item_id: string;
+  item_name: string;
+  item_description: string;
+  icon_key: string;
+  icon_url: string | null;
+  x_percent: number;
+  y_percent: number;
+  width_percent: number;
+  frame_style: string;
+  z_index: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawOwnedMountableRow {
+  item_id: string;
+  name: string;
+  description: string;
+  icon_key: string;
+  icon_url: string | null;
+  owned_quantity: number;
+}
+
+function roundToTwo(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function validateCoordinate(raw: unknown, min: number, max: number, label: string): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    throw new AppError(400, `Некорректное значение параметра «${label}».`);
+  }
+  return roundToTwo(Math.min(max, Math.max(min, num)));
+}
+
+function validateFrameStyle(raw: unknown): DenFrameStyle {
+  if (raw === undefined || raw === null || raw === '') {
+    return 'gold';
+  }
+  if (typeof raw !== 'string' || !VALID_FRAME_STYLES.has(raw as DenFrameStyle)) {
+    throw new AppError(400, 'Некорректный стиль рамки.');
+  }
+  return raw as DenFrameStyle;
+}
+
+function mapPlacementRow(row: RawPlacementRow): DenWallPlacementDTO {
+  const frameStyle = VALID_FRAME_STYLES.has(row.frame_style as DenFrameStyle)
+    ? (row.frame_style as DenFrameStyle)
+    : 'gold';
+  return {
+    id: row.id,
+    item_id: row.item_id,
+    item_name: row.item_name,
+    item_description: row.item_description ?? '',
+    icon_key: row.icon_key,
+    icon_url: row.icon_url ?? null,
+    x_percent: row.x_percent,
+    y_percent: row.y_percent,
+    width_percent: row.width_percent,
+    frame_style: frameStyle,
+    z_index: row.z_index,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+/**
+ * Ensures the user's hung pictures still correspond to owned collectible items
+ * with `wall_mountable = 1` and do not exceed `user_inventory.quantity`.
+ */
+function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
+  // Remove items that are no longer collectible or no longer wall-mountable
+  db.prepare(
+    `DELETE FROM den_wall_placements
+     WHERE user_id = ?
+       AND item_id NOT IN (
+         SELECT id FROM shop_items WHERE category = 'collectible' AND wall_mountable = 1
+       )`
+  ).run(userId);
+
+  // Load current owned quantities for this user
+  const inventoryRows = db
+    .prepare(
+      `SELECT item_id, quantity
+       FROM user_inventory
+       WHERE user_id = ? AND quantity > 0`
+    )
+    .all(userId) as Array<{ item_id: string; quantity: number }>;
+
+  const ownedByItem = new Map<string, number>();
+  for (const row of inventoryRows) {
+    ownedByItem.set(row.item_id, row.quantity);
+  }
+
+  // Prune placements beyond owned quantity (removing newest placements first)
+  const existingPlacements = db
+    .prepare(
+      `SELECT id, item_id
+       FROM den_wall_placements
+       WHERE user_id = ?
+       ORDER BY id ASC`
+    )
+    .all(userId) as Array<{ id: number; item_id: string }>;
+
+  const keptCountByItem = new Map<string, number>();
+  const toDeleteIds: number[] = [];
+
+  for (const placement of existingPlacements) {
+    const owned = ownedByItem.get(placement.item_id) ?? 0;
+    const kept = keptCountByItem.get(placement.item_id) ?? 0;
+    if (kept < owned) {
+      keptCountByItem.set(placement.item_id, kept + 1);
+    } else {
+      toDeleteIds.push(placement.id);
+    }
+  }
+
+  if (toDeleteIds.length > 0) {
+    const delStmt = db.prepare('DELETE FROM den_wall_placements WHERE id = ? AND user_id = ?');
+    for (const id of toDeleteIds) {
+      delStmt.run(id, userId);
+    }
+  }
+}
+
+function readDenState(db: AppDatabase, userId: number): DenStateDTO {
+  const placementRows = db
+    .prepare(
+      `SELECT
+         p.id,
+         p.item_id,
+         si.name AS item_name,
+         si.description AS item_description,
+         si.icon_key,
+         si.icon_url,
+         p.x_percent,
+         p.y_percent,
+         p.width_percent,
+         p.frame_style,
+         p.z_index,
+         p.created_at,
+         p.updated_at
+       FROM den_wall_placements p
+       JOIN shop_items si ON si.id = p.item_id
+       WHERE p.user_id = ?
+       ORDER BY p.z_index ASC, p.id ASC`
+    )
+    .all(userId) as RawPlacementRow[];
+
+  const placements = placementRows.map(mapPlacementRow);
+
+  const placedCountByItem = new Map<string, number>();
+  for (const p of placements) {
+    placedCountByItem.set(p.item_id, (placedCountByItem.get(p.item_id) ?? 0) + 1);
+  }
+
+  const ownedRows = db
+    .prepare(
+      `SELECT
+         ui.item_id,
+         si.name,
+         si.description,
+         si.icon_key,
+         si.icon_url,
+         ui.quantity AS owned_quantity
+       FROM user_inventory ui
+       JOIN shop_items si ON si.id = ui.item_id
+       WHERE ui.user_id = ?
+         AND ui.quantity > 0
+         AND si.category = 'collectible'
+         AND si.wall_mountable = 1
+       ORDER BY si.sort_order ASC, si.name ASC`
+    )
+    .all(userId) as RawOwnedMountableRow[];
+
+  const available_items: DenWallAvailableItemDTO[] = ownedRows.map((row) => ({
+    item_id: row.item_id,
+    name: row.name,
+    description: row.description ?? '',
+    icon_key: row.icon_key,
+    icon_url: row.icon_url ?? null,
+    owned_quantity: row.owned_quantity,
+    placed_count: placedCountByItem.get(row.item_id) ?? 0,
+  }));
+
+  return {
+    placements,
+    available_items,
+  };
+}
+
+export function getDenState(db: AppDatabase, userId: number): DenStateDTO {
+  const tx = db.transaction(() => {
+    reconcileUserDenPlacements(db, userId);
+    return readDenState(db, userId);
+  });
+  return tx.immediate();
+}
+
+export function listDenPlayers(
+  db: AppDatabase,
+  currentUserId: number
+): DenPlayerSummaryDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         u.id,
+         u.username,
+         COUNT(p.id) AS placed_count
+       FROM users u
+       LEFT JOIN den_wall_placements p
+         ON p.user_id = u.id
+         AND p.item_id IN (
+           SELECT id FROM shop_items WHERE category = 'collectible' AND wall_mountable = 1
+         )
+       WHERE u.is_active = 1
+       GROUP BY u.id, u.username
+       ORDER BY
+         CASE WHEN u.id = ? THEN 0 ELSE 1 END ASC,
+         placed_count DESC,
+         u.username COLLATE NOCASE ASC`
+    )
+    .all(currentUserId) as Array<{
+    id: number;
+    username: string;
+    placed_count: number;
+  }>;
+
+  return rows.map((row) => ({
+    id: row.id,
+    username: row.username,
+    placed_count: Number(row.placed_count) || 0,
+    is_current_user: row.id === currentUserId,
+  }));
+}
+
+export function getPlayerDenState(
+  db: AppDatabase,
+  viewerUserId: number,
+  targetUserId: number
+): DenRoomViewDTO {
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    throw new AppError(400, 'Некорректный идентификатор игрока.');
+  }
+
+  const ownerRow = db
+    .prepare(
+      `SELECT id, username
+       FROM users
+       WHERE id = ? AND is_active = 1`
+    )
+    .get(targetUserId) as { id: number; username: string } | undefined;
+
+  if (!ownerRow) {
+    throw new AppError(404, 'Игрок не найден.');
+  }
+
+  const isOwner = ownerRow.id === viewerUserId;
+
+  const tx = db.transaction(() => {
+    reconcileUserDenPlacements(db, ownerRow.id);
+    const fullState = readDenState(db, ownerRow.id);
+    return {
+      owner: {
+        id: ownerRow.id,
+        username: ownerRow.username,
+      },
+      is_owner: isOwner,
+      placements: fullState.placements,
+      // Never expose another player's unhung private inventory items
+      available_items: isOwner ? fullState.available_items : [],
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function addDenWallPlacement(
+  db: AppDatabase,
+  userId: number,
+  payload: {
+    item_id?: unknown;
+    x_percent?: unknown;
+    y_percent?: unknown;
+    width_percent?: unknown;
+    frame_style?: unknown;
+  }
+): DenStateDTO {
+  if (typeof payload.item_id !== 'string' || !VALID_ITEM_ID_RE.test(payload.item_id.trim())) {
+    throw new AppError(400, 'Некорректный идентификатор предмета.');
+  }
+  const itemId = payload.item_id.trim();
+  const frameStyle = validateFrameStyle(payload.frame_style);
+
+  const tx = db.transaction(() => {
+    reconcileUserDenPlacements(db, userId);
+
+    const item = db
+      .prepare(
+        `SELECT id, category, wall_mountable
+         FROM shop_items
+         WHERE id = ?`
+      )
+      .get(itemId) as { id: string; category: string; wall_mountable: number } | undefined;
+
+    if (!item) {
+      throw new AppError(404, 'Предмет не найден.');
+    }
+    if (item.category !== 'collectible' || !item.wall_mountable) {
+      throw new AppError(400, 'Этот предмет нельзя повесить на стену в Берлоге.');
+    }
+
+    const inv = db
+      .prepare(
+        `SELECT quantity
+         FROM user_inventory
+         WHERE user_id = ? AND item_id = ?`
+      )
+      .get(userId, itemId) as { quantity: number } | undefined;
+
+    const ownedQuantity = inv?.quantity ?? 0;
+    if (ownedQuantity <= 0) {
+      throw new AppError(400, 'У вас нет этого предмета в инвентаре.');
+    }
+
+    const totalPlacedRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM den_wall_placements WHERE user_id = ?')
+      .get(userId) as { cnt: number };
+    const totalPlaced = totalPlacedRow?.cnt ?? 0;
+    if (totalPlaced >= MAX_WALL_PLACEMENTS_PER_USER) {
+      throw new AppError(
+        400,
+        `На стене можно разместить не более ${MAX_WALL_PLACEMENTS_PER_USER} картин одновременно.`
+      );
+    }
+
+    const itemPlacedRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM den_wall_placements WHERE user_id = ? AND item_id = ?')
+      .get(userId, itemId) as { cnt: number };
+    const itemPlaced = itemPlacedRow?.cnt ?? 0;
+    if (itemPlaced >= ownedQuantity) {
+      throw new AppError(400, 'Все имеющиеся экземпляры этого предмета уже висят на стене.');
+    }
+
+    // Stagger default coordinates cleanly across the gallery wall if omitted
+    const defaultSlots: ReadonlyArray<[number, number]> = [
+      [50, 48],
+      [25, 48],
+      [75, 48],
+      [37, 28],
+      [63, 28],
+      [37, 70],
+      [63, 70],
+      [18, 30],
+      [82, 30],
+    ];
+    const [defaultX, defaultY] = defaultSlots[totalPlaced % defaultSlots.length];
+
+    const xPercent =
+      payload.x_percent !== undefined && payload.x_percent !== null
+        ? validateCoordinate(payload.x_percent, MIN_X_PERCENT, MAX_X_PERCENT, 'x_percent')
+        : defaultX;
+    const yPercent =
+      payload.y_percent !== undefined && payload.y_percent !== null
+        ? validateCoordinate(payload.y_percent, MIN_Y_PERCENT, MAX_Y_PERCENT, 'y_percent')
+        : defaultY;
+    const widthPercent =
+      payload.width_percent !== undefined && payload.width_percent !== null
+        ? validateCoordinate(payload.width_percent, MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT, 'width_percent')
+        : 22;
+
+    const maxZRow = db
+      .prepare('SELECT COALESCE(MAX(z_index), 0) AS max_z FROM den_wall_placements WHERE user_id = ?')
+      .get(userId) as { max_z: number };
+    const nextZ = (maxZRow?.max_z ?? 0) + 1;
+
+    db.prepare(
+      `INSERT INTO den_wall_placements (user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(userId, itemId, xPercent, yPercent, widthPercent, frameStyle, nextZ);
+
+    return readDenState(db, userId);
+  });
+
+  return tx.immediate();
+}
+
+export function updateDenWallPlacement(
+  db: AppDatabase,
+  userId: number,
+  placementId: number,
+  updates: {
+    x_percent?: unknown;
+    y_percent?: unknown;
+    width_percent?: unknown;
+    frame_style?: unknown;
+    bring_to_front?: unknown;
+  }
+): DenStateDTO {
+  if (!Number.isInteger(placementId) || placementId <= 0) {
+    throw new AppError(400, 'Некорректный идентификатор размещения.');
+  }
+
+  const tx = db.transaction(() => {
+    reconcileUserDenPlacements(db, userId);
+
+    const existing = db
+      .prepare(
+        `SELECT id, x_percent, y_percent, width_percent, frame_style, z_index
+         FROM den_wall_placements
+         WHERE id = ? AND user_id = ?`
+      )
+      .get(placementId, userId) as
+      | {
+          id: number;
+          x_percent: number;
+          y_percent: number;
+          width_percent: number;
+          frame_style: string;
+          z_index: number;
+        }
+      | undefined;
+
+    if (!existing) {
+      throw new AppError(404, 'Картина не найдена на стене.');
+    }
+
+    const nextX =
+      updates.x_percent !== undefined
+        ? validateCoordinate(updates.x_percent, MIN_X_PERCENT, MAX_X_PERCENT, 'x_percent')
+        : existing.x_percent;
+    const nextY =
+      updates.y_percent !== undefined
+        ? validateCoordinate(updates.y_percent, MIN_Y_PERCENT, MAX_Y_PERCENT, 'y_percent')
+        : existing.y_percent;
+    const nextWidth =
+      updates.width_percent !== undefined
+        ? validateCoordinate(updates.width_percent, MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT, 'width_percent')
+        : existing.width_percent;
+    const nextFrame =
+      updates.frame_style !== undefined
+        ? validateFrameStyle(updates.frame_style)
+        : (existing.frame_style as DenFrameStyle);
+
+    let nextZ = existing.z_index;
+    if (updates.bring_to_front === true) {
+      const maxZRow = db
+        .prepare('SELECT COALESCE(MAX(z_index), 0) AS max_z FROM den_wall_placements WHERE user_id = ?')
+        .get(userId) as { max_z: number };
+      nextZ = (maxZRow?.max_z ?? 0) + 1;
+    }
+
+    db.prepare(
+      `UPDATE den_wall_placements
+       SET x_percent = ?,
+           y_percent = ?,
+           width_percent = ?,
+           frame_style = ?,
+           z_index = ?,
+           updated_at = datetime('now')
+       WHERE id = ? AND user_id = ?`
+    ).run(nextX, nextY, nextWidth, nextFrame, nextZ, placementId, userId);
+
+    return readDenState(db, userId);
+  });
+
+  return tx.immediate();
+}
+
+export function removeDenWallPlacement(
+  db: AppDatabase,
+  userId: number,
+  placementId: number
+): DenStateDTO {
+  if (!Number.isInteger(placementId) || placementId <= 0) {
+    throw new AppError(400, 'Некорректный идентификатор размещения.');
+  }
+
+  const tx = db.transaction(() => {
+    const result = db
+      .prepare('DELETE FROM den_wall_placements WHERE id = ? AND user_id = ?')
+      .run(placementId, userId);
+
+    if (result.changes === 0) {
+      throw new AppError(404, 'Картина не найдена на стене.');
+    }
+
+    reconcileUserDenPlacements(db, userId);
+    return readDenState(db, userId);
+  });
+
+  return tx.immediate();
+}

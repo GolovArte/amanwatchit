@@ -7,6 +7,7 @@ export type MiniGameId =
   | 'doom'
   | 'minesweeper'
   | 'flappy_dino'
+  | 'solitaire'
   | 'dino_arkanoid'
   | (string & {});
 
@@ -17,6 +18,8 @@ export interface MiniGameCatalogMetadata {
   description: string;
   controls_hint: string;
   desktop_only?: boolean;
+  /** When true, hidden from player & admin UIs and blocked on backend, while keeping source files intact for easy restoration. */
+  archived?: boolean;
   default_score_per_coin: number;
   default_coins_per_step: number;
   default_min_score_for_reward: number;
@@ -48,7 +51,7 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
   },
   {
     game_id: 'stack',
-    title: 'Башня (Stack Tower)',
+    title: 'Башня',
     subtitle: 'Изометрическая аркада на точность',
     description:
       'Останавливайте движущиеся блоки точно друг на друге. Лишние края отрезаются, а серия из 5 идеальных попаданий подряд слегка расширяет платформу.',
@@ -163,18 +166,37 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     plausible_score_grace: 80,
   },
   {
+    game_id: 'solitaire',
+    title: 'Дино Пасьянс',
+    subtitle: 'Классическая «Косынка» с колодой динозавров',
+    description:
+      'Раскладывайте классический пасьянс «Косынка» с картами легендарных динозавров — от Ти-Рекса и Раптора до Трицератопса и Спинозавра. Собирайте все 4 масти от туза до короля и зарабатывайте е-баллы.',
+    controls_hint:
+      'Перетаскивание или клик — переложить карту · Двойной клик — отправить в дом · Ctrl+Z — отмена хода',
+    default_score_per_coin: 250,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 250,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
+    // Generous ceiling covering rapid auto-complete cascades + victory/speed bonuses while still blocking instant fake scores.
+    max_plausible_score_per_second: 160,
+    plausible_score_grace: 1500,
+  },
+  {
+    // Archived & hidden from all UIs (source file DinoArkanoidGame.tsx preserved for easy restoration).
+    // To restore: remove `archived: true` here and uncomment `dino_arkanoid` in `src/features/minigames/registry.ts`.
     game_id: 'dino_arkanoid',
     title: 'Дино-Арканоид',
     subtitle: 'Разбивайте доисторические блоки и ловите бонусы динозавров',
     description:
       'Отбивайте огненный метеор-яйцо костяным дино-щитом, разрушайте древние окаменелости и ловите падающие бонусы: тройной шар, метеор, широкий хвост и янтарь.',
     controls_hint: 'Мышь / палец / ← → / A D — щит · Клик / тап / Пробел — запуск шара',
+    archived: true,
     default_score_per_coin: 250,
     default_coins_per_step: 1,
     default_min_score_for_reward: 250,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering multiball + fireball combos + stage clear bonuses while blocking instant fake scores.
     max_plausible_score_per_second: 450,
     plausible_score_grace: 1200,
   },

@@ -48,7 +48,7 @@ function buildConfigDTO(
     description: meta.description,
     controls_hint: meta.controls_hint,
     desktop_only: Boolean(meta.desktop_only),
-    enabled: row ? Boolean(row.enabled) : true,
+    enabled: meta.archived ? false : row ? Boolean(row.enabled) : true,
     score_per_coin: row ? row.score_per_coin : meta.default_score_per_coin,
     coins_per_step: row ? row.coins_per_step : meta.default_coins_per_step,
     min_score_for_reward: row ? row.min_score_for_reward : meta.default_min_score_for_reward,
@@ -75,7 +75,9 @@ export function getMiniGameConfig(db: AppDatabase, gameId: string): MiniGameConf
 }
 
 export function listMiniGameConfigsForAdmin(db: AppDatabase): MiniGameConfigDTO[] {
-  return MINI_GAME_CATALOG.map((meta) => getMiniGameConfig(db, meta.game_id));
+  return MINI_GAME_CATALOG.filter((meta) => !meta.archived).map((meta) =>
+    getMiniGameConfig(db, meta.game_id)
+  );
 }
 
 function parseBoundedInt(
@@ -258,7 +260,7 @@ export function listMiniGamesForUser(
   userId: number,
   todayKey = getTodayDateKey()
 ): MiniGameSummaryDTO[] {
-  return MINI_GAME_CATALOG.map((meta) => {
+  return MINI_GAME_CATALOG.filter((meta) => !meta.archived).map((meta) => {
     const config = getMiniGameConfig(db, meta.game_id);
     return {
       config,
@@ -274,6 +276,9 @@ export function startMiniGameSession(
   gameId: string
 ): MiniGameSessionStartDTO {
   const meta = assertKnownGame(gameId);
+  if (meta.archived) {
+    throw new AppError(409, `Мини-игра «${meta.title}» отключена.`);
+  }
   const config = getMiniGameConfig(db, meta.game_id);
   if (!config.enabled) {
     throw new AppError(409, `Мини-игра «${config.title}» временно отключена администратором.`);
@@ -317,6 +322,9 @@ export function submitMiniGameRun(
   todayKey = getTodayDateKey()
 ): MiniGameRunResultDTO {
   const meta = assertKnownGame(gameId);
+  if (meta.archived) {
+    throw new AppError(409, `Мини-игра «${meta.title}» отключена.`);
+  }
   const sessionToken =
     typeof payload.session_token === 'string' ? payload.session_token.trim() : '';
   if (!sessionToken) {

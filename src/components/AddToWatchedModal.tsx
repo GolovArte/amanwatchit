@@ -46,7 +46,7 @@ function formatStars(halfSteps: number): string {
   return Number.isInteger(stars) ? `${stars}` : stars.toFixed(1);
 }
 
-interface StarRatingInputProps {
+export interface StarRatingInputProps {
   id?: string;
   value: number | null;
   onChange: (next: number | null) => void;
@@ -54,7 +54,7 @@ interface StarRatingInputProps {
   invalid?: boolean;
 }
 
-function StarRatingInput({
+export function StarRatingInput({
   id,
   value,
   onChange,

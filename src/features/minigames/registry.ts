@@ -13,7 +13,9 @@ import { SubwayDinoGame } from './games/SubwayDinoGame';
 import { Doom1993Game } from './games/Doom1993Game';
 import { MinesweeperGame } from './games/MinesweeperGame';
 import { FlappyDinoGame } from './games/FlappyDinoGame';
-import { DinoArkanoidGame } from './games/DinoArkanoidGame';
+import { DinoSolitaireGame } from './games/DinoSolitaireGame';
+// Archived: preserved in files for easy restoration (also remove `archived: true` in src/types/minigames.ts)
+// import { DinoArkanoidGame } from './games/DinoArkanoidGame';
 
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
@@ -73,10 +75,15 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
     id: 'flappy_dino',
     component: FlappyDinoGame,
   },
-  dino_arkanoid: {
-    id: 'dino_arkanoid',
-    component: DinoArkanoidGame,
+  solitaire: {
+    id: 'solitaire',
+    component: DinoSolitaireGame,
   },
+  // Archived (keep file intact for easy restore):
+  // dino_arkanoid: {
+  //   id: 'dino_arkanoid',
+  //   component: DinoArkanoidGame,
+  // },
 };
 
 export function getMiniGamePlugin(gameId: string): MiniGamePlugin | undefined {

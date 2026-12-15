@@ -447,6 +447,34 @@ export function runMigrations(db: AppDatabase): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS shop_craft_recipes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      result_item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
+      result_quantity INTEGER NOT NULL DEFAULT 1 CHECK (result_quantity >= 1),
+      ingredients_json TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_craft_recipes_result_item
+      ON shop_craft_recipes(result_item_id);
+
+    CREATE TABLE IF NOT EXISTS den_wall_placements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
+      x_percent REAL NOT NULL DEFAULT 50 CHECK (x_percent >= 2 AND x_percent <= 98),
+      y_percent REAL NOT NULL DEFAULT 50 CHECK (y_percent >= 5 AND y_percent <= 95),
+      width_percent REAL NOT NULL DEFAULT 22 CHECK (width_percent >= 8 AND width_percent <= 55),
+      frame_style TEXT NOT NULL DEFAULT 'gold' CHECK (frame_style IN ('gold', 'wood', 'none')),
+      z_index INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_den_wall_placements_user
+      ON den_wall_placements(user_id, z_index);
+
     UPDATE shop_items
     SET category = 'cosmetic', usable = 1, updated_at = datetime('now')
     WHERE effect_type IN ('cosmetic_dino_nyan_cat', 'cosmetic_subway_dino_color')
@@ -871,6 +899,11 @@ export function runMigrations(db: AppDatabase): void {
   if (!shopItemCols.some((c) => c.name === 'stock_remaining')) {
     db.exec(
       'ALTER TABLE shop_items ADD COLUMN stock_remaining INTEGER CHECK (stock_remaining IS NULL OR stock_remaining >= 0)'
+    );
+  }
+  if (!shopItemCols.some((c) => c.name === 'wall_mountable')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN wall_mountable INTEGER NOT NULL DEFAULT 0 CHECK (wall_mountable IN (0, 1))'
     );
   }
 

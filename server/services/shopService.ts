@@ -17,6 +17,10 @@ import {
   type InventoryUserSummaryDTO,
   type ItemTradeDTO,
   type ItemTradeStatus,
+  type ShopCraftExecuteResponseDTO,
+  type ShopCraftIngredientDTO,
+  type ShopCraftIngredientInput,
+  type ShopCraftRecipeDTO,
   type ShopItemCategory,
   type ShopItemDefinition,
   type ShopItemDTO,
@@ -153,6 +157,7 @@ interface ShopItemRow {
   sell_price: number;
   daily_passive_bonus: number;
   tradable: number;
+  wall_mountable: number;
   sort_order: number;
 }
 
@@ -348,6 +353,7 @@ function mapRowToDefinition(
     sell_price: row.sell_price ?? 0,
     daily_passive_bonus: row.daily_passive_bonus ?? 0,
     tradable: Boolean(row.tradable),
+    wall_mountable: (row.category || 'collectible') === 'collectible' && Boolean(row.wall_mountable),
     sort_order: row.sort_order,
   };
 }
@@ -470,6 +476,7 @@ const SHOP_ITEM_COLUMNS = `
   si.sell_price,
   si.daily_passive_bonus,
   si.tradable,
+  si.wall_mountable,
   si.sort_order
 `;
 
@@ -483,9 +490,9 @@ export function syncShopCatalog(db: AppDatabase): void {
     INSERT INTO shop_items (
       id, name, description, price, category, icon_key, icon_url,
       stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
-      sellable, sell_price, daily_passive_bonus, tradable, sort_order
+      sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, sort_order
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.name ELSE excluded.name END,
       description = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.description ELSE excluded.description END,
@@ -504,6 +511,7 @@ export function syncShopCatalog(db: AppDatabase): void {
       sell_price = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.sell_price ELSE excluded.sell_price END,
       daily_passive_bonus = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.daily_passive_bonus ELSE excluded.daily_passive_bonus END,
       tradable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.tradable ELSE excluded.tradable END,
+      wall_mountable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.wall_mountable ELSE excluded.wall_mountable END,
       sort_order = excluded.sort_order,
       updated_at = datetime('now')
   `);
@@ -529,6 +537,7 @@ export function syncShopCatalog(db: AppDatabase): void {
         item.sell_price,
         item.daily_passive_bonus,
         item.tradable ? 1 : 0,
+        item.category === 'collectible' && item.wall_mountable ? 1 : 0,
         item.sort_order
       );
     }
@@ -2069,6 +2078,7 @@ export function createShopItemForAdmin(
     sell_price?: unknown;
     daily_passive_bonus?: unknown;
     tradable?: unknown;
+    wall_mountable?: unknown;
     effect_type?: unknown;
     effect_payload?: unknown;
   }
@@ -2147,6 +2157,15 @@ export function createShopItemForAdmin(
     throw new AppError(400, 'Поле возможности обмена (tradable) должно быть логическим значением.');
   }
 
+  const rawWallMountable = payload.wall_mountable === undefined ? false : payload.wall_mountable;
+  if (typeof rawWallMountable !== 'boolean') {
+    throw new AppError(
+      400,
+      'Поле размещения на стене в Берлоге (wall_mountable) должно быть логическим значением.'
+    );
+  }
+  const wallMountable = category === 'collectible' && rawWallMountable;
+
   const explicitIdRaw =
     typeof payload.id === 'string' && payload.id.trim().length > 0 ? payload.id.trim() : null;
   if (explicitIdRaw !== null && !VALID_ITEM_ID_RE.test(explicitIdRaw)) {
@@ -2193,9 +2212,9 @@ export function createShopItemForAdmin(
       `INSERT INTO shop_items (
          id, name, description, price, category, icon_key, icon_url,
          stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
-         sellable, sell_price, daily_passive_bonus, tradable, sort_order, admin_customized
+         sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, sort_order, admin_customized
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
     ).run(
       finalId,
       name,
@@ -2214,6 +2233,7 @@ export function createShopItemForAdmin(
       parsedSellPrice,
       parsedPassiveBonus,
       tradable ? 1 : 0,
+      wallMountable ? 1 : 0,
       nextSortOrder
     );
 
@@ -2253,6 +2273,7 @@ export function updateShopItemForAdmin(
     sell_price?: unknown;
     daily_passive_bonus?: unknown;
     tradable?: unknown;
+    wall_mountable?: unknown;
     effect_type?: unknown;
     effect_payload?: unknown;
   }
@@ -2262,7 +2283,7 @@ export function updateShopItemForAdmin(
   const tx = db.transaction(() => {
     const existing = db
       .prepare(
-        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable, effect_type, effect_payload, usable
+        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, effect_type, effect_payload, usable
          FROM shop_items
          WHERE id = ?`
       )
@@ -2282,6 +2303,7 @@ export function updateShopItemForAdmin(
           sell_price: number;
           daily_passive_bonus: number;
           tradable: number;
+          wall_mountable: number;
           effect_type: string;
           effect_payload: string;
           usable: number;
@@ -2397,6 +2419,20 @@ export function updateShopItemForAdmin(
       nextTradable = updates.tradable ? 1 : 0;
     }
 
+    let nextWallMountable = existing.wall_mountable;
+    if (updates.wall_mountable !== undefined) {
+      if (typeof updates.wall_mountable !== 'boolean') {
+        throw new AppError(
+          400,
+          'Поле размещения на стене в Берлоге (wall_mountable) должно быть логическим значением.'
+        );
+      }
+      nextWallMountable = updates.wall_mountable ? 1 : 0;
+    }
+    if (nextCategory !== 'collectible') {
+      nextWallMountable = 0;
+    }
+
     let nextEffectType = existing.effect_type;
     let nextEffectPayload = existing.effect_payload;
     if (
@@ -2453,6 +2489,7 @@ export function updateShopItemForAdmin(
            sell_price = ?,
            daily_passive_bonus = ?,
            tradable = ?,
+           wall_mountable = ?,
            effect_type = ?,
            effect_payload = ?,
            usable = ?,
@@ -2473,6 +2510,7 @@ export function updateShopItemForAdmin(
       nextSellPrice,
       nextPassiveBonus,
       nextTradable,
+      nextWallMountable,
       nextEffectType,
       nextEffectPayload,
       nextUsable,
@@ -2497,3 +2535,505 @@ export function updateShopItemForAdmin(
 
   return tx.immediate();
 }
+
+// ---------------------------------------------------------------------------
+// Collectible Crafting Recipes & Execution
+// ---------------------------------------------------------------------------
+
+interface CraftRecipeRow {
+  id: number;
+  result_item_id: string;
+  result_quantity: number;
+  ingredients_json: string;
+  is_active: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+const MIN_CRAFT_SLOTS = 2;
+const MAX_CRAFT_SLOTS = 6;
+
+function parseStoredCraftIngredients(rawJson: string): ShopCraftIngredientInput[] {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const normalized: ShopCraftIngredientInput[] = [];
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof entry.item_id === 'string' &&
+        entry.item_id.trim().length > 0 &&
+        Number.isInteger(entry.quantity) &&
+        entry.quantity >= 1
+      ) {
+        normalized.push({
+          item_id: entry.item_id.trim(),
+          quantity: entry.quantity,
+        });
+      }
+    }
+    return normalized;
+  } catch {
+    return [];
+  }
+}
+
+function buildCraftIngredientsSignature(ingredients: ShopCraftIngredientInput[]): string {
+  return [...ingredients]
+    .sort((a, b) => a.item_id.localeCompare(b.item_id))
+    .map((entry) => `${entry.item_id}:${entry.quantity}`)
+    .join('|');
+}
+
+function normalizeAndValidateCraftIngredients(
+  db: AppDatabase,
+  rawIngredients: unknown
+): ShopCraftIngredientInput[] {
+  if (!Array.isArray(rawIngredients) || rawIngredients.length === 0) {
+    throw new AppError(400, 'Укажите минимум 2 материала для крафта.');
+  }
+
+  const totalsByItemId = new Map<string, number>();
+  let totalSlots = 0;
+
+  for (const rawEntry of rawIngredients) {
+    let rawItemId: unknown;
+    let rawQty: unknown = 1;
+
+    if (typeof rawEntry === 'string') {
+      rawItemId = rawEntry;
+    } else if (rawEntry && typeof rawEntry === 'object') {
+      const obj = rawEntry as Record<string, unknown>;
+      rawItemId = obj.item_id;
+      rawQty = obj.quantity ?? 1;
+    } else {
+      throw new AppError(400, 'Некорректный формат материала для крафта.');
+    }
+
+    const itemId = validateItemId(rawItemId);
+    const qty = Number(rawQty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > MAX_CRAFT_SLOTS) {
+      throw new AppError(400, `Количество каждого материала должно быть от 1 до ${MAX_CRAFT_SLOTS}.`);
+    }
+
+    totalSlots += qty;
+    totalsByItemId.set(itemId, (totalsByItemId.get(itemId) ?? 0) + qty);
+  }
+
+  if (totalSlots < MIN_CRAFT_SLOTS) {
+    throw new AppError(400, `Для крафта требуется минимум ${MIN_CRAFT_SLOTS} предмета-материала.`);
+  }
+  if (totalSlots > MAX_CRAFT_SLOTS) {
+    throw new AppError(400, `Для крафта допускается максимум ${MAX_CRAFT_SLOTS} ячеек материалов.`);
+  }
+
+  const itemIds = Array.from(totalsByItemId.keys());
+  const placeholders = itemIds.map(() => '?').join(', ');
+  const foundRows = db
+    .prepare(`SELECT id, name, category FROM shop_items WHERE id IN (${placeholders})`)
+    .all(...itemIds) as Array<{ id: string; name: string; category: string }>;
+  const foundById = new Map(foundRows.map((row) => [row.id, row]));
+
+  for (const itemId of itemIds) {
+    const found = foundById.get(itemId);
+    if (!found) {
+      throw new AppError(400, `Материал «${itemId}» не найден в магазине.`);
+    }
+    if (found.category !== 'collectible') {
+      throw new AppError(
+        400,
+        `Предмет «${found.name}» нельзя использовать как материал: крафт доступен только из коллекционных предметов.`
+      );
+    }
+  }
+
+  return Array.from(totalsByItemId.entries()).map(([item_id, quantity]) => ({
+    item_id,
+    quantity,
+  }));
+}
+
+function hydrateCraftRecipes(db: AppDatabase, rows: CraftRecipeRow[]): ShopCraftRecipeDTO[] {
+  if (rows.length === 0) return [];
+
+  const allItemRows = db
+    .prepare(`SELECT ${SHOP_ITEM_COLUMNS} FROM shop_items si`)
+    .all() as ShopItemRow[];
+  const nameMap = new Map<string, string>();
+  for (const r of allItemRows) {
+    nameMap.set(r.id, r.name);
+  }
+  const itemDefById = new Map<string, ShopItemDefinition>();
+  for (const r of allItemRows) {
+    itemDefById.set(r.id, mapRowToDefinition(r, nameMap));
+  }
+
+  const hydrated: ShopCraftRecipeDTO[] = [];
+  for (const row of rows) {
+    const resultItem = itemDefById.get(row.result_item_id);
+    if (!resultItem) continue;
+
+    const rawIngredients = parseStoredCraftIngredients(row.ingredients_json);
+    const resolvedIngredients: ShopCraftIngredientDTO[] = [];
+    let valid = rawIngredients.length > 0;
+    let totalSlots = 0;
+
+    for (const ing of rawIngredients) {
+      const def = itemDefById.get(ing.item_id);
+      if (!def) {
+        valid = false;
+        break;
+      }
+      totalSlots += ing.quantity;
+      resolvedIngredients.push({
+        item_id: ing.item_id,
+        quantity: ing.quantity,
+        item: def,
+      });
+    }
+
+    if (!valid || totalSlots < MIN_CRAFT_SLOTS) continue;
+
+    hydrated.push({
+      id: row.id,
+      result_item_id: row.result_item_id,
+      result_quantity: row.result_quantity,
+      result_item: resultItem,
+      ingredients: resolvedIngredients,
+      total_slots: totalSlots,
+      is_active: Boolean(row.is_active),
+      sort_order: row.sort_order,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    });
+  }
+
+  return hydrated;
+}
+
+export function listCraftRecipesForUser(db: AppDatabase): ShopCraftRecipeDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+       FROM shop_craft_recipes
+       WHERE is_active = 1
+       ORDER BY sort_order ASC, id ASC`
+    )
+    .all() as CraftRecipeRow[];
+
+  return hydrateCraftRecipes(db, rows);
+}
+
+export function listCraftRecipesForAdmin(db: AppDatabase): ShopCraftRecipeDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+       FROM shop_craft_recipes
+       ORDER BY sort_order ASC, id DESC`
+    )
+    .all() as CraftRecipeRow[];
+
+  return hydrateCraftRecipes(db, rows);
+}
+
+export function createCraftRecipeForAdmin(
+  db: AppDatabase,
+  payload: {
+    result_item_id?: unknown;
+    result_quantity?: unknown;
+    ingredients?: unknown;
+    is_active?: unknown;
+    sort_order?: unknown;
+  }
+): ShopCraftRecipeDTO {
+  const tx = db.transaction(() => {
+    const resultItemId = validateItemId(payload.result_item_id);
+    const resultItem = db
+      .prepare('SELECT id, name, category FROM shop_items WHERE id = ?')
+      .get(resultItemId) as { id: string; name: string; category: string } | undefined;
+
+    if (!resultItem) {
+      throw new AppError(404, 'Итоговый предмет крафта не найден в магазине.');
+    }
+
+    const resultQuantity =
+      payload.result_quantity === undefined || payload.result_quantity === null
+        ? 1
+        : Number(payload.result_quantity);
+    if (!Number.isInteger(resultQuantity) || resultQuantity < 1 || resultQuantity > 10) {
+      throw new AppError(400, 'Количество создаваемого предмета должно быть целым числом от 1 до 10.');
+    }
+
+    const ingredients = normalizeAndValidateCraftIngredients(db, payload.ingredients);
+    const isActive =
+      payload.is_active === undefined || payload.is_active === null
+        ? 1
+        : Boolean(payload.is_active)
+          ? 1
+          : 0;
+
+    const existingRows = db
+      .prepare('SELECT id, ingredients_json FROM shop_craft_recipes WHERE is_active = 1')
+      .all() as Array<{ id: number; ingredients_json: string }>;
+    const newSig = buildCraftIngredientsSignature(ingredients);
+    if (isActive === 1) {
+      for (const existing of existingRows) {
+        const existingSig = buildCraftIngredientsSignature(
+          parseStoredCraftIngredients(existing.ingredients_json)
+        );
+        if (existingSig === newSig) {
+          throw new AppError(
+            409,
+            'Активный рецепт с точно таким же набором материалов уже существует.'
+          );
+        }
+      }
+    }
+
+    const maxSortRow = db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM shop_craft_recipes')
+      .get() as { max_sort: number };
+    const sortOrder =
+      payload.sort_order !== undefined &&
+      payload.sort_order !== null &&
+      Number.isInteger(Number(payload.sort_order))
+        ? Number(payload.sort_order)
+        : (maxSortRow?.max_sort ?? 0) + 10;
+
+    const inserted = db
+      .prepare(
+        `INSERT INTO shop_craft_recipes (result_item_id, result_quantity, ingredients_json, is_active, sort_order)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(resultItemId, resultQuantity, JSON.stringify(ingredients), isActive, sortOrder);
+
+    const row = db
+      .prepare(
+        `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+         FROM shop_craft_recipes
+         WHERE id = ?`
+      )
+      .get(Number(inserted.lastInsertRowid)) as CraftRecipeRow;
+
+    const hydrated = hydrateCraftRecipes(db, [row]);
+    if (hydrated.length === 0) {
+      throw new AppError(500, 'Не удалось собрать созданный рецепт крафта.');
+    }
+    return hydrated[0];
+  });
+
+  return tx.immediate();
+}
+
+export function updateCraftRecipeForAdmin(
+  db: AppDatabase,
+  recipeId: number,
+  updates: {
+    result_item_id?: unknown;
+    result_quantity?: unknown;
+    ingredients?: unknown;
+    is_active?: unknown;
+  }
+): ShopCraftRecipeDTO {
+  if (!Number.isInteger(recipeId) || recipeId < 1) {
+    throw new AppError(400, 'Некорректный идентификатор рецепта крафта.');
+  }
+
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(
+        `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+         FROM shop_craft_recipes
+         WHERE id = ?`
+      )
+      .get(recipeId) as CraftRecipeRow | undefined;
+
+    if (!existing) {
+      throw new AppError(404, 'Рецепт крафта не найден.');
+    }
+
+    let nextResultItemId = existing.result_item_id;
+    if (updates.result_item_id !== undefined) {
+      nextResultItemId = validateItemId(updates.result_item_id);
+      const found = db.prepare('SELECT id FROM shop_items WHERE id = ?').get(nextResultItemId);
+      if (!found) {
+        throw new AppError(404, 'Итоговый предмет крафта не найден в магазине.');
+      }
+    }
+
+    let nextResultQuantity = existing.result_quantity;
+    if (updates.result_quantity !== undefined) {
+      const parsed = Number(updates.result_quantity);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+        throw new AppError(400, 'Количество создаваемого предмета должно быть от 1 до 10.');
+      }
+      nextResultQuantity = parsed;
+    }
+
+    const nextIngredients =
+      updates.ingredients !== undefined
+        ? normalizeAndValidateCraftIngredients(db, updates.ingredients)
+        : parseStoredCraftIngredients(existing.ingredients_json);
+
+    let nextIsActive = existing.is_active;
+    if (updates.is_active !== undefined) {
+      if (typeof updates.is_active !== 'boolean') {
+        throw new AppError(400, 'Поле активности рецепта должно быть логическим значением.');
+      }
+      nextIsActive = updates.is_active ? 1 : 0;
+    }
+
+    if (nextIsActive === 1) {
+      const nextSig = buildCraftIngredientsSignature(nextIngredients);
+      const others = db
+        .prepare('SELECT id, ingredients_json FROM shop_craft_recipes WHERE is_active = 1 AND id != ?')
+        .all(recipeId) as Array<{ id: number; ingredients_json: string }>;
+      for (const other of others) {
+        if (
+          buildCraftIngredientsSignature(parseStoredCraftIngredients(other.ingredients_json)) ===
+          nextSig
+        ) {
+          throw new AppError(
+            409,
+            'Другой активный рецепт уже использует точно такой же набор материалов.'
+          );
+        }
+      }
+    }
+
+    db.prepare(
+      `UPDATE shop_craft_recipes
+       SET result_item_id = ?,
+           result_quantity = ?,
+           ingredients_json = ?,
+           is_active = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextResultItemId, nextResultQuantity, JSON.stringify(nextIngredients), nextIsActive, recipeId);
+
+    const updatedRow = db
+      .prepare(
+        `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+         FROM shop_craft_recipes
+         WHERE id = ?`
+      )
+      .get(recipeId) as CraftRecipeRow;
+
+    const hydrated = hydrateCraftRecipes(db, [updatedRow]);
+    if (hydrated.length === 0) {
+      throw new AppError(500, 'Не удалось загрузить обновлённый рецепт крафта.');
+    }
+    return hydrated[0];
+  });
+
+  return tx.immediate();
+}
+
+export function deleteCraftRecipeForAdmin(db: AppDatabase, recipeId: number): { deleted: boolean } {
+  if (!Number.isInteger(recipeId) || recipeId < 1) {
+    throw new AppError(400, 'Некорректный идентификатор рецепта крафта.');
+  }
+
+  const info = db.prepare('DELETE FROM shop_craft_recipes WHERE id = ?').run(recipeId);
+  if (info.changes === 0) {
+    throw new AppError(404, 'Рецепт крафта не найден.');
+  }
+  return { deleted: true };
+}
+
+export function executeCraftRecipe(
+  db: AppDatabase,
+  userId: number,
+  payload: { recipe_id?: unknown }
+): ShopCraftExecuteResponseDTO {
+  const recipeId = Number(payload.recipe_id);
+  if (!Number.isInteger(recipeId) || recipeId < 1) {
+    throw new AppError(400, 'Некорректный идентификатор рецепта крафта.');
+  }
+
+  const tx = db.transaction(() => {
+    const recipeRow = db
+      .prepare(
+        `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
+         FROM shop_craft_recipes
+         WHERE id = ? AND is_active = 1`
+      )
+      .get(recipeId) as CraftRecipeRow | undefined;
+
+    if (!recipeRow) {
+      throw new AppError(404, 'Рецепт крафта не найден или временно отключён.');
+    }
+
+    const hydratedList = hydrateCraftRecipes(db, [recipeRow]);
+    const recipe = hydratedList[0];
+    if (!recipe) {
+      throw new AppError(404, 'Рецепт крафта недоступен: один из предметов отсутствует.');
+    }
+
+    // Verify all ingredients are collectibles and owned in sufficient unlocked quantity
+    for (const ing of recipe.ingredients) {
+      if (ing.item.category !== 'collectible') {
+        throw new AppError(
+          400,
+          `Материал «${ing.item.name}» не относится к коллекционным предметам.`
+        );
+      }
+      const owned = getOwnedQuantity(db, userId, ing.item_id);
+      const locked = getLockedOutgoingQuantity(db, userId, ing.item_id);
+      const available = Math.max(0, owned - locked);
+      if (available < ing.quantity) {
+        if (owned >= ing.quantity && locked > 0) {
+          throw new AppError(
+            409,
+            `Предмет «${ing.item.name}» зарезервирован в активном обмене. Отмените обмен или получите ещё.`
+          );
+        }
+        throw new AppError(
+          400,
+          `Недостаточно материала «${ing.item.name}»: нужно ${ing.quantity} шт., доступно ${available} шт.`
+        );
+      }
+    }
+
+    // Verify max_per_user limit on crafted result (accounting for any self-ingredient consumed)
+    const effectiveLimit = getEffectiveLimit(recipe.result_item);
+    const consumedOfResult =
+      recipe.ingredients.find((i) => i.item_id === recipe.result_item_id)?.quantity ?? 0;
+    const ownedResultBefore = getOwnedQuantity(db, userId, recipe.result_item_id);
+    const projectedOwnedResult = ownedResultBefore - consumedOfResult + recipe.result_quantity;
+
+    if (effectiveLimit !== null && projectedOwnedResult > effectiveLimit) {
+      throw new AppError(
+        409,
+        `Достигнут лимит владения предметом «${recipe.result_item.name}» (максимум ${effectiveLimit} шт.).`
+      );
+    }
+
+    // Atomically deduct materials and grant result item
+    const consumedSummary: Array<{ item_id: string; name: string; quantity: number }> = [];
+    for (const ing of recipe.ingredients) {
+      decrementInventory(db, userId, ing.item_id, ing.quantity);
+      consumedSummary.push({
+        item_id: ing.item_id,
+        name: ing.item.name,
+        quantity: ing.quantity,
+      });
+    }
+
+    incrementInventory(db, userId, recipe.result_item_id, recipe.result_quantity);
+    const newOwnedQuantity = getOwnedQuantity(db, userId, recipe.result_item_id);
+
+    return {
+      recipe_id: recipe.id,
+      crafted_item: recipe.result_item,
+      crafted_quantity: recipe.result_quantity,
+      new_owned_quantity: newOwnedQuantity,
+      consumed_ingredients: consumedSummary,
+    };
+  });
+
+  return tx.immediate();
+}
+

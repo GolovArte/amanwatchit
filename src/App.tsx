@@ -21,6 +21,7 @@ import { WatchedPage } from './features/watched/WatchedPage';
 import { CalendarPage } from './features/calendar/CalendarPage';
 import { EarnCoinsPage } from './features/minigames/EarnCoinsPage';
 import { ShopPage } from './features/shop/ShopPage';
+import { DenPage } from './features/den/DenPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -161,6 +162,14 @@ export default function App() {
                   element={
                     <RequireAuth>
                       <ShopPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/den"
+                  element={
+                    <RequireAuth>
+                      <DenPage />
                     </RequireAuth>
                   }
                 />

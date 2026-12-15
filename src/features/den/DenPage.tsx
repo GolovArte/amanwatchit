@@ -1,0 +1,1097 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowUpToLine,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Frame,
+  Home,
+  Image as ImageIcon,
+  Minus,
+  Move,
+  Plus,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { api, ApiError } from '../../api/client';
+import { useToast } from '../../components/Layout';
+import { useAuth } from '../../hooks/useAuth';
+import {
+  DEN_FRAME_STYLES,
+  DEN_FRAME_STYLE_LABELS,
+  type DenFrameStyle,
+  type DenWallAvailableItemDTO,
+  type DenWallPlacementDTO,
+} from '../../types';
+import { resolveShopItemIconUrl } from '../shop/shopItemIcons';
+import { DenArmchairForeground, DenFireplaceWallBackdrop } from './DenRoomScene';
+
+const MIN_X_PERCENT = 2;
+const MAX_X_PERCENT = 98;
+const MIN_Y_PERCENT = 5;
+const MAX_Y_PERCENT = 95;
+const MIN_WIDTH_PERCENT = 8;
+const MAX_WIDTH_PERCENT = 55;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+function roundTwo(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function getFrameOuterClasses(frameStyle: DenFrameStyle): string {
+  switch (frameStyle) {
+    case 'gold':
+      return 'p-1.5 sm:p-2 rounded-[3px] bg-gradient-to-br from-[#ECC774] via-[#A97E35] to-[#5C4015] shadow-[0_14px_28px_rgba(0,0,0,0.72),0_2px_6px_rgba(0,0,0,0.55)] ring-1 ring-[#F7DC94]/35';
+    case 'wood':
+      return 'p-1.5 sm:p-2 rounded-[3px] bg-gradient-to-br from-[#784C2C] via-[#4A2B16] to-[#261409] shadow-[0_14px_28px_rgba(0,0,0,0.72),0_2px_6px_rgba(0,0,0,0.55)] ring-1 ring-[#9C6942]/35';
+    case 'none':
+    default:
+      return 'rounded-[2px] shadow-[0_14px_26px_rgba(0,0,0,0.68)]';
+  }
+}
+
+function getFrameInnerClasses(frameStyle: DenFrameStyle): string {
+  switch (frameStyle) {
+    case 'gold':
+      return 'p-[2px] bg-[#19120C] rounded-[1px]';
+    case 'wood':
+      return 'p-[2px] bg-[#140D09] rounded-[1px]';
+    case 'none':
+    default:
+      return '';
+  }
+}
+
+interface DragState {
+  placementId: number;
+  pointerId: number;
+  offsetXPercent: number;
+  offsetYPercent: number;
+  xPercent: number;
+  yPercent: number;
+  hasMoved: boolean;
+}
+
+function WallArtworkImage({
+  iconKey,
+  iconUrl,
+  alt,
+  className = 'block w-full h-auto select-none pointer-events-none',
+  onAspectRatio,
+}: {
+  iconKey: string;
+  iconUrl: string | null;
+  alt: string;
+  className?: string;
+  onAspectRatio?: (ratio: number) => void;
+}) {
+  const src = resolveShopItemIconUrl(iconKey, iconUrl);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const onAspectRatioRef = useRef(onAspectRatio);
+  onAspectRatioRef.current = onAspectRatio;
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => {
+    const report = onAspectRatioRef.current;
+    if (!report) return;
+    if (!src || failed) {
+      report(1);
+      return;
+    }
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      report(img.naturalWidth / img.naturalHeight);
+    }
+  }, [src, failed]);
+
+  if (!src || failed) {
+    return (
+      <div className="w-full aspect-square bg-[#1E1713] flex items-center justify-center text-[#9A968E] p-3">
+        <ImageIcon className="w-6 h-6 opacity-60" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt={alt}
+      draggable={false}
+      onLoad={(e) => {
+        if (onAspectRatio) {
+          const { naturalWidth, naturalHeight } = e.currentTarget;
+          if (naturalWidth > 0 && naturalHeight > 0) {
+            onAspectRatio(naturalWidth / naturalHeight);
+          }
+        }
+      }}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
+export function DenPage() {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const wallRef = useRef<HTMLDivElement | null>(null);
+  const collectionSectionRef = useRef<HTMLElement | null>(null);
+  const [viewedUserId, setViewedUserId] = useState<number | null>(null);
+  const [isEditingWall, setIsEditingWall] = useState(false);
+  const [selectedPlacementId, setSelectedPlacementId] = useState<number | null>(null);
+  const [previewPlacement, setPreviewPlacement] = useState<DenWallPlacementDTO | null>(null);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [draftWidthById, setDraftWidthById] = useState<Record<number, number>>({});
+  const [addingItemId, setAddingItemId] = useState<string | null>(null);
+  const [wallSize, setWallSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [aspectRatioByArtKey, setAspectRatioByArtKey] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    const el = wallRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      setWallSize((prev) =>
+        Math.abs(prev.width - rect.width) > 0.5 || Math.abs(prev.height - rect.height) > 0.5
+          ? { width: rect.width, height: rect.height }
+          : prev
+      );
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const activeUserId = viewedUserId ?? user?.id ?? null;
+  const isViewingOwnDen = activeUserId === null || activeUserId === user?.id;
+
+  const playersQuery = useQuery({
+    queryKey: ['den-players'],
+    queryFn: api.getDenPlayers,
+  });
+
+  const ownDenQuery = useQuery({
+    queryKey: ['den-state'],
+    queryFn: api.getDenState,
+    enabled: isViewingOwnDen,
+  });
+
+  const visitedDenQuery = useQuery({
+    queryKey: ['den-player-state', activeUserId],
+    queryFn: () => api.getPlayerDenState(activeUserId!),
+    enabled: !isViewingOwnDen && activeUserId !== null,
+  });
+
+  const players = playersQuery.data ?? [];
+  const activeDenQuery = isViewingOwnDen ? ownDenQuery : visitedDenQuery;
+  const placements = activeDenQuery.data?.placements ?? [];
+  const availableItems = isViewingOwnDen ? (ownDenQuery.data?.available_items ?? []) : [];
+
+  const viewedOwnerUsername = isViewingOwnDen
+    ? (user?.username ?? 'гость')
+    : (visitedDenQuery.data?.owner.username ??
+      players.find((p) => p.id === activeUserId)?.username ??
+      'игрока');
+
+  const currentPlayerIndex = useMemo(
+    () => players.findIndex((p) => p.id === activeUserId),
+    [players, activeUserId]
+  );
+
+  const handleSelectRoom = (nextUserId: number) => {
+    const isOwn = nextUserId === user?.id;
+    setViewedUserId(isOwn ? null : nextUserId);
+    setIsEditingWall(false);
+    setSelectedPlacementId(null);
+    setDragState(null);
+    setPreviewPlacement(null);
+  };
+
+  const handleCycleRoom = (delta: -1 | 1) => {
+    if (players.length <= 1) return;
+    const baseIdx = currentPlayerIndex >= 0 ? currentPlayerIndex : 0;
+    const nextIdx = (baseIdx + delta + players.length) % players.length;
+    handleSelectRoom(players[nextIdx].id);
+  };
+
+  const selectedPlacement = useMemo(
+    () => placements.find((p) => p.id === selectedPlacementId) ?? null,
+    [placements, selectedPlacementId]
+  );
+
+  // Clear stale selection if item was removed
+  useEffect(() => {
+    if (selectedPlacementId !== null && !placements.some((p) => p.id === selectedPlacementId)) {
+      setSelectedPlacementId(null);
+    }
+  }, [placements, selectedPlacementId]);
+
+  // Close lightbox modal on Escape
+  useEffect(() => {
+    if (!previewPlacement) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewPlacement(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewPlacement]);
+
+  const addMutation = useMutation({
+    mutationFn: api.addDenWallPlacement,
+    onSuccess: (nextState, variables) => {
+      queryClient.setQueryData(['den-state'], nextState);
+      queryClient.invalidateQueries({ queryKey: ['den-players'] });
+      const newest = nextState.placements
+        .filter((p) => p.item_id === variables.item_id)
+        .sort((a, b) => b.id - a.id)[0];
+      setIsEditingWall(true);
+      if (newest) {
+        setSelectedPlacementId(newest.id);
+      }
+      notify('Картина повешена над камином.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось повесить картину.', 'error');
+    },
+    onSettled: () => {
+      setAddingItemId(null);
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({
+      placementId,
+      updates,
+    }: {
+      placementId: number;
+      updates: {
+        x_percent?: number;
+        y_percent?: number;
+        width_percent?: number;
+        frame_style?: DenFrameStyle;
+        bring_to_front?: boolean;
+      };
+    }) => api.updateDenWallPlacement(placementId, updates),
+    onSuccess: (nextState, variables) => {
+      queryClient.setQueryData(['den-state'], nextState);
+      setDraftWidthById((prev) => {
+        if (!(variables.placementId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[variables.placementId];
+        return copy;
+      });
+    },
+    onError: (err) => {
+      queryClient.invalidateQueries({ queryKey: ['den-state'] });
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить картину.', 'error');
+    },
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: api.removeDenWallPlacement,
+    onSuccess: (nextState, placementId) => {
+      queryClient.setQueryData(['den-state'], nextState);
+      queryClient.invalidateQueries({ queryKey: ['den-players'] });
+      if (selectedPlacementId === placementId) {
+        setSelectedPlacementId(null);
+      }
+      if (previewPlacement?.id === placementId) {
+        setPreviewPlacement(null);
+      }
+      notify('Картина снята со стены.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось снять картину.', 'error');
+    },
+  });
+
+  const handleHangItem = (item: DenWallAvailableItemDTO) => {
+    setAddingItemId(item.item_id);
+    addMutation.mutate({ item_id: item.item_id, frame_style: 'gold' });
+  };
+
+  const handlePlacementPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    placement: DenWallPlacementDTO
+  ) => {
+    if (!isEditingWall) {
+      return;
+    }
+    if (e.button !== 0 && e.pointerType === 'mouse') {
+      return;
+    }
+    const wallEl = wallRef.current;
+    if (!wallEl) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const rect = wallEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const pointerXPercent = ((e.clientX - rect.left) / rect.width) * 100;
+    const pointerYPercent = ((e.clientY - rect.top) / rect.height) * 100;
+
+    setSelectedPlacementId(placement.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    setDragState({
+      placementId: placement.id,
+      pointerId: e.pointerId,
+      offsetXPercent: placement.x_percent - pointerXPercent,
+      offsetYPercent: placement.y_percent - pointerYPercent,
+      xPercent: placement.x_percent,
+      yPercent: placement.y_percent,
+      hasMoved: false,
+    });
+  };
+
+  const handlePlacementPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const wallEl = wallRef.current;
+    if (!wallEl) return;
+
+    const rect = wallEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const pointerXPercent = ((e.clientX - rect.left) / rect.width) * 100;
+    const pointerYPercent = ((e.clientY - rect.top) / rect.height) * 100;
+
+    const nextX = roundTwo(clamp(pointerXPercent + dragState.offsetXPercent, MIN_X_PERCENT, MAX_X_PERCENT));
+    const nextY = roundTwo(clamp(pointerYPercent + dragState.offsetYPercent, MIN_Y_PERCENT, MAX_Y_PERCENT));
+
+    const moved =
+      dragState.hasMoved ||
+      Math.abs(nextX - dragState.xPercent) > 0.25 ||
+      Math.abs(nextY - dragState.yPercent) > 0.25;
+
+    setDragState((prev) =>
+      prev
+        ? {
+            ...prev,
+            xPercent: nextX,
+            yPercent: nextY,
+            hasMoved: moved,
+          }
+        : null
+    );
+  };
+
+  const handlePlacementPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    const finished = dragState;
+    setDragState(null);
+
+    if (finished.hasMoved) {
+      updateMutation.mutate({
+        placementId: finished.placementId,
+        updates: {
+          x_percent: finished.xPercent,
+          y_percent: finished.yPercent,
+        },
+      });
+    }
+  };
+
+  const commitWidth = (placementId: number, widthValue: number) => {
+    const clamped = roundTwo(clamp(widthValue, MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT));
+    setDraftWidthById((prev) => ({ ...prev, [placementId]: clamped }));
+    updateMutation.mutate({
+      placementId,
+      updates: { width_percent: clamped },
+    });
+  };
+
+  const selectedWidth = selectedPlacement
+    ? (draftWidthById[selectedPlacement.id] ?? selectedPlacement.width_percent)
+    : 22;
+
+  return (
+    <div className="space-y-6 pb-8">
+      {/* Greeting Header & Player Room Switcher */}
+      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1.5 min-w-0">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#F5F3EE]">
+            {isViewingOwnDen ? (
+              <>
+                Добро пожаловать в Берлогу,{' '}
+                <span className="text-[#D4A853]">{viewedOwnerUsername}</span>
+              </>
+            ) : (
+              <>
+                Берлога игрока{' '}
+                <span className="text-[#D4A853]">{viewedOwnerUsername}</span>
+              </>
+            )}
+          </h1>
+          <p className="text-sm text-[#9A968E] max-w-2xl">
+            {isViewingOwnDen
+              ? 'Уютное место у камина, где в будущем появится ваша личная idle-игра. А пока можно развесить любимые коллекционные картины на стене — любых форматов и размеров.'
+              : `Вы в гостях у ${viewedOwnerUsername} — нажмите на любую картину на стене, чтобы рассмотреть её поближе.`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Player Room Switcher */}
+          {players.length > 0 && (
+            <div className="inline-flex items-center rounded-lg border border-white/15 bg-[#141419]/85 p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => handleCycleRoom(-1)}
+                disabled={players.length <= 1}
+                aria-label="Предыдущая комната игрока"
+                title="Предыдущий игрок"
+                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <label className="inline-flex items-center gap-1.5 px-1.5 text-xs text-[#9A968E]">
+                <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                <select
+                  aria-label="Выбрать Берлогу игрока"
+                  value={activeUserId ?? ''}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    if (Number.isInteger(id) && id > 0) {
+                      handleSelectRoom(id);
+                    }
+                  }}
+                  className="bg-transparent text-sm font-medium text-[#F5F3EE] focus:outline-none cursor-pointer pr-1 max-w-[190px]"
+                >
+                  {players.map((player) => (
+                    <option
+                      key={player.id}
+                      value={player.id}
+                      className="bg-[#141419] text-[#F5F3EE]"
+                    >
+                      {player.is_current_user
+                        ? `Моя Берлога (${player.username})`
+                        : player.username}
+                      {player.placed_count > 0 ? ` · ${player.placed_count} карт.` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => handleCycleRoom(1)}
+                disabled={players.length <= 1}
+                aria-label="Следующая комната игрока"
+                title="Следующий игрок"
+                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {isViewingOwnDen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setIsEditingWall((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    setSelectedPlacementId(null);
+                    setDragState(null);
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isEditingWall
+                  ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E]'
+                  : 'border border-white/15 bg-[#141419]/80 hover:border-[#D4A853]/55 hover:text-[#D4A853] text-[#F5F3EE]'
+              }`}
+            >
+              {isEditingWall ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>Готово</span>
+                </>
+              ) : (
+                <>
+                  <Move className="w-4 h-4 shrink-0" />
+                  <span>Подвигать картины</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (user?.id) {
+                  handleSelectRoom(user.id);
+                } else {
+                  setViewedUserId(null);
+                }
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span>В свою Берлогу</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Cozy Fireside Room Stage */}
+      <section className="space-y-3">
+        <div
+          className="relative w-full aspect-video rounded-2xl border border-[#D4A853]/20 bg-[#140E0B] overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+          onClick={() => {
+            if (isEditingWall) {
+              setSelectedPlacementId(null);
+            }
+          }}
+        >
+          {/* Layer 1: Castle Hall Fireplace & Stone Wall Scene */}
+          <DenFireplaceWallBackdrop />
+
+          {/* Layer 2: Expanded Interactive Gallery Wall Area spanning the castle stone wall */}
+          <div
+            ref={wallRef}
+            className={`absolute top-[13.5%] bottom-[46.5%] left-[5%] right-[5%] z-10 [container-type:size] transition-colors ${
+              isViewingOwnDen && isEditingWall
+                ? 'rounded-lg border border-dashed border-[#D4A853]/45 bg-[#D4A853]/[0.03]'
+                : ''
+            }`}
+          >
+            {activeDenQuery.isLoading ? (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <div className="rounded-xl bg-[#120D0A]/75 backdrop-blur-sm border border-[#D4A853]/20 px-4 py-2.5 text-xs text-[#F5F3EE]/90 shadow-lg">
+                  Заходим в Берлогу...
+                </div>
+              </div>
+            ) : activeDenQuery.isError ? (
+              <div className="absolute inset-0 flex items-center justify-center px-4 pointer-events-none">
+                <div className="rounded-xl bg-[#120D0A]/80 backdrop-blur-sm border border-red-400/30 px-4 py-3 text-xs text-red-200 shadow-lg">
+                  Не удалось загрузить эту Берлогу.
+                </div>
+              </div>
+            ) : placements.length === 0 ? (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-4 pointer-events-none">
+                <div className="pointer-events-auto max-w-sm rounded-xl bg-[#120D0A]/70 backdrop-blur-sm border border-[#D4A853]/20 px-4 py-3.5 space-y-2.5 shadow-xl">
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-[#F5F3EE]/95">
+                      {isViewingOwnDen
+                        ? 'Стена над камином пока свободна'
+                        : `В Берлоге ${viewedOwnerUsername} пока нет картин`}
+                    </p>
+                    <p className="text-xs text-[#9A968E]">
+                      {isViewingOwnDen
+                        ? availableItems.length > 0
+                          ? 'Выберите картину из коллекции ниже, чтобы повесить её здесь.'
+                          : 'Коллекционные предметы с отметкой «на стену» из магазина можно вешать здесь.'
+                        : 'Когда владелец украсит стену коллекционными картинами, они появятся здесь.'}
+                    </p>
+                  </div>
+                  {isViewingOwnDen && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        collectionSectionRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        });
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Разместить картину</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {placements.map((placement) => {
+              const isDraggingThis = dragState?.placementId === placement.id;
+              const isSelected = isEditingWall && selectedPlacementId === placement.id;
+              const posX = isDraggingThis ? dragState.xPercent : placement.x_percent;
+              const posY = isDraggingThis ? dragState.yPercent : placement.y_percent;
+              const widthPct = draftWidthById[placement.id] ?? placement.width_percent;
+
+              const artKey = `${placement.icon_key}::${placement.icon_url ?? ''}`;
+              const ratio = aspectRatioByArtKey[artKey];
+              const hasFrame = placement.frame_style !== 'none';
+              // Account for frame borders/padding (p-1.5/p-2 + inner 2px) and the top brass hook pin
+              const framePadHorizontalPx = hasFrame ? (wallSize.width >= 640 ? 20 : 16) : 0;
+              const framePadVerticalPx = hasFrame ? (wallSize.width >= 640 ? 28 : 24) : 8;
+
+              let fittedWidthCss: string = `${widthPct}%`;
+              let renderedX = posX;
+              let renderedY = posY;
+
+              if (wallSize.width > 0 && wallSize.height > 0 && ratio && ratio > 0) {
+                const DEFAULT_WIDTH_PCT = 22;
+                const BASE_WALL_HEIGHT_FACTOR = 0.94;
+                const MAX_OVERSIZE_HEIGHT_FACTOR = 1.28;
+
+                const maxFitImgHeightPx = Math.max(
+                  20,
+                  wallSize.height * BASE_WALL_HEIGHT_FACTOR - framePadVerticalPx
+                );
+                const maxOversizeImgHeightPx = Math.max(
+                  24,
+                  wallSize.height * MAX_OVERSIZE_HEIGHT_FACTOR - framePadVerticalPx
+                );
+
+                const fitTotalWidthPx = maxFitImgHeightPx * ratio + framePadHorizontalPx;
+                const oversizeTotalWidthPx = maxOversizeImgHeightPx * ratio + framePadHorizontalPx;
+                const defaultTotalWidthPx = (DEFAULT_WIDTH_PCT / 100) * wallSize.width;
+                const desiredTotalWidthPx = (widthPct / 100) * wallSize.width;
+
+                let finalTotalWidthPx: number;
+                if (fitTotalWidthPx < defaultTotalWidthPx) {
+                  // Tall artwork: auto-fit cleanly inside the wall at default (22%), shrink smoothly below 22%,
+                  // and allow controlled enlargement beyond the wall zone up to 128% height as slider moves 22% -> 55%.
+                  if (widthPct <= DEFAULT_WIDTH_PCT) {
+                    const downT = clamp(
+                      (widthPct - MIN_WIDTH_PERCENT) / (DEFAULT_WIDTH_PCT - MIN_WIDTH_PERCENT),
+                      0,
+                      1
+                    );
+                    const minTallWidthPx = Math.max(
+                      framePadHorizontalPx + 16,
+                      Math.min(fitTotalWidthPx * 0.48, (MIN_WIDTH_PERCENT / 100) * wallSize.width)
+                    );
+                    finalTotalWidthPx = minTallWidthPx + downT * (fitTotalWidthPx - minTallWidthPx);
+                  } else {
+                    const upT = clamp(
+                      (widthPct - DEFAULT_WIDTH_PCT) / (MAX_WIDTH_PERCENT - DEFAULT_WIDTH_PCT),
+                      0,
+                      1
+                    );
+                    finalTotalWidthPx =
+                      fitTotalWidthPx + upT * (oversizeTotalWidthPx - fitTotalWidthPx);
+                  }
+                } else {
+                  // Normal / wide artwork: respect slider width directly, capping height gently at 128% of wall height
+                  finalTotalWidthPx = Math.min(desiredTotalWidthPx, oversizeTotalWidthPx);
+                }
+
+                const finalImgWidthPx = Math.max(12, finalTotalWidthPx - framePadHorizontalPx);
+                const finalTotalHeightPx = finalImgWidthPx / ratio + framePadVerticalPx;
+
+                fittedWidthCss = `${roundTwo((finalTotalWidthPx / wallSize.width) * 100)}%`;
+
+                // Keep artworks inside the wall bounds when they fit; allow slight controlled overhang when enlarged past wall height
+                const halfWidthPct = (finalTotalWidthPx / 2 / wallSize.width) * 100;
+                const halfHeightPct = (finalTotalHeightPx / 2 / wallSize.height) * 100;
+                const minX = Math.min(50, halfWidthPct + 0.5);
+                const maxX = Math.max(50, 100 - halfWidthPct - 0.5);
+                let minY: number;
+                let maxY: number;
+                if (halfHeightPct <= 49) {
+                  minY = halfHeightPct + 1;
+                  maxY = 100 - halfHeightPct - 1;
+                } else {
+                  const overflowPct = halfHeightPct - 49;
+                  minY = Math.min(50, halfHeightPct - Math.min(10, overflowPct * 0.7));
+                  maxY = Math.max(50, 100 - halfHeightPct + Math.min(28, overflowPct * 1.9));
+                }
+                renderedX = clamp(posX, minX, maxX);
+                renderedY = clamp(posY, minY, maxY);
+              }
+
+              return (
+                <div
+                  key={placement.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${placement.item_name}${isEditingWall ? ' — перетащите для перемещения' : ' — открыть просмотр'}`}
+                  onPointerDown={(e) => handlePlacementPointerDown(e, placement)}
+                  onPointerMove={handlePlacementPointerMove}
+                  onPointerUp={handlePlacementPointerUp}
+                  onPointerCancel={handlePlacementPointerUp}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isEditingWall) {
+                      setSelectedPlacementId(placement.id);
+                    } else {
+                      setPreviewPlacement(placement);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (isEditingWall) {
+                        setSelectedPlacementId(placement.id);
+                      } else {
+                        setPreviewPlacement(placement);
+                      }
+                    }
+                  }}
+                  style={{
+                    left: `${renderedX}%`,
+                    top: `${renderedY}%`,
+                    width: fittedWidthCss,
+                    zIndex: isDraggingThis ? 60 : placement.z_index,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className={`group absolute select-none transition-shadow ${
+                    isEditingWall
+                      ? 'touch-none cursor-grab active:cursor-grabbing'
+                      : 'cursor-pointer hover:brightness-105'
+                  } ${
+                    isSelected
+                      ? 'outline-2 outline-offset-4 outline-[#D4A853] rounded-sm'
+                      : ''
+                  }`}
+                >
+                  {/* Subtle brass hook pin above hung art */}
+                  <div
+                    aria-hidden="true"
+                    className="mx-auto mb-0.5 w-1.5 h-1.5 rounded-full bg-[#D4A853]/70 shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
+                  />
+
+                  {/* Frame container — preserves natural aspect ratio and auto-scales tall artworks to wall height */}
+                  <div className={getFrameOuterClasses(placement.frame_style)}>
+                    <div className={getFrameInnerClasses(placement.frame_style)}>
+                      <WallArtworkImage
+                        iconKey={placement.icon_key}
+                        iconUrl={placement.icon_url}
+                        alt={placement.item_name}
+                        className="block w-full h-auto max-h-[calc(128cqh-20px)] object-contain select-none pointer-events-none"
+                        onAspectRatio={(nextRatio) => {
+                          setAspectRatioByArtKey((prev) =>
+                            prev[artKey] && Math.abs(prev[artKey] - nextRatio) < 0.001
+                              ? prev
+                              : { ...prev, [artKey]: nextRatio }
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Subtle title tooltip on hover in view mode */}
+                  {!isEditingWall && (
+                    <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute left-1/2 -translate-x-1/2 top-full mt-1.5 px-2.5 py-1 rounded-md bg-[#0B0B0E]/90 border border-white/12 text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap shadow-lg">
+                      {placement.item_name}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Layer 3: Cozy Armchair in foreground facing the hearth */}
+          <div className="absolute inset-0 z-20 pointer-events-none">
+            <DenArmchairForeground />
+          </div>
+        </div>
+
+        {/* Selected Picture Edit Toolbar (appears cleanly underneath the stage while editing own wall) */}
+        {isViewingOwnDen && isEditingWall && (
+          <div className="rounded-xl border border-[#D4A853]/25 bg-[#141419]/85 backdrop-blur-md px-4 py-3.5">
+            {selectedPlacement ? (
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-[#9A968E]">
+                    <Move className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>Перетаскивайте картину прямо по стене</span>
+                  </div>
+                  <p className="text-sm font-semibold text-[#F5F3EE] truncate mt-0.5">
+                    {selectedPlacement.item_name}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                  {/* Size controls */}
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-[#9A968E] whitespace-nowrap">Размер</span>
+                    <button
+                      type="button"
+                      onClick={() => commitWidth(selectedPlacement.id, selectedWidth - 3)}
+                      disabled={selectedWidth <= MIN_WIDTH_PERCENT}
+                      aria-label="Уменьшить картину"
+                      className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={MIN_WIDTH_PERCENT}
+                      max={MAX_WIDTH_PERCENT}
+                      step={1}
+                      value={Math.round(selectedWidth)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setDraftWidthById((prev) => ({
+                          ...prev,
+                          [selectedPlacement.id]: val,
+                        }));
+                      }}
+                      onPointerUp={(e) => {
+                        commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
+                      }}
+                      onKeyUp={(e) => {
+                        commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
+                      }}
+                      aria-label="Ширина картины на стене"
+                      className="w-24 sm:w-28 accent-[#D4A853] cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => commitWidth(selectedPlacement.id, selectedWidth + 3)}
+                      disabled={selectedWidth >= MAX_WIDTH_PERCENT}
+                      aria-label="Увеличить картину"
+                      className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono text-xs tabular-nums text-[#D4A853] w-9 text-right">
+                      {Math.round(selectedWidth)}%
+                    </span>
+                  </div>
+
+                  {/* Frame selector */}
+                  <div className="flex items-center gap-1.5">
+                    <Frame className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+                    {DEN_FRAME_STYLES.map((styleKey) => {
+                      const active = selectedPlacement.frame_style === styleKey;
+                      return (
+                        <button
+                          key={styleKey}
+                          type="button"
+                          onClick={() =>
+                            updateMutation.mutate({
+                              placementId: selectedPlacement.id,
+                              updates: { frame_style: styleKey },
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#D4A853] text-[#0B0B0E]'
+                              : 'border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
+                          }`}
+                        >
+                          {DEN_FRAME_STYLE_LABELS[styleKey].replace(' рама', '')}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Layer & Remove */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateMutation.mutate({
+                          placementId: selectedPlacement.id,
+                          updates: { bring_to_front: true },
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ArrowUpToLine className="w-3.5 h-3.5 shrink-0" />
+                      <span>Наверх</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={removeMutation.isPending}
+                      onClick={() => removeMutation.mutate(selectedPlacement.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-400/30 text-xs font-medium text-red-300 hover:bg-red-500/15 hover:border-red-400/55 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Снять</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[#9A968E]">
+                Нажмите на любую картину на стене, чтобы изменить её размер, рамку или снять.
+                Новые картины можно повесить из вашей коллекции ниже.
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Collectible Wall Tray (only visible in your own Den) */}
+      {isViewingOwnDen && (
+      <section
+        ref={collectionSectionRef}
+        className="scroll-mt-20 rounded-2xl border border-white/10 bg-[#141419]/65 backdrop-blur-md p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+              Коллекционные картины для стены
+            </h2>
+            <p className="text-xs text-[#9A968E] mt-0.5">
+              Здесь показаны ваши коллекционные предметы, которые разрешено вешать в Берлоге.
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-xs text-[#9A968E]">
+            <span className="font-mono tabular-nums">
+              На стене: <strong className="text-[#D4A853]">{placements.length}</strong>
+            </span>
+            <Link
+              to="/shop"
+              className="inline-flex items-center gap-1.5 text-[#D4A853] hover:text-[#E5BC6B] font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span>В магазин</span>
+            </Link>
+          </div>
+        </div>
+
+        {ownDenQuery.isLoading ? (
+          <div className="py-10 text-center text-sm text-[#9A968E]">Загрузка Берлоги...</div>
+        ) : ownDenQuery.isError ? (
+          <div className="py-8 text-center text-sm text-red-300">
+            Не удалось загрузить состояние Берлоги. Попробуйте обновить страницу.
+          </div>
+        ) : availableItems.length === 0 ? (
+          <div className="rounded-xl border border-white/[0.07] bg-[#0B0B0E]/45 px-5 py-8 text-center space-y-3">
+            <Sparkles className="w-6 h-6 text-[#D4A853]/70 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-[#F5F3EE]">
+                У вас пока нет картин для стены
+              </p>
+              <p className="text-xs text-[#9A968E] max-w-md mx-auto">
+                Приобретите коллекционные предметы с возможностью размещения на стене в магазине
+                или получите их через обмен.
+              </p>
+            </div>
+            <Link
+              to="/shop"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span>Открыть магазин</span>
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 items-start">
+            {availableItems.map((item) => {
+              const allHung = item.placed_count >= item.owned_quantity;
+              const isAddingThis = addingItemId === item.item_id && addMutation.isPending;
+
+              return (
+                <article
+                  key={item.item_id}
+                  className="flex flex-col rounded-xl border border-white/12 bg-[#0B0B0E]/55 overflow-hidden hover:border-[#D4A853]/40 transition-colors"
+                >
+                  <div className="w-full bg-[#101015]/70 border-b border-white/[0.07]">
+                    <WallArtworkImage
+                      iconKey={item.icon_key}
+                      iconUrl={item.icon_url}
+                      alt={item.name}
+                      className="block w-full h-auto select-none"
+                    />
+                  </div>
+                  <div className="p-3 space-y-2.5">
+                    <div>
+                      <h3 className="text-xs font-semibold text-[#F5F3EE] leading-snug line-clamp-2">
+                        {item.name}
+                      </h3>
+                      <p className="text-[11px] font-mono tabular-nums text-[#9A968E] mt-1">
+                        На стене: {item.placed_count} / {item.owned_quantity}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={allHung || isAddingThis}
+                      onClick={() => handleHangItem(item)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] disabled:bg-white/[0.06] disabled:text-[#68655F] disabled:cursor-not-allowed"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isAddingThis ? 'Вешаем...' : allHung ? 'Все на стене' : 'Повесить'}
+                      </span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      )}
+
+      {/* Clean Lightbox Modal when clicking a picture in view mode */}
+      {previewPlacement && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="den-art-preview-title"
+          onClick={() => setPreviewPlacement(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#141419]/95 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
+              <h2
+                id="den-art-preview-title"
+                className="font-display text-lg font-semibold text-[#F5F3EE] truncate"
+              >
+                {previewPlacement.item_name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPreviewPlacement(null)}
+                aria-label="Закрыть просмотр картины"
+                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 flex flex-col items-center gap-4 max-h-[80vh] overflow-y-auto">
+              <div className={`max-w-full ${getFrameOuterClasses(previewPlacement.frame_style)}`}>
+                <div className={getFrameInnerClasses(previewPlacement.frame_style)}>
+                  <WallArtworkImage
+                    iconKey={previewPlacement.icon_key}
+                    iconUrl={previewPlacement.icon_url}
+                    alt={previewPlacement.item_name}
+                    className="block max-h-[58vh] w-auto max-w-full h-auto select-none"
+                  />
+                </div>
+              </div>
+              {previewPlacement.item_description && (
+                <p className="text-sm text-[#9A968E] text-center max-w-lg">
+                  {previewPlacement.item_description}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

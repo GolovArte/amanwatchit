@@ -13,10 +13,12 @@ export function ShopItemThumb({
   item,
   dimmed = false,
   hoverZoom = false,
+  fit = 'cover',
 }: {
   item: Pick<ShopItemDefinition, 'name' | 'icon_key' | 'icon_url'>;
   dimmed?: boolean;
   hoverZoom?: boolean;
+  fit?: 'cover' | 'natural';
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   const src = resolveShopItemIconUrl(item.icon_key, item.icon_url);
@@ -32,7 +34,9 @@ export function ShopItemThumb({
         alt={item.name}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
-        className={`w-full h-full object-cover transition-transform duration-300 ease-out ${
+        className={`${
+          fit === 'natural' ? 'w-full h-auto block' : 'w-full h-full object-cover'
+        } transition-transform duration-300 ease-out ${
           hoverZoom ? 'group-hover:scale-[1.03]' : ''
         } ${dimmed ? 'opacity-65 grayscale-[25%]' : ''}`}
       />
@@ -40,7 +44,11 @@ export function ShopItemThumb({
   }
 
   return (
-    <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#1B1B24] via-[#13131A] to-[#0D0D12] text-[#68655F]">
+    <div
+      className={`${
+        fit === 'natural' ? 'aspect-square w-full' : 'w-full h-full'
+      } flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#1B1B24] via-[#13131A] to-[#0D0D12] text-[#68655F]`}
+    >
       <Package className="w-7 h-7 text-[#D4A853]/50" />
       <span className="font-display text-xs text-[#9A968E] px-2 truncate max-w-full">
         {item.name}

@@ -8,6 +8,10 @@ import type {
   CatalogItemDTO,
   ClaimPassiveBonusResponseDTO,
   CoinTransactionDTO,
+  DenFrameStyle,
+  DenPlayerSummaryDTO,
+  DenRoomViewDTO,
+  DenStateDTO,
   IgdbSearchResultDTO,
   InventoryPassiveBonusStatusDTO,
   InventoryUserSummaryDTO,
@@ -19,6 +23,9 @@ import type {
   MiniGameSummaryDTO,
   PlaceBetResponseDTO,
   ShopAnnouncementDTO,
+  ShopCraftExecuteResponseDTO,
+  ShopCraftIngredientInput,
+  ShopCraftRecipeDTO,
   ShopItemCategory,
   ShopItemDTO,
   ShopItemEffectType,
@@ -860,6 +867,7 @@ export const api = {
     sell_price?: number;
     daily_passive_bonus?: number;
     tradable?: boolean;
+    wall_mountable?: boolean;
     effect_type?: ShopItemEffectType;
     effect_payload?: Record<string, unknown>;
   }): Promise<AdminShopItemDTO> {
@@ -885,6 +893,7 @@ export const api = {
       sell_price?: number;
       daily_passive_bonus?: number;
       tradable?: boolean;
+      wall_mountable?: boolean;
       effect_type?: ShopItemEffectType;
       effect_payload?: Record<string, unknown>;
     }
@@ -892,6 +901,54 @@ export const api = {
     return requestJson<AdminShopItemDTO>(`/admin/shop/items/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
       body: updates,
+    });
+  },
+
+  listShopCraftRecipes(): Promise<ShopCraftRecipeDTO[]> {
+    return requestJson<ShopCraftRecipeDTO[]>('/shop/craft-recipes');
+  },
+
+  executeShopCraft(recipeId: number): Promise<ShopCraftExecuteResponseDTO> {
+    return requestJson<ShopCraftExecuteResponseDTO>('/shop/craft', {
+      method: 'POST',
+      body: { recipe_id: recipeId },
+    });
+  },
+
+  listAdminCraftRecipes(): Promise<ShopCraftRecipeDTO[]> {
+    return requestJson<ShopCraftRecipeDTO[]>('/admin/shop/craft-recipes');
+  },
+
+  createAdminCraftRecipe(payload: {
+    result_item_id: string;
+    result_quantity?: number;
+    ingredients: ShopCraftIngredientInput[];
+    is_active?: boolean;
+  }): Promise<ShopCraftRecipeDTO> {
+    return requestJson<ShopCraftRecipeDTO>('/admin/shop/craft-recipes', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateAdminCraftRecipe(
+    recipeId: number,
+    updates: {
+      result_item_id?: string;
+      result_quantity?: number;
+      ingredients?: ShopCraftIngredientInput[];
+      is_active?: boolean;
+    }
+  ): Promise<ShopCraftRecipeDTO> {
+    return requestJson<ShopCraftRecipeDTO>(`/admin/shop/craft-recipes/${recipeId}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  deleteAdminCraftRecipe(recipeId: number): Promise<{ deleted: boolean }> {
+    return requestJson<{ deleted: boolean }>(`/admin/shop/craft-recipes/${recipeId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -924,6 +981,53 @@ export const api = {
 
   clearAdminShopAnnouncement(): Promise<{ cleared: boolean }> {
     return requestJson<{ cleared: boolean }>('/admin/notifications/shop', {
+      method: 'DELETE',
+    });
+  },
+
+  getDenState(): Promise<DenStateDTO> {
+    return requestJson<DenStateDTO>('/den');
+  },
+
+  getDenPlayers(): Promise<DenPlayerSummaryDTO[]> {
+    return requestJson<DenPlayerSummaryDTO[]>('/den/players');
+  },
+
+  getPlayerDenState(userId: number): Promise<DenRoomViewDTO> {
+    return requestJson<DenRoomViewDTO>(`/den/players/${userId}`);
+  },
+
+  addDenWallPlacement(payload: {
+    item_id: string;
+    x_percent?: number;
+    y_percent?: number;
+    width_percent?: number;
+    frame_style?: DenFrameStyle;
+  }): Promise<DenStateDTO> {
+    return requestJson<DenStateDTO>('/den/wall', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateDenWallPlacement(
+    placementId: number,
+    updates: {
+      x_percent?: number;
+      y_percent?: number;
+      width_percent?: number;
+      frame_style?: DenFrameStyle;
+      bring_to_front?: boolean;
+    }
+  ): Promise<DenStateDTO> {
+    return requestJson<DenStateDTO>(`/den/wall/${placementId}`, {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  removeDenWallPlacement(placementId: number): Promise<DenStateDTO> {
+    return requestJson<DenStateDTO>(`/den/wall/${placementId}`, {
       method: 'DELETE',
     });
   },

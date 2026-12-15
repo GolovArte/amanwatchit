@@ -1076,4 +1076,231 @@ describe('Магазин и инвентарь пользователей', () =
       stock_sold_out: false,
     });
   });
+
+  it('поддерживает крафт коллекционных предметов: создание рецептов админом, валидацию, блокировку обменом и атомарное объединение', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'craft_bob', password: 'BobPassword123!' })
+      .expect(201);
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: aliceId, amount: 200 })
+      .expect(201);
+
+    // Create 3 collectible items: 2 materials in shop + 1 craft-exclusive result hidden from shop
+    const gemA = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Осколок Зари',
+        category: 'collectible',
+        price: 10,
+        is_active: true,
+        tradable: true,
+      })
+      .expect(201);
+
+    const gemB = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Осколок Заката',
+        category: 'collectible',
+        price: 10,
+        is_active: true,
+        tradable: true,
+      })
+      .expect(201);
+
+    const relicResult = await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        name: 'Амулет Затмения',
+        description: 'Редкий артефакт, созданный объединением трёх осколков.',
+        category: 'collectible',
+        price: 0,
+        max_per_user: 1,
+        is_active: false,
+        tradable: true,
+      })
+      .expect(201);
+
+    // Non-admin cannot create recipes
+    await aliceAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: relicResult.body.id,
+        ingredients: [
+          { item_id: gemA.body.id, quantity: 1 },
+          { item_id: gemB.body.id, quantity: 1 },
+        ],
+      })
+      .expect(403);
+
+    // Non-collectible ingredient (pepega) is rejected
+    await adminAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: relicResult.body.id,
+        ingredients: [
+          { item_id: 'pepega', quantity: 1 },
+          { item_id: gemA.body.id, quantity: 1 },
+        ],
+      })
+      .expect(400);
+
+    // Admin creates 3-slot recipe: 2x gemA + 1x gemB -> relicResult
+    const recipeRes = await adminAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: relicResult.body.id,
+        result_quantity: 1,
+        ingredients: [
+          { item_id: gemA.body.id, quantity: 2 },
+          { item_id: gemB.body.id, quantity: 1 },
+        ],
+      })
+      .expect(201);
+
+    const recipeId = recipeRes.body.id as number;
+    expect(recipeRes.body).toMatchObject({
+      result_item_id: relicResult.body.id,
+      total_slots: 3,
+      is_active: true,
+    });
+
+    // Duplicate ingredient multiset returns 409
+    await adminAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: relicResult.body.id,
+        ingredients: [
+          { item_id: gemB.body.id, quantity: 1 },
+          { item_id: gemA.body.id, quantity: 2 },
+        ],
+      })
+      .expect(409);
+
+    // User sees active recipe (including hidden craft-only result item)
+    const userRecipes = await aliceAgent.get('/api/v1/shop/craft-recipes').expect(200);
+    expect(userRecipes.body).toHaveLength(1);
+    expect(userRecipes.body[0].result_item.description).toBe(
+      'Редкий артефакт, созданный объединением трёх осколков.'
+    );
+
+    // Alice buys materials: 2x gemA and 1x gemB
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: gemA.body.id, quantity: 2 })
+      .expect(201);
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: gemB.body.id, quantity: 1 })
+      .expect(201);
+
+    // Alice locks 1x gemA in a pending outgoing trade -> crafting must fail
+    const tradeRes = await aliceAgent
+      .post('/api/v1/shop/trades')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        recipient_user_id: bobId,
+        offered_item_id: gemA.body.id,
+        offered_quantity: 1,
+        requested_coins: 1,
+      })
+      .expect(201);
+
+    await aliceAgent
+      .post('/api/v1/shop/craft')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ recipe_id: recipeId })
+      .expect(409);
+
+    // Cancel trade -> materials unlocked -> craft succeeds atomically!
+    await aliceAgent
+      .post(`/api/v1/shop/trades/${tradeRes.body.id}/cancel`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+
+    const craftRes = await aliceAgent
+      .post('/api/v1/shop/craft')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ recipe_id: recipeId })
+      .expect(200);
+
+    expect(craftRes.body).toMatchObject({
+      recipe_id: recipeId,
+      crafted_quantity: 1,
+      new_owned_quantity: 1,
+      crafted_item: {
+        id: relicResult.body.id,
+        name: 'Амулет Затмения',
+        description: 'Редкий артефакт, созданный объединением трёх осколков.',
+      },
+    });
+
+    // Inventory now contains only the crafted relic
+    const aliceInv = await aliceAgent.get('/api/v1/shop/inventory').expect(200);
+    expect(aliceInv.body).toHaveLength(1);
+    expect(aliceInv.body[0]).toMatchObject({
+      item_id: relicResult.body.id,
+      quantity: 1,
+    });
+
+    // Even if Alice buys materials again, max_per_user = 1 prevents crafting a 2nd relic
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: gemA.body.id, quantity: 2 })
+      .expect(201);
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: gemB.body.id, quantity: 1 })
+      .expect(201);
+
+    await aliceAgent
+      .post('/api/v1/shop/craft')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ recipe_id: recipeId })
+      .expect(409);
+
+    // Admin can deactivate and delete the recipe
+    await adminAgent
+      .patch(`/api/v1/admin/shop/craft-recipes/${recipeId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ is_active: false })
+      .expect(200);
+    const hiddenCheck = await aliceAgent.get('/api/v1/shop/craft-recipes').expect(200);
+    expect(hiddenCheck.body).toHaveLength(0);
+
+    await adminAgent
+      .delete(`/api/v1/admin/shop/craft-recipes/${recipeId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(200);
+    const adminRecipesAfterDelete = await adminAgent
+      .get('/api/v1/admin/shop/craft-recipes')
+      .expect(200);
+    expect(adminRecipesAfterDelete.body).toHaveLength(0);
+  });
 });

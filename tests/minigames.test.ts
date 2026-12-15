@@ -125,7 +125,7 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (9 games including flappy_dino and dino_arkanoid)
+    // 1. List mini-games (9 active games including flappy_dino and solitaire; archived dino_arkanoid hidden)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
     expect(listRes.body).toHaveLength(9);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
@@ -137,7 +137,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'doom',
       'minesweeper',
       'flappy_dino',
-      'dino_arkanoid',
+      'solitaire',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -334,7 +334,7 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. Admin sees all nine games in /api/v1/admin/minigames
+    // 1. Admin sees all nine active games in /api/v1/admin/minigames (archived dino_arkanoid hidden)
     const adminList = await adminAgent.get('/api/v1/admin/minigames').expect(200);
     expect(adminList.body.map((c: { game_id: string }) => c.game_id)).toEqual([
       'dino',
@@ -345,7 +345,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'doom',
       'minesweeper',
       'flappy_dino',
-      'dino_arkanoid',
+      'solitaire',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
@@ -874,65 +874,71 @@ describe('Мини-игры и заработок е-баллов', () => {
       })
       .expect(400);
 
-    // 2. Dino Arkanoid: plausible 1250-point run over 30s => 5 coins (default: 1 coin / 250 pts)
-    const arkanoidSession = await playerAgent
+    // 2. Archived Dino Arkanoid is disabled on backend (409 Conflict) and hidden from UIs
+    await playerAgent
       .post('/api/v1/minigames/dino_arkanoid/sessions')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(409);
+
+    // 3. Dino Solitaire: plausible 1250-point run over 45s => 5 coins (default: 1 coin / 250 pts)
+    const solitaireSession = await playerAgent
+      .post('/api/v1/minigames/solitaire/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
     db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 30_000,
-      arkanoidSession.body.session_token
+      Date.now() - 45_000,
+      solitaireSession.body.session_token
     );
 
-    const arkanoidRun = await playerAgent
-      .post('/api/v1/minigames/dino_arkanoid/runs')
+    const solitaireRun = await playerAgent
+      .post('/api/v1/minigames/solitaire/runs')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        session_token: arkanoidSession.body.session_token,
+        session_token: solitaireSession.body.session_token,
         score: 1250,
-        duration_ms: 30_000,
+        duration_ms: 45_000,
       })
       .expect(201);
 
-    expect(arkanoidRun.body.game_id).toBe('dino_arkanoid');
-    expect(arkanoidRun.body.coins_awarded).toBe(5);
-    expect(arkanoidRun.body.coins_balance).toBe(initialBalance + 11);
-    expect(arkanoidRun.body.best_score).toBe(1250);
+    expect(solitaireRun.body.game_id).toBe('solitaire');
+    expect(solitaireRun.body.coins_awarded).toBe(5);
+    expect(solitaireRun.body.coins_balance).toBe(initialBalance + 11);
+    expect(solitaireRun.body.best_score).toBe(1250);
 
-    // Dino Arkanoid anti-cheat rejects instant fake score
-    const arkanoidFake = await playerAgent
-      .post('/api/v1/minigames/dino_arkanoid/sessions')
+    // Solitaire anti-cheat rejects instant fake score
+    const solitaireFake = await playerAgent
+      .post('/api/v1/minigames/solitaire/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
     await playerAgent
-      .post('/api/v1/minigames/dino_arkanoid/runs')
+      .post('/api/v1/minigames/solitaire/runs')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        session_token: arkanoidFake.body.session_token,
+        session_token: solitaireFake.body.session_token,
         score: 500000,
         duration_ms: 100,
       })
       .expect(400);
 
-    // 3. Transaction ledger records both Russian game titles accurately
+    // 4. Transaction ledger records both Russian game titles accurately
     const adminTxRes = await adminAgent.get('/api/v1/admin/transactions').expect(200);
     const flappyTx = adminTxRes.body.find(
       (t: { related_game_id?: string }) => t.related_game_id === 'flappy_dino'
     );
-    const arkanoidTx = adminTxRes.body.find(
-      (t: { related_game_id?: string }) => t.related_game_id === 'dino_arkanoid'
+    const solitaireTx = adminTxRes.body.find(
+      (t: { related_game_id?: string }) => t.related_game_id === 'solitaire'
     );
     expect(flappyTx).toMatchObject({
       reason: 'minigame_reward',
       amount: 6,
       related_game_title: 'Флаппи Дино',
     });
-    expect(arkanoidTx).toMatchObject({
+    expect(solitaireTx).toMatchObject({
       reason: 'minigame_reward',
       amount: 5,
-      related_game_title: 'Дино-Арканоид',
+      related_game_title: 'Дино Пасьянс',
     });
   });
 

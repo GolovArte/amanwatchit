@@ -13,8 +13,6 @@ import {
   RotateCcw,
   Skull,
   Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
@@ -1867,15 +1865,6 @@ export function Doom1993Game({
             }`}
           >
             <Music className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="p-2 rounded-lg border border-white/10 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer shrink-0"
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
         </div>
       </div>

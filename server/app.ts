@@ -99,11 +99,16 @@ import {
   acceptItemTrade,
   cancelItemTrade,
   claimInventoryPassiveBonus,
+  createCraftRecipeForAdmin,
   createItemTrade,
   createShopItemForAdmin,
+  deleteCraftRecipeForAdmin,
+  executeCraftRecipe,
   getInventoryPassiveBonusStatus,
   getUserInventoryOverview,
   getUserMiniGameCosmetics,
+  listCraftRecipesForAdmin,
+  listCraftRecipesForUser,
   listInventoryUsers,
   listShopItemsForAdmin,
   listShopItemsForUser,
@@ -113,6 +118,7 @@ import {
   purchaseShopItem,
   rejectItemTrade,
   sellInventoryItem,
+  updateCraftRecipeForAdmin,
   updateShopItemForAdmin,
   useInventoryItem,
 } from './services/shopService.ts';
@@ -121,6 +127,14 @@ import {
   resolveAndCacheShopImageUrl,
   type ShopImageFetcher,
 } from './services/shopImageCacheService.ts';
+import {
+  addDenWallPlacement,
+  getDenState,
+  getPlayerDenState,
+  listDenPlayers,
+  removeDenWallPlacement,
+  updateDenWallPlacement,
+} from './services/denService.ts';
 import {
   clearShopAnnouncement,
   getActiveShopAnnouncement,
@@ -1347,6 +1361,112 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         });
       }
       res.json(updateShopItemForAdmin(db, itemId, body));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Collectible crafting recipes & fusion execution
+  router.get('/shop/craft-recipes', requireAuth, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listCraftRecipesForUser(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/shop/craft', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const result = executeCraftRecipe(db, req.currentUser!.id, {
+        recipe_id: req.body?.recipe_id,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/shop/craft-recipes', requireAdmin, (_req, res, next) => {
+    try {
+      res.json(listCraftRecipesForAdmin(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/shop/craft-recipes', requireAdmin, (req, res, next) => {
+    try {
+      res.status(201).json(createCraftRecipeForAdmin(db, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/shop/craft-recipes/:recipeId', requireAdmin, (req, res, next) => {
+    try {
+      const recipeId = Number(req.params.recipeId);
+      res.json(updateCraftRecipeForAdmin(db, recipeId, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/shop/craft-recipes/:recipeId', requireAdmin, (req, res, next) => {
+    try {
+      const recipeId = Number(req.params.recipeId);
+      res.json(deleteCraftRecipeForAdmin(db, recipeId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Personal Den («Берлога») gallery wall & visiting other players' rooms
+  router.get('/den', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getDenState(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/den/players', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listDenPlayers(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/den/players/:userId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const targetUserId = parsePositiveIntParam(req.params.userId, 'user_id');
+      res.json(getPlayerDenState(db, req.currentUser!.id, targetUserId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/den/wall', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.status(201).json(addDenWallPlacement(db, req.currentUser!.id, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/den/wall/:placementId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const placementId = parsePositiveIntParam(req.params.placementId, 'placement_id');
+      res.json(updateDenWallPlacement(db, req.currentUser!.id, placementId, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/den/wall/:placementId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const placementId = parsePositiveIntParam(req.params.placementId, 'placement_id');
+      res.json(removeDenWallPlacement(db, req.currentUser!.id, placementId));
     } catch (err) {
       next(err);
     }
