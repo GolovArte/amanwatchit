@@ -1,0 +1,637 @@
+export type RpgRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export type EquipmentSlot = 'weapon' | 'offhand' | 'armor' | 'helm' | 'accessory';
+
+export type RpgStatKey =
+  | 'damage'
+  | 'defense'
+  | 'maxHp'
+  | 'critChance'
+  | 'strength'
+  | 'agility'
+  | 'intellect'
+  | 'charisma';
+
+export type RpgCheckStatKey = 'strength' | 'agility' | 'intellect' | 'charisma' | 'defense';
+
+export type RpgClassId =
+  | 'wanderer'
+  | 'warrior'
+  | 'barbarian'
+  | 'mage'
+  | 'ranger'
+  | 'paladin'
+  | 'rogue'
+  | 'necromancer';
+
+export type RpgHeroGender = 'male' | 'female';
+
+export type RpgStarterClassId =
+  | 'warrior'
+  | 'barbarian'
+  | 'mage'
+  | 'ranger'
+  | 'rogue'
+  | 'wanderer';
+
+export type RpgBackstoryId =
+  | 'warrior_citadel_oath'
+  | 'warrior_arena_duelist'
+  | 'warrior_fallen_house'
+  | 'barbarian_frost_clan'
+  | 'barbarian_beast_breaker'
+  | 'barbarian_broken_chains'
+  | 'mage_rune_tower'
+  | 'mage_wild_spark'
+  | 'mage_court_astrologer'
+  | 'ranger_whispering_grove'
+  | 'ranger_border_scout'
+  | 'ranger_bounty_tracker'
+  | 'rogue_alley_shadow'
+  | 'rogue_silver_tongue'
+  | 'rogue_guild_defector'
+  | 'wanderer_caravan_envoy'
+  | 'wanderer_chronicler'
+  | 'wanderer_storm_survivor';
+
+export interface RpgBackstoryGenderCopy {
+  name: string;
+  tagline: string;
+  description: string;
+}
+
+export interface RpgBackstoryDefinition {
+  id: RpgBackstoryId;
+  classId: RpgStarterClassId;
+  name: string;
+  tagline: string;
+  description: string;
+  byGender?: Record<RpgHeroGender, RpgBackstoryGenderCopy>;
+  bonusStats: Partial<RpgStatsBlock>;
+  bonusGold: number;
+  bonusSummary: string;
+}
+
+export interface RpgStarterClassPreset {
+  classId: RpgStarterClassId;
+  equippedIds: readonly string[];
+  bagIds: readonly string[];
+  pitch: string;
+}
+
+export type EquipmentClassTag =
+  | 'sword'
+  | 'axe'
+  | 'staff'
+  | 'bow'
+  | 'dagger'
+  | 'shield'
+  | 'heavy'
+  | 'leather'
+  | 'robe'
+  | 'holy'
+  | 'dark'
+  | 'furry';
+
+export type RpgLocationType = 'peaceful' | 'hostile';
+
+export type RpgLocationKind = 'town' | 'wilds' | 'dungeon';
+
+export interface RpgMapPoint {
+  /** Horizontal percentage on the 16:9 world map canvas (0..100). */
+  x: number;
+  /** Vertical percentage on the 16:9 world map canvas (0..100). */
+  y: number;
+}
+
+export interface RpgStatsBlock {
+  damage: number;
+  defense: number;
+  maxHp: number;
+  critChance: number;
+  strength: number;
+  agility: number;
+  intellect: number;
+  charisma: number;
+}
+
+export interface RpgClassDefinition {
+  id: RpgClassId;
+  name: string;
+  title: string;
+  description: string;
+  accentHex: string;
+  /** Tags contributed by equipped gear that activate this class. */
+  tagWeights: Partial<Record<EquipmentClassTag, number>>;
+  /** Minimum weighted tag score required to unlock this class over Wanderer. */
+  minScore: number;
+  /** Multiplicative / flat bonuses granted while this class is active. */
+  bonuses: {
+    damagePct?: number;
+    defensePct?: number;
+    maxHpPct?: number;
+    critChanceFlat?: number;
+    strengthPct?: number;
+    agilityPct?: number;
+    intellectPct?: number;
+    charismaPct?: number;
+    lifestealPct?: number;
+    regenPerTick?: number;
+  };
+  bonusSummary: string;
+  requirementHint: string;
+}
+
+export interface EquipmentTemplate {
+  id: string;
+  name: string;
+  slot: EquipmentSlot;
+  rarity: RpgRarity;
+  levelReq: number;
+  iconKey: string;
+  description: string;
+  stats: Partial<RpgStatsBlock>;
+  classTags: readonly EquipmentClassTag[];
+  sellGold: number;
+  buyGold?: number;
+  /** Optional location IDs where this item can drop from hostile enemies. */
+  dropLocations?: readonly string[];
+}
+
+export interface EnemyDefinition {
+  id: string;
+  name: string;
+  level: number;
+  spriteKey: string;
+  isBoss?: boolean;
+  maxHp: number;
+  damage: number;
+  defense: number;
+  xpReward: number;
+  goldMin: number;
+  goldMax: number;
+  dropChance: number;
+  lootPoolIds: readonly string[];
+}
+
+export interface LocationAmbientNpc {
+  id: string;
+  spriteKey: string;
+  name: string;
+  roleTitle: string;
+  line: string;
+  /** Optional quick action available from this townsfolk's dialogue bubble. */
+  quickAction?: 'rest' | 'open_shop';
+}
+
+export interface LocationZoneDefinition {
+  id: string;
+  name: string;
+  subtitle: string;
+  /** Center horizontal percentage on the panoramic backdrop (0..100). */
+  focusX: number;
+  /** Center vertical percentage on the panoramic backdrop (0..100). */
+  focusY: number;
+  /** Camera zoom factor when focused on this zone (e.g., 1.95). */
+  zoom: number;
+  /** Clickable building region on the full panorama (percentages 0..100). */
+  hotspot: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  };
+  /** Interactive world NPC IDs (from RPG_NPC_LIST) stationed in this zone. */
+  npcIds: readonly string[];
+  /** Optional enemy IDs associated with this zone (auto-focuses camera during combat). */
+  enemyIds?: readonly string[];
+  /** Extra townsfolk sprites who appear in this zone with atmospheric dialogue. */
+  ambientNpcs?: readonly LocationAmbientNpc[];
+}
+
+export interface LocationDefinition {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  type: RpgLocationType;
+  /** Visual marker category displayed on the interactive world map. */
+  locationKind: RpgLocationKind;
+  /** Declarative coordinates on the interactive 16:9 world map. */
+  mapPosition: RpgMapPoint;
+  /** Connected neighboring location IDs drawn as cartographic trails on the map. */
+  connectedLocationIds: readonly string[];
+  recommendedLevel: number;
+  minLevel: number;
+  backdropUrl: string;
+  accentHex: string;
+  enemyIds: readonly string[];
+  npcIds: readonly string[];
+  /** Optional interactive panoramic sub-zones with smooth camera zoom and localized NPCs. */
+  zones?: readonly LocationZoneDefinition[];
+  /** Passive gold earned per idle tick in peaceful locations (guard duty / tavern errands). */
+  peacefulGoldPerTick?: number;
+  /** Passive HP restored per idle tick in peaceful locations. */
+  peacefulHealPerTick?: number;
+}
+
+export interface NpcDefinition {
+  id: string;
+  name: string;
+  roleTitle: string;
+  gender?: RpgHeroGender;
+  locationId: string;
+  spriteKey: string;
+  greeting: string;
+  /** Equipment IDs worn by this NPC so their RPG class is derived by the same rule engine. */
+  equippedIds: readonly string[];
+  /** Optional RPG equipment IDs sold by this NPC for in-game gold. */
+  shopItemIds?: readonly string[];
+  /** Whether this NPC offers free/cheap inn rest to restore full HP. */
+  canRest?: boolean;
+}
+
+export interface QuestStatCheck {
+  stat: RpgCheckStatKey;
+  /** Target DC rolled against (d20 + stat * 2 + classBonus). */
+  dc: number;
+  /** Optional class IDs that gain +4 advantage bonus on this check. */
+  favoredClasses?: readonly RpgClassId[];
+}
+
+export interface QuestRewardBundle {
+  xp: number;
+  gold: number;
+  /** Site currency (е-баллы) awarded upon completion (subject to daily RPG cap). */
+  siteCoins: number;
+  /** Optional guaranteed RPG equipment template IDs added to the player's RPG inventory. */
+  rpgItemIds?: readonly string[];
+  /** Optional real site shop/inventory item ID granted to `user_inventory`. */
+  siteInventoryItemId?: string;
+}
+
+export interface QuestChoice {
+  id: string;
+  label: string;
+  description: string;
+  /** Optional stat check. If omitted, choice always succeeds cleanly. */
+  check?: QuestStatCheck;
+  /** Next stage ID on success, or null to complete the quest. */
+  successNextStageId: string | null;
+  successNarrative: string;
+  /** Bonus multiplier on success (e.g. 1.25 for risky choices). */
+  successRewardMultiplier?: number;
+  /** Next stage ID on failure, or null to complete with partial/fallback outcome. */
+  failureNextStageId?: string | null;
+  failureNarrative?: string;
+  /** HP lost if the stat check fails. */
+  failureHpDamage?: number;
+  /** Multiplier applied if quest resolves on failure path (default 0.6). */
+  failureRewardMultiplier?: number;
+}
+
+export type RpgTalismanId =
+  | 'rooster'
+  | 'ox'
+  | 'snake'
+  | 'rabbit'
+  | 'sheep'
+  | 'dragon'
+  | 'rat'
+  | 'pig'
+  | 'horse'
+  | 'monkey'
+  | 'dog'
+  | 'tiger';
+
+export interface RpgTalismanDefinition {
+  id: RpgTalismanId;
+  order: number;
+  name: string;
+  animal: string;
+  powerName: string;
+  accentHex: string;
+  buffSummary: string;
+  lore: string;
+  stats: Partial<RpgStatsBlock>;
+}
+
+export interface QuestDialogueLine {
+  speaker: string;
+  speakerRole?: 'npc' | 'hero' | 'villain' | 'narrator';
+  text: string;
+}
+
+export interface QuestStage {
+  id: string;
+  title: string;
+  narrative: string;
+  /** Optional comedic/story dialogue exchange displayed before choices. */
+  dialogue?: readonly QuestDialogueLine[];
+  choices: readonly QuestChoice[];
+}
+
+export interface QuestDefinition {
+  id: string;
+  title: string;
+  summary: string;
+  npcId: string;
+  locationId: string;
+  minLevel: number;
+  repeatableDaily?: boolean;
+  /** Optional storyline identifier (e.g. 'twelve_seals'). */
+  storylineId?: 'twelve_seals';
+  /** Sequential chapter index inside the storyline (1..25). */
+  storylineStep?: number;
+  /** Quest ID that must be completed before this quest can be accepted. */
+  prerequisiteQuestId?: string;
+  /** Talisman granted into the hero's active buff slots upon completing this quest. */
+  grantsTalismanId?: RpgTalismanId;
+  /** Talisman surrendered to the Vault upon completing this quest (removes active buff). */
+  submitsTalismanId?: RpgTalismanId;
+  /** Withdraws all 12 vaulted talismans into the hero's active buffs upon accepting the finale quest. */
+  equipsAllTalismansOnAccept?: boolean;
+  /** Seals all 12 talismans back into the Vault upon completing the finale quest. */
+  sealsAllTalismansOnComplete?: boolean;
+  /** Optional intro dialogue lines displayed when previewing or accepting the quest. */
+  introDialogue?: readonly QuestDialogueLine[];
+  /** Optional number of battles the player must win in `requiredBattleLocationId` before final stage (0 = narrative/choice only). */
+  requiredKills?: number;
+  requiredBattleLocationId?: string;
+  initialStageId: string;
+  stages: Readonly<Record<string, QuestStage>>;
+  rewards: QuestRewardBundle;
+}
+
+export interface RpgInventoryItemDTO {
+  instance_id: string;
+  template_id: string;
+  equipped_slot: EquipmentSlot | null;
+  acquired_at: string;
+  template: EquipmentTemplate;
+}
+
+export interface ActiveQuestProgressDTO {
+  quest_id: string;
+  stage_id: string;
+  kills_done: number;
+  kills_required: number;
+  accepted_at: string;
+  last_outcome: QuestCheckOutcomeDTO | null;
+}
+
+export interface QuestCheckOutcomeDTO {
+  choice_label: string;
+  passed: boolean;
+  stat: RpgCheckStatKey | null;
+  roll: number | null;
+  stat_bonus: number | null;
+  class_bonus: number | null;
+  total: number | null;
+  dc: number | null;
+  narrative: string;
+  hp_lost: number;
+}
+
+export interface QuestCompletionRewardDTO {
+  quest_id: string;
+  quest_title: string;
+  xp_gained: number;
+  gold_gained: number;
+  site_coins_awarded: number;
+  site_coins_capped: boolean;
+  leveled_up: boolean;
+  new_level: number;
+  rpg_items_awarded: EquipmentTemplate[];
+  site_item_awarded: {
+    item_id: string;
+    name: string;
+    quantity: number;
+  } | null;
+  talisman_granted?: RpgTalismanId | null;
+  talisman_submitted?: RpgTalismanId | null;
+  outcome: QuestCheckOutcomeDTO;
+}
+
+export type RpgCombatEffectType = 'buff' | 'debuff';
+
+export interface RpgCombatEffectDTO {
+  id: string;
+  name: string;
+  type: RpgCombatEffectType;
+  target: 'hero' | 'enemy';
+  description: string;
+  remaining_ticks: number;
+  damage_pct?: number;
+  defense_pct?: number;
+  crit_flat?: number;
+  dot_damage?: number;
+  hot_heal?: number;
+}
+
+export interface RpgActiveCombatDTO {
+  enemy_id: string;
+  enemy_name: string;
+  enemy_level: number;
+  enemy_sprite_key: string;
+  enemy_is_boss: boolean;
+  enemy_hp: number;
+  enemy_max_hp: number;
+  round: number;
+  hero_effects: RpgCombatEffectDTO[];
+  enemy_effects: RpgCombatEffectDTO[];
+}
+
+export interface RpgLogEntryDTO {
+  id: string;
+  timestamp: string;
+  kind: 'combat' | 'buff' | 'debuff' | 'loot' | 'quest' | 'level' | 'travel' | 'system';
+  text: string;
+}
+
+export interface IdleSummaryReportDTO {
+  ticks_processed: number;
+  elapsed_seconds: number;
+  battles_won: number;
+  battles_lost: number;
+  xp_gained: number;
+  gold_gained: number;
+  items_found: EquipmentTemplate[];
+  healed_hp: number;
+  retreated_to_town: boolean;
+}
+
+export interface IdleRpgHeroDTO {
+  character_created: boolean;
+  character_name: string;
+  gender: RpgHeroGender;
+  backstory_id: RpgBackstoryId;
+  backstory_info: RpgBackstoryDefinition;
+  level: number;
+  xp: number;
+  xp_to_next: number;
+  hp: number;
+  max_hp: number;
+  gold: number;
+  location_id: string;
+  class_id: RpgClassId;
+  class_info: RpgClassDefinition;
+  stats: RpgStatsBlock;
+  battles_won: number;
+  quests_completed_count: number;
+  held_talisman_ids: RpgTalismanId[];
+  vaulted_talisman_ids: RpgTalismanId[];
+  site_coins_earned_today: number;
+  site_coins_daily_limit: number;
+  coins_balance: number;
+}
+
+export interface QuestEffectiveSiteRewardDTO {
+  site_coins: number;
+  site_inventory_item_id: string | null;
+  site_inventory_item_name: string | null;
+}
+
+export interface AdminRpgQuestRewardDTO {
+  quest_id: string;
+  title: string;
+  summary: string;
+  npc_id: string;
+  npc_name: string;
+  location_id: string;
+  location_name: string;
+  min_level: number;
+  repeatable_daily: boolean;
+  storyline_id: 'twelve_seals' | null;
+  storyline_step: number | null;
+  default_site_coins: number;
+  default_site_inventory_item_id: string | null;
+  site_coins: number;
+  site_inventory_item_id: string | null;
+  site_inventory_item_name: string | null;
+  site_inventory_item_eligible: boolean;
+  is_customized: boolean;
+  updated_by_username: string | null;
+  updated_at: string | null;
+}
+
+export interface AdminRpgRewardEligibleItemDTO {
+  id: string;
+  name: string;
+  category: string;
+  icon_key: string;
+  icon_url: string | null;
+  is_active: boolean;
+  sell_price: number;
+}
+
+export interface AdminRpgQuestRewardsResponseDTO {
+  quests: AdminRpgQuestRewardDTO[];
+  eligible_items: AdminRpgRewardEligibleItemDTO[];
+}
+
+export interface IdleRpgStateDTO {
+  hero: IdleRpgHeroDTO;
+  active_combat: RpgActiveCombatDTO | null;
+  inventory: RpgInventoryItemDTO[];
+  active_quests: ActiveQuestProgressDTO[];
+  completed_quest_ids: string[];
+  daily_completed_quest_ids: string[];
+  quest_rewards: Record<string, QuestEffectiveSiteRewardDTO>;
+  recent_log: RpgLogEntryDTO[];
+  idle_report: IdleSummaryReportDTO | null;
+  server_time_ms: number;
+  tick_interval_ms: number;
+}
+
+export const RPG_RARITY_META: Record<
+  RpgRarity,
+  { label: string; textClass: string; borderClass: string; bgClass: string; hex: string }
+> = {
+  common: {
+    label: 'Обычный',
+    textClass: 'text-[#CBD5E1]',
+    borderClass: 'border-[#64748B]/50',
+    bgClass: 'bg-[#1E293B]/60',
+    hex: '#94A3B8',
+  },
+  uncommon: {
+    label: 'Необычный',
+    textClass: 'text-[#4ADE80]',
+    borderClass: 'border-[#22C55E]/55',
+    bgClass: 'bg-[#112A1D]/65',
+    hex: '#22C55E',
+  },
+  rare: {
+    label: 'Редкий',
+    textClass: 'text-[#60A5FA]',
+    borderClass: 'border-[#3B82F6]/60',
+    bgClass: 'bg-[#12223A]/65',
+    hex: '#3B82F6',
+  },
+  epic: {
+    label: 'Эпический',
+    textClass: 'text-[#C084FC]',
+    borderClass: 'border-[#A855F7]/65',
+    bgClass: 'bg-[#26143B]/65',
+    hex: '#A855F7',
+  },
+  legendary: {
+    label: 'Легендарный',
+    textClass: 'text-[#FBBF24]',
+    borderClass: 'border-[#F59E0B]/75',
+    bgClass: 'bg-[#33220B]/70',
+    hex: '#F59E0B',
+  },
+};
+
+export const EQUIPMENT_SLOT_LABELS: Record<EquipmentSlot, string> = {
+  weapon: 'Оружие',
+  offhand: 'Левая рука',
+  armor: 'Броня',
+  helm: 'Шлем',
+  accessory: 'Амулет',
+};
+
+export const EQUIPMENT_SLOT_ORDER: readonly EquipmentSlot[] = [
+  'weapon',
+  'offhand',
+  'armor',
+  'helm',
+  'accessory',
+];
+
+export const RPG_STAT_LABELS: Record<RpgStatKey, string> = {
+  damage: 'Урон',
+  defense: 'Защита',
+  maxHp: 'Здоровье',
+  critChance: 'Крит %',
+  strength: 'Сила',
+  agility: 'Ловкость',
+  intellect: 'Интеллект',
+  charisma: 'Харизма',
+};
+
+export const RPG_LOCATION_KIND_META: Record<
+  RpgLocationKind,
+  { label: string; pluralLabel: string; accentHex: string; textClass: string }
+> = {
+  town: {
+    label: 'Мирный город',
+    pluralLabel: 'Мирные города',
+    accentHex: '#4ADE80',
+    textClass: 'text-[#4ADE80]',
+  },
+  wilds: {
+    label: 'Локация',
+    pluralLabel: 'Локации',
+    accentHex: '#FBBF24',
+    textClass: 'text-[#FBBF24]',
+  },
+  dungeon: {
+    label: 'Подземелье',
+    pluralLabel: 'Подземелья',
+    accentHex: '#FB7185',
+    textClass: 'text-[#FB7185]',
+  },
+};

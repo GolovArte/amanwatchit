@@ -1,0 +1,508 @@
+import type { QuestDefinition } from '../types/idleRpg.ts';
+import { TALISMAN_STORY_QUESTS } from './talismanQuests.ts';
+
+export { TALISMAN_STORY_QUESTS };
+
+/**
+ * Declarative registry of branching NPC quests.
+ * Each quest supports:
+ * - Multi-stage player choices
+ * - d20 + Stat skill checks (with class advantage bonuses)
+ * - Optional hostile-zone battle objectives
+ * - Dual rewards: RPG XP/gold/gear + real site е-баллы + real site inventory trophy relics!
+ */
+export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
+  {
+    id: 'missing_grove_caravan',
+    title: 'Пропавший караван в роще',
+    summary:
+      'Гоблины перехватили обоз Дубового Щита. Выберите способ вернуть груз и получите первую реликвию для инвентаря сайта.',
+    npcId: 'commander_roland',
+    locationId: 'oakshield_citadel',
+    minLevel: 1,
+    requiredKills: 2,
+    requiredBattleLocationId: 'whispering_grove',
+    initialStageId: 'ambush_camp',
+    stages: {
+      ambush_camp: {
+        id: 'ambush_camp',
+        title: 'Лагерь у рунного камня',
+        narrative:
+          'Вы пробились через дозорных Шепчущей Рощи и вышли к повозке у светящихся грибов. Вокруг костра суетятся пятеро гоблинов во главе с хитрым десятником.',
+        choices: [
+          {
+            id: 'charge_front',
+            label: 'Ворваться в лоб и рассеять банду',
+            description: 'Проверка Силы (DC 18) · Бонус для Воина и Варвара',
+            check: { stat: 'strength', dc: 18, favoredClasses: ['warrior', 'barbarian', 'paladin'] },
+            successNextStageId: 'vault_chest',
+            successNarrative:
+              'Мощный натиск застаёт гоблинов врасплох! Десятник бросает копьё и скрывается в кустах, оставляя повозку целой.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: 'vault_chest',
+            failureNarrative:
+              'Схватка вышла жаркой: гоблины успели зацепить вас дротиками, прежде чем отступить к оврагу.',
+            failureHpDamage: 16,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'stealth_cut_ropes',
+            label: 'Подкрасться в тени и освободить лошадей',
+            description: 'Проверка Ловкости (DC 17) · Бонус для Следопыта и Разбойника',
+            check: { stat: 'agility', dc: 17, favoredClasses: ['ranger', 'rogue'] },
+            successNextStageId: 'vault_chest',
+            successNarrative:
+              'Бесшумно перерезав верёвки, вы устраиваете переполох в лагере и уводите повозку без единой царапины.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: 'vault_chest',
+            failureNarrative:
+              'Сухая ветка хрустнула под сапогом — пришлось прорываться с боем, получив пару ушибов.',
+            failureHpDamage: 14,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'bluff_patrol',
+            label: 'Выдать себя за авангард королевской стражи',
+            description: 'Проверка Харизмы (DC 17) · Бонус для Паладина и Странника',
+            check: { stat: 'charisma', dc: 17, favoredClasses: ['paladin', 'wanderer'] },
+            successNextStageId: 'vault_chest',
+            successNarrative:
+              'Уверенный голос и герб цитадели действуют безотказно: гоблины в панике бросают добычу и разбегаются.',
+            successRewardMultiplier: 1.15,
+            failureNextStageId: 'vault_chest',
+            failureNarrative:
+              'Десятник раскусил блеф! Пришлось отбиваться на ходу, пока повозка выбиралась на тракт.',
+            failureHpDamage: 12,
+            failureRewardMultiplier: 0.85,
+          },
+        ],
+      },
+      vault_chest: {
+        id: 'vault_chest',
+        title: 'Скрытый тайник возницы',
+        narrative:
+          'Повозка спасена, но среди ящиков лежит запертый сундук гильдии с треснувшей печатью. Как вы поступите перед возвращением к Роланду?',
+        choices: [
+          {
+            id: 'return_sealed',
+            label: 'Доставить сундук нетронутым командиру',
+            description: 'Честная награда и благодарность гарнизона (без риска)',
+            successNextStageId: null,
+            successNarrative:
+              'Командир Роланд салютует вашей чести и вручает вам Печать Стража Цитадели, золото и е-баллы клуба.',
+            successRewardMultiplier: 1.0,
+          },
+          {
+            id: 'inspect_runes',
+            label: 'Проверить замок на магическую ловушку',
+            description: 'Проверка Интеллекта (DC 19) · Бонус для Мага и Некроманта (+25% к награде)',
+            check: { stat: 'intellect', dc: 19, favoredClasses: ['mage', 'necromancer'] },
+            successNextStageId: null,
+            successNarrative:
+              'Вы вовремя замечаете и обезвреживаете ядовитую иглу гоблинов! Роланд щедро доплачивает за спасённую жизнь.',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: null,
+            failureNarrative:
+              'Замок щёлкнул и выпустил облачко едкого дыма, но груз доставлен в крепость в целости.',
+            failureHpDamage: 10,
+            failureRewardMultiplier: 0.9,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 95,
+      gold: 55,
+      siteCoins: 6,
+      rpgItemIds: ['hunters_longbow'],
+      siteInventoryItemId: 'idle_relic_iron_emblem',
+    },
+  },
+
+  {
+    id: 'miras_forgotten_grimoire',
+    title: 'Забытый гримуар Миры',
+    summary:
+      'Травница Мира просит переписать светящиеся руны с древнего обелиска в Шепчущей Роще.',
+    npcId: 'herbalist_mira',
+    locationId: 'oakshield_citadel',
+    minLevel: 1,
+    requiredKills: 1,
+    requiredBattleLocationId: 'whispering_grove',
+    initialStageId: 'runestone_choice',
+    stages: {
+      runestone_choice: {
+        id: 'runestone_choice',
+        title: 'Обелиск Янтарных Рун',
+        narrative:
+          'Посреди поляны стоит покрытый мхом камень. Голубые руны пульсируют в такт шёпоту листвы, но воздух вокруг потрескивает от дикой магии.',
+        choices: [
+          {
+            id: 'decipher_glyphs',
+            label: 'Расшифровать и стабилизировать рунный узор',
+            description: 'Проверка Интеллекта (DC 18) · Бонус для Мага и Некроманта',
+            check: { stat: 'intellect', dc: 18, favoredClasses: ['mage', 'necromancer'] },
+            successNextStageId: null,
+            successNarrative:
+              'Символы послушно складываются в чистую формулу. Мира в восторге и дарит вам редкий Янтарь Сумрачной Рощи!',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: null,
+            failureNarrative:
+              'Пара рун вспыхнула искрой, слегка обожгла пальцы, но основную часть текста вы успели зарисовать.',
+            failureHpDamage: 14,
+            failureRewardMultiplier: 0.85,
+          },
+          {
+            id: 'endure_surge',
+            label: 'Прикрыться бронёй и снять оттиск силой воли',
+            description: 'Проверка Защиты (DC 18) · Бонус для Воина и Паладина',
+            check: { stat: 'defense', dc: 18, favoredClasses: ['warrior', 'paladin'] },
+            successNextStageId: null,
+            successNarrative:
+              'Магический импульс разбивается о вашу выдержку и щит. Чистый оттиск доставлен Мире!',
+            successRewardMultiplier: 1.15,
+            failureNextStageId: null,
+            failureNarrative:
+              'Волна энергии отбросила вас на пару шагов, но скомканный пергамент всё же читаем.',
+            failureHpDamage: 16,
+            failureRewardMultiplier: 0.85,
+          },
+          {
+            id: 'collect_amber_spores',
+            label: 'Осторожно собрать светящуюся пыльцу вокруг камня',
+            description: 'Спокойный путь без проверки (надёжная базовая награда)',
+            successNextStageId: null,
+            successNarrative:
+              'Мира довольна добычей: пыльца помогла проявить скрытые чернила в её старом гримуаре.',
+            successRewardMultiplier: 1.0,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 85,
+      gold: 48,
+      siteCoins: 5,
+      rpgItemIds: ['apprentice_grimoire'],
+      siteInventoryItemId: 'idle_relic_forest_amber',
+    },
+  },
+
+  {
+    id: 'torin_daily_forge_contract',
+    title: 'Заказ кузнеца Торина',
+    summary:
+      'Ежедневный контракт гильдии: добудьте закалённые обломки в бою и помогите кузнецу с выбором сплава.',
+    npcId: 'blacksmith_torin',
+    locationId: 'oakshield_citadel',
+    minLevel: 2,
+    repeatableDaily: true,
+    requiredKills: 3,
+    requiredBattleLocationId: 'whispering_grove',
+    initialStageId: 'forge_tempering',
+    stages: {
+      forge_tempering: {
+        id: 'forge_tempering',
+        title: 'Закалка на наковальне',
+        narrative:
+          'Торин раскалил добытый вами металл добела. Нужна твёрдая рука, чтобы правильно проковать заготовку, пока жар не спал.',
+        choices: [
+          {
+            id: 'hammer_strike',
+            label: 'Ударить тяжёлым молотом в такт горну',
+            description: 'Проверка Силы (DC 20) · Бонус для Воина и Варвара',
+            check: { stat: 'strength', dc: 20, favoredClasses: ['warrior', 'barbarian'] },
+            successNextStageId: null,
+            successNarrative:
+              'Сталь звенит как колокол! Торин смеётся и отсыпает двойную долю золота с бонусом е-баллов.',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: null,
+            failureNarrative:
+              'Удар вышел чуть кривоватым, но мастер быстро выправил кромку и оплатил вашу работу.',
+            failureHpDamage: 8,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'bargain_merchants',
+            label: 'Договориться с купцами о выгодной поставке угля',
+            description: 'Проверка Харизмы (DC 19) · Бонус для Паладина и Разбойника',
+            check: { stat: 'charisma', dc: 19, favoredClasses: ['paladin', 'rogue', 'wanderer'] },
+            successNextStageId: null,
+            successNarrative:
+              'Купцы уступают цену втрое! Торин восхищён вашим талантом переговорщика.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: null,
+            failureNarrative:
+              'Торг затянулся, но уголь всё равно прибыл вовремя — контракт закрыт.',
+            failureHpDamage: 0,
+            failureRewardMultiplier: 0.9,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 110,
+      gold: 70,
+      siteCoins: 4,
+      rpgItemIds: ['iron_barbute'],
+    },
+  },
+
+  {
+    id: 'echoes_of_sunken_crypt',
+    title: 'Эхо затопленного склепа',
+    summary:
+      'Следопыт Лира обнаружила вход в древнюю усыпальницу Элдории. Преодолейте ловушки и добудьте осколок короны.',
+    npcId: 'ranger_lyra',
+    locationId: 'crossroads_sanctuary',
+    minLevel: 3,
+    requiredKills: 3,
+    requiredBattleLocationId: 'sunken_ruins',
+    initialStageId: 'crypt_bridge',
+    stages: {
+      crypt_bridge: {
+        id: 'crypt_bridge',
+        title: 'Мост с руническими плитами',
+        narrative:
+          'За спиной остались поверженные стражи Затопленных Руин. Перед входом в склеп лежит узкий каменный мост — половина плит проваливается в болотную бездну.',
+        choices: [
+          {
+            id: 'acrobatic_crossing',
+            label: 'Проскочить по карнизу арок',
+            description: 'Проверка Ловкости (DC 23) · Бонус для Следопыта и Разбойника',
+            check: { stat: 'agility', dc: 23, favoredClasses: ['ranger', 'rogue'] },
+            successNextStageId: 'crown_altar',
+            successNarrative:
+              'Лёгкими прыжками вы преодолеваете обвал и приземляетесь прямо у дверей усыпальницы.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: 'crown_altar',
+            failureNarrative:
+              'Камень осыпался под ногой, пришлось цепляться за плющ — ободраны руки, но вы на той стороне.',
+            failureHpDamage: 24,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'read_safe_path',
+            label: 'Вычислить безопасные плиты по древним глифам',
+            description: 'Проверка Интеллекта (DC 23) · Бонус для Мага и Некроманта',
+            check: { stat: 'intellect', dc: 23, favoredClasses: ['mage', 'necromancer'] },
+            successNextStageId: 'crown_altar',
+            successNarrative:
+              'Светящиеся бирюзовые знаки складываются в карту — вы проходите сквозь ловушку неспешным шагом.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: 'crown_altar',
+            failureNarrative:
+              'Одна плита дрогнула и выстрелила дротиком, но вы успели прорваться внутрь склепа.',
+            failureHpDamage: 22,
+            failureRewardMultiplier: 0.9,
+          },
+        ],
+      },
+      crown_altar: {
+        id: 'crown_altar',
+        title: 'Алтарь Обсидиановой Короны',
+        narrative:
+          'На пьедестале лежит расколотый обсидиановый венец, окутанный холодным сиянием. Дух старого рыцаря преграждает путь.',
+        choices: [
+          {
+            id: 'honor_duel',
+            label: 'Скрестить оружие и сокрушить призрачный барьер',
+            description: 'Проверка Силы (DC 24) · Бонус для Воина, Варвара и Паладина',
+            check: { stat: 'strength', dc: 24, favoredClasses: ['warrior', 'barbarian', 'paladin'] },
+            successNextStageId: null,
+            successNarrative:
+              'Удар раскалывает призрачный щит! Дух склоняет голову в знак уважения и отдаёт Осколок Обсидиановой Короны.',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: null,
+            failureNarrative:
+              'Холодный клинок призрака ранит вас, но вы всё же вырываете осколок и отступаете к Лире.',
+            failureHpDamage: 26,
+            failureRewardMultiplier: 0.85,
+          },
+          {
+            id: 'solemn_oath',
+            label: 'Поклясться сохранить память об Элдории',
+            description: 'Проверка Харизмы (DC 22) · Бонус для Паладина',
+            check: { stat: 'charisma', dc: 22, favoredClasses: ['paladin', 'wanderer'] },
+            successNextStageId: null,
+            successNarrative:
+              'Призрачный страж опускает меч и сам передаёт вам реликвию, благословляя ваш поход.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: null,
+            failureNarrative:
+              'Страж не поверил словам, но в суматохе вы сумели унести осколок с алтаря.',
+            failureHpDamage: 20,
+            failureRewardMultiplier: 0.85,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 220,
+      gold: 135,
+      siteCoins: 8,
+      rpgItemIds: ['silver_longsword'],
+      siteInventoryItemId: 'idle_relic_obsidian_crown',
+    },
+  },
+
+  {
+    id: 'vanes_shadow_pact',
+    title: 'Сделка с хранителем теней',
+    summary:
+      'Архимаг Вейн просит запечатать разлом некромантии в Затопленных Руинах или подчинить его силу.',
+    npcId: 'archmage_vane',
+    locationId: 'crossroads_sanctuary',
+    minLevel: 4,
+    requiredKills: 2,
+    requiredBattleLocationId: 'sunken_ruins',
+    initialStageId: 'rift_decision',
+    stages: {
+      rift_decision: {
+        id: 'rift_decision',
+        title: 'Бирюзовый разлом',
+        narrative:
+          'В сердце руин воздух дрожит от тёмной эссенции. Голос из разлома предлагает мощь в обмен на ослабление печати.',
+        choices: [
+          {
+            id: 'seal_with_arcana',
+            label: 'Запечатать разлом и извлечь чистый фолиант',
+            description: 'Проверка Интеллекта (DC 26) · Бонус для Мага и Некроманта',
+            check: { stat: 'intellect', dc: 26, favoredClasses: ['mage', 'necromancer'] },
+            successNextStageId: null,
+            successNarrative:
+              'Разлом схлопывается с мягким звоном, оставляя на камне древний Фолиант Забытых Теней!',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: null,
+            failureNarrative:
+              'Энергия разлома больно ударила в грудь, но печать Вейна всё же удержала тьму.',
+            failureHpDamage: 28,
+            failureRewardMultiplier: 0.85,
+          },
+          {
+            id: 'hold_shield_wall',
+            label: 'Закрыть разлом щитом и разбить якорь рун',
+            description: 'Проверка Защиты (DC 25) · Бонус для Воина и Паладина',
+            check: { stat: 'defense', dc: 25, favoredClasses: ['warrior', 'paladin'] },
+            successNextStageId: null,
+            successNarrative:
+              'Ваша броня выдерживает бурю теней, а разрушенный якорь гасит разлом навсегда.',
+            successRewardMultiplier: 1.2,
+            failureNextStageId: null,
+            failureNarrative:
+              'Осколки рун поцарапали доспех, но миссия Архимага выполнена.',
+            failureHpDamage: 26,
+            failureRewardMultiplier: 0.85,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 260,
+      gold: 165,
+      siteCoins: 9,
+      rpgItemIds: ['tome_of_ashes'],
+    },
+  },
+
+  {
+    id: 'awakening_ashen_dragon',
+    title: 'Пробуждение Пепельного Дракона',
+    summary:
+      'Финальный поход на Пепельный Хребет. Одолейте стражей лавы, пройдите испытание дракона и заберите легендарную реликвию.',
+    npcId: 'archmage_vane',
+    locationId: 'crossroads_sanctuary',
+    minLevel: 6,
+    requiredKills: 3,
+    requiredBattleLocationId: 'ashen_citadel_peak',
+    initialStageId: 'lava_ridge',
+    stages: {
+      lava_ridge: {
+        id: 'lava_ridge',
+        title: 'Пламя на базальтовом плато',
+        narrative:
+          'Небо над Пепельным Хребтом разрывает рёв: Древний Пепельный Дракон расправляет крылья, обрушивая волну жара на каменную арену!',
+        choices: [
+          {
+            id: 'stand_against_fire',
+            label: 'Выдержать огненное дыхание за щитом и контратаковать',
+            description: 'Проверка Защиты (DC 30) · Бонус для Воина и Паладина',
+            check: { stat: 'defense', dc: 30, favoredClasses: ['warrior', 'paladin'] },
+            successNextStageId: 'dragon_hoard',
+            successNarrative:
+              'Пламя обтекает ваш доспех, и в момент вдоха дракона вы наносите сокрушительный удар!',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: 'dragon_hoard',
+            failureNarrative:
+              'Жар опалил броню, но вы устояли на ногах и заставили зверя отступить к кратеру.',
+            failureHpDamage: 42,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'dodge_lava_eruption',
+            label: 'Уйти перекатом между трещинами и ударить в крыло',
+            description: 'Проверка Ловкости (DC 30) · Бонус для Следопыта и Разбойника',
+            check: { stat: 'agility', dc: 30, favoredClasses: ['ranger', 'rogue'] },
+            successNextStageId: 'dragon_hoard',
+            successNarrative:
+              'Молниеносный рывок выводит вас из-под пламени — точный выпад сбивает дракона на базальт!',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: 'dragon_hoard',
+            failureNarrative:
+              'Взрывная волна задела плечо, но зверь всё равно потерял высоту и скрылся в дыму.',
+            failureHpDamage: 38,
+            failureRewardMultiplier: 0.9,
+          },
+          {
+            id: 'counterspell_inferno',
+            label: 'Обратить руны вулкана против самого дракона',
+            description: 'Проверка Интеллекта (DC 30) · Бонус для Мага и Некроманта',
+            check: { stat: 'intellect', dc: 30, favoredClasses: ['mage', 'necromancer'] },
+            successNextStageId: 'dragon_hoard',
+            successNarrative:
+              'Синяя дуга арканы рассекает огонь пополам! Древний ящер с рыком взмывает прочь.',
+            successRewardMultiplier: 1.25,
+            failureNextStageId: 'dragon_hoard',
+            failureNarrative:
+              'Заклинание едва выдержало напор лавы, оставив ожоги, но путь к сокровищнице открыт.',
+            failureHpDamage: 40,
+            failureRewardMultiplier: 0.9,
+          },
+        ],
+      },
+      dragon_hoard: {
+        id: 'dragon_hoard',
+        title: 'Алтарь Пепельной Чешуи',
+        narrative:
+          'На раскалённом алтаре осталась целая сияющая чешуя дракона и сундук древнего короля. Выберите, как завершить легенду.',
+        choices: [
+          {
+            id: 'claim_legendary_relic',
+            label: 'Забрать Чешую Пепельного Дракона и вернуться триумфатором',
+            description: 'Завершить поход и получить легендарную награду для сайта',
+            successNextStageId: null,
+            successNarrative:
+              'Весть о вашей победе облетает весь клуб! Чешуя Пепельного Дракона и легендарный трофей — ваши.',
+            successRewardMultiplier: 1.0,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 480,
+      gold: 290,
+      siteCoins: 12,
+      rpgItemIds: ['dragon_heart_pendant'],
+      siteInventoryItemId: 'idle_relic_dragon_scale',
+    },
+  },
+  ...TALISMAN_STORY_QUESTS,
+];
+
+export const RPG_QUEST_MAP: Readonly<Record<string, QuestDefinition>> = Object.fromEntries(
+  RPG_QUEST_LIST.map((q) => [q.id, q])
+);
+
+export function getQuestById(id: string): QuestDefinition | undefined {
+  return RPG_QUEST_MAP[id];
+}

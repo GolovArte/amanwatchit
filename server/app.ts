@@ -31,6 +31,7 @@ import {
 } from './services/auctionService.ts';
 import {
   acceptUserTerms,
+  acknowledgeUserRelease,
   bootstrapFirstAdmin,
   deleteSession,
   getUserBySessionToken,
@@ -135,6 +136,22 @@ import {
   removeDenWallPlacement,
   updateDenWallPlacement,
 } from './services/denService.ts';
+import {
+  acceptQuest,
+  buyNpcShopItem,
+  createIdleRpgCharacter,
+  equipRpgItem,
+  getIdleRpgState,
+  listIdleRpgQuestRewardsForAdmin,
+  resetIdleRpgQuestRewardsForAdmin,
+  resolveQuestChoice,
+  restAtPeacefulLocation,
+  sellRpgItem,
+  tickIdleRpg,
+  travelToLocation,
+  unequipRpgSlot,
+  updateIdleRpgQuestRewardsForAdmin,
+} from './services/idleRpgService.ts';
 import {
   clearShopAnnouncement,
   getActiveShopAnnouncement,
@@ -403,6 +420,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/me/accept-terms', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const updated = acceptUserTerms(db, req.currentUser!.id);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/me/ack-release', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = acknowledgeUserRelease(db, req.currentUser!.id, req.body?.release_id);
       res.json(updated);
     } catch (err) {
       next(err);
@@ -1535,6 +1561,148 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  // === Pixel Fantasy Idle RPG («Хроники Элдории») ===
+  router.get('/idle-rpg/state', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getIdleRpgState(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/character', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.status(201).json(createIdleRpgCharacter(db, req.currentUser!.id, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/tick', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(tickIdleRpg(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/travel', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(travelToLocation(db, req.currentUser!.id, req.body?.location_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/equip', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(equipRpgItem(db, req.currentUser!.id, req.body?.instance_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/unequip', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(unequipRpgSlot(db, req.currentUser!.id, req.body?.slot));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/sell', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(sellRpgItem(db, req.currentUser!.id, req.body?.instance_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/shop/buy', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(
+        buyNpcShopItem(db, req.currentUser!.id, req.body?.npc_id, req.body?.template_id)
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/rest', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(restAtPeacefulLocation(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/quests/accept', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(acceptQuest(db, req.currentUser!.id, req.body?.quest_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/quests/choose', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const result = resolveQuestChoice(
+        db,
+        req.currentUser!.id,
+        req.body?.quest_id,
+        req.body?.choice_id
+      );
+      if (result.completion && (result.completion.site_coins_awarded > 0 || result.completion.site_item_awarded)) {
+        realtimeHub.notifyUsers([req.currentUser!.id], { scope: 'shop', action: 'updated' });
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/idle-rpg/quests', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listIdleRpgQuestRewardsForAdmin(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch(
+    '/admin/idle-rpg/quests/:questId/rewards',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = updateIdleRpgQuestRewardsForAdmin(
+          db,
+          req.params.questId,
+          {
+            site_coins: req.body?.site_coins,
+            site_inventory_item_id: req.body?.site_inventory_item_id,
+          },
+          { id: req.currentUser!.id, username: req.currentUser!.username }
+        );
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/admin/idle-rpg/quests/:questId/rewards',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const reset = resetIdleRpgQuestRewardsForAdmin(db, req.params.questId);
+        res.json(reset);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   app.use('/api/v1', router);
 

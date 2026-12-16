@@ -4,10 +4,13 @@ import {
   type DenFrameStyle,
   type DenPlayerSummaryDTO,
   type DenRoomViewDTO,
+  type DenRpgHeroDTO,
   type DenStateDTO,
   type DenWallAvailableItemDTO,
   type DenWallPlacementDTO,
 } from '../../src/types/den.ts';
+import { resolveCharacterClass } from '../../src/idleRpg/classes.ts';
+import { getEquipmentByIds } from '../../src/idleRpg/equipment.ts';
 import { AppError } from '../core/errors.ts';
 
 const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
@@ -148,6 +151,46 @@ function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
   }
 }
 
+function readDenRpgHero(db: AppDatabase, userId: number): DenRpgHeroDTO | null {
+  const heroRow = db
+    .prepare(
+      `SELECT character_name, gender, level, character_created
+       FROM idle_rpg_heroes
+       WHERE user_id = ?`
+    )
+    .get(userId) as
+    | {
+        character_name: string;
+        gender: string;
+        level: number;
+        character_created: number;
+      }
+    | undefined;
+
+  if (!heroRow || !heroRow.character_created) {
+    return null;
+  }
+
+  const equippedRows = db
+    .prepare(
+      `SELECT template_id
+       FROM idle_rpg_inventory
+       WHERE user_id = ? AND equipped_slot IS NOT NULL`
+    )
+    .all(userId) as Array<{ template_id: string }>;
+
+  const cls = resolveCharacterClass(getEquipmentByIds(equippedRows.map((r) => r.template_id)));
+
+  return {
+    character_name: heroRow.character_name,
+    gender: heroRow.gender === 'female' ? 'female' : 'male',
+    class_id: cls.id,
+    class_name: cls.name,
+    class_accent_hex: cls.accentHex,
+    level: heroRow.level,
+  };
+}
+
 function readDenState(db: AppDatabase, userId: number): DenStateDTO {
   const placementRows = db
     .prepare(
@@ -211,6 +254,7 @@ function readDenState(db: AppDatabase, userId: number): DenStateDTO {
   return {
     placements,
     available_items,
+    rpg_hero: readDenRpgHero(db, userId),
   };
 }
 
@@ -294,6 +338,7 @@ export function getPlayerDenState(
       placements: fullState.placements,
       // Never expose another player's unhung private inventory items
       available_items: isOwner ? fullState.available_items : [],
+      rpg_hero: fullState.rpg_hero,
     };
   });
 

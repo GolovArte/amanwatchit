@@ -1,4 +1,6 @@
 import type {
+  AdminRpgQuestRewardDTO,
+  AdminRpgQuestRewardsResponseDTO,
   AdminShopItemDTO,
   AuctionDTO,
   AuctionType,
@@ -12,6 +14,8 @@ import type {
   DenPlayerSummaryDTO,
   DenRoomViewDTO,
   DenStateDTO,
+  EquipmentSlot,
+  IdleRpgStateDTO,
   IgdbSearchResultDTO,
   InventoryPassiveBonusStatusDTO,
   InventoryUserSummaryDTO,
@@ -22,6 +26,11 @@ import type {
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
   PlaceBetResponseDTO,
+  QuestCheckOutcomeDTO,
+  QuestCompletionRewardDTO,
+  RpgBackstoryId,
+  RpgHeroGender,
+  RpgStarterClassId,
   ShopAnnouncementDTO,
   ShopCraftExecuteResponseDTO,
   ShopCraftIngredientInput,
@@ -177,6 +186,13 @@ export const api = {
 
   async acceptTerms(): Promise<void> {
     await requestJson<UserDTO>('/me/accept-terms', { method: 'POST' });
+  },
+
+  acknowledgeRelease(releaseId: string): Promise<UserDTO> {
+    return requestJson<UserDTO>('/me/ack-release', {
+      method: 'POST',
+      body: { release_id: releaseId },
+    });
   },
 
   updatePersonalAppearance(newYearThemeEnabled: boolean): Promise<UserDTO> {
@@ -868,6 +884,7 @@ export const api = {
     daily_passive_bonus?: number;
     tradable?: boolean;
     wall_mountable?: boolean;
+    eldoria_reward?: boolean;
     effect_type?: ShopItemEffectType;
     effect_payload?: Record<string, unknown>;
   }): Promise<AdminShopItemDTO> {
@@ -894,6 +911,7 @@ export const api = {
       daily_passive_bonus?: number;
       tradable?: boolean;
       wall_mountable?: boolean;
+      eldoria_reward?: boolean;
       effect_type?: ShopItemEffectType;
       effect_payload?: Record<string, unknown>;
     }
@@ -1030,5 +1048,123 @@ export const api = {
     return requestJson<DenStateDTO>(`/den/wall/${placementId}`, {
       method: 'DELETE',
     });
+  },
+
+  // === Pixel Fantasy Idle RPG («Хроники Элдории») ===
+  getIdleRpgState(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/state');
+  },
+
+  createIdleRpgCharacter(payload: {
+    character_name: string;
+    gender: RpgHeroGender;
+    starting_class: RpgStarterClassId;
+    backstory_id: RpgBackstoryId;
+  }): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/character', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  tickIdleRpg(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/tick', {
+      method: 'POST',
+    });
+  },
+
+  travelIdleRpg(location_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/travel', {
+      method: 'POST',
+      body: { location_id },
+    });
+  },
+
+  equipIdleRpgItem(instance_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/equip', {
+      method: 'POST',
+      body: { instance_id },
+    });
+  },
+
+  unequipIdleRpgSlot(slot: EquipmentSlot): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/unequip', {
+      method: 'POST',
+      body: { slot },
+    });
+  },
+
+  sellIdleRpgItem(instance_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/sell', {
+      method: 'POST',
+      body: { instance_id },
+    });
+  },
+
+  buyIdleRpgShopItem(npc_id: string, template_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/shop/buy', {
+      method: 'POST',
+      body: { npc_id, template_id },
+    });
+  },
+
+  restIdleRpg(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/rest', {
+      method: 'POST',
+    });
+  },
+
+  acceptIdleRpgQuest(quest_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/accept', {
+      method: 'POST',
+      body: { quest_id },
+    });
+  },
+
+  chooseIdleRpgQuestOption(
+    quest_id: string,
+    choice_id: string
+  ): Promise<{
+    state: IdleRpgStateDTO;
+    completion: QuestCompletionRewardDTO | null;
+    outcome: QuestCheckOutcomeDTO;
+  }> {
+    return requestJson<{
+      state: IdleRpgStateDTO;
+      completion: QuestCompletionRewardDTO | null;
+      outcome: QuestCheckOutcomeDTO;
+    }>('/idle-rpg/quests/choose', {
+      method: 'POST',
+      body: { quest_id, choice_id },
+    });
+  },
+
+  listAdminIdleRpgQuests(): Promise<AdminRpgQuestRewardsResponseDTO> {
+    return requestJson<AdminRpgQuestRewardsResponseDTO>('/admin/idle-rpg/quests');
+  },
+
+  updateAdminIdleRpgQuestRewards(
+    questId: string,
+    payload: {
+      site_coins: number;
+      site_inventory_item_id: string | null;
+    }
+  ): Promise<AdminRpgQuestRewardDTO> {
+    return requestJson<AdminRpgQuestRewardDTO>(
+      `/admin/idle-rpg/quests/${encodeURIComponent(questId)}/rewards`,
+      {
+        method: 'PATCH',
+        body: payload,
+      }
+    );
+  },
+
+  resetAdminIdleRpgQuestRewards(questId: string): Promise<AdminRpgQuestRewardDTO> {
+    return requestJson<AdminRpgQuestRewardDTO>(
+      `/admin/idle-rpg/quests/${encodeURIComponent(questId)}/rewards`,
+      {
+        method: 'DELETE',
+      }
+    );
   },
 };

@@ -158,6 +158,7 @@ interface ShopItemRow {
   daily_passive_bonus: number;
   tradable: number;
   wall_mountable: number;
+  eldoria_reward: number;
   sort_order: number;
 }
 
@@ -354,6 +355,7 @@ function mapRowToDefinition(
     daily_passive_bonus: row.daily_passive_bonus ?? 0,
     tradable: Boolean(row.tradable),
     wall_mountable: (row.category || 'collectible') === 'collectible' && Boolean(row.wall_mountable),
+    eldoria_reward: Boolean(row.eldoria_reward),
     sort_order: row.sort_order,
   };
 }
@@ -477,6 +479,7 @@ const SHOP_ITEM_COLUMNS = `
   si.daily_passive_bonus,
   si.tradable,
   si.wall_mountable,
+  si.eldoria_reward,
   si.sort_order
 `;
 
@@ -490,9 +493,9 @@ export function syncShopCatalog(db: AppDatabase): void {
     INSERT INTO shop_items (
       id, name, description, price, category, icon_key, icon_url,
       stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
-      sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, sort_order
+      sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, eldoria_reward, sort_order
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.name ELSE excluded.name END,
       description = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.description ELSE excluded.description END,
@@ -512,6 +515,7 @@ export function syncShopCatalog(db: AppDatabase): void {
       daily_passive_bonus = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.daily_passive_bonus ELSE excluded.daily_passive_bonus END,
       tradable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.tradable ELSE excluded.tradable END,
       wall_mountable = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.wall_mountable ELSE excluded.wall_mountable END,
+      eldoria_reward = CASE WHEN shop_items.admin_customized = 1 THEN shop_items.eldoria_reward ELSE excluded.eldoria_reward END,
       sort_order = excluded.sort_order,
       updated_at = datetime('now')
   `);
@@ -538,6 +542,7 @@ export function syncShopCatalog(db: AppDatabase): void {
         item.daily_passive_bonus,
         item.tradable ? 1 : 0,
         item.category === 'collectible' && item.wall_mountable ? 1 : 0,
+        item.eldoria_reward ? 1 : 0,
         item.sort_order
       );
     }
@@ -2079,6 +2084,7 @@ export function createShopItemForAdmin(
     daily_passive_bonus?: unknown;
     tradable?: unknown;
     wall_mountable?: unknown;
+    eldoria_reward?: unknown;
     effect_type?: unknown;
     effect_payload?: unknown;
   }
@@ -2166,6 +2172,11 @@ export function createShopItemForAdmin(
   }
   const wallMountable = category === 'collectible' && rawWallMountable;
 
+  const eldoriaReward = payload.eldoria_reward === undefined ? false : payload.eldoria_reward;
+  if (typeof eldoriaReward !== 'boolean') {
+    throw new AppError(400, 'Поле «Награда в Элдории» (eldoria_reward) должно быть логическим значением.');
+  }
+
   const explicitIdRaw =
     typeof payload.id === 'string' && payload.id.trim().length > 0 ? payload.id.trim() : null;
   if (explicitIdRaw !== null && !VALID_ITEM_ID_RE.test(explicitIdRaw)) {
@@ -2212,9 +2223,9 @@ export function createShopItemForAdmin(
       `INSERT INTO shop_items (
          id, name, description, price, category, icon_key, icon_url,
          stackable, max_per_user, stock_remaining, effect_type, effect_payload, usable, is_active,
-         sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, sort_order, admin_customized
+         sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, eldoria_reward, sort_order, admin_customized
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
     ).run(
       finalId,
       name,
@@ -2234,6 +2245,7 @@ export function createShopItemForAdmin(
       parsedPassiveBonus,
       tradable ? 1 : 0,
       wallMountable ? 1 : 0,
+      eldoriaReward ? 1 : 0,
       nextSortOrder
     );
 
@@ -2274,6 +2286,7 @@ export function updateShopItemForAdmin(
     daily_passive_bonus?: unknown;
     tradable?: unknown;
     wall_mountable?: unknown;
+    eldoria_reward?: unknown;
     effect_type?: unknown;
     effect_payload?: unknown;
   }
@@ -2283,7 +2296,7 @@ export function updateShopItemForAdmin(
   const tx = db.transaction(() => {
     const existing = db
       .prepare(
-        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, effect_type, effect_payload, usable
+        `SELECT id, name, description, category, icon_key, icon_url, price, is_active, max_per_user, stock_remaining, sellable, sell_price, daily_passive_bonus, tradable, wall_mountable, eldoria_reward, effect_type, effect_payload, usable
          FROM shop_items
          WHERE id = ?`
       )
@@ -2304,6 +2317,7 @@ export function updateShopItemForAdmin(
           daily_passive_bonus: number;
           tradable: number;
           wall_mountable: number;
+          eldoria_reward: number;
           effect_type: string;
           effect_payload: string;
           usable: number;
@@ -2433,6 +2447,17 @@ export function updateShopItemForAdmin(
       nextWallMountable = 0;
     }
 
+    let nextEldoriaReward = existing.eldoria_reward;
+    if (updates.eldoria_reward !== undefined) {
+      if (typeof updates.eldoria_reward !== 'boolean') {
+        throw new AppError(
+          400,
+          'Поле «Награда в Элдории» (eldoria_reward) должно быть логическим значением.'
+        );
+      }
+      nextEldoriaReward = updates.eldoria_reward ? 1 : 0;
+    }
+
     let nextEffectType = existing.effect_type;
     let nextEffectPayload = existing.effect_payload;
     if (
@@ -2490,6 +2515,7 @@ export function updateShopItemForAdmin(
            daily_passive_bonus = ?,
            tradable = ?,
            wall_mountable = ?,
+           eldoria_reward = ?,
            effect_type = ?,
            effect_payload = ?,
            usable = ?,
@@ -2511,6 +2537,7 @@ export function updateShopItemForAdmin(
       nextPassiveBonus,
       nextTradable,
       nextWallMountable,
+      nextEldoriaReward,
       nextEffectType,
       nextEffectPayload,
       nextUsable,

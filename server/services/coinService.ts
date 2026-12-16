@@ -147,6 +147,12 @@ function enrichTransactionRow(row: CoinTransactionDTO): CoinTransactionDTO {
       related_game_title: null,
     };
   }
+  if (row.related_game_id === 'idle_rpg') {
+    return {
+      ...row,
+      related_game_title: 'Хроники Элдории (Idle RPG)',
+    };
+  }
   const meta = getMiniGameMetadata(row.related_game_id);
   return {
     ...row,

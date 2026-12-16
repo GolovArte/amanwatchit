@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout, ToastProvider } from './components/Layout';
@@ -7,21 +7,55 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
 import { AuthPage } from './features/auth/AuthPage';
-import { RequestsPage } from './features/requests/RequestsPage';
-import { CatalogPage } from './features/catalog/CatalogPage';
-import { AuctionListPage } from './features/auction/AuctionListPage';
-import { AuctionDetailPage } from './features/auction/AuctionDetailPage';
-import { ProfilePage } from './features/profile/ProfilePage';
-import { AdminPage } from './features/admin/AdminPage';
-import { AboutPage } from './features/about/AboutPage';
-import { TermsPage } from './features/terms/TermsPage';
 import { FirstLoginTermsModal } from './features/terms/FirstLoginTermsModal';
-import { WinnersPage } from './features/winners/WinnersPage';
-import { WatchedPage } from './features/watched/WatchedPage';
-import { CalendarPage } from './features/calendar/CalendarPage';
-import { EarnCoinsPage } from './features/minigames/EarnCoinsPage';
-import { ShopPage } from './features/shop/ShopPage';
-import { DenPage } from './features/den/DenPage';
+import { ReleaseAnnouncementOverlay } from './features/release/ReleaseAnnouncementOverlay';
+import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
+
+const RequestsPage = React.lazy(() =>
+  import('./features/requests/RequestsPage').then((m) => ({ default: m.RequestsPage }))
+);
+const CatalogPage = React.lazy(() =>
+  import('./features/catalog/CatalogPage').then((m) => ({ default: m.CatalogPage }))
+);
+const AuctionListPage = React.lazy(() =>
+  import('./features/auction/AuctionListPage').then((m) => ({ default: m.AuctionListPage }))
+);
+const AuctionDetailPage = React.lazy(() =>
+  import('./features/auction/AuctionDetailPage').then((m) => ({ default: m.AuctionDetailPage }))
+);
+const ProfilePage = React.lazy(() =>
+  import('./features/profile/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
+const AdminPage = React.lazy(() =>
+  import('./features/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const AboutPage = React.lazy(() =>
+  import('./features/about/AboutPage').then((m) => ({ default: m.AboutPage }))
+);
+const TermsPage = React.lazy(() =>
+  import('./features/terms/TermsPage').then((m) => ({ default: m.TermsPage }))
+);
+const WinnersPage = React.lazy(() =>
+  import('./features/winners/WinnersPage').then((m) => ({ default: m.WinnersPage }))
+);
+const WatchedPage = React.lazy(() =>
+  import('./features/watched/WatchedPage').then((m) => ({ default: m.WatchedPage }))
+);
+const CalendarPage = React.lazy(() =>
+  import('./features/calendar/CalendarPage').then((m) => ({ default: m.CalendarPage }))
+);
+const EarnCoinsPage = React.lazy(() =>
+  import('./features/minigames/EarnCoinsPage').then((m) => ({ default: m.EarnCoinsPage }))
+);
+const ShopPage = React.lazy(() =>
+  import('./features/shop/ShopPage').then((m) => ({ default: m.ShopPage }))
+);
+const DenPage = React.lazy(() =>
+  import('./features/den/DenPage').then((m) => ({ default: m.DenPage }))
+);
+const IdleRpgPage = React.lazy(() =>
+  import('./features/idleRpg/IdleRpgPage').then((m) => ({ default: m.IdleRpgPage }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -83,115 +117,128 @@ export default function App() {
           <AuthProvider>
             <SiteThemeProvider>
               <ToastProvider>
-                <AppLiveSync />
-                <FirstLoginTermsModal />
-                <Routes>
-              <Route element={<Layout />}>
-                <Route path="/" element={<RootRedirect />} />
-                <Route path="/login" element={<AuthPage mode="login" />} />
-                <Route path="/register" element={<AuthPage mode="register" />} />
-                <Route path="/register-premium" element={<AuthPage mode="register-premium" />} />
-                <Route path="/about" element={<AboutPage />} />
-                <Route path="/terms" element={<TermsPage />} />
-                <Route
-                  path="/requests"
-                  element={
-                    <RequireAuth>
-                      <RequestsPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/catalog"
-                  element={
-                    <RequireAuth>
-                      <CatalogPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/auction"
-                  element={
-                    <RequireAuth>
-                      <AuctionListPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/auction/:id"
-                  element={
-                    <RequireAuth>
-                      <AuctionDetailPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/winners"
-                  element={
-                    <RequireAuth>
-                      <WinnersPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/watched"
-                  element={
-                    <RequireAuth>
-                      <WatchedPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/calendar"
-                  element={
-                    <RequireAuth>
-                      <CalendarPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/earn"
-                  element={
-                    <RequireAuth>
-                      <EarnCoinsPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/shop"
-                  element={
-                    <RequireAuth>
-                      <ShopPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/den"
-                  element={
-                    <RequireAuth>
-                      <DenPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/profile"
-                  element={
-                    <RequireAuth>
-                      <ProfilePage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/admin"
-                  element={
-                    <RequireAdmin>
-                      <AdminPage />
-                    </RequireAdmin>
-                  }
-                />
-                <Route path="*" element={<RootRedirect />} />
-              </Route>
-            </Routes>
+                <EldoriaPortalProvider>
+                  <AppLiveSync />
+                  <FirstLoginTermsModal />
+                  <ReleaseAnnouncementOverlay />
+                  <Suspense fallback={<FullPageLoader />}>
+                    <Routes>
+                      <Route element={<Layout />}>
+                        <Route path="/" element={<RootRedirect />} />
+                        <Route path="/login" element={<AuthPage mode="login" />} />
+                        <Route path="/register" element={<AuthPage mode="register" />} />
+                        <Route path="/register-premium" element={<AuthPage mode="register-premium" />} />
+                        <Route path="/about" element={<AboutPage />} />
+                        <Route path="/terms" element={<TermsPage />} />
+                        <Route
+                          path="/requests"
+                          element={
+                            <RequireAuth>
+                              <RequestsPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/catalog"
+                          element={
+                            <RequireAuth>
+                              <CatalogPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/auction"
+                          element={
+                            <RequireAuth>
+                              <AuctionListPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/auction/:id"
+                          element={
+                            <RequireAuth>
+                              <AuctionDetailPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/winners"
+                          element={
+                            <RequireAuth>
+                              <WinnersPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/watched"
+                          element={
+                            <RequireAuth>
+                              <WatchedPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/calendar"
+                          element={
+                            <RequireAuth>
+                              <CalendarPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/earn"
+                          element={
+                            <RequireAuth>
+                              <EarnCoinsPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/shop"
+                          element={
+                            <RequireAuth>
+                              <ShopPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/den"
+                          element={
+                            <RequireAuth>
+                              <DenPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/rpg"
+                          element={
+                            <RequireAuth>
+                              <IdleRpgPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/profile"
+                          element={
+                            <RequireAuth>
+                              <ProfilePage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/admin"
+                          element={
+                            <RequireAdmin>
+                              <AdminPage />
+                            </RequireAdmin>
+                          }
+                        />
+                        <Route path="*" element={<RootRedirect />} />
+                      </Route>
+                    </Routes>
+                  </Suspense>
+                </EldoriaPortalProvider>
               </ToastProvider>
             </SiteThemeProvider>
           </AuthProvider>

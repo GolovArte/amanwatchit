@@ -137,6 +137,78 @@ const CONSUMABLE_ICON_PRESETS: readonly ShopIconPreset[] = [
  * Keeping image imports strictly in this client module ensures Vite bundles and hashes
  * assets for production builds while preventing `tsx` on the server from importing `.jpg` files.
  */
+const RPG_RELIC_ICON_PRESETS: readonly ShopIconPreset[] = [
+  {
+    key: 'rpg_relic_emblem',
+    label: 'Печать Стража',
+    src: svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" rx="2" fill="#121824"/>
+  <rect x="3" y="2" width="10" height="2" fill="#D4A853"/>
+  <rect x="2" y="4" width="12" height="5" fill="#3B82F6"/>
+  <rect x="3" y="9" width="10" height="2" fill="#2563EB"/>
+  <rect x="5" y="11" width="6" height="2" fill="#1D4ED8"/>
+  <rect x="7" y="13" width="2" height="1" fill="#D4A853"/>
+  <rect x="7" y="4" width="2" height="7" fill="#FDE68A"/>
+  <rect x="5" y="6" width="6" height="2" fill="#FDE68A"/>
+  <rect x="3" y="4" width="1" height="5" fill="#D4A853"/>
+  <rect x="12" y="4" width="1" height="5" fill="#D4A853"/>
+</svg>`),
+  },
+  {
+    key: 'rpg_relic_amber',
+    label: 'Янтарь Рощи',
+    src: svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" rx="2" fill="#0F1D17"/>
+  <rect x="7" y="2" width="2" height="2" fill="#FDE68A"/>
+  <rect x="5" y="4" width="6" height="2" fill="#F59E0B"/>
+  <rect x="4" y="6" width="8" height="4" fill="#D97706"/>
+  <rect x="5" y="10" width="6" height="2" fill="#B45309"/>
+  <rect x="7" y="12" width="2" height="2" fill="#92400E"/>
+  <rect x="6" y="5" width="2" height="3" fill="#FEF3C7"/>
+  <rect x="7" y="8" width="2" height="2" fill="#22C55E"/>
+  <rect x="3" y="3" width="1" height="1" fill="#4ADE80"/>
+  <rect x="12" y="11" width="1" height="1" fill="#4ADE80"/>
+</svg>`),
+  },
+  {
+    key: 'rpg_relic_crown',
+    label: 'Обсидиановая корона',
+    src: svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" rx="2" fill="#12121D"/>
+  <rect x="2" y="5" width="2" height="5" fill="#334155"/>
+  <rect x="7" y="3" width="2" height="7" fill="#475569"/>
+  <rect x="12" y="5" width="2" height="5" fill="#334155"/>
+  <rect x="2" y="10" width="12" height="3" fill="#1E293B"/>
+  <rect x="4" y="7" width="3" height="3" fill="#334155"/>
+  <rect x="9" y="7" width="3" height="3" fill="#334155"/>
+  <rect x="7" y="6" width="2" height="2" fill="#38BDF8"/>
+  <rect x="4" y="11" width="2" height="1" fill="#A855F7"/>
+  <rect x="10" y="11" width="2" height="1" fill="#A855F7"/>
+  <rect x="7" y="11" width="2" height="1" fill="#38BDF8"/>
+</svg>`),
+  },
+  {
+    key: 'rpg_relic_dragon_scale',
+    label: 'Чешуя дракона',
+    src: svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" rx="2" fill="#1C0E0D"/>
+  <rect x="6" y="2" width="4" height="2" fill="#FBBF24"/>
+  <rect x="4" y="4" width="8" height="3" fill="#EA580C"/>
+  <rect x="3" y="7" width="10" height="4" fill="#DC2626"/>
+  <rect x="4" y="11" width="8" height="2" fill="#991B1B"/>
+  <rect x="6" y="13" width="4" height="1" fill="#7F1D1D"/>
+  <rect x="6" y="5" width="2" height="4" fill="#FDE047"/>
+  <rect x="8" y="8" width="2" height="2" fill="#FB923C"/>
+  <rect x="2" y="3" width="1" height="1" fill="#FBBF24"/>
+  <rect x="13" y="4" width="1" height="1" fill="#F97316"/>
+</svg>`),
+  },
+];
+
 export const STANDARD_SHOP_ICON_PRESETS: readonly ShopIconPreset[] = [
   { key: 'pepega', label: 'Классическая', src: pepegaIconUrl },
   { key: 'pepega_gold', label: 'Золотая', src: pepegaGoldIconUrl },
@@ -146,6 +218,7 @@ export const STANDARD_SHOP_ICON_PRESETS: readonly ShopIconPreset[] = [
   { key: 'pepega_shadow', label: 'Теневая', src: pepegaShadowIconUrl },
   { key: 'pepega_sakura', label: 'Сакура', src: pepegaSakuraIconUrl },
   ...CONSUMABLE_ICON_PRESETS,
+  ...RPG_RELIC_ICON_PRESETS,
 ];
 
 const SHOP_ITEM_ICON_MAP: Record<string, string> = Object.fromEntries(

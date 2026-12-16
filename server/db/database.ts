@@ -53,6 +53,7 @@ export function runMigrations(db: AppDatabase): void {
       is_active INTEGER NOT NULL DEFAULT 1,
       terms_accepted INTEGER NOT NULL DEFAULT 1,
       new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
+      last_seen_release_id TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -365,6 +366,8 @@ export function runMigrations(db: AppDatabase): void {
       sell_price INTEGER NOT NULL DEFAULT 0 CHECK (sell_price >= 0),
       daily_passive_bonus INTEGER NOT NULL DEFAULT 0 CHECK (daily_passive_bonus >= 0),
       tradable INTEGER NOT NULL DEFAULT 1 CHECK (tradable IN (0, 1)),
+      wall_mountable INTEGER NOT NULL DEFAULT 0 CHECK (wall_mountable IN (0, 1)),
+      eldoria_reward INTEGER NOT NULL DEFAULT 0 CHECK (eldoria_reward IN (0, 1)),
       admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1)),
       sort_order INTEGER NOT NULL DEFAULT 100,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -617,6 +620,9 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!userCols.some((c) => c.name === 'new_year_theme_enabled')) {
     db.exec('ALTER TABLE users ADD COLUMN new_year_theme_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userCols.some((c) => c.name === 'last_seen_release_id')) {
+    db.exec('ALTER TABLE users ADD COLUMN last_seen_release_id TEXT');
   }
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
@@ -906,6 +912,21 @@ export function runMigrations(db: AppDatabase): void {
       'ALTER TABLE shop_items ADD COLUMN wall_mountable INTEGER NOT NULL DEFAULT 0 CHECK (wall_mountable IN (0, 1))'
     );
   }
+  if (!shopItemCols.some((c) => c.name === 'eldoria_reward')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN eldoria_reward INTEGER NOT NULL DEFAULT 0 CHECK (eldoria_reward IN (0, 1))'
+    );
+    db.exec(`
+      UPDATE shop_items
+      SET eldoria_reward = 1
+      WHERE id IN (
+        'idle_relic_iron_emblem',
+        'idle_relic_forest_amber',
+        'idle_relic_obsidian_crown',
+        'idle_relic_dragon_scale'
+      )
+    `);
+  }
 
   // Migrate legacy count-multiplier items to configurable percentage bonus (default +10%)
   db.prepare(
@@ -1053,6 +1074,91 @@ export function runMigrations(db: AppDatabase): void {
     WHERE amount != CAST(ROUND(amount) AS INTEGER);
   `);
 
-  // Idempotent sync of built-in declarative shop items (e.g., 'pepega')
+  // Pixel Fantasy Idle RPG tables (separate hero state, in-game RPG equipment inventory, and quest progress)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS idle_rpg_heroes (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      character_name TEXT NOT NULL DEFAULT '',
+      gender TEXT NOT NULL DEFAULT 'male' CHECK (gender IN ('male', 'female')),
+      backstory_id TEXT NOT NULL DEFAULT 'warrior_citadel_oath',
+      character_created INTEGER NOT NULL DEFAULT 0 CHECK (character_created IN (0, 1)),
+      level INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1),
+      xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+      hp INTEGER NOT NULL DEFAULT 100 CHECK (hp >= 0),
+      gold INTEGER NOT NULL DEFAULT 45 CHECK (gold >= 0),
+      location_id TEXT NOT NULL DEFAULT 'oakshield_citadel',
+      battles_won INTEGER NOT NULL DEFAULT 0 CHECK (battles_won >= 0),
+      quests_completed_count INTEGER NOT NULL DEFAULT 0 CHECK (quests_completed_count >= 0),
+      last_tick_at_ms INTEGER NOT NULL DEFAULT 0,
+      log_json TEXT NOT NULL DEFAULT '[]',
+      active_combat_json TEXT,
+      held_talismans_json TEXT NOT NULL DEFAULT '[]',
+      vaulted_talismans_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_inventory (
+      instance_id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      template_id TEXT NOT NULL,
+      equipped_slot TEXT CHECK (equipped_slot IS NULL OR equipped_slot IN ('weapon', 'offhand', 'armor', 'helm', 'accessory')),
+      acquired_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_inventory_user ON idle_rpg_inventory(user_id);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_quests (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      quest_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+      stage_id TEXT NOT NULL,
+      kills_done INTEGER NOT NULL DEFAULT 0 CHECK (kills_done >= 0),
+      last_outcome_json TEXT,
+      completed_date TEXT,
+      accepted_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, quest_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_quests_user ON idle_rpg_quests(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_quest_rewards (
+      quest_id TEXT PRIMARY KEY,
+      site_coins INTEGER NOT NULL DEFAULT 0 CHECK (site_coins >= 0),
+      site_inventory_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL,
+      updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_username TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
+  const rpgHeroCols = db
+    .prepare('PRAGMA table_info(idle_rpg_heroes)')
+    .all() as Array<{ name: string }>;
+  if (!rpgHeroCols.some((c) => c.name === 'character_name')) {
+    db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN character_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'gender')) {
+    db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN gender TEXT NOT NULL DEFAULT 'male'");
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'backstory_id')) {
+    db.exec(
+      "ALTER TABLE idle_rpg_heroes ADD COLUMN backstory_id TEXT NOT NULL DEFAULT 'warrior_citadel_oath'"
+    );
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'character_created')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN character_created INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'active_combat_json')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN active_combat_json TEXT');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'held_talismans_json')) {
+    db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN held_talismans_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'vaulted_talismans_json')) {
+    db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN vaulted_talismans_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
   syncShopCatalog(db);
 }

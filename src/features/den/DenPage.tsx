@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Flame,
   Frame,
   Home,
   Image as ImageIcon,
@@ -29,6 +30,8 @@ import {
   type DenWallPlacementDTO,
 } from '../../types';
 import { resolveShopItemIconUrl } from '../shop/shopItemIcons';
+import { PixelHeroSprite } from '../idleRpg/PixelSprites';
+import { useEldoriaPortal } from '../idleRpg/EldoriaPortalTransition';
 import { DenArmchairForeground, DenFireplaceWallBackdrop } from './DenRoomScene';
 
 const MIN_X_PERCENT = 2;
@@ -148,7 +151,9 @@ export function DenPage() {
   const { user } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
+  const { isDiving, isTransitioning, startEldoriaPortal } = useEldoriaPortal();
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const wallRef = useRef<HTMLDivElement | null>(null);
   const collectionSectionRef = useRef<HTMLElement | null>(null);
   const [viewedUserId, setViewedUserId] = useState<number | null>(null);
@@ -159,6 +164,7 @@ export function DenPage() {
   const [draftWidthById, setDraftWidthById] = useState<Record<number, number>>({});
   const [addingItemId, setAddingItemId] = useState<string | null>(null);
   const [wallSize, setWallSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [ownTrayHeight, setOwnTrayHeight] = useState<number>(280);
   const [aspectRatioByArtKey, setAspectRatioByArtKey] = useState<Record<string, number>>({});
 
   useEffect(() => {
@@ -183,6 +189,24 @@ export function DenPage() {
   const activeUserId = viewedUserId ?? user?.id ?? null;
   const isViewingOwnDen = activeUserId === null || activeUserId === user?.id;
 
+  useEffect(() => {
+    if (!isViewingOwnDen) return;
+    const el = collectionSectionRef.current;
+    if (!el) return;
+
+    const syncHeight = () => {
+      const nextHeight = Math.round(el.getBoundingClientRect().height);
+      if (nextHeight > 0) {
+        setOwnTrayHeight((prev) => (Math.abs(prev - nextHeight) > 1 ? nextHeight : prev));
+      }
+    };
+
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isViewingOwnDen]);
+
   const playersQuery = useQuery({
     queryKey: ['den-players'],
     queryFn: api.getDenPlayers,
@@ -204,6 +228,22 @@ export function DenPage() {
   const activeDenQuery = isViewingOwnDen ? ownDenQuery : visitedDenQuery;
   const placements = activeDenQuery.data?.placements ?? [];
   const availableItems = isViewingOwnDen ? (ownDenQuery.data?.available_items ?? []) : [];
+  const denHero = activeDenQuery.data?.rpg_hero ?? null;
+
+  const handleStartAdventure = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (isTransitioning) return;
+    const stageEl = stageRef.current;
+    if (stageEl) {
+      const rect = stageEl.getBoundingClientRect();
+      startEldoriaPortal({
+        xPx: rect.left + rect.width * 0.5,
+        yPx: rect.top + rect.height * 0.7634,
+      });
+    } else {
+      startEldoriaPortal();
+    }
+  };
 
   const viewedOwnerUsername = isViewingOwnDen
     ? (user?.username ?? 'гость')
@@ -435,8 +475,8 @@ export function DenPage() {
     <div className="space-y-6 pb-8">
       {/* Greeting Header & Player Room Switcher */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="space-y-1.5 min-w-0">
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#F5F3EE]">
+        <div className="space-y-1.5 min-w-0 flex-1 lg:min-h-[86px] flex flex-col justify-end">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#F5F3EE] truncate">
             {isViewingOwnDen ? (
               <>
                 Добро пожаловать в Берлогу,{' '}
@@ -449,9 +489,9 @@ export function DenPage() {
               </>
             )}
           </h1>
-          <p className="text-sm text-[#9A968E] max-w-2xl">
+          <p className="text-sm text-[#9A968E] max-w-2xl min-h-[2.5rem] line-clamp-2">
             {isViewingOwnDen
-              ? 'Уютное место у камина, где в будущем появится ваша личная idle-игра. А пока можно развесить любимые коллекционные картины на стене — любых форматов и размеров.'
+              ? 'Уютное место у камина: здесь можно развесить коллекционные картины на стене и отправиться через пламя очага в Элдорию.'
               : `Вы в гостях у ${viewedOwnerUsername} — нажмите на любую картину на стене, чтобы рассмотреть её поближе.`}
           </p>
         </div>
@@ -459,19 +499,19 @@ export function DenPage() {
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {/* Player Room Switcher */}
           {players.length > 0 && (
-            <div className="inline-flex items-center rounded-lg border border-white/15 bg-[#141419]/85 p-1 gap-1">
+            <div className="inline-flex items-center h-10 rounded-lg border border-white/15 bg-[#141419]/85 px-1 gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => handleCycleRoom(-1)}
                 disabled={players.length <= 1}
                 aria-label="Предыдущая комната игрока"
                 title="Предыдущий игрок"
-                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
 
-              <label className="inline-flex items-center gap-1.5 px-1.5 text-xs text-[#9A968E]">
+              <label className="inline-flex items-center gap-1.5 px-1.5 text-xs text-[#9A968E] shrink-0">
                 <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
                 <select
                   aria-label="Выбрать Берлогу игрока"
@@ -482,7 +522,7 @@ export function DenPage() {
                       handleSelectRoom(id);
                     }
                   }}
-                  className="bg-transparent text-sm font-medium text-[#F5F3EE] focus:outline-none cursor-pointer pr-1 max-w-[190px]"
+                  className="bg-transparent text-sm font-medium text-[#F5F3EE] focus:outline-none cursor-pointer pr-1 w-[152px] truncate"
                 >
                   {players.map((player) => (
                     <option
@@ -490,10 +530,7 @@ export function DenPage() {
                       value={player.id}
                       className="bg-[#141419] text-[#F5F3EE]"
                     >
-                      {player.is_current_user
-                        ? `Моя Берлога (${player.username})`
-                        : player.username}
-                      {player.placed_count > 0 ? ` · ${player.placed_count} карт.` : ''}
+                      {player.is_current_user ? 'Моя Берлога' : player.username}
                     </option>
                   ))}
                 </select>
@@ -505,7 +542,7 @@ export function DenPage() {
                 disabled={players.length <= 1}
                 aria-label="Следующая комната игрока"
                 title="Следующий игрок"
-                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+                className="p-1.5 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer shrink-0"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -525,10 +562,10 @@ export function DenPage() {
                   return next;
                 });
               }}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-2 w-[196px] h-10 px-4 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isEditingWall
-                  ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E]'
-                  : 'border border-white/15 bg-[#141419]/80 hover:border-[#D4A853]/55 hover:text-[#D4A853] text-[#F5F3EE]'
+                  ? 'border-[#D4A853] bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E]'
+                  : 'border-white/15 bg-[#141419]/80 hover:border-[#D4A853]/55 hover:text-[#D4A853] text-[#F5F3EE]'
               }`}
             >
               {isEditingWall ? (
@@ -553,7 +590,7 @@ export function DenPage() {
                   setViewedUserId(null);
                 }
               }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 w-[196px] h-10 px-4 rounded-lg border border-[#D4A853] bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Home className="w-4 h-4 shrink-0" />
               <span>В свою Берлогу</span>
@@ -565,6 +602,7 @@ export function DenPage() {
       {/* Cozy Fireside Room Stage */}
       <section className="space-y-3">
         <div
+          ref={stageRef}
           className="relative w-full aspect-video rounded-2xl border border-[#D4A853]/20 bg-[#140E0B] overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
           onClick={() => {
             if (isEditingWall) {
@@ -572,10 +610,38 @@ export function DenPage() {
             }
           }}
         >
-          {/* Layer 1: Castle Hall Fireplace & Stone Wall Scene */}
-          <DenFireplaceWallBackdrop />
+          {/* Animated camera wrapper that dives straight into the fireplace hearth on portal trigger */}
+          <div
+            className="absolute inset-0 will-change-transform"
+            style={{
+              transformOrigin: '50% 76.34%',
+              transform: isDiving ? 'scale(5.4)' : 'scale(1)',
+              filter: isDiving ? 'brightness(1.55) saturate(1.3)' : 'none',
+              transition: isDiving
+                ? 'transform 880ms cubic-bezier(0.55, 0.04, 0.85, 0.22), filter 880ms ease-in'
+                : 'none',
+            }}
+          >
+            {/* Layer 1: Castle Hall Fireplace & Stone Wall Scene */}
+            <DenFireplaceWallBackdrop />
 
-          {/* Layer 2: Expanded Interactive Gallery Wall Area spanning the castle stone wall */}
+            {/* Intensifying hearth blaze inside firebox during camera dive */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-[15] transition-opacity duration-500"
+              style={{
+                left: '41.94%',
+                top: '64.56%',
+                width: '16.13%',
+                height: '23.56%',
+                opacity: isDiving ? 1 : 0,
+                background:
+                  'radial-gradient(ellipse at 50% 62%, rgba(255,252,224,0.98) 0%, rgba(255,190,64,0.9) 42%, rgba(249,102,20,0.68) 76%, transparent 100%)',
+                mixBlendMode: 'screen',
+              }}
+            />
+
+            {/* Layer 2: Expanded Interactive Gallery Wall Area spanning the castle stone wall */}
           <div
             ref={wallRef}
             className={`absolute top-[13.5%] bottom-[46.5%] left-[5%] right-[5%] z-10 [container-type:size] transition-colors ${
@@ -805,9 +871,63 @@ export function DenPage() {
             })}
           </div>
 
-          {/* Layer 3: Cozy Armchair in foreground facing the hearth */}
-          <div className="absolute inset-0 z-20 pointer-events-none">
-            <DenArmchairForeground />
+            {/* Layer 3: Cozy Armchair in foreground facing the hearth */}
+            <div className="absolute inset-0 z-20 pointer-events-none">
+              <DenArmchairForeground />
+            </div>
+
+            {/* Layer 4: Player's Created RPG Hero standing in the bottom-right corner of the Den */}
+            {denHero && (
+              <div
+                className={`group absolute bottom-[1.5%] right-[3.5%] sm:right-[4.5%] w-[16%] sm:w-[15%] z-20 select-none ${
+                  isEditingWall ? 'pointer-events-none opacity-80' : 'pointer-events-auto'
+                }`}
+              >
+                {/* Ground contact shadow under boots */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-[2%] left-[12%] right-[12%] h-[11%] rounded-full bg-black/70 blur-[7px]"
+                />
+                {/* Warm hearth rim-light reflected from the fireplace on the left */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-[12%] rounded-full bg-amber-500/15 blur-xl opacity-70"
+                />
+                <PixelHeroSprite
+                  classId={denHero.class_id}
+                  gender={denHero.gender}
+                  className="relative w-full h-auto block -scale-x-100 drop-shadow-[0_12px_18px_rgba(0,0,0,0.82)] transition-transform duration-300 group-hover:-translate-y-0.5"
+                />
+                {!isEditingWall && (
+                  <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 px-2.5 py-1 rounded-md bg-[#0B0B0E]/92 border border-[#D4A853]/30 text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap shadow-xl">
+                    <span className="text-[#F5F3EE] font-semibold">{denHero.character_name}</span>
+                    <span className="text-[#9A968E]">
+                      {' '}
+                      · {denHero.class_name} · Ур. {denHero.level}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Layer 5: Entrance to Eldoria right under the fireplace hearth */}
+            {!isEditingWall && (
+              <div
+                className={`absolute bottom-[2.2%] sm:bottom-[3%] left-1/2 -translate-x-1/2 z-30 transition-opacity duration-200 ${
+                  isDiving ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={isTransitioning}
+                  onClick={handleStartAdventure}
+                  className="group inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-2 rounded-lg border border-[#F59E0B]/65 bg-gradient-to-b from-[#2A1307]/92 via-[#1D0C05]/95 to-[#120703]/95 text-[#FFE8B0] hover:text-[#FFF8E2] hover:border-[#FBBF24] hover:from-[#431B08]/95 hover:to-[#1F0C04]/95 shadow-[0_6px_22px_rgba(0,0,0,0.78),0_0_20px_rgba(249,115,22,0.34)] hover:shadow-[0_8px_26px_rgba(0,0,0,0.85),0_0_28px_rgba(251,146,60,0.62)] text-[11px] sm:text-sm font-semibold tracking-wide transition-all duration-200 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FB923C] group-hover:text-[#FDE047] transition-colors shrink-0" />
+                  <span>Начать приключение</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -940,8 +1060,8 @@ export function DenPage() {
         )}
       </section>
 
-      {/* Collectible Wall Tray (only visible in your own Den) */}
-      {isViewingOwnDen && (
+      {/* Collectible Wall Tray (only visible in your own Den; height preserved when visiting others to prevent layout shift) */}
+      {isViewingOwnDen ? (
       <section
         ref={collectionSectionRef}
         className="scroll-mt-20 rounded-2xl border border-white/10 bg-[#141419]/65 backdrop-blur-md p-5 space-y-4"
@@ -1041,6 +1161,8 @@ export function DenPage() {
           </div>
         )}
       </section>
+      ) : (
+        <div aria-hidden="true" style={{ minHeight: `${ownTrayHeight}px` }} />
       )}
 
       {/* Clean Lightbox Modal when clicking a picture in view mode */}

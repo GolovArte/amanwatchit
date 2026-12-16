@@ -4,6 +4,7 @@ export * from './auctionModes';
 export * from './minigames';
 export * from './shop';
 export * from './den';
+export * from './idleRpg';
 
 export type UserRole = 'user' | 'premium' | 'admin';
 
@@ -41,6 +42,7 @@ export interface UserDTO {
   daily_bonus_claimed_today?: boolean;
   terms_accepted?: boolean;
   new_year_theme_enabled?: boolean;
+  last_seen_release_id?: string | null;
 }
 
 export function hasActivePremiumPrivileges(user: UserDTO | null | undefined): boolean {

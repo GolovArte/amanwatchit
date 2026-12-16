@@ -16,6 +16,7 @@ interface AuthContextValue {
   updateBalanceLocal: (newBalance: number) => void;
   updatePersonalNewYearThemeLocal: (enabled: boolean) => void;
   acceptTerms: () => Promise<void>;
+  acknowledgeRelease: (releaseId: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -176,6 +177,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
   }, [queryClient]);
 
+  const acknowledgeRelease = useCallback(
+    async (releaseId: string) => {
+      setUser((prev) => (prev ? { ...prev, last_seen_release_id: releaseId } : prev));
+      queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
+        prev ? { ...prev, last_seen_release_id: releaseId } : prev
+      );
+      try {
+        const updated = await api.acknowledgeRelease(releaseId);
+        setUser(updated);
+        queryClient.setQueryData(['me'], updated);
+      } catch (err) {
+        console.error('[acknowledge-release]', err);
+      }
+    },
+    [queryClient]
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -190,6 +208,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateBalanceLocal,
       updatePersonalNewYearThemeLocal,
       acceptTerms,
+      acknowledgeRelease,
     }),
     [
       user,
@@ -204,6 +223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateBalanceLocal,
       updatePersonalNewYearThemeLocal,
       acceptTerms,
+      acknowledgeRelease,
     ]
   );
 

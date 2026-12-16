@@ -49,7 +49,7 @@ interface ItemDraft {
   effect_color: SubwayDinoColorKey;
 }
 
-type ToggleField = 'is_active' | 'sellable' | 'tradable' | 'wall_mountable';
+type ToggleField = 'is_active' | 'sellable' | 'tradable' | 'wall_mountable' | 'eldoria_reward';
 
 const SHOP_CATEGORIES: ShopItemCategory[] = ['pepega', 'collectible', 'consumable', 'cosmetic', 'boost'];
 
@@ -477,6 +477,7 @@ function CreateShopItemModal({
     sellable: boolean;
     tradable: boolean;
     wall_mountable: boolean;
+    eldoria_reward: boolean;
     effect_type: ShopItemEffectType;
     effect_payload: Record<string, unknown>;
   }) => void;
@@ -498,6 +499,7 @@ function CreateShopItemModal({
   const [sellable, setSellable] = useState(true);
   const [tradable, setTradable] = useState(true);
   const [wallMountable, setWallMountable] = useState(false);
+  const [eldoriaReward, setEldoriaReward] = useState(false);
   const [effectType, setEffectType] = useState<ShopItemEffectType>('none');
   const [targetItemId, setTargetItemId] = useState<string>(pepegaCandidates[0]?.id ?? '');
   const [effectPercent, setEffectPercent] = useState<string>('10');
@@ -615,6 +617,7 @@ function CreateShopItemModal({
       sellable,
       tradable,
       wall_mountable: category === 'collectible' ? wallMountable : false,
+      eldoria_reward: eldoriaReward,
       effect_type: effectiveEffectType,
       effect_payload: parsedEffectPayload,
     });
@@ -996,6 +999,13 @@ function CreateShopItemModal({
                   onToggle={() => setWallMountable((v) => !v)}
                 />
               )}
+              <AdminSwitch
+                label={eldoriaReward ? 'Награда в Элдории' : 'Не награда в Элдории'}
+                checked={eldoriaReward}
+                activeTone="text-[#4ADE80]"
+                ariaLabel="Сделать предмет доступным для выдачи в награду за квесты Элдории"
+                onToggle={() => setEldoriaReward((v) => !v)}
+              />
             </div>
           </div>
 
@@ -1043,6 +1053,8 @@ export function AdminShopPanel() {
     queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
     queryClient.invalidateQueries({ queryKey: ['den-state'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-rpg-quests'] });
+    queryClient.invalidateQueries({ queryKey: ['idle-rpg-state'] });
   };
 
   const createMutation = useMutation({
@@ -1081,6 +1093,7 @@ export function AdminShopPanel() {
         daily_passive_bonus?: number;
         tradable?: boolean;
         wall_mountable?: boolean;
+        eldoria_reward?: boolean;
         effect_type?: ShopItemEffectType;
         effect_payload?: Record<string, unknown>;
       };
@@ -1129,6 +1142,13 @@ export function AdminShopPanel() {
           updated.wall_mountable
             ? `Предмет «${updated.name}» теперь можно повесить на стену в Берлоге.`
             : `Предмет «${updated.name}» больше нельзя вешать на стену в Берлоге.`,
+          'success'
+        );
+      } else if (isOnlyToggle && u.eldoria_reward !== undefined) {
+        notify(
+          updated.eldoria_reward
+            ? `Предмет «${updated.name}» теперь доступен как награда за квесты Элдории.`
+            : `Предмет «${updated.name}» убран из списка наград Элдории.`,
           'success'
         );
       } else {
@@ -1479,6 +1499,14 @@ export function AdminShopPanel() {
                         onToggle={() => handleToggleBoolean(item, 'wall_mountable')}
                       />
                     )}
+                    <AdminSwitch
+                      label={item.eldoria_reward ? 'Награда в Элдории' : 'Не для Элдории'}
+                      checked={Boolean(item.eldoria_reward)}
+                      activeTone="text-[#4ADE80]"
+                      disabled={togglingKey === `${item.id}:eldoria_reward`}
+                      ariaLabel={`Доступность предмета ${item.name} в качестве награды в Элдории`}
+                      onToggle={() => handleToggleBoolean(item, 'eldoria_reward')}
+                    />
                   </div>
                 </div>
 

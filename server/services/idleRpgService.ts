@@ -1,0 +1,2343 @@
+import crypto from 'crypto';
+import type { AppDatabase } from '../db/database.ts';
+import { AppError } from '../core/errors.ts';
+import { getTodayDateKey } from './coinService.ts';
+import { computeHeroStats, getXpRequiredForNextLevel } from '../../src/idleRpg/classes.ts';
+import {
+  getBackstoryById,
+  resolveBackstoryForGender,
+  RPG_BACKSTORY_MAP,
+  RPG_STARTER_CLASS_MAP,
+} from '../../src/idleRpg/characterCreation.ts';
+import { getEquipmentById } from '../../src/idleRpg/equipment.ts';
+import { getQuestById, RPG_QUEST_LIST } from '../../src/idleRpg/quests.ts';
+import {
+  getTalismanById,
+  isValidTalismanId,
+  RPG_TALISMAN_IDS,
+} from '../../src/idleRpg/talismans.ts';
+import { getLocationById, RPG_ENEMY_MAP, RPG_NPC_MAP } from '../../src/idleRpg/world.ts';
+import {
+  EQUIPMENT_SLOT_ORDER,
+  type ActiveQuestProgressDTO,
+  type AdminRpgQuestRewardDTO,
+  type AdminRpgQuestRewardsResponseDTO,
+  type AdminRpgRewardEligibleItemDTO,
+  type EnemyDefinition,
+  type EquipmentSlot,
+  type EquipmentTemplate,
+  type IdleRpgStateDTO,
+  type IdleSummaryReportDTO,
+  type QuestCheckOutcomeDTO,
+  type QuestCompletionRewardDTO,
+  type QuestDefinition,
+  type QuestEffectiveSiteRewardDTO,
+  type RpgActiveCombatDTO,
+  type RpgBackstoryId,
+  type RpgCombatEffectDTO,
+  type RpgHeroGender,
+  type RpgInventoryItemDTO,
+  type RpgLogEntryDTO,
+  type RpgStarterClassId,
+  type RpgTalismanId,
+} from '../../src/types/idleRpg.ts';
+
+export const IDLE_RPG_TICK_INTERVAL_MS = 6_000;
+export const IDLE_RPG_MAX_OFFLINE_TICKS = 180; // Up to 18 minutes of dense combat/idle bursts per catch-up (capped for balanced progression)
+export const IDLE_RPG_MAX_INVENTORY_SIZE = 48;
+export const IDLE_RPG_SITE_COINS_DAILY_LIMIT = 30;
+export const IDLE_RPG_GAME_ID = 'idle_rpg';
+export const IDLE_RPG_MIN_BATTLE_TICKS = 2;
+export const IDLE_RPG_MAX_BATTLE_TICKS = 8;
+export const MAX_ADMIN_QUEST_SITE_COINS = 10_000;
+const MAX_LOG_ENTRIES = 60;
+
+interface QuestRewardOverrideRow {
+  quest_id: string;
+  site_coins: number;
+  site_inventory_item_id: string | null;
+  updated_by_username: string | null;
+  updated_at: string;
+}
+
+interface EligibleRewardShopItemRow {
+  id: string;
+  name: string;
+  category: string;
+  icon_key: string;
+  icon_url: string | null;
+  is_active: number;
+  sell_price: number;
+}
+
+function loadQuestRewardOverridesMap(db: AppDatabase): Map<string, QuestRewardOverrideRow> {
+  const rows = db
+    .prepare(
+      `SELECT quest_id, site_coins, site_inventory_item_id, updated_by_username, updated_at
+       FROM idle_rpg_quest_rewards`
+    )
+    .all() as QuestRewardOverrideRow[];
+  const map = new Map<string, QuestRewardOverrideRow>();
+  for (const row of rows) {
+    map.set(row.quest_id, row);
+  }
+  return map;
+}
+
+function loadEligibleRewardShopItems(db: AppDatabase): AdminRpgRewardEligibleItemDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT id, name, category, icon_key, icon_url, is_active, sell_price
+       FROM shop_items
+       WHERE eldoria_reward = 1
+       ORDER BY sort_order ASC, name ASC`
+    )
+    .all() as EligibleRewardShopItemRow[];
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    icon_key: row.icon_key,
+    icon_url: row.icon_url ?? null,
+    is_active: Boolean(row.is_active),
+    sell_price: row.sell_price ?? 0,
+  }));
+}
+
+function resolveEffectiveQuestSiteReward(
+  quest: QuestDefinition,
+  override: QuestRewardOverrideRow | undefined,
+  eligibleById: Map<string, AdminRpgRewardEligibleItemDTO>
+): QuestEffectiveSiteRewardDTO {
+  const siteCoins = override ? override.site_coins : quest.rewards.siteCoins;
+  const candidateItemId = override
+    ? override.site_inventory_item_id
+    : (quest.rewards.siteInventoryItemId ?? null);
+  const eligibleItem = candidateItemId ? eligibleById.get(candidateItemId) ?? null : null;
+
+  return {
+    site_coins: Math.max(0, siteCoins),
+    site_inventory_item_id: eligibleItem ? eligibleItem.id : null,
+    site_inventory_item_name: eligibleItem ? eligibleItem.name : null,
+  };
+}
+
+function buildAllQuestEffectiveSiteRewards(
+  db: AppDatabase
+): Record<string, QuestEffectiveSiteRewardDTO> {
+  const overrides = loadQuestRewardOverridesMap(db);
+  const eligibleItems = loadEligibleRewardShopItems(db);
+  const eligibleById = new Map(eligibleItems.map((item) => [item.id, item]));
+  const result: Record<string, QuestEffectiveSiteRewardDTO> = {};
+  for (const quest of RPG_QUEST_LIST) {
+    result[quest.id] = resolveEffectiveQuestSiteReward(
+      quest,
+      overrides.get(quest.id),
+      eligibleById
+    );
+  }
+  return result;
+}
+
+interface HeroRow {
+  user_id: number;
+  character_name: string;
+  gender: string;
+  backstory_id: string;
+  character_created: number;
+  level: number;
+  xp: number;
+  hp: number;
+  gold: number;
+  location_id: string;
+  battles_won: number;
+  quests_completed_count: number;
+  last_tick_at_ms: number;
+  log_json: string;
+  active_combat_json: string | null;
+  held_talismans_json: string;
+  vaulted_talismans_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function parseTalismanIds(raw: string | null | undefined): RpgTalismanId[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<RpgTalismanId>();
+    const out: RpgTalismanId[] = [];
+    for (const item of parsed) {
+      if (isValidTalismanId(item) && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function getEffectiveBackstoryId(hero: HeroRow): RpgBackstoryId | null {
+  if (!hero.character_created) return null;
+  return getBackstoryById(hero.backstory_id).id;
+}
+
+interface InventoryRow {
+  instance_id: string;
+  user_id: number;
+  template_id: string;
+  equipped_slot: string | null;
+  acquired_at: string;
+}
+
+interface QuestRow {
+  user_id: number;
+  quest_id: string;
+  status: 'active' | 'completed';
+  stage_id: string;
+  kills_done: number;
+  last_outcome_json: string | null;
+  completed_date: string | null;
+  accepted_at: string;
+  updated_at: string;
+}
+
+function randomIntInclusive(min: number, max: number): number {
+  if (max <= min) return min;
+  return crypto.randomInt(min, max + 1);
+}
+
+function parseLog(raw: string | null | undefined): RpgLogEntryDTO[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RpgLogEntryDTO[]).slice(0, MAX_LOG_ENTRIES) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendLog(
+  logs: RpgLogEntryDTO[],
+  kind: RpgLogEntryDTO['kind'],
+  text: string
+): RpgLogEntryDTO[] {
+  const entry: RpgLogEntryDTO = {
+    id: `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    kind,
+    text,
+  };
+  return [entry, ...logs].slice(0, MAX_LOG_ENTRIES);
+}
+
+function parseActiveCombat(raw: string | null | undefined): RpgActiveCombatDTO | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<RpgActiveCombatDTO>;
+    if (
+      !parsed ||
+      typeof parsed.enemy_id !== 'string' ||
+      typeof parsed.enemy_hp !== 'number' ||
+      typeof parsed.enemy_max_hp !== 'number' ||
+      parsed.enemy_hp <= 0 ||
+      parsed.enemy_max_hp <= 0
+    ) {
+      return null;
+    }
+    const def = RPG_ENEMY_MAP[parsed.enemy_id];
+    if (!def) return null;
+    return {
+      enemy_id: def.id,
+      enemy_name: def.name,
+      enemy_level: def.level,
+      enemy_sprite_key: def.spriteKey,
+      enemy_is_boss: Boolean(def.isBoss),
+      enemy_hp: Math.min(parsed.enemy_hp, parsed.enemy_max_hp),
+      enemy_max_hp: parsed.enemy_max_hp,
+      round: typeof parsed.round === 'number' && parsed.round >= 0 ? parsed.round : 0,
+      hero_effects: Array.isArray(parsed.hero_effects) ? parsed.hero_effects : [],
+      enemy_effects: Array.isArray(parsed.enemy_effects) ? parsed.enemy_effects : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatTickCountRu(n: number): string {
+  const mod100 = n % 100;
+  const mod10 = n % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} тиков`;
+  if (mod10 === 1) return `${n} тик`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} тика`;
+  return `${n} тиков`;
+}
+
+function getSiteCoinsEarnedToday(db: AppDatabase, userId: number, todayKey: string): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM coin_transactions
+       WHERE user_id = ? AND reason = 'minigame_reward' AND related_game_id = ? AND granted_date = ?`
+    )
+    .get(userId, IDLE_RPG_GAME_ID, todayKey) as { total: number };
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+function getUserCoinsBalance(db: AppDatabase, userId: number): number {
+  const row = db.prepare('SELECT coins_balance FROM users WHERE id = ?').get(userId) as
+    | { coins_balance: number }
+    | undefined;
+  return Number(row?.coins_balance ?? 0);
+}
+
+function listRawInventory(db: AppDatabase, userId: number): RpgInventoryItemDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT instance_id, user_id, template_id, equipped_slot, acquired_at
+       FROM idle_rpg_inventory
+       WHERE user_id = ?
+       ORDER BY equipped_slot IS NULL ASC, acquired_at DESC`
+    )
+    .all(userId) as InventoryRow[];
+
+  const result: RpgInventoryItemDTO[] = [];
+  for (const row of rows) {
+    const template = getEquipmentById(row.template_id);
+    if (!template) continue;
+    result.push({
+      instance_id: row.instance_id,
+      template_id: row.template_id,
+      equipped_slot: (row.equipped_slot as EquipmentSlot | null) ?? null,
+      acquired_at: row.acquired_at,
+      template,
+    });
+  }
+  return result;
+}
+
+function getEquippedTemplates(inventory: readonly RpgInventoryItemDTO[]): EquipmentTemplate[] {
+  return inventory.filter((i) => i.equipped_slot !== null).map((i) => i.template);
+}
+
+function addRpgItemToInventory(
+  db: AppDatabase,
+  userId: number,
+  templateId: string,
+  equippedSlot: EquipmentSlot | null = null
+): EquipmentTemplate | null {
+  const template = getEquipmentById(templateId);
+  if (!template) return null;
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM idle_rpg_inventory WHERE user_id = ?')
+    .get(userId) as { cnt: number };
+
+  // If inventory is full (for random drops), still allow guaranteed quest items up to +6 overflow
+  if (countRow.cnt >= IDLE_RPG_MAX_INVENTORY_SIZE + 6) {
+    return null;
+  }
+
+  const instanceId = `item_${crypto.randomBytes(8).toString('hex')}`;
+  db.prepare(
+    `INSERT INTO idle_rpg_inventory (instance_id, user_id, template_id, equipped_slot)
+     VALUES (?, ?, ?, ?)`
+  ).run(instanceId, userId, templateId, equippedSlot);
+  return template;
+}
+
+function ensureHeroExists(db: AppDatabase, userId: number, nowMs: number): HeroRow {
+  const existing = db
+    .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+    .get(userId) as HeroRow | undefined;
+
+  if (existing) {
+    return existing;
+  }
+
+  const initialLogs = appendLog(
+    [],
+    'system',
+    'Вы прибыли в Крепость Дубовый Щит. Наденьте снаряжение в инвентаре, чтобы выбрать свой класс, и поговорите с наставниками.'
+  );
+
+  db.prepare(
+    `INSERT INTO idle_rpg_heroes (
+       user_id, level, xp, hp, gold, location_id,
+       battles_won, quests_completed_count, last_tick_at_ms, log_json
+     ) VALUES (?, 1, 0, 115, 45, 'oakshield_citadel', 0, 0, ?, ?)`
+  ).run(userId, nowMs, JSON.stringify(initialLogs));
+
+  // Grant starter kit: equipped iron sword + traveler's tunic, plus unequipped axe & oak staff in bag so player can immediately experiment with classes!
+  addRpgItemToInventory(db, userId, 'rusty_shortsword', 'weapon');
+  addRpgItemToInventory(db, userId, 'travelers_tunic', 'armor');
+  addRpgItemToInventory(db, userId, 'wooden_buckler', 'offhand');
+  addRpgItemToInventory(db, userId, 'iron_greataxe', null);
+  addRpgItemToInventory(db, userId, 'oak_runestaff', null);
+
+  return db.prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?').get(userId) as HeroRow;
+}
+
+function applyLevelUps(
+  level: number,
+  xp: number
+): { level: number; xp: number; levelsGained: number } {
+  let curLevel = level;
+  let curXp = xp;
+  let levelsGained = 0;
+
+  while (curXp >= getXpRequiredForNextLevel(curLevel) && curLevel < 50) {
+    curXp -= getXpRequiredForNextLevel(curLevel);
+    curLevel += 1;
+    levelsGained += 1;
+  }
+  return { level: curLevel, xp: curXp, levelsGained };
+}
+
+function clampNumber(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function upsertCombatEffect(
+  list: RpgCombatEffectDTO[],
+  effect: RpgCombatEffectDTO
+): RpgCombatEffectDTO[] {
+  const filtered = list.filter((e) => e.id !== effect.id);
+  return [...filtered, effect];
+}
+
+function tickDownEffects(list: RpgCombatEffectDTO[]): RpgCombatEffectDTO[] {
+  const next: RpgCombatEffectDTO[] = [];
+  for (const eff of list) {
+    if (eff.remaining_ticks > 1) {
+      next.push({ ...eff, remaining_ticks: eff.remaining_ticks - 1 });
+    }
+  }
+  return next;
+}
+
+function sumEffectModifiers(list: readonly RpgCombatEffectDTO[]): {
+  damagePct: number;
+  defensePct: number;
+  critFlat: number;
+  dotDamage: number;
+  hotHeal: number;
+} {
+  let damagePct = 0;
+  let defensePct = 0;
+  let critFlat = 0;
+  let dotDamage = 0;
+  let hotHeal = 0;
+  for (const eff of list) {
+    damagePct += eff.damage_pct ?? 0;
+    defensePct += eff.defense_pct ?? 0;
+    critFlat += eff.crit_flat ?? 0;
+    dotDamage += eff.dot_damage ?? 0;
+    hotHeal += eff.hot_heal ?? 0;
+  }
+  return { damagePct, defensePct, critFlat, dotDamage, hotHeal };
+}
+
+function pickLocationEnemy(enemies: readonly EnemyDefinition[]): EnemyDefinition {
+  const nonBosses = enemies.filter((e) => !e.isBoss);
+  const bosses = enemies.filter((e) => e.isBoss);
+  if (bosses.length > 0 && nonBosses.length > 0 && randomIntInclusive(1, 100) <= 18) {
+    return bosses[randomIntInclusive(0, bosses.length - 1)];
+  }
+  const pool = nonBosses.length > 0 ? nonBosses : enemies;
+  return pool[randomIntInclusive(0, pool.length - 1)];
+}
+
+function createCombatEncounter(enemy: EnemyDefinition): RpgActiveCombatDTO {
+  const hpMultiplier = enemy.isBoss ? 2.6 : 2.2;
+  const scaledMaxHp = Math.max(24, Math.round(enemy.maxHp * hpMultiplier));
+  return {
+    enemy_id: enemy.id,
+    enemy_name: enemy.name,
+    enemy_level: enemy.level,
+    enemy_sprite_key: enemy.spriteKey,
+    enemy_is_boss: Boolean(enemy.isBoss),
+    enemy_hp: scaledMaxHp,
+    enemy_max_hp: scaledMaxHp,
+    round: 0,
+    hero_effects: [],
+    enemy_effects: [],
+  };
+}
+
+interface CombatTickResolution {
+  outcome: 'ongoing' | 'victory' | 'defeat';
+  nextHeroHp: number;
+  healedHp: number;
+  combat: RpgActiveCombatDTO;
+  logKind: 'combat' | 'buff' | 'debuff';
+  logText: string;
+}
+
+/**
+ * Resolves a single combat tick (1 round of a 2–8 tick multi-round encounter).
+ * Applies existing buffs/debuffs, rolls luck/crits/evasions/glancing blows,
+ * triggers new buffs & debuffs based on successes/failures, and formats a detailed battle log line.
+ */
+function resolveCombatTick(
+  combat: RpgActiveCombatDTO,
+  enemy: EnemyDefinition,
+  heroName: string,
+  heroClassId: string,
+  heroStats: {
+    damage: number;
+    defense: number;
+    maxHp: number;
+    critChance: number;
+    agility: number;
+    intellect: number;
+  },
+  heroHp: number,
+  lifestealPct: number,
+  regenPerTick: number
+): CombatTickResolution {
+  const round = combat.round + 1;
+  let hHp = heroHp;
+  let eHp = combat.enemy_hp;
+  let healedHp = 0;
+
+  const existingHeroMods = sumEffectModifiers(combat.hero_effects);
+  const existingEnemyMods = sumEffectModifiers(combat.enemy_effects);
+
+  // Decrement old effects at end of tick; keep newly applied effects at full duration
+  let nextHeroEffects = tickDownEffects(combat.hero_effects);
+  let nextEnemyEffects = tickDownEffects(combat.enemy_effects);
+
+  const notes: string[] = [];
+  let triggeredPositive = false;
+  let triggeredNegative = false;
+
+  // 1. Periodic regeneration & DoTs at start of round
+  const periodicHeal = regenPerTick + existingHeroMods.hotHeal;
+  if (periodicHeal > 0 && hHp < heroStats.maxHp) {
+    const before = hHp;
+    hHp = Math.min(heroStats.maxHp, hHp + periodicHeal);
+    const gained = hHp - before;
+    if (gained > 0) {
+      healedHp += gained;
+      notes.push(`реген +${gained} HP`);
+    }
+  }
+
+  if (existingHeroMods.dotDamage > 0) {
+    const dotTaken = Math.min(Math.max(1, hHp - 1), existingHeroMods.dotDamage);
+    if (dotTaken > 0) {
+      hHp -= dotTaken;
+      notes.push(`периодический урон по герою −${dotTaken} HP`);
+    }
+  }
+
+  let enemyDotDealt = 0;
+  if (existingEnemyMods.dotDamage > 0) {
+    enemyDotDealt = existingEnemyMods.dotDamage;
+    eHp = Math.max(round === 1 ? 1 : 0, eHp - enemyDotDealt);
+    notes.push(`эффекты нанесли врагу ${enemyDotDealt} урона`);
+  }
+
+  // 2. Hero attack calculation with buffs/debuffs & luck variance
+  const heroDmgMult = clampNumber(1 + existingHeroMods.damagePct / 100, 0.45, 2.0);
+  const heroDefMult = clampNumber(1 + existingHeroMods.defensePct / 100, 0.45, 2.0);
+  const effectiveCrit = clampNumber(heroStats.critChance + existingHeroMods.critFlat, 2, 85);
+  const enemyDmgMult = clampNumber(1 + existingEnemyMods.damagePct / 100, 0.45, 2.0);
+  const enemyDefMult = clampNumber(1 + existingEnemyMods.defensePct / 100, 0.45, 2.0);
+
+  const heroLuckRoll = randomIntInclusive(84, 118) / 100;
+  const glancingChance = clampNumber(
+    12 - Math.floor((heroStats.agility + heroStats.intellect) / 6),
+    5,
+    12
+  );
+  const strikeRoll = randomIntInclusive(1, 100);
+  const isGlancing = round < IDLE_RPG_MAX_BATTLE_TICKS && strikeRoll <= glancingChance;
+  const isHeroCrit = !isGlancing && randomIntInclusive(1, 100) <= effectiveCrit;
+
+  const baseHeroRaw = Math.max(
+    3,
+    heroStats.damage * heroDmgMult - enemy.defense * enemyDefMult * 0.5
+  );
+  let heroDealt = Math.max(2, Math.round(baseHeroRaw * heroLuckRoll));
+  let heroActionDesc: string;
+
+  if (isHeroCrit) {
+    heroDealt = Math.max(4, Math.round(heroDealt * 1.65));
+    const effectRoll = randomIntInclusive(1, 100);
+    if (effectRoll <= 45) {
+      nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+        id: 'battle_momentum',
+        name: 'Боевой кураж',
+        type: 'buff',
+        target: 'hero',
+        description: '+25% урон, +10% крит',
+        remaining_ticks: 2,
+        damage_pct: 25,
+        crit_flat: 10,
+      });
+      triggeredPositive = true;
+      heroActionDesc = `${heroName} нанёс ${heroDealt} урона (КРИТ! +бафф «Боевой кураж»)`;
+    } else if (effectRoll <= 75) {
+      const bleedDmg = Math.max(4, Math.round(combat.enemy_max_hp * 0.09));
+      nextEnemyEffects = upsertCombatEffect(nextEnemyEffects, {
+        id: 'enemy_bleed',
+        name: 'Кровотечение',
+        type: 'debuff',
+        target: 'enemy',
+        description: `−${bleedDmg} HP/тик`,
+        remaining_ticks: 2,
+        dot_damage: bleedDmg,
+      });
+      triggeredPositive = true;
+      heroActionDesc = `${heroName} нанёс ${heroDealt} урона (КРИТ! на врага: «Кровотечение»)`;
+    } else {
+      nextEnemyEffects = upsertCombatEffect(nextEnemyEffects, {
+        id: 'armor_sunder',
+        name: 'Пробитая броня',
+        type: 'debuff',
+        target: 'enemy',
+        description: '−30% защиты врага',
+        remaining_ticks: 2,
+        defense_pct: -30,
+      });
+      triggeredPositive = true;
+      heroActionDesc = `${heroName} нанёс ${heroDealt} урона (КРИТ! на врага: «Пробитая броня»)`;
+    }
+  } else if (isGlancing) {
+    heroDealt = Math.max(2, Math.round(heroDealt * 0.45));
+    if (randomIntInclusive(1, 100) <= 58) {
+      nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+        id: 'off_balance',
+        name: 'Потеря ритма',
+        type: 'debuff',
+        target: 'hero',
+        description: '−18% урона',
+        remaining_ticks: 2,
+        damage_pct: -18,
+      });
+      triggeredNegative = true;
+      heroActionDesc = `${heroName} ударил вскользь: ${heroDealt} урона (неудача → дебафф «Потеря ритма»)`;
+    } else {
+      nextEnemyEffects = upsertCombatEffect(nextEnemyEffects, {
+        id: 'enemy_frenzy',
+        name: 'Хищный азарт',
+        type: 'buff',
+        target: 'enemy',
+        description: '+22% урона врага',
+        remaining_ticks: 2,
+        damage_pct: 22,
+      });
+      triggeredNegative = true;
+      heroActionDesc = `${heroName} ударил вскользь: ${heroDealt} урона (враг получил бафф «Хищный азарт»)`;
+    }
+  } else {
+    // Normal hit: lucky high roll can stagger or burn the enemy
+    if (heroLuckRoll >= 1.1 && randomIntInclusive(1, 100) <= 45) {
+      if (heroClassId === 'mage' || heroClassId === 'necromancer' || heroClassId === 'paladin') {
+        const burnDmg = Math.max(4, Math.round(combat.enemy_max_hp * 0.08));
+        nextEnemyEffects = upsertCombatEffect(nextEnemyEffects, {
+          id: 'arcane_burn',
+          name: 'Рунический ожог',
+          type: 'debuff',
+          target: 'enemy',
+          description: `−${burnDmg} HP/тик, −15% защ`,
+          remaining_ticks: 2,
+          dot_damage: burnDmg,
+          defense_pct: -15,
+        });
+        triggeredPositive = true;
+        heroActionDesc = `${heroName} нанёс ${heroDealt} урона (на врага: «Рунический ожог»)`;
+      } else {
+        nextEnemyEffects = upsertCombatEffect(nextEnemyEffects, {
+          id: 'enemy_stagger',
+          name: 'Ошеломление',
+          type: 'debuff',
+          target: 'enemy',
+          description: '−25% урона врага',
+          remaining_ticks: 2,
+          damage_pct: -25,
+        });
+        triggeredPositive = true;
+        heroActionDesc = `${heroName} нанёс ${heroDealt} урона (на врага: «Ошеломление»)`;
+      }
+    } else {
+      heroActionDesc = `${heroName} нанёс ${heroDealt} урона`;
+    }
+  }
+
+  // Decisive 8th-tick clash surge to guarantee every battle finishes within 2–8 ticks
+  let decisiveEnd = false;
+  if (round >= IDLE_RPG_MAX_BATTLE_TICKS) {
+    heroDealt = Math.round(heroDealt * 1.45);
+    decisiveEnd = true;
+  }
+
+  eHp -= heroDealt;
+
+  // Guarantee minimum 2 ticks per battle (enemy clings on at round 1)
+  let clungOnFirstTick = false;
+  if (round < IDLE_RPG_MIN_BATTLE_TICKS && eHp <= 0) {
+    eHp = Math.max(1, Math.round(combat.enemy_max_hp * 0.14));
+    clungOnFirstTick = true;
+  }
+
+  // If still alive on final 8th round and hero is ahead by HP%, hero lands the finisher
+  if (decisiveEnd && eHp > 0) {
+    const heroRatio = hHp / Math.max(1, heroStats.maxHp);
+    const enemyRatio = eHp / Math.max(1, combat.enemy_max_hp);
+    if (heroRatio >= enemyRatio * 0.85) {
+      heroDealt += eHp;
+      eHp = 0;
+      heroActionDesc = `${heroName} нанёс решающий удар на ${heroDealt} урона`;
+    }
+  }
+
+  if (lifestealPct > 0 && heroDealt > 0 && hHp < heroStats.maxHp) {
+    const stolen = Math.max(1, Math.round((heroDealt * lifestealPct) / 100));
+    const before = hHp;
+    hHp = Math.min(heroStats.maxHp, hHp + stolen);
+    const gained = hHp - before;
+    if (gained > 0) {
+      healedHp += gained;
+      notes.push(`вампиризм +${gained} HP`);
+    }
+  }
+
+  const nextCombatBase: RpgActiveCombatDTO = {
+    ...combat,
+    enemy_hp: Math.max(0, eHp),
+    round,
+    hero_effects: nextHeroEffects,
+    enemy_effects: nextEnemyEffects,
+  };
+
+  const prefix = `[Тик ${round} · ${enemy.name}]`;
+  const notesSuffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+
+  if (eHp <= 0) {
+    return {
+      outcome: 'victory',
+      nextHeroHp: Math.max(1, hHp),
+      healedHp,
+      combat: { ...nextCombatBase, enemy_hp: 0 },
+      logKind: triggeredPositive ? 'buff' : 'combat',
+      logText: `${prefix} ${heroActionDesc}${notesSuffix} — враг повержен!`,
+    };
+  }
+
+  // 3. Enemy counterattack (only if enemy survived this tick)
+  const dodgeChance = clampNumber(
+    10 + Math.floor(heroStats.agility * 0.65 + heroStats.defense * 0.25),
+    10,
+    32
+  );
+  const enemyCritChance = enemy.isBoss ? 20 : 14;
+  const enemyLuckRoll = randomIntInclusive(85, 116) / 100;
+  const baseEnemyRaw = Math.max(
+    2,
+    (enemy.damage * enemyDmgMult - heroStats.defense * heroDefMult * 0.52) * 0.58
+  );
+
+  let enemyActionDesc: string;
+  if (!decisiveEnd && randomIntInclusive(1, 100) <= dodgeChance) {
+    // Successful evasion/parry -> 0 damage + Hero buff
+    if (randomIntInclusive(1, 100) <= 55) {
+      const hotAmt = Math.max(5, Math.round(heroStats.maxHp * 0.06));
+      nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+        id: 'second_wind',
+        name: 'Второе дыхание',
+        type: 'buff',
+        target: 'hero',
+        description: `+25% защ, +${hotAmt} HP/тик`,
+        remaining_ticks: 2,
+        defense_pct: 25,
+        hot_heal: hotAmt,
+      });
+      triggeredPositive = true;
+      enemyActionDesc = `${heroName} уклонился (0 урона → бафф «Второе дыхание»)`;
+    } else {
+      nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+        id: 'counter_stance',
+        name: 'Контратака',
+        type: 'buff',
+        target: 'hero',
+        description: '+22% урон, +12% крит',
+        remaining_ticks: 2,
+        damage_pct: 22,
+        crit_flat: 12,
+      });
+      triggeredPositive = true;
+      enemyActionDesc = `${heroName} парировал удар (0 урона → бафф «Контратака»)`;
+    }
+  } else {
+    const isEnemyCrit = decisiveEnd || randomIntInclusive(1, 100) <= enemyCritChance;
+    let incoming = Math.max(2, Math.round(baseEnemyRaw * enemyLuckRoll));
+    if (isEnemyCrit) {
+      incoming = Math.max(3, Math.round(incoming * 1.45));
+    }
+    if (decisiveEnd) {
+      // On tick 8 if hero lost the HP comparison, enemy finishes the standoff
+      incoming = Math.max(incoming, hHp);
+    }
+
+    hHp = Math.max(0, hHp - incoming);
+
+    if (isEnemyCrit && hHp > 0) {
+      const debuffRoll = randomIntInclusive(1, 100);
+      if (debuffRoll <= 40) {
+        const bleedDmg = Math.max(3, Math.round(enemy.damage * 0.35));
+        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+          id: 'hero_bleed',
+          name: 'Рассечение',
+          type: 'debuff',
+          target: 'hero',
+          description: `−${bleedDmg} HP/тик`,
+          remaining_ticks: 2,
+          dot_damage: bleedDmg,
+        });
+        triggeredNegative = true;
+        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Рассечение»)`;
+      } else if (debuffRoll <= 75) {
+        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+          id: 'hero_daze',
+          name: 'Оглушение',
+          type: 'debuff',
+          target: 'hero',
+          description: '−22% защ, −10% крит',
+          remaining_ticks: 2,
+          defense_pct: -22,
+          crit_flat: -10,
+        });
+        triggeredNegative = true;
+        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Оглушение»)`;
+      } else {
+        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+          id: 'hero_weakness',
+          name: 'Слабость',
+          type: 'debuff',
+          target: 'hero',
+          description: '−20% урона',
+          remaining_ticks: 2,
+          damage_pct: -20,
+        });
+        triggeredNegative = true;
+        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Слабость»)`;
+      }
+    } else {
+      enemyActionDesc = `${enemy.name} ответил на ${incoming} урона`;
+    }
+  }
+
+  const finalCombat: RpgActiveCombatDTO = {
+    ...nextCombatBase,
+    hero_effects: nextHeroEffects,
+    enemy_effects: nextEnemyEffects,
+  };
+
+  const clungSuffix = clungOnFirstTick ? ', враг едва устоял' : '';
+  const hpStatus = `HP врага: ${eHp}/${combat.enemy_max_hp}`;
+  const logKind: 'combat' | 'buff' | 'debuff' =
+    triggeredNegative && !triggeredPositive
+      ? 'debuff'
+      : triggeredPositive && !triggeredNegative
+        ? 'buff'
+        : 'combat';
+
+  if (hHp <= 0) {
+    return {
+      outcome: 'defeat',
+      nextHeroHp: 0,
+      healedHp,
+      combat: finalCombat,
+      logKind: 'debuff',
+      logText: `${prefix} ${heroActionDesc}; ${enemyActionDesc} — герой выбит из строя!`,
+    };
+  }
+
+  return {
+    outcome: 'ongoing',
+    nextHeroHp: hHp,
+    healedHp,
+    combat: finalCombat,
+    logKind,
+    logText: `${prefix} ${heroActionDesc}${clungSuffix}; ${enemyActionDesc}${notesSuffix} · ${hpStatus}.`,
+  };
+}
+
+/**
+ * Processes server-authoritative idle ticks since `last_tick_at_ms`.
+ * Must be invoked inside an IMMEDIATE transaction.
+ */
+function settleIdleTicksInTx(
+  db: AppDatabase,
+  hero: HeroRow,
+  nowMs: number
+): { hero: HeroRow; report: IdleSummaryReportDTO | null } {
+  const elapsedMs = Math.max(0, nowMs - hero.last_tick_at_ms);
+  const rawTicks = Math.floor(elapsedMs / IDLE_RPG_TICK_INTERVAL_MS);
+  if (rawTicks <= 0) {
+    return { hero, report: null };
+  }
+
+  const ticksToRun = Math.min(rawTicks, IDLE_RPG_MAX_OFFLINE_TICKS);
+  const location = getLocationById(hero.location_id) ?? getLocationById('oakshield_citadel')!;
+  const inventory = listRawInventory(db, hero.user_id);
+  const equipped = getEquippedTemplates(inventory);
+
+  let level = hero.level;
+  let xp = hero.xp;
+  let hp = hero.hp;
+  let gold = hero.gold;
+  let battlesWonTotal = hero.battles_won;
+  let locationId = location.id;
+  let logs = parseLog(hero.log_json);
+  let activeCombat = parseActiveCombat(hero.active_combat_json);
+
+  const activeBackstoryId = getEffectiveBackstoryId(hero);
+  const heldTalismanIds = parseTalismanIds(hero.held_talismans_json);
+  let computed = computeHeroStats(level, equipped, activeBackstoryId, heldTalismanIds);
+  hp = Math.min(hp, computed.stats.maxHp);
+  const heroDisplayName = hero.character_name || computed.classInfo.name;
+
+  let battlesWon = 0;
+  let battlesLost = 0;
+  let xpGained = 0;
+  let goldGained = 0;
+  let healedHp = 0;
+  let retreatedToTown = false;
+  const itemsFound: EquipmentTemplate[] = [];
+  let bagCount = inventory.length;
+
+  const activeQuestsForLocation = db
+    .prepare(
+      `SELECT quest_id, kills_done FROM idle_rpg_quests
+       WHERE user_id = ? AND status = 'active'`
+    )
+    .all(hero.user_id) as Array<{ quest_id: string; kills_done: number }>;
+
+  const questKillIncrements = new Map<string, number>();
+
+  if (location.type === 'peaceful') {
+    activeCombat = null;
+    const goldPerTick = location.peacefulGoldPerTick ?? 4;
+    const healPerTick = location.peacefulHealPerTick ?? 18;
+    const totalGold = goldPerTick * ticksToRun;
+    const beforeHp = hp;
+    hp = Math.min(computed.stats.maxHp, hp + healPerTick * ticksToRun);
+    healedHp = Math.max(0, hp - beforeHp);
+    gold += totalGold;
+    goldGained = totalGold;
+    if (ticksToRun >= 3) {
+      logs = appendLog(
+        logs,
+        'travel',
+        `Дозор в «${location.name}»: получено +${totalGold} з.${healedHp > 0 ? `, восстановлено +${healedHp} HP` : ''}.`
+      );
+    }
+  } else {
+    const enemies = location.enemyIds
+      .map((id) => RPG_ENEMY_MAP[id])
+      .filter((e): e is EnemyDefinition => Boolean(e));
+
+    // Discard stale active combat if its enemy doesn't belong to this location
+    if (activeCombat && !location.enemyIds.includes(activeCombat.enemy_id)) {
+      activeCombat = null;
+    }
+
+    // Keep detailed per-tick battle logs for live ticks and the last 16 ticks of offline bursts
+    const detailedLogStartIndex = Math.max(0, ticksToRun - 16);
+
+    for (let t = 0; t < ticksToRun; t++) {
+      if (enemies.length === 0) break;
+
+      if (!activeCombat) {
+        const nextEnemy = pickLocationEnemy(enemies);
+        activeCombat = createCombatEncounter(nextEnemy);
+      }
+
+      const enemy = RPG_ENEMY_MAP[activeCombat.enemy_id];
+      if (!enemy) {
+        activeCombat = null;
+        continue;
+      }
+
+      const tickResult = resolveCombatTick(
+        activeCombat,
+        enemy,
+        heroDisplayName,
+        computed.classInfo.id,
+        computed.stats,
+        hp,
+        computed.classInfo.bonuses.lifestealPct ?? 0,
+        computed.classInfo.bonuses.regenPerTick ?? 0
+      );
+
+      healedHp += tickResult.healedHp;
+      const shouldLogDetail = t >= detailedLogStartIndex;
+
+      if (shouldLogDetail) {
+        logs = appendLog(logs, tickResult.logKind, tickResult.logText);
+      }
+
+      if (tickResult.outcome === 'ongoing') {
+        hp = tickResult.nextHeroHp;
+        activeCombat = tickResult.combat;
+      } else if (tickResult.outcome === 'victory') {
+        const ticksTaken = tickResult.combat.round;
+        battlesWon += 1;
+        battlesWonTotal += 1;
+        hp = tickResult.nextHeroHp;
+        activeCombat = null;
+
+        const g = randomIntInclusive(enemy.goldMin, enemy.goldMax);
+        gold += g;
+        goldGained += g;
+        xp += enemy.xpReward;
+        xpGained += enemy.xpReward;
+
+        if (shouldLogDetail) {
+          logs = appendLog(
+            logs,
+            'combat',
+            `Победа над «${enemy.name}» за ${formatTickCountRu(ticksTaken)}! +${enemy.xpReward} XP, +${g} з.`
+          );
+        }
+
+        // Track quest kill objectives for this location
+        for (const aq of activeQuestsForLocation) {
+          const qDef = getQuestById(aq.quest_id);
+          if (
+            qDef &&
+            qDef.requiredKills &&
+            qDef.requiredBattleLocationId === locationId &&
+            aq.kills_done + (questKillIncrements.get(aq.quest_id) ?? 0) < qDef.requiredKills
+          ) {
+            questKillIncrements.set(aq.quest_id, (questKillIncrements.get(aq.quest_id) ?? 0) + 1);
+          }
+        }
+
+        // Level up check
+        const lv = applyLevelUps(level, xp);
+        if (lv.levelsGained > 0) {
+          level = lv.level;
+          xp = lv.xp;
+          computed = computeHeroStats(level, equipped, activeBackstoryId, heldTalismanIds);
+          hp = computed.stats.maxHp;
+          logs = appendLog(logs, 'level', `Уровень повышен! Теперь вы ${level}-го уровня.`);
+        }
+
+        // Loot roll
+        if (
+          enemy.lootPoolIds.length > 0 &&
+          bagCount < IDLE_RPG_MAX_INVENTORY_SIZE &&
+          randomIntInclusive(1, 1000) <= Math.round(enemy.dropChance * 1000)
+        ) {
+          const dropId = enemy.lootPoolIds[randomIntInclusive(0, enemy.lootPoolIds.length - 1)];
+          const dropped = addRpgItemToInventory(db, hero.user_id, dropId, null);
+          if (dropped) {
+            bagCount += 1;
+            itemsFound.push(dropped);
+            logs = appendLog(logs, 'loot', `Добыча с «${enemy.name}»: ${dropped.name}!`);
+          }
+        }
+
+        // Camp recovery between encounters so heroes sustain multi-tick fights cleanly
+        const postFightHeal = Math.max(6, Math.round(computed.stats.maxHp * 0.2));
+        const beforePostHeal = hp;
+        hp = Math.min(computed.stats.maxHp, hp + postFightHeal);
+        healedHp += Math.max(0, hp - beforePostHeal);
+      } else {
+        battlesLost += 1;
+        retreatedToTown = true;
+        activeCombat = null;
+        locationId = 'oakshield_citadel';
+        hp = Math.max(15, Math.round(computed.stats.maxHp * 0.55));
+        logs = appendLog(
+          logs,
+          'debuff',
+          `«${enemy.name}» оказался слишком силён — герой отступил в Крепость Дубовый Щит для передышки.`
+        );
+        break;
+      }
+    }
+
+    if (ticksToRun >= 3 && battlesWon > 0) {
+      logs = appendLog(
+        logs,
+        'combat',
+        `Итоги похода в «${location.name}»: побед ${battlesWon}, +${xpGained} XP, +${goldGained} з.${
+          itemsFound.length > 0 ? `, трофеев: ${itemsFound.length}` : ''
+        }.`
+      );
+    }
+  }
+
+  for (const [questId, inc] of questKillIncrements.entries()) {
+    db.prepare(
+      `UPDATE idle_rpg_quests
+       SET kills_done = kills_done + ?, updated_at = datetime('now')
+       WHERE user_id = ? AND quest_id = ? AND status = 'active'`
+    ).run(inc, hero.user_id, questId);
+  }
+
+  // Advance timestamp cleanly preserving partial tick remainder if live, or snapping to now if capped
+  const nextLastTickMs =
+    rawTicks > IDLE_RPG_MAX_OFFLINE_TICKS
+      ? nowMs
+      : hero.last_tick_at_ms + ticksToRun * IDLE_RPG_TICK_INTERVAL_MS;
+
+  db.prepare(
+    `UPDATE idle_rpg_heroes
+     SET level = ?, xp = ?, hp = ?, gold = ?, location_id = ?,
+         battles_won = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = ?,
+         updated_at = datetime('now')
+     WHERE user_id = ?`
+  ).run(
+    level,
+    xp,
+    hp,
+    gold,
+    locationId,
+    battlesWonTotal,
+    nextLastTickMs,
+    JSON.stringify(logs),
+    activeCombat ? JSON.stringify(activeCombat) : null,
+    hero.user_id
+  );
+
+  const updatedHero = db
+    .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+    .get(hero.user_id) as HeroRow;
+
+  const report: IdleSummaryReportDTO = {
+    ticks_processed: ticksToRun,
+    elapsed_seconds: Math.round(elapsedMs / 1000),
+    battles_won: battlesWon,
+    battles_lost: battlesLost,
+    xp_gained: xpGained,
+    gold_gained: goldGained,
+    items_found: itemsFound,
+    healed_hp: healedHp,
+    retreated_to_town: retreatedToTown,
+  };
+
+  return { hero: updatedHero, report };
+}
+
+function buildStateDto(
+  db: AppDatabase,
+  hero: HeroRow,
+  nowMs: number,
+  idleReport: IdleSummaryReportDTO | null
+): IdleRpgStateDTO {
+  const inventory = listRawInventory(db, hero.user_id);
+  const equipped = getEquippedTemplates(inventory);
+  const normalizedGender: RpgHeroGender = hero.gender === 'female' ? 'female' : 'male';
+  const backstory = resolveBackstoryForGender(hero.backstory_id, normalizedGender);
+  const heldTalismanIds = parseTalismanIds(hero.held_talismans_json);
+  const vaultedTalismanIds = parseTalismanIds(hero.vaulted_talismans_json);
+  const { classInfo, stats } = computeHeroStats(
+    hero.level,
+    equipped,
+    getEffectiveBackstoryId(hero),
+    heldTalismanIds
+  );
+  const todayKey = getTodayDateKey();
+
+  const questRows = db
+    .prepare('SELECT * FROM idle_rpg_quests WHERE user_id = ?')
+    .all(hero.user_id) as QuestRow[];
+
+  const activeQuests: ActiveQuestProgressDTO[] = [];
+  const completedQuestIds: string[] = [];
+  const dailyCompletedQuestIds: string[] = [];
+
+  for (const qRow of questRows) {
+    const qDef = getQuestById(qRow.quest_id);
+    if (!qDef) continue;
+    if (qRow.status === 'active') {
+      let parsedOutcome: QuestCheckOutcomeDTO | null = null;
+      if (qRow.last_outcome_json) {
+        try {
+          parsedOutcome = JSON.parse(qRow.last_outcome_json) as QuestCheckOutcomeDTO;
+        } catch {
+          parsedOutcome = null;
+        }
+      }
+      activeQuests.push({
+        quest_id: qRow.quest_id,
+        stage_id: qRow.stage_id,
+        kills_done: qRow.kills_done,
+        kills_required: qDef.requiredKills ?? 0,
+        accepted_at: qRow.accepted_at,
+        last_outcome: parsedOutcome,
+      });
+    } else if (qRow.status === 'completed') {
+      if (qDef.repeatableDaily) {
+        if (qRow.completed_date === todayKey) {
+          dailyCompletedQuestIds.push(qRow.quest_id);
+        }
+      } else {
+        completedQuestIds.push(qRow.quest_id);
+      }
+    }
+  }
+
+  return {
+    hero: {
+      character_created: Boolean(hero.character_created),
+      character_name: hero.character_name,
+      gender: normalizedGender,
+      backstory_id: backstory.id,
+      backstory_info: backstory,
+      level: hero.level,
+      xp: hero.xp,
+      xp_to_next: getXpRequiredForNextLevel(hero.level),
+      hp: Math.min(hero.hp, stats.maxHp),
+      max_hp: stats.maxHp,
+      gold: hero.gold,
+      location_id: hero.location_id,
+      class_id: classInfo.id,
+      class_info: classInfo,
+      stats,
+      battles_won: hero.battles_won,
+      quests_completed_count: hero.quests_completed_count,
+      site_coins_earned_today: getSiteCoinsEarnedToday(db, hero.user_id, todayKey),
+      site_coins_daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      coins_balance: getUserCoinsBalance(db, hero.user_id),
+      held_talisman_ids: heldTalismanIds,
+      vaulted_talisman_ids: vaultedTalismanIds,
+    },
+    active_combat: parseActiveCombat(hero.active_combat_json),
+    inventory,
+    active_quests: activeQuests,
+    completed_quest_ids: completedQuestIds,
+    daily_completed_quest_ids: dailyCompletedQuestIds,
+    quest_rewards: buildAllQuestEffectiveSiteRewards(db),
+    recent_log: parseLog(hero.log_json),
+    idle_report: idleReport,
+    server_time_ms: nowMs,
+    tick_interval_ms: IDLE_RPG_TICK_INTERVAL_MS,
+  };
+}
+
+export function getIdleRpgState(db: AppDatabase, userId: number, nowMs = Date.now()): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const hero = ensureHeroExists(db, userId, nowMs);
+    if (!hero.character_created) {
+      return buildStateDto(db, hero, nowMs, null);
+    }
+    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
+    return buildStateDto(db, updated, nowMs, report && report.ticks_processed >= 2 ? report : null);
+  });
+  return tx.immediate();
+}
+
+export function createIdleRpgCharacter(
+  db: AppDatabase,
+  userId: number,
+  payload: {
+    character_name?: unknown;
+    gender?: unknown;
+    starting_class?: unknown;
+    backstory_id?: unknown;
+  },
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof payload.character_name !== 'string') {
+    throw new AppError(400, 'Укажите имя персонажа.');
+  }
+  const cleanName = payload.character_name
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleanName.length < 2 || cleanName.length > 24) {
+    throw new AppError(400, 'Имя персонажа должно содержать от 2 до 24 символов.');
+  }
+  if (!/^[\p{L}\p{N}\s'-]+$/u.test(cleanName)) {
+    throw new AppError(400, 'Имя может содержать только буквы, цифры, пробел, дефис или апостроф.');
+  }
+
+  if (payload.gender !== 'male' && payload.gender !== 'female') {
+    throw new AppError(400, 'Выберите корректный пол персонажа.');
+  }
+  const gender: RpgHeroGender = payload.gender;
+
+  if (
+    typeof payload.starting_class !== 'string' ||
+    !Object.hasOwn(RPG_STARTER_CLASS_MAP, payload.starting_class)
+  ) {
+    throw new AppError(400, 'Выберите корректный стартовый класс.');
+  }
+  const starterPreset = RPG_STARTER_CLASS_MAP[payload.starting_class as RpgStarterClassId];
+
+  if (
+    typeof payload.backstory_id !== 'string' ||
+    !Object.hasOwn(RPG_BACKSTORY_MAP, payload.backstory_id)
+  ) {
+    throw new AppError(400, 'Выберите корректную предысторию персонажа.');
+  }
+  const backstory = RPG_BACKSTORY_MAP[payload.backstory_id as RpgBackstoryId];
+  if (backstory.classId !== starterPreset.classId) {
+    throw new AppError(400, 'Выбранная предыстория не подходит для этого стартового класса.');
+  }
+  const localizedBackstory = resolveBackstoryForGender(backstory, gender);
+
+  const tx = db.transaction(() => {
+    const hero = ensureHeroExists(db, userId, nowMs);
+    if (hero.character_created) {
+      throw new AppError(409, 'Персонаж уже создан.');
+    }
+
+    const isFreshHero =
+      hero.level === 1 && hero.battles_won === 0 && hero.quests_completed_count === 0;
+
+    let nextGold = hero.gold;
+    if (isFreshHero) {
+      db.prepare('DELETE FROM idle_rpg_inventory WHERE user_id = ?').run(userId);
+      for (const eqId of starterPreset.equippedIds) {
+        const tpl = getEquipmentById(eqId);
+        if (tpl) {
+          addRpgItemToInventory(db, userId, tpl.id, tpl.slot);
+        }
+      }
+      for (const bagId of starterPreset.bagIds) {
+        addRpgItemToInventory(db, userId, bagId, null);
+      }
+      nextGold = 45 + backstory.bonusGold;
+    } else {
+      nextGold = hero.gold + backstory.bonusGold;
+    }
+
+    const inventory = listRawInventory(db, userId);
+    const { classInfo, stats } = computeHeroStats(
+      hero.level,
+      getEquippedTemplates(inventory),
+      backstory.id,
+      parseTalismanIds(hero.held_talismans_json)
+    );
+
+    const welcomeLogs = appendLog(
+      isFreshHero ? [] : parseLog(hero.log_json),
+      'system',
+      `${cleanName} (${localizedBackstory.name}, класс ${classInfo.name}) прибывает в Крепость Дубовый Щит! Поговорите с наставниками или откройте карту мира.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET character_name = ?,
+           gender = ?,
+           backstory_id = ?,
+           character_created = 1,
+           hp = ?,
+           gold = ?,
+           last_tick_at_ms = ?,
+           log_json = ?,
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(
+      cleanName,
+      gender,
+      backstory.id,
+      stats.maxHp,
+      nextGold,
+      nowMs,
+      JSON.stringify(welcomeLogs),
+      userId
+    );
+
+    const updated = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updated, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function tickIdleRpg(db: AppDatabase, userId: number, nowMs = Date.now()): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const hero = ensureHeroExists(db, userId, nowMs);
+    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
+    return buildStateDto(db, updated, nowMs, report);
+  });
+  return tx.immediate();
+}
+
+export function travelToLocation(
+  db: AppDatabase,
+  userId: number,
+  locationId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof locationId !== 'string' || !locationId.trim()) {
+    throw new AppError(400, 'Укажите корректную локацию.');
+  }
+  const loc = getLocationById(locationId.trim());
+  if (!loc) {
+    throw new AppError(404, 'Указанная локация не найдена.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    if (hero.level < loc.minLevel) {
+      throw new AppError(
+        400,
+        `Для перехода в «${loc.name}» требуется минимум ${loc.minLevel}-й уровень.`
+      );
+    }
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'travel',
+      loc.type === 'peaceful'
+        ? `Переход в мирную локацию «${loc.name}».`
+        : `Вы отправились в поход: «${loc.name}». Автобой активирован!`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET location_id = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(loc.id, nowMs, JSON.stringify(logs), userId);
+
+    const updated = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updated, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function equipRpgItem(
+  db: AppDatabase,
+  userId: number,
+  instanceId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof instanceId !== 'string' || !instanceId.trim()) {
+    throw new AppError(400, 'Некорректный предмет для экипировки.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const itemRow = db
+      .prepare('SELECT * FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?')
+      .get(instanceId.trim(), userId) as InventoryRow | undefined;
+
+    if (!itemRow) {
+      throw new AppError(404, 'Предмет не найден в вашем игровом инвентаре.');
+    }
+
+    const template = getEquipmentById(itemRow.template_id);
+    if (!template) {
+      throw new AppError(404, 'Шаблон предмета не найден.');
+    }
+
+    if (hero.level < template.levelReq) {
+      throw new AppError(
+        400,
+        `Для экипировки «${template.name}» нужен ${template.levelReq}-й уровень.`
+      );
+    }
+
+    // Unequip previous item in the same slot
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = NULL
+       WHERE user_id = ? AND equipped_slot = ?`
+    ).run(userId, template.slot);
+
+    // Equip new item
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = ?
+       WHERE instance_id = ? AND user_id = ?`
+    ).run(template.slot, itemRow.instance_id, userId);
+
+    // Clamp HP to new maxHp and log class change if any
+    const updatedInv = listRawInventory(db, userId);
+    const { classInfo, stats } = computeHeroStats(
+      hero.level,
+      getEquippedTemplates(updatedInv),
+      getEffectiveBackstoryId(hero),
+      parseTalismanIds(hero.held_talismans_json)
+    );
+    const nextHp = Math.min(hero.hp, stats.maxHp);
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'system',
+      `Экипировано «${template.name}». Текущий класс: ${classInfo.name}.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET hp = ?, log_json = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(nextHp, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function unequipRpgSlot(
+  db: AppDatabase,
+  userId: number,
+  slot: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof slot !== 'string' || !EQUIPMENT_SLOT_ORDER.includes(slot as EquipmentSlot)) {
+    throw new AppError(400, 'Некорректный слот снаряжения.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = NULL
+       WHERE user_id = ? AND equipped_slot = ?`
+    ).run(userId, slot);
+
+    const updatedInv = listRawInventory(db, userId);
+    const { stats } = computeHeroStats(
+      hero.level,
+      getEquippedTemplates(updatedInv),
+      getEffectiveBackstoryId(hero),
+      parseTalismanIds(hero.held_talismans_json)
+    );
+    const nextHp = Math.min(hero.hp, stats.maxHp);
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET hp = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(nextHp, userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function sellRpgItem(
+  db: AppDatabase,
+  userId: number,
+  instanceId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof instanceId !== 'string' || !instanceId.trim()) {
+    throw new AppError(400, 'Укажите предмет для продажи.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const itemRow = db
+      .prepare('SELECT * FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?')
+      .get(instanceId.trim(), userId) as InventoryRow | undefined;
+
+    if (!itemRow) {
+      throw new AppError(404, 'Предмет не найден в игровом инвентаре.');
+    }
+    if (itemRow.equipped_slot !== null) {
+      throw new AppError(400, 'Сначала снимите экипированный предмет перед продажей.');
+    }
+
+    const template = getEquipmentById(itemRow.template_id);
+    if (!template) {
+      throw new AppError(404, 'Шаблон предмета не найден.');
+    }
+
+    db.prepare('DELETE FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?').run(
+      itemRow.instance_id,
+      userId
+    );
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'loot',
+      `Продано «${template.name}» за +${template.sellGold} з.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET gold = gold + ?, log_json = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(template.sellGold, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function buyNpcShopItem(
+  db: AppDatabase,
+  userId: number,
+  npcId: unknown,
+  templateId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof npcId !== 'string' || typeof templateId !== 'string') {
+    throw new AppError(400, 'Укажите торговца и предмет.');
+  }
+  const npc = RPG_NPC_MAP[npcId.trim()];
+  if (!npc || !npc.shopItemIds || !npc.shopItemIds.includes(templateId.trim())) {
+    throw new AppError(404, 'Этот торговец не продаёт выбранный предмет.');
+  }
+  const template = getEquipmentById(templateId.trim());
+  if (!template || !template.buyGold || template.buyGold <= 0) {
+    throw new AppError(400, 'Предмет недоступен для покупки.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    if (hero.location_id !== npc.locationId) {
+      throw new AppError(400, 'Перейдите в локацию торговца, чтобы совершить покупку.');
+    }
+    if (hero.gold < template.buyGold!) {
+      throw new AppError(400, `Недостаточно золота (нужно ${template.buyGold} з.).`);
+    }
+
+    const bagCount = (
+      db
+        .prepare('SELECT COUNT(*) AS cnt FROM idle_rpg_inventory WHERE user_id = ?')
+        .get(userId) as { cnt: number }
+    ).cnt;
+    if (bagCount >= IDLE_RPG_MAX_INVENTORY_SIZE) {
+      throw new AppError(400, 'Игровой инвентарь заполнен. Продайте лишние предметы.');
+    }
+
+    addRpgItemToInventory(db, userId, template.id, null);
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'loot',
+      `Куплено у «${npc.name}»: ${template.name} за ${template.buyGold} з.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET gold = gold - ?, log_json = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(template.buyGold!, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function restAtPeacefulLocation(
+  db: AppDatabase,
+  userId: number,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    const loc = getLocationById(hero.location_id);
+    if (!loc || loc.type !== 'peaceful') {
+      throw new AppError(400, 'Отдых доступен только в мирных локациях.');
+    }
+
+    const inventory = listRawInventory(db, userId);
+    const { stats } = computeHeroStats(
+      hero.level,
+      getEquippedTemplates(inventory),
+      getEffectiveBackstoryId(hero),
+      parseTalismanIds(hero.held_talismans_json)
+    );
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'system',
+      `Вы отдохнули в «${loc.name}». Здоровье полностью восстановлено (${stats.maxHp}/${stats.maxHp} HP).`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET hp = ?, log_json = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(stats.maxHp, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function acceptQuest(
+  db: AppDatabase,
+  userId: number,
+  questId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof questId !== 'string' || !questId.trim()) {
+    throw new AppError(400, 'Укажите задание.');
+  }
+  const quest = getQuestById(questId.trim());
+  if (!quest) {
+    throw new AppError(404, 'Задание не найдено.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    if (hero.location_id !== quest.locationId) {
+      throw new AppError(400, 'Чтобы взять это задание, перейдите в локацию NPC.');
+    }
+    if (hero.level < quest.minLevel) {
+      throw new AppError(
+        400,
+        `Для задания «${quest.title}» требуется ${quest.minLevel}-й уровень.`
+      );
+    }
+
+    if (quest.prerequisiteQuestId) {
+      const prereqDone = db
+        .prepare(
+          `SELECT status FROM idle_rpg_quests
+           WHERE user_id = ? AND quest_id = ? AND status = 'completed'`
+        )
+        .get(userId, quest.prerequisiteQuestId) as { status: string } | undefined;
+      if (!prereqDone) {
+        const prereqQuest = getQuestById(quest.prerequisiteQuestId);
+        throw new AppError(
+          400,
+          prereqQuest
+            ? `Сначала завершите предыдущую главу сюжета: «${prereqQuest.title}».`
+            : 'Сначала завершите предыдущую главу сюжета.'
+        );
+      }
+    }
+
+    const todayKey = getTodayDateKey();
+    const existing = db
+      .prepare('SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ?')
+      .get(userId, quest.id) as QuestRow | undefined;
+
+    if (existing) {
+      if (existing.status === 'active') {
+        throw new AppError(409, 'Это задание уже активно.');
+      }
+      if (!quest.repeatableDaily) {
+        throw new AppError(409, 'Это сюжетное задание уже выполнено.');
+      }
+      if (existing.completed_date === todayKey) {
+        throw new AppError(409, 'Ежедневный контракт уже выполнен сегодня. Приходите завтра!');
+      }
+
+      db.prepare(
+        `UPDATE idle_rpg_quests
+         SET status = 'active', stage_id = ?, kills_done = 0, last_outcome_json = NULL,
+             accepted_at = datetime('now'), updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ?`
+      ).run(quest.initialStageId, userId, quest.id);
+    } else {
+      db.prepare(
+        `INSERT INTO idle_rpg_quests (user_id, quest_id, status, stage_id, kills_done)
+         VALUES (?, ?, 'active', ?, 0)`
+      ).run(userId, quest.id, quest.initialStageId);
+    }
+
+    let logs = appendLog(
+      parseLog(hero.log_json),
+      'quest',
+      `Принято задание: «${quest.title}».`
+    );
+
+    if (quest.equipsAllTalismansOnAccept) {
+      const allTalismans = [...RPG_TALISMAN_IDS];
+      const inventory = listRawInventory(db, userId);
+      const { stats: boostedStats } = computeHeroStats(
+        hero.level,
+        getEquippedTemplates(inventory),
+        getEffectiveBackstoryId(hero),
+        allTalismans
+      );
+      logs = appendLog(
+        logs,
+        'buff',
+        'Все 12 Печатей Зверей сняты с Хранилища! Вы обрели колоссальную мощь Двенадцати Зверей перед схваткой с Пепельным Императором Шэнем!'
+      );
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET held_talismans_json = ?, hp = ?, log_json = ?, updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(JSON.stringify(allTalismans), boostedStats.maxHp, JSON.stringify(logs), userId);
+    } else {
+      db.prepare(
+        `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+      ).run(JSON.stringify(logs), userId);
+    }
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function resolveQuestChoice(
+  db: AppDatabase,
+  userId: number,
+  questId: unknown,
+  choiceId: unknown,
+  nowMs = Date.now()
+): { state: IdleRpgStateDTO; completion: QuestCompletionRewardDTO | null; outcome: QuestCheckOutcomeDTO } {
+  if (typeof questId !== 'string' || typeof choiceId !== 'string') {
+    throw new AppError(400, 'Укажите задание и выбранное действие.');
+  }
+  const quest = getQuestById(questId.trim());
+  if (!quest) {
+    throw new AppError(404, 'Задание не найдено.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const qRow = db
+      .prepare(`SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? AND status = 'active'`)
+      .get(userId, quest.id) as QuestRow | undefined;
+
+    if (!qRow) {
+      throw new AppError(404, 'Задание не активно.');
+    }
+
+    if (quest.requiredKills && qRow.kills_done < quest.requiredKills) {
+      const reqLoc = quest.requiredBattleLocationId
+        ? getLocationById(quest.requiredBattleLocationId)?.name ?? quest.requiredBattleLocationId
+        : 'враждебной локации';
+      throw new AppError(
+        400,
+        `Сначала победите врагов в «${reqLoc}» (${qRow.kills_done}/${quest.requiredKills}).`
+      );
+    }
+
+    const stage = quest.stages[qRow.stage_id];
+    if (!stage) {
+      throw new AppError(500, 'Этап задания не найден.');
+    }
+    const choice = stage.choices.find((c) => c.id === choiceId.trim());
+    if (!choice) {
+      throw new AppError(400, 'Недопустимый вариант выбора для текущего этапа.');
+    }
+
+    const inventory = listRawInventory(db, userId);
+    const activeBackstoryId = getEffectiveBackstoryId(hero);
+    const currentHeldTalismans = parseTalismanIds(hero.held_talismans_json);
+    const { classInfo, stats } = computeHeroStats(
+      hero.level,
+      getEquippedTemplates(inventory),
+      activeBackstoryId,
+      currentHeldTalismans
+    );
+
+    let passed = true;
+    let roll: number | null = null;
+    let statBonus: number | null = null;
+    let classBonus: number | null = null;
+    let total: number | null = null;
+    let dc: number | null = null;
+    let hpLost = 0;
+
+    if (choice.check) {
+      roll = randomIntInclusive(1, 20);
+      const statVal = stats[choice.check.stat];
+      statBonus = statVal * 2;
+      classBonus = choice.check.favoredClasses?.includes(classInfo.id) ? 4 : 0;
+      total = roll + statBonus + classBonus;
+      dc = choice.check.dc;
+      // Natural 20 always succeeds; natural 1 always fails
+      passed = roll === 20 ? true : roll === 1 ? false : total >= dc;
+      if (!passed && choice.failureHpDamage && choice.failureHpDamage > 0) {
+        hpLost = Math.min(Math.max(1, hero.hp - 1), choice.failureHpDamage);
+      }
+    }
+
+    const narrative = passed
+      ? choice.successNarrative
+      : choice.failureNarrative ?? choice.successNarrative;
+
+    const outcome: QuestCheckOutcomeDTO = {
+      choice_label: choice.label,
+      passed,
+      stat: choice.check?.stat ?? null,
+      roll,
+      stat_bonus: statBonus,
+      class_bonus: classBonus,
+      total,
+      dc,
+      narrative,
+      hp_lost: hpLost,
+    };
+
+    const nextStageId = passed
+      ? choice.successNextStageId
+      : choice.failureNextStageId !== undefined
+        ? choice.failureNextStageId
+        : choice.successNextStageId;
+
+    let nextHp = Math.max(1, hero.hp - hpLost);
+    let logs = parseLog(hero.log_json);
+    let completion: QuestCompletionRewardDTO | null = null;
+
+    if (nextStageId && quest.stages[nextStageId]) {
+      // Advance to next branching stage
+      db.prepare(
+        `UPDATE idle_rpg_quests
+         SET stage_id = ?, last_outcome_json = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ?`
+      ).run(nextStageId, JSON.stringify(outcome), userId, quest.id);
+
+      logs = appendLog(
+        logs,
+        'quest',
+        `Задание «${quest.title}»: ${passed ? 'проверка пройдена' : 'испытание далось нелегко'}.`
+      );
+
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET hp = ?, log_json = ?, updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(nextHp, JSON.stringify(logs), userId);
+    } else {
+      // Complete quest and award RPG + Site rewards atomically!
+      const todayKey = getTodayDateKey();
+      const mult = passed
+        ? choice.successRewardMultiplier ?? 1
+        : choice.failureRewardMultiplier ?? 0.85;
+
+      const xpGained = Math.round(quest.rewards.xp * mult);
+      const goldGained = Math.round(quest.rewards.gold * mult);
+
+      const lv = applyLevelUps(hero.level, hero.xp + xpGained);
+      const leveledUp = lv.levelsGained > 0;
+
+      // Update held/vaulted talisman state when completing storyline chapters
+      let nextHeldTalismans = [...currentHeldTalismans];
+      let nextVaultedTalismans = parseTalismanIds(hero.vaulted_talismans_json);
+      let talismanGranted: RpgTalismanId | null = null;
+      let talismanSubmitted: RpgTalismanId | null = null;
+
+      if (quest.grantsTalismanId) {
+        if (!nextHeldTalismans.includes(quest.grantsTalismanId)) {
+          nextHeldTalismans.push(quest.grantsTalismanId);
+        }
+        talismanGranted = quest.grantsTalismanId;
+      }
+      if (quest.submitsTalismanId) {
+        nextHeldTalismans = nextHeldTalismans.filter((id) => id !== quest.submitsTalismanId);
+        if (!nextVaultedTalismans.includes(quest.submitsTalismanId)) {
+          nextVaultedTalismans.push(quest.submitsTalismanId);
+        }
+        talismanSubmitted = quest.submitsTalismanId;
+      }
+      if (quest.sealsAllTalismansOnComplete) {
+        nextHeldTalismans = [];
+        nextVaultedTalismans = [...RPG_TALISMAN_IDS];
+      }
+
+      const nextComputed = computeHeroStats(
+        lv.level,
+        getEquippedTemplates(inventory),
+        activeBackstoryId,
+        nextHeldTalismans
+      );
+      if (leveledUp) {
+        nextHp = nextComputed.stats.maxHp;
+      } else if (nextComputed.stats.maxHp > stats.maxHp) {
+        nextHp = Math.min(
+          nextComputed.stats.maxHp,
+          nextHp + (nextComputed.stats.maxHp - stats.maxHp)
+        );
+      } else {
+        nextHp = Math.min(nextHp, nextComputed.stats.maxHp);
+      }
+
+      // 1. Grant RPG equipment items
+      const rpgItemsAwarded: EquipmentTemplate[] = [];
+      for (const tplId of quest.rewards.rpgItemIds ?? []) {
+        const added = addRpgItemToInventory(db, userId, tplId, null);
+        if (added) rpgItemsAwarded.push(added);
+      }
+
+      const rewardOverride = db
+        .prepare(
+          `SELECT quest_id, site_coins, site_inventory_item_id, updated_by_username, updated_at
+           FROM idle_rpg_quest_rewards
+           WHERE quest_id = ?`
+        )
+        .get(quest.id) as QuestRewardOverrideRow | undefined;
+
+      const effectiveSiteCoins = rewardOverride
+        ? rewardOverride.site_coins
+        : quest.rewards.siteCoins;
+      const effectiveSiteItemId = rewardOverride
+        ? rewardOverride.site_inventory_item_id
+        : (quest.rewards.siteInventoryItemId ?? null);
+
+      // 2. Grant real site е-баллы (subject to daily cap)
+      const earnedToday = getSiteCoinsEarnedToday(db, userId, todayKey);
+      const remainingDaily = Math.max(0, IDLE_RPG_SITE_COINS_DAILY_LIMIT - earnedToday);
+      const rawSiteCoins =
+        effectiveSiteCoins > 0
+          ? Math.max(1, Math.round(effectiveSiteCoins * (passed ? 1 : 0.75)))
+          : 0;
+      const siteCoinsAwarded = Math.min(rawSiteCoins, remainingDaily);
+      const siteCoinsCapped = rawSiteCoins > remainingDaily;
+
+      if (siteCoinsAwarded > 0) {
+        db.prepare(
+          `INSERT INTO coin_transactions (user_id, amount, reason, related_game_id, granted_date)
+           VALUES (?, ?, 'minigame_reward', ?, ?)`
+        ).run(userId, siteCoinsAwarded, IDLE_RPG_GAME_ID, todayKey);
+
+        db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+          siteCoinsAwarded,
+          userId
+        );
+      }
+
+      // 3. Grant real site inventory reward item into `user_inventory` (STRICTLY gated by `eldoria_reward = 1`)
+      let siteItemAwarded: QuestCompletionRewardDTO['site_item_awarded'] = null;
+      if (effectiveSiteItemId) {
+        const shopItem = db
+          .prepare('SELECT id, name, max_per_user FROM shop_items WHERE id = ? AND eldoria_reward = 1')
+          .get(effectiveSiteItemId) as
+          | { id: string; name: string; max_per_user: number | null }
+          | undefined;
+
+        if (shopItem) {
+          const owned = db
+            .prepare('SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
+            .get(userId, shopItem.id) as { quantity: number } | undefined;
+
+          const currentQty = owned?.quantity ?? 0;
+          const canGrant = shopItem.max_per_user === null || currentQty < shopItem.max_per_user;
+
+          if (canGrant) {
+            db.prepare(
+              `INSERT INTO user_inventory (user_id, item_id, quantity)
+               VALUES (?, ?, 1)
+               ON CONFLICT(user_id, item_id) DO UPDATE SET
+                 quantity = quantity + 1,
+                 updated_at = datetime('now')`
+            ).run(userId, shopItem.id);
+
+            siteItemAwarded = {
+              item_id: shopItem.id,
+              name: shopItem.name,
+              quantity: 1,
+            };
+          }
+        }
+      }
+
+      db.prepare(
+        `UPDATE idle_rpg_quests
+         SET status = 'completed', last_outcome_json = ?, completed_date = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ?`
+      ).run(JSON.stringify(outcome), todayKey, userId, quest.id);
+
+      const rewardParts: string[] = [`+${xpGained} XP`, `+${goldGained} з.`];
+      if (siteCoinsAwarded > 0) rewardParts.push(`+${siteCoinsAwarded} Е на сайт`);
+      if (siteItemAwarded) rewardParts.push(`предмет «${siteItemAwarded.name}» в инвентарь сайта`);
+
+      logs = appendLog(
+        logs,
+        'quest',
+        `Задание «${quest.title}» завершено! Награда: ${rewardParts.join(', ')}.`
+      );
+
+      if (talismanGranted) {
+        const tDef = getTalismanById(talismanGranted);
+        if (tDef) {
+          logs = appendLog(
+            logs,
+            'buff',
+            `Получена ${tDef.name} (${tDef.powerName})! Сильный бафф активен: ${tDef.buffSummary}.`
+          );
+        }
+      }
+      if (talismanSubmitted) {
+        const tDef = getTalismanById(talismanSubmitted);
+        if (tDef) {
+          logs = appendLog(
+            logs,
+            'quest',
+            `${tDef.name} запечатана в Хранилище (${nextVaultedTalismans.length}/12). Пора искать следующую Печать!`
+          );
+        }
+      }
+      if (quest.sealsAllTalismansOnComplete) {
+        logs = appendLog(
+          logs,
+          'quest',
+          'Пепельный Император Шэнь вновь обращён в камень! Все 12 Печатей Зверей заперты в Хранилище Элдории.'
+        );
+      }
+
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET level = ?, xp = ?, hp = ?, gold = gold + ?,
+             quests_completed_count = quests_completed_count + 1,
+             held_talismans_json = ?, vaulted_talismans_json = ?,
+             log_json = ?, updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(
+        lv.level,
+        lv.xp,
+        nextHp,
+        goldGained,
+        JSON.stringify(nextHeldTalismans),
+        JSON.stringify(nextVaultedTalismans),
+        JSON.stringify(logs),
+        userId
+      );
+
+      completion = {
+        quest_id: quest.id,
+        quest_title: quest.title,
+        xp_gained: xpGained,
+        gold_gained: goldGained,
+        site_coins_awarded: siteCoinsAwarded,
+        site_coins_capped: siteCoinsCapped,
+        leveled_up: leveledUp,
+        new_level: lv.level,
+        rpg_items_awarded: rpgItemsAwarded,
+        site_item_awarded: siteItemAwarded,
+        outcome,
+        talisman_granted: talismanGranted,
+        talisman_submitted: talismanSubmitted,
+      };
+    }
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+
+    return {
+      state: buildStateDto(db, updatedHero, nowMs, null),
+      completion,
+      outcome,
+    };
+  });
+
+  return tx.immediate();
+}
+
+function buildAdminQuestRewardDto(
+  quest: QuestDefinition,
+  override: QuestRewardOverrideRow | undefined,
+  eligibleById: Map<string, AdminRpgRewardEligibleItemDTO>,
+  allShopItemNames: Map<string, string>
+): AdminRpgQuestRewardDTO {
+  const npc = RPG_NPC_MAP[quest.npcId];
+  const loc = getLocationById(quest.locationId);
+  const siteCoins = override ? override.site_coins : quest.rewards.siteCoins;
+  const siteInventoryItemId = override
+    ? override.site_inventory_item_id
+    : (quest.rewards.siteInventoryItemId ?? null);
+  const isEligible = siteInventoryItemId !== null && eligibleById.has(siteInventoryItemId);
+  const itemName = siteInventoryItemId
+    ? (eligibleById.get(siteInventoryItemId)?.name ?? allShopItemNames.get(siteInventoryItemId) ?? null)
+    : null;
+
+  return {
+    quest_id: quest.id,
+    title: quest.title,
+    summary: quest.summary,
+    npc_id: quest.npcId,
+    npc_name: npc?.name ?? quest.npcId,
+    location_id: quest.locationId,
+    location_name: loc?.name ?? quest.locationId,
+    min_level: quest.minLevel,
+    repeatable_daily: Boolean(quest.repeatableDaily),
+    storyline_id: quest.storylineId ?? null,
+    storyline_step: quest.storylineStep ?? null,
+    default_site_coins: quest.rewards.siteCoins,
+    default_site_inventory_item_id: quest.rewards.siteInventoryItemId ?? null,
+    site_coins: siteCoins,
+    site_inventory_item_id: siteInventoryItemId,
+    site_inventory_item_name: itemName,
+    site_inventory_item_eligible: isEligible,
+    is_customized: Boolean(override),
+    updated_by_username: override?.updated_by_username ?? null,
+    updated_at: override?.updated_at ?? null,
+  };
+}
+
+function loadAllShopItemNamesMap(db: AppDatabase): Map<string, string> {
+  const rows = db.prepare('SELECT id, name FROM shop_items').all() as Array<{
+    id: string;
+    name: string;
+  }>;
+  return new Map(rows.map((r) => [r.id, r.name]));
+}
+
+export function listIdleRpgQuestRewardsForAdmin(db: AppDatabase): AdminRpgQuestRewardsResponseDTO {
+  const overrides = loadQuestRewardOverridesMap(db);
+  const eligibleItems = loadEligibleRewardShopItems(db);
+  const eligibleById = new Map(eligibleItems.map((item) => [item.id, item]));
+  const allShopItemNames = loadAllShopItemNamesMap(db);
+
+  const quests = RPG_QUEST_LIST.map((quest) =>
+    buildAdminQuestRewardDto(quest, overrides.get(quest.id), eligibleById, allShopItemNames)
+  );
+
+  return {
+    quests,
+    eligible_items: eligibleItems,
+  };
+}
+
+export function updateIdleRpgQuestRewardsForAdmin(
+  db: AppDatabase,
+  rawQuestId: unknown,
+  payload: {
+    site_coins?: unknown;
+    site_inventory_item_id?: unknown;
+  },
+  adminUser: { id: number; username: string }
+): AdminRpgQuestRewardDTO {
+  const questId = typeof rawQuestId === 'string' ? rawQuestId.trim() : '';
+  const quest = getQuestById(questId);
+  if (!quest) {
+    throw new AppError(404, 'Квест Элдории не найден.');
+  }
+
+  const parsedSiteCoins =
+    payload.site_coins === undefined || payload.site_coins === null || payload.site_coins === ''
+      ? quest.rewards.siteCoins
+      : Number(payload.site_coins);
+
+  if (
+    !Number.isInteger(parsedSiteCoins) ||
+    parsedSiteCoins < 0 ||
+    parsedSiteCoins > MAX_ADMIN_QUEST_SITE_COINS
+  ) {
+    throw new AppError(
+      400,
+      `Награда в е-баллах должна быть целым числом от 0 до ${MAX_ADMIN_QUEST_SITE_COINS}.`
+    );
+  }
+
+  let nextItemId: string | null = null;
+  if (
+    payload.site_inventory_item_id !== undefined &&
+    payload.site_inventory_item_id !== null &&
+    payload.site_inventory_item_id !== ''
+  ) {
+    if (typeof payload.site_inventory_item_id !== 'string') {
+      throw new AppError(400, 'Некорректный идентификатор предмета-награды.');
+    }
+    const trimmedItemId = payload.site_inventory_item_id.trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(trimmedItemId)) {
+      throw new AppError(400, 'Некорректный идентификатор предмета-награды.');
+    }
+    nextItemId = trimmedItemId;
+  }
+
+  const tx = db.transaction(() => {
+    if (nextItemId !== null) {
+      const shopItem = db
+        .prepare('SELECT id, eldoria_reward FROM shop_items WHERE id = ?')
+        .get(nextItemId) as { id: string; eldoria_reward: number } | undefined;
+
+      if (!shopItem) {
+        throw new AppError(404, 'Указанный предмет не найден в магазине.');
+      }
+      if (!shopItem.eldoria_reward) {
+        throw new AppError(
+          400,
+          'Этот предмет нельзя выдать в качестве награды в Элдории. Включите переключатель «Награда в Элдории» в настройках предмета магазина.'
+        );
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO idle_rpg_quest_rewards (
+         quest_id, site_coins, site_inventory_item_id,
+         updated_by_user_id, updated_by_username, updated_at
+       )
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(quest_id) DO UPDATE SET
+         site_coins = excluded.site_coins,
+         site_inventory_item_id = excluded.site_inventory_item_id,
+         updated_by_user_id = excluded.updated_by_user_id,
+         updated_by_username = excluded.updated_by_username,
+         updated_at = datetime('now')`
+    ).run(quest.id, parsedSiteCoins, nextItemId, adminUser.id, adminUser.username);
+
+    const override = db
+      .prepare(
+        `SELECT quest_id, site_coins, site_inventory_item_id, updated_by_username, updated_at
+         FROM idle_rpg_quest_rewards
+         WHERE quest_id = ?`
+      )
+      .get(quest.id) as QuestRewardOverrideRow | undefined;
+
+    const eligibleItems = loadEligibleRewardShopItems(db);
+    const eligibleById = new Map(eligibleItems.map((item) => [item.id, item]));
+    const allShopItemNames = loadAllShopItemNamesMap(db);
+    return buildAdminQuestRewardDto(quest, override, eligibleById, allShopItemNames);
+  });
+
+  return tx.immediate();
+}
+
+export function resetIdleRpgQuestRewardsForAdmin(
+  db: AppDatabase,
+  rawQuestId: unknown
+): AdminRpgQuestRewardDTO {
+  const questId = typeof rawQuestId === 'string' ? rawQuestId.trim() : '';
+  const quest = getQuestById(questId);
+  if (!quest) {
+    throw new AppError(404, 'Квест Элдории не найден.');
+  }
+
+  db.prepare('DELETE FROM idle_rpg_quest_rewards WHERE quest_id = ?').run(quest.id);
+
+  const eligibleItems = loadEligibleRewardShopItems(db);
+  const eligibleById = new Map(eligibleItems.map((item) => [item.id, item]));
+  const allShopItemNames = loadAllShopItemNamesMap(db);
+  return buildAdminQuestRewardDto(quest, undefined, eligibleById, allShopItemNames);
+}
+

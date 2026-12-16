@@ -1,3 +1,5 @@
+import type { RpgClassId, RpgHeroGender } from './idleRpg';
+
 export type DenFrameStyle = 'gold' | 'wood' | 'none';
 
 export const DEN_FRAME_STYLES: readonly DenFrameStyle[] = ['gold', 'wood', 'none'] as const;
@@ -7,6 +9,15 @@ export const DEN_FRAME_STYLE_LABELS: Record<DenFrameStyle, string> = {
   wood: 'Деревянная рама',
   none: 'Без рамы',
 };
+
+export interface DenRpgHeroDTO {
+  character_name: string;
+  gender: RpgHeroGender;
+  class_id: RpgClassId;
+  class_name: string;
+  class_accent_hex: string;
+  level: number;
+}
 
 export interface DenWallPlacementDTO {
   id: number;
@@ -37,6 +48,7 @@ export interface DenWallAvailableItemDTO {
 export interface DenStateDTO {
   placements: DenWallPlacementDTO[];
   available_items: DenWallAvailableItemDTO[];
+  rpg_hero: DenRpgHeroDTO | null;
 }
 
 export interface DenPlayerSummaryDTO {

@@ -21,6 +21,7 @@ interface UserRow {
   is_active: number;
   terms_accepted?: number;
   new_year_theme_enabled?: number;
+  last_seen_release_id?: string | null;
   created_at: string;
 }
 
@@ -58,6 +59,7 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     daily_bonus_claimed_today: Boolean(claimed),
     terms_accepted: row.terms_accepted !== 0,
     new_year_theme_enabled: row.new_year_theme_enabled !== 0,
+    last_seen_release_id: row.last_seen_release_id ?? null,
   };
 }
 
@@ -310,6 +312,33 @@ export function updateUserNewYearTheme(
     enabled ? 1 : 0,
     userId
   );
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  return toUserDTO(db, updated);
+}
+
+export function acknowledgeUserRelease(
+  db: AppDatabase,
+  userId: number,
+  releaseId: unknown
+): UserDTO {
+  if (typeof releaseId !== 'string') {
+    throw new AppError(400, 'Некорректный идентификатор релиза.');
+  }
+  const cleanReleaseId = releaseId.trim();
+  if (
+    cleanReleaseId.length === 0 ||
+    cleanReleaseId.length > 64 ||
+    !/^[a-zA-Z0-9._-]+$/.test(cleanReleaseId)
+  ) {
+    throw new AppError(400, 'Некорректный идентификатор релиза.');
+  }
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
+    | { id: number }
+    | undefined;
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+  db.prepare('UPDATE users SET last_seen_release_id = ? WHERE id = ?').run(cleanReleaseId, userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   return toUserDTO(db, updated);
 }
