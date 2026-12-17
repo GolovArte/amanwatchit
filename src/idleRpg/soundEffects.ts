@@ -151,7 +151,7 @@ export function getNpcVoiceTone(npcId: string): NpcVoiceTone {
   ) {
     return 'mischief';
   }
-  if (npcId.includes('commander') || npcId.includes('mayor')) {
+  if (npcId.includes('commander') || npcId.includes('mayor') || npcId.includes('aman')) {
     return 'noble';
   }
   return 'warm';
@@ -185,6 +185,33 @@ export function playNpcDialogueOpenSfx(tone: NpcVoiceTone = 'warm'): void {
       filterFreq: preset.filter,
     });
   });
+}
+
+const AMAN_GREETING_AUDIO_URL =
+  '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.wav';
+
+let amanAudioElement: HTMLAudioElement | null = null;
+
+/**
+ * Plays Aman's attached greeting voice line (respecting mute setting unless forced).
+ */
+export function playAmanGreetingVoiceSfx(forceUnmuted = false): boolean {
+  if (!forceUnmuted && isRpgSfxMuted()) return false;
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
+
+  try {
+    const audio = amanAudioElement ?? new Audio(AMAN_GREETING_AUDIO_URL);
+    amanAudioElement = audio;
+    audio.currentTime = 0;
+    audio.volume = 0.85;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

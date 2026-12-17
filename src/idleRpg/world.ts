@@ -307,6 +307,19 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'scout_hood'],
   },
   {
+    id: 'aman',
+    name: 'Aman',
+    roleTitle: 'Маэстро Золотой Стойки · Хранитель Благородных Напитков',
+    gender: 'male',
+    locationId: 'oakshield_citadel',
+    spriteKey: 'aman',
+    greeting:
+      'Приветствую тебя, искатель величия! Простые трактирщики разливают эль — я же творю историю в хрустале. В моих руках жидкое золото самой Элдории: один глоток из этой бутылки, и драконы Пепельного Хребта сами выстроятся за твоим автографом. Подними же бокал — сегодня даже звёзды пьют за твою дерзость!',
+    equippedIds: ['astral_robe', 'sun_sigil_ring'],
+    shopConsumableIds: ['spiced_ale', 'vigor_elixir', 'sunleaf_tonic'],
+    canRest: true,
+  },
+  {
     id: 'priestess_eliara',
     name: 'Жрица Элиара',
     roleTitle: 'Хранительница Храма Света',
@@ -385,6 +398,7 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
       'bard_lucian',
       'innkeeper_bram',
       'informant_silas',
+      'aman',
       'herbalist_mira',
       'priestess_eliara',
     ],
@@ -431,7 +445,7 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
         zoom: 2.05,
         backdropUrl: '/src/assets/images/oakshield_zone_tavern_1797507812970.jpg',
         hotspot: { left: 59, top: 18, width: 16, height: 70 },
-        npcIds: ['innkeeper_bram', 'informant_silas'],
+        npcIds: ['innkeeper_bram', 'informant_silas', 'aman'],
       },
       {
         id: 'apothecary_temple',
