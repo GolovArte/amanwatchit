@@ -1756,7 +1756,10 @@ export function AdminShopPanel() {
                     />
                   </div>
 
-                  <div className="w-32">
+                  <div
+                    className="w-32"
+                    title="Общий лимит получения на игрока: учитывает покупки в магазине, крафт и награды за квесты в Элдории"
+                  >
                     <label
                       htmlFor={`shop-limit-${item.id}`}
                       className="block text-[11px] font-medium text-[#9A968E] mb-1"

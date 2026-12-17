@@ -84,6 +84,8 @@ function ShopCatalogCard({
   const notEnoughCoins = !isSoldOut && userBalance < item.price;
   const isDisabled = isPurchasing || isSoldOut || notEnoughCoins;
   const effectiveLimit = !item.stackable ? 1 : item.max_per_user;
+  const limitUsed =
+    item.limit_used_quantity ?? Math.max(item.owned_quantity, item.acquired_quantity ?? 0);
   const mechanicSummary = formatShopItemPassiveMechanic(item);
 
   const perkParts: string[] = [];
@@ -113,17 +115,24 @@ function ShopCatalogCard({
     >
       <div className="relative w-full overflow-hidden bg-[#101015]/55 border-b border-white/[0.08]">
         <ShopItemThumb item={item} dimmed={isSoldOut} hoverZoom={!isSoldOut} fit="natural" />
-        {item.owned_quantity > 0 && (
-          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-white/12 font-mono text-[10px] font-semibold tabular-nums text-[#D4A853] leading-none">
+        {(item.owned_quantity > 0 || (effectiveLimit !== null && limitUsed > 0)) && (
+          <span
+            title={
+              effectiveLimit !== null
+                ? 'Учитываются покупки, крафт и награды Элдории'
+                : undefined
+            }
+            className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-white/12 font-mono text-[10px] font-semibold tabular-nums text-[#D4A853] leading-none"
+          >
             {effectiveLimit !== null
-              ? `${item.owned_quantity}/${effectiveLimit}`
+              ? `${limitUsed}/${effectiveLimit}`
               : `×${item.owned_quantity}`}
           </span>
         )}
         {isSoldOut && (
           <div className="absolute inset-x-0 bottom-0 bg-[#0B0B0E]/85 backdrop-blur-sm border-t border-white/10 py-1 text-center">
             <span className="text-[10px] font-semibold uppercase tracking-widest text-[#9A968E]">
-              Распродано
+              {item.stock_sold_out ? 'Распродано' : 'Лимит исчерпан'}
             </span>
           </div>
         )}
@@ -134,11 +143,12 @@ function ShopCatalogCard({
           <p className="text-[10px] leading-tight text-[#9A968E] truncate">
             {effectiveLimit !== null ? (
               <span
+                title="Общий лимит на игрока (покупки, крафт и квесты Элдории)"
                 className={`font-mono tabular-nums ${
                   item.max_reached ? 'text-[#9A968E]' : 'text-[#D4A853]'
                 }`}
               >
-                Лимит {item.owned_quantity}/{effectiveLimit}
+                Лимит {limitUsed}/{effectiveLimit}
               </span>
             ) : item.owned_quantity > 0 ? (
               <span className="font-mono tabular-nums text-[#D4A853]">
@@ -288,6 +298,8 @@ function PurchaseConfirmModal({
 
   const balanceAfter = userBalance - item.price;
   const effectiveLimit = !item.stackable ? 1 : item.max_per_user;
+  const limitUsed =
+    item.limit_used_quantity ?? Math.max(item.owned_quantity, item.acquired_quantity ?? 0);
   const categoryLabel = SHOP_ITEM_CATEGORY_LABELS[item.category] ?? 'Предмет';
 
   const backdropClose = useBackdropClose(onCancel, isPending);
@@ -334,9 +346,9 @@ function PurchaseConfirmModal({
               </p>
               {effectiveLimit !== null && (
                 <p className="mt-1 text-xs text-[#9A968E]">
-                  После покупки:{' '}
+                  Лимит после покупки:{' '}
                   <span className="font-mono tabular-nums text-[#F5F3EE]">
-                    {item.owned_quantity + 1} / {effectiveLimit}
+                    {limitUsed + 1} / {effectiveLimit}
                   </span>
                 </p>
               )}

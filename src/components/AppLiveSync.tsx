@@ -92,8 +92,12 @@ export function AppLiveSync() {
       const serverVersion = incomingRaw.trim();
       if (!serverVersion) return;
 
-      // In dev mode (unbundled Vite), adopt the first server version as baseline so
-      // normal page loads never reload, while server restarts/redeploys still trigger update.
+      // Never auto-reload in dev mode — server restarts during editing would trigger
+      // full unbundled Vite reload bursts through the preview proxy.
+      if (CLIENT_BUILD_VERSION === 'dev') {
+        return;
+      }
+
       if (baselineVersionRef.current === null) {
         baselineVersionRef.current = serverVersion;
         return;
@@ -181,21 +185,36 @@ export function AppLiveSync() {
 
   // Live SSE connection for instant deploy detection & real-time notification push
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    if (
+      CLIENT_BUILD_VERSION === 'dev' ||
+      typeof window === 'undefined' ||
+      typeof EventSource === 'undefined'
+    ) {
       return;
     }
 
     let closed = false;
     let hasOpenedBefore = false;
+    let consecutiveErrors = 0;
     const source = new EventSource('/api/v1/events', { withCredentials: true });
 
     const onOpen = () => {
       if (closed) return;
+      consecutiveErrors = 0;
       if (hasOpenedBefore && user) {
         // Re-sync notifications after any reconnect so nothing pushed during downtime is missed
         void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
       }
       hasOpenedBefore = true;
+    };
+
+    const onError = () => {
+      if (closed) return;
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 3) {
+        closed = true;
+        source.close();
+      }
     };
 
     const onVersion = (event: MessageEvent) => {
@@ -228,26 +247,34 @@ export function AppLiveSync() {
     };
 
     source.addEventListener('open', onOpen);
+    source.addEventListener('error', onError);
     source.addEventListener('version', onVersion as EventListener);
     source.addEventListener('notifications:updated', onNotificationsUpdated as EventListener);
 
     return () => {
       closed = true;
       source.removeEventListener('open', onOpen);
+      source.removeEventListener('error', onError);
       source.removeEventListener('version', onVersion as EventListener);
       source.removeEventListener('notifications:updated', onNotificationsUpdated as EventListener);
       source.close();
     };
   }, [user?.id, queryClient, handleDetectedVersion]);
 
+  const loggedInUserId = user?.id ?? null;
+
   // Fallback version checks on visibility/focus/online, periodic safety check, and stale-chunk recovery
   useEffect(() => {
+    if (CLIENT_BUILD_VERSION === 'dev') {
+      return;
+    }
+
     void checkServerVersion(true);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         void checkServerVersion(false);
-        if (user) {
+        if (loggedInUserId !== null) {
           void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
         }
       }
@@ -263,7 +290,9 @@ export function AppLiveSync() {
     };
 
     const pollId = window.setInterval(() => {
-      void checkServerVersion(true);
+      if (document.visibilityState === 'visible') {
+        void checkServerVersion(true);
+      }
     }, FALLBACK_POLL_INTERVAL_MS);
 
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -278,7 +307,7 @@ export function AppLiveSync() {
       window.removeEventListener('online', onFocusOrOnline);
       window.removeEventListener('vite:preloadError', onPreloadError);
     };
-  }, [checkServerVersion, queryClient, user]);
+  }, [checkServerVersion, queryClient, loggedInUserId]);
 
   if (!pendingVersion) {
     return null;

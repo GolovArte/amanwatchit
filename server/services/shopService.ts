@@ -360,8 +360,17 @@ function mapRowToDefinition(
   };
 }
 
-function getEffectiveLimit(def: Pick<ShopItemDefinition, 'stackable' | 'max_per_user'>): number | null {
+export type UserItemAcquisitionSource = 'purchase' | 'craft' | 'eldoria_quest';
+
+export function getEffectiveItemLimit(def: {
+  stackable: boolean | number;
+  max_per_user: number | null;
+}): number | null {
   return !def.stackable ? 1 : def.max_per_user;
+}
+
+function getEffectiveLimit(def: Pick<ShopItemDefinition, 'stackable' | 'max_per_user'>): number | null {
+  return getEffectiveItemLimit(def);
 }
 
 function validateItemId(rawItemId: unknown): string {
@@ -424,6 +433,47 @@ function getOwnedQuantity(db: AppDatabase, userId: number, itemId: string): numb
     .prepare('SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
     .get(userId, itemId) as { quantity: number } | undefined;
   return row?.quantity ?? 0;
+}
+
+export function getAcquiredQuantity(db: AppDatabase, userId: number, itemId: string): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(quantity), 0) AS total
+       FROM user_item_acquisitions
+       WHERE user_id = ? AND item_id = ?`
+    )
+    .get(userId, itemId) as { total: number } | undefined;
+  return row?.total ?? 0;
+}
+
+export function getUserItemLimitUsage(
+  db: AppDatabase,
+  userId: number,
+  itemId: string
+): { owned: number; acquired: number; used: number } {
+  const owned = getOwnedQuantity(db, userId, itemId);
+  const acquired = getAcquiredQuantity(db, userId, itemId);
+  return {
+    owned,
+    acquired,
+    used: Math.max(owned, acquired),
+  };
+}
+
+export function recordUserItemAcquisition(
+  db: AppDatabase,
+  userId: number,
+  itemId: string,
+  quantity: number,
+  source: UserItemAcquisitionSource
+): void {
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    throw new AppError(400, 'Количество получаемого предмета должно быть положительным целым числом.');
+  }
+  db.prepare(
+    `INSERT INTO user_item_acquisitions (user_id, item_id, quantity, source)
+     VALUES (?, ?, ?, ?)`
+  ).run(userId, itemId, quantity, source);
 }
 
 function decrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): number {
@@ -554,16 +604,20 @@ export function syncShopCatalog(db: AppDatabase): void {
 function buildShopItemDto(
   def: ShopItemDefinition,
   ownedQuantity: number,
+  acquiredQuantity: number,
   userBalance: number
 ): ShopItemDTO {
   const effectiveLimit = getEffectiveLimit(def);
-  const maxReached = effectiveLimit !== null && ownedQuantity >= effectiveLimit;
+  const limitUsedQuantity = Math.max(ownedQuantity, acquiredQuantity);
+  const maxReached = effectiveLimit !== null && limitUsedQuantity >= effectiveLimit;
   const stockSoldOut = def.stock_remaining !== null && def.stock_remaining <= 0;
   const canPurchase = def.is_active && !maxReached && !stockSoldOut && userBalance >= def.price;
 
   return {
     ...def,
     owned_quantity: ownedQuantity,
+    acquired_quantity: acquiredQuantity,
+    limit_used_quantity: limitUsedQuantity,
     max_reached: maxReached,
     stock_sold_out: stockSoldOut,
     can_purchase: canPurchase,
@@ -580,18 +634,30 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
     .prepare(
       `SELECT
          ${SHOP_ITEM_COLUMNS},
-         COALESCE(ui.quantity, 0) AS owned_quantity
+         COALESCE(ui.quantity, 0) AS owned_quantity,
+         COALESCE((
+           SELECT SUM(ua.quantity)
+           FROM user_item_acquisitions ua
+           WHERE ua.user_id = ? AND ua.item_id = si.id
+         ), 0) AS acquired_quantity
        FROM shop_items si
        LEFT JOIN user_inventory ui
          ON ui.item_id = si.id AND ui.user_id = ?
        WHERE si.is_active = 1
        ORDER BY si.sort_order ASC, si.id ASC`
     )
-    .all(userId) as Array<ShopItemRow & { owned_quantity: number }>;
+    .all(userId, userId) as Array<
+    ShopItemRow & { owned_quantity: number; acquired_quantity: number }
+  >;
 
   const itemNameById = loadShopItemNameMap(db);
   return rows.map((row) =>
-    buildShopItemDto(mapRowToDefinition(row, itemNameById), row.owned_quantity, userBalance)
+    buildShopItemDto(
+      mapRowToDefinition(row, itemNameById),
+      row.owned_quantity,
+      row.acquired_quantity ?? 0,
+      userBalance
+    )
   );
 }
 
@@ -756,15 +822,15 @@ export function purchaseShopItem(
       throw new AppError(403, 'Аккаунт пользователя недоступен для покупок.');
     }
 
-    const currentOwned = getOwnedQuantity(db, userId, itemId);
+    const { used: currentLimitUsed } = getUserItemLimitUsage(db, userId, itemId);
     const effectiveLimit = getEffectiveLimit(def);
 
-    if (effectiveLimit !== null && currentOwned + quantity > effectiveLimit) {
+    if (effectiveLimit !== null && currentLimitUsed + quantity > effectiveLimit) {
       throw new AppError(
         400,
         effectiveLimit === 1
-          ? 'Этот предмет уже есть в вашем инвентаре.'
-          : `Достигнут лимит владения этим предметом (максимум ${effectiveLimit}).`
+          ? 'Достигнут лимит получения этого предмета на игрока (максимум 1 шт., учитывая покупки, крафт и награды Элдории).'
+          : `Достигнут лимит получения этого предмета на игрока (максимум ${effectiveLimit} шт., учитывая покупки, крафт и награды Элдории).`
       );
     }
 
@@ -833,6 +899,7 @@ export function purchaseShopItem(
     ).run(userId, itemId, quantity, def.price, totalPrice);
 
     incrementInventory(db, userId, itemId, quantity);
+    recordUserItemAcquisition(db, userId, itemId, quantity, 'purchase');
 
     const updatedUser = db
       .prepare('SELECT coins_balance FROM users WHERE id = ?')
@@ -852,6 +919,7 @@ export function purchaseShopItem(
     };
 
     const lockedQty = getLockedOutgoingQuantity(db, userId, itemId);
+    const updatedAcquiredQty = getAcquiredQuantity(db, userId, itemId);
 
     const inventoryItem: UserInventoryItemDTO = {
       id: updatedInv.id,
@@ -864,7 +932,12 @@ export function purchaseShopItem(
     };
 
     return {
-      item: buildShopItemDto(updatedDef, updatedInv.quantity, updatedUser.coins_balance),
+      item: buildShopItemDto(
+        updatedDef,
+        updatedInv.quantity,
+        updatedAcquiredQty,
+        updatedUser.coins_balance
+      ),
       inventory_item: inventoryItem,
       coins_balance: updatedUser.coins_balance,
       spent_coins: totalPrice,
@@ -2740,7 +2813,10 @@ function hydrateCraftRecipes(db: AppDatabase, rows: CraftRecipeRow[]): ShopCraft
   return hydrated;
 }
 
-export function listCraftRecipesForUser(db: AppDatabase): ShopCraftRecipeDTO[] {
+export function listCraftRecipesForUser(
+  db: AppDatabase,
+  userId?: number
+): ShopCraftRecipeDTO[] {
   const rows = db
     .prepare(
       `SELECT id, result_item_id, result_quantity, ingredients_json, is_active, sort_order, created_at, updated_at
@@ -2750,7 +2826,28 @@ export function listCraftRecipesForUser(db: AppDatabase): ShopCraftRecipeDTO[] {
     )
     .all() as CraftRecipeRow[];
 
-  return hydrateCraftRecipes(db, rows);
+  const hydrated = hydrateCraftRecipes(db, rows);
+  if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
+    return hydrated;
+  }
+
+  const acqRows = db
+    .prepare(
+      `SELECT item_id, SUM(quantity) AS total
+       FROM user_item_acquisitions
+       WHERE user_id = ?
+       GROUP BY item_id`
+    )
+    .all(userId) as Array<{ item_id: string; total: number }>;
+  const acqMap = new Map<string, number>();
+  for (const r of acqRows) {
+    acqMap.set(r.item_id, r.total ?? 0);
+  }
+
+  return hydrated.map((recipe) => ({
+    ...recipe,
+    result_acquired_quantity: acqMap.get(recipe.result_item_id) ?? 0,
+  }));
 }
 
 export function listCraftRecipesForAdmin(db: AppDatabase): ShopCraftRecipeDTO[] {
@@ -3024,17 +3121,25 @@ export function executeCraftRecipe(
       }
     }
 
-    // Verify max_per_user limit on crafted result (accounting for any self-ingredient consumed)
+    // Verify unified max_per_user limit across purchases, crafts, Eldoria quests, and current ownership
     const effectiveLimit = getEffectiveLimit(recipe.result_item);
     const consumedOfResult =
       recipe.ingredients.find((i) => i.item_id === recipe.result_item_id)?.quantity ?? 0;
-    const ownedResultBefore = getOwnedQuantity(db, userId, recipe.result_item_id);
+    const { owned: ownedResultBefore, acquired: acquiredBefore } = getUserItemLimitUsage(
+      db,
+      userId,
+      recipe.result_item_id
+    );
     const projectedOwnedResult = ownedResultBefore - consumedOfResult + recipe.result_quantity;
+    const projectedAcquiredResult = acquiredBefore + recipe.result_quantity;
 
-    if (effectiveLimit !== null && projectedOwnedResult > effectiveLimit) {
+    if (
+      effectiveLimit !== null &&
+      (projectedAcquiredResult > effectiveLimit || projectedOwnedResult > effectiveLimit)
+    ) {
       throw new AppError(
         409,
-        `Достигнут лимит владения предметом «${recipe.result_item.name}» (максимум ${effectiveLimit} шт.).`
+        `Достигнут лимит получения предмета «${recipe.result_item.name}» на игрока (максимум ${effectiveLimit} шт., учитывая покупки, крафт и награды Элдории).`
       );
     }
 
@@ -3050,6 +3155,7 @@ export function executeCraftRecipe(
     }
 
     incrementInventory(db, userId, recipe.result_item_id, recipe.result_quantity);
+    recordUserItemAcquisition(db, userId, recipe.result_item_id, recipe.result_quantity, 'craft');
     const newOwnedQuantity = getOwnedQuantity(db, userId, recipe.result_item_id);
 
     return {

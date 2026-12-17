@@ -24,9 +24,9 @@ export const RPG_TALISMAN_LIST: readonly RpgTalismanDefinition[] = [
     animal: 'Бык',
     powerName: 'Сила Титана',
     accentHex: '#FB923C',
-    buffSummary: '+18 Урон · +14 Сил · +45 HP',
+    buffSummary: '+18 Урон · +14 Сил · +45 HP · +25 Уст',
     lore: 'Наделяет владельца невероятной физической мощью. Побочный эффект: непреодолимое желание сгибать подковы на спор.',
-    stats: { damage: 18, strength: 14, maxHp: 45 },
+    stats: { damage: 18, strength: 14, maxHp: 45, maxFatigue: 25 },
   },
   {
     id: 'snake',
@@ -46,9 +46,9 @@ export const RPG_TALISMAN_LIST: readonly RpgTalismanDefinition[] = [
     animal: 'Кролик',
     powerName: 'Вихревой Рывок',
     accentHex: '#38BDF8',
-    buffSummary: '+16 Урон · +18 Лов · +12% Крит',
+    buffSummary: '+16 Урон · +18 Лов · +12% Крит · +20 Уст',
     lore: 'Ускоряет движения до размытого силуэта — противник слышит свист ветра уже после того, как получил тумак.',
-    stats: { damage: 16, agility: 18, critChance: 12 },
+    stats: { damage: 16, agility: 18, critChance: 12, maxFatigue: 20 },
   },
   {
     id: 'sheep',
@@ -101,9 +101,9 @@ export const RPG_TALISMAN_LIST: readonly RpgTalismanDefinition[] = [
     animal: 'Лошадь',
     powerName: 'Великое Исцеление',
     accentHex: '#34D399',
-    buffSummary: '+85 HP · +16 Защ · +10 Хар',
+    buffSummary: '+85 HP · +16 Защ · +10 Хар · +35 Уст',
     lore: 'Мгновенно заживляет раны, снимает порчу и возвращает бодрость даже после бессонной ночи в болотах.',
-    stats: { maxHp: 85, defense: 16, charisma: 10 },
+    stats: { maxHp: 85, defense: 16, charisma: 10, maxFatigue: 35 },
   },
   {
     id: 'monkey',
@@ -123,9 +123,9 @@ export const RPG_TALISMAN_LIST: readonly RpgTalismanDefinition[] = [
     animal: 'Собака',
     powerName: 'Несокрушимая Стойкость',
     accentHex: '#60A5FA',
-    buffSummary: '+95 HP · +18 Защ · +10 Сил',
+    buffSummary: '+95 HP · +18 Защ · +10 Сил · +30 Уст',
     lore: 'Дарует бессмертную выносливость и убирает хруст в коленях. Удары врагов отскакивают как горох от котла.',
-    stats: { maxHp: 95, defense: 18, strength: 10 },
+    stats: { maxHp: 95, defense: 18, strength: 10, maxFatigue: 30 },
   },
   {
     id: 'tiger',
@@ -161,6 +161,7 @@ export function sumTalismanBonuses(ids: readonly RpgTalismanId[]): RpgStatsBlock
     damage: 0,
     defense: 0,
     maxHp: 0,
+    maxFatigue: 0,
     critChance: 0,
     strength: 0,
     agility: 0,
@@ -176,6 +177,7 @@ export function sumTalismanBonuses(ids: readonly RpgTalismanId[]): RpgStatsBlock
     totals.damage += def.stats.damage ?? 0;
     totals.defense += def.stats.defense ?? 0;
     totals.maxHp += def.stats.maxHp ?? 0;
+    totals.maxFatigue += def.stats.maxFatigue ?? 0;
     totals.critChance += def.stats.critChance ?? 0;
     totals.strength += def.stats.strength ?? 0;
     totals.agility += def.stats.agility ?? 0;

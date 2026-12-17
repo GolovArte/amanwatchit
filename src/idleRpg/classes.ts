@@ -245,7 +245,9 @@ export function computeHeroStats(
   level: number,
   equipped: readonly EquipmentTemplate[],
   backstoryId?: RpgBackstoryId | null,
-  heldTalismanIds?: readonly RpgTalismanId[]
+  heldTalismanIds?: readonly RpgTalismanId[],
+  baseFatigue = 100,
+  extraFatigueBonus = 0
 ): { classInfo: RpgClassDefinition; stats: RpgStatsBlock } {
   const safeLevel = Math.max(1, Math.floor(level));
   const classInfo = resolveCharacterClass(equipped);
@@ -254,6 +256,7 @@ export function computeHeroStats(
     damage: 7 + safeLevel * 2,
     defense: 3 + Math.floor(safeLevel * 1.4),
     maxHp: 75 + safeLevel * 16,
+    maxFatigue: Math.max(1, Math.floor(baseFatigue)) + Math.max(0, Math.floor(extraFatigueBonus)),
     critChance: 6,
     strength: 4 + Math.floor(safeLevel * 0.8),
     agility: 4 + Math.floor(safeLevel * 0.8),
@@ -266,6 +269,7 @@ export function computeHeroStats(
     raw.damage += bs.damage ?? 0;
     raw.defense += bs.defense ?? 0;
     raw.maxHp += bs.maxHp ?? 0;
+    raw.maxFatigue += bs.maxFatigue ?? 0;
     raw.critChance += bs.critChance ?? 0;
     raw.strength += bs.strength ?? 0;
     raw.agility += bs.agility ?? 0;
@@ -277,6 +281,7 @@ export function computeHeroStats(
     raw.damage += item.stats.damage ?? 0;
     raw.defense += item.stats.defense ?? 0;
     raw.maxHp += item.stats.maxHp ?? 0;
+    raw.maxFatigue += item.stats.maxFatigue ?? 0;
     raw.critChance += item.stats.critChance ?? 0;
     raw.strength += item.stats.strength ?? 0;
     raw.agility += item.stats.agility ?? 0;
@@ -294,6 +299,7 @@ export function computeHeroStats(
     defense:
       Math.round(raw.defense * (1 + (b.defensePct ?? 0) / 100)) + (talismanBonus?.defense ?? 0),
     maxHp: Math.round(raw.maxHp * (1 + (b.maxHpPct ?? 0) / 100)) + (talismanBonus?.maxHp ?? 0),
+    maxFatigue: Math.max(1, Math.round(raw.maxFatigue + (talismanBonus?.maxFatigue ?? 0))),
     critChance: Math.min(
       critCap,
       Math.round(raw.critChance + (b.critChanceFlat ?? 0) + (talismanBonus?.critChance ?? 0))

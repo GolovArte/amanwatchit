@@ -20,8 +20,8 @@ import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
-import { AdminEldoriaQuestsPanel } from './AdminEldoriaQuestsPanel';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
+import { AdminNewsSettingsPanel } from './AdminNewsSettingsPanel';
 import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 import { AdminTransactionsLedger } from './AdminTransactionsLedger';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
@@ -69,7 +69,7 @@ export function AdminPage() {
   };
 
   const [activeTab, setActiveTab] = useState<
-    'audit' | 'users' | 'minigames' | 'eldoria' | 'auctions' | 'catalog' | 'requests'
+    'audit' | 'users' | 'minigames' | 'auctions' | 'catalog' | 'requests'
   >('audit');
 
   // Users tab filter & per-user inline coin grant amounts
@@ -274,16 +274,25 @@ export function AdminPage() {
       updates,
     }: {
       userId: number;
-      updates: { role?: 'user' | 'premium'; premium_active?: boolean };
+      updates: { role?: 'user' | 'premium'; premium_active?: boolean; can_post_news?: boolean };
     }) => api.updateAdminUser(userId, updates),
-    onSuccess: (updated) => {
-      const statusText =
-        updated.role === 'premium'
-          ? updated.premium_active
-            ? 'Премиум (активен)'
-            : 'Премиум (привилегии неактивны)'
-          : USER_ROLE_LABELS[updated.role];
-      notify(`Пользователь ${updated.username}: статус «${statusText}».`, 'success');
+    onSuccess: (updated, variables) => {
+      if (variables.updates.can_post_news !== undefined) {
+        notify(
+          updated.can_post_news
+            ? `Пользователю ${updated.username} выдан доступ к публикации новостей.`
+            : `У пользователя ${updated.username} отключён доступ к публикации новостей.`,
+          'success'
+        );
+      } else {
+        const statusText =
+          updated.role === 'premium'
+            ? updated.premium_active
+              ? 'Премиум (активен)'
+              : 'Премиум (привилегии неактивны)'
+            : USER_ROLE_LABELS[updated.role];
+        notify(`Пользователь ${updated.username}: статус «${statusText}».`, 'success');
+      }
       invalidateAll();
     },
     onError: (err) =>
@@ -352,7 +361,6 @@ export function AdminPage() {
               ['audit', 'Аудит и е-баллы'],
               ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
               ['minigames', 'Мини-игры'],
-              ['eldoria', 'Элдория'],
               ['auctions', 'Аукционы'],
               ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
               ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
@@ -599,7 +607,7 @@ export function AdminPage() {
                       <div className="inline-flex items-center gap-2">
                         {item.has_won ? (
                           <Link
-                            to="/winners"
+                            to="/news?filter=winners"
                             className="text-xs text-[#D4A853] hover:underline"
                           >
                             В победителях
@@ -1045,6 +1053,7 @@ export function AdminPage() {
                     <th className="py-3 px-4 font-medium">Пользователь</th>
                     <th className="py-3 px-4 font-medium">Статус</th>
                     <th className="py-3 px-4 font-medium">Активность Премиум</th>
+                    <th className="py-3 px-4 font-medium">Посты в новостях</th>
                     <th className="py-3 px-4 font-medium text-right">Баланс</th>
                     <th className="py-3 px-4 font-medium">Начислить е-баллы</th>
                     <th className="py-3 px-4 font-medium text-right">Регистрация</th>
@@ -1144,6 +1153,30 @@ export function AdminPage() {
                               </label>
                             )}
                           </td>
+                          <td className="py-3.5 px-4">
+                            {isAdminUser ? (
+                              <span className="text-xs text-[#D4A853]">Всегда</span>
+                            ) : (
+                              <label className="inline-flex items-center gap-2.5 text-xs select-none cursor-pointer text-[#F5F3EE]">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Право писать новости для ${u.username}`}
+                                  checked={Boolean(u.can_post_news)}
+                                  disabled={updateUserMutation.isPending}
+                                  onChange={(e) =>
+                                    updateUserMutation.mutate({
+                                      userId: u.id,
+                                      updates: { can_post_news: e.target.checked },
+                                    })
+                                  }
+                                  className="w-4 h-4 rounded border-white/20 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                                />
+                                <span className={u.can_post_news ? 'text-[#D4A853]' : 'text-[#9A968E]'}>
+                                  {u.can_post_news ? 'Может писать' : 'Только чтение'}
+                                </span>
+                              </label>
+                            )}
+                          </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#D4A853] whitespace-nowrap">
                             {u.coins_balance.toLocaleString('ru-RU')}
                           </td>
@@ -1192,7 +1225,7 @@ export function AdminPage() {
                       : true
                   ).length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-xs text-[#9A968E]">
+                      <td colSpan={7} className="py-8 text-center text-xs text-[#9A968E]">
                         Пользователи не найдены.
                       </td>
                     </tr>
@@ -1263,6 +1296,9 @@ export function AdminPage() {
             </button>
           </form>
 
+          {/* News feed settings (max images & like coin reward) */}
+          <AdminNewsSettingsPanel />
+
           {/* Watched review rewards settings */}
           <AdminWatchedRewardsPanel />
 
@@ -1317,7 +1353,6 @@ export function AdminPage() {
         </div>
       )}
       {activeTab === 'minigames' && <AdminMiniGamesPanel />}
-      {activeTab === 'eldoria' && <AdminEldoriaQuestsPanel />}
     </div>
   );
 }

@@ -6,56 +6,7 @@ import { AppLiveSync } from './components/AppLiveSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
-import { AuthPage } from './features/auth/AuthPage';
-import { FirstLoginTermsModal } from './features/terms/FirstLoginTermsModal';
-import { ReleaseAnnouncementOverlay } from './features/release/ReleaseAnnouncementOverlay';
 import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
-
-const RequestsPage = React.lazy(() =>
-  import('./features/requests/RequestsPage').then((m) => ({ default: m.RequestsPage }))
-);
-const CatalogPage = React.lazy(() =>
-  import('./features/catalog/CatalogPage').then((m) => ({ default: m.CatalogPage }))
-);
-const AuctionListPage = React.lazy(() =>
-  import('./features/auction/AuctionListPage').then((m) => ({ default: m.AuctionListPage }))
-);
-const AuctionDetailPage = React.lazy(() =>
-  import('./features/auction/AuctionDetailPage').then((m) => ({ default: m.AuctionDetailPage }))
-);
-const ProfilePage = React.lazy(() =>
-  import('./features/profile/ProfilePage').then((m) => ({ default: m.ProfilePage }))
-);
-const AdminPage = React.lazy(() =>
-  import('./features/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
-);
-const AboutPage = React.lazy(() =>
-  import('./features/about/AboutPage').then((m) => ({ default: m.AboutPage }))
-);
-const TermsPage = React.lazy(() =>
-  import('./features/terms/TermsPage').then((m) => ({ default: m.TermsPage }))
-);
-const WinnersPage = React.lazy(() =>
-  import('./features/winners/WinnersPage').then((m) => ({ default: m.WinnersPage }))
-);
-const WatchedPage = React.lazy(() =>
-  import('./features/watched/WatchedPage').then((m) => ({ default: m.WatchedPage }))
-);
-const CalendarPage = React.lazy(() =>
-  import('./features/calendar/CalendarPage').then((m) => ({ default: m.CalendarPage }))
-);
-const EarnCoinsPage = React.lazy(() =>
-  import('./features/minigames/EarnCoinsPage').then((m) => ({ default: m.EarnCoinsPage }))
-);
-const ShopPage = React.lazy(() =>
-  import('./features/shop/ShopPage').then((m) => ({ default: m.ShopPage }))
-);
-const DenPage = React.lazy(() =>
-  import('./features/den/DenPage').then((m) => ({ default: m.DenPage }))
-);
-const IdleRpgPage = React.lazy(() =>
-  import('./features/idleRpg/IdleRpgPage').then((m) => ({ default: m.IdleRpgPage }))
-);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -65,6 +16,123 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+const CURRENT_RELEASE_ID = 'eldoria-personal-chronicles-2026-01';
+
+function isChunkLoadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('failed to fetch dynamically imported module') ||
+    lower.includes('importing a module script failed') ||
+    lower.includes('error loading dynamically imported module') ||
+    lower.includes('chunkloaderror') ||
+    lower.includes('loading chunk')
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>,
+  retries = 3
+): React.LazyExoticComponent<T> {
+  return React.lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        return await loader();
+      } catch (err) {
+        lastError = err;
+        if (!isChunkLoadError(err) || attempt === retries) {
+          throw err;
+        }
+        const delayMs = 400 * (attempt + 1);
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+      }
+    }
+    throw lastError;
+  });
+}
+
+const AuthPage = lazyWithRetry(() =>
+  import('./features/auth/AuthPage').then((m) => ({ default: m.AuthPage }))
+);
+const FirstLoginTermsModal = lazyWithRetry(() =>
+  import('./features/terms/FirstLoginTermsModal').then((m) => ({
+    default: m.FirstLoginTermsModal,
+  }))
+);
+const ReleaseAnnouncementOverlay = lazyWithRetry(() =>
+  import('./features/release/ReleaseAnnouncementOverlay').then((m) => ({
+    default: m.ReleaseAnnouncementOverlay,
+  }))
+);
+const DenPage = lazyWithRetry(() =>
+  import('./features/den/DenPage').then((m) => ({ default: m.DenPage }))
+);
+const RequestsPage = lazyWithRetry(() =>
+  import('./features/requests/RequestsPage').then((m) => ({ default: m.RequestsPage }))
+);
+const CatalogPage = lazyWithRetry(() =>
+  import('./features/catalog/CatalogPage').then((m) => ({ default: m.CatalogPage }))
+);
+const AuctionListPage = lazyWithRetry(() =>
+  import('./features/auction/AuctionListPage').then((m) => ({ default: m.AuctionListPage }))
+);
+const AuctionDetailPage = lazyWithRetry(() =>
+  import('./features/auction/AuctionDetailPage').then((m) => ({ default: m.AuctionDetailPage }))
+);
+const AdminPage = lazyWithRetry(() =>
+  import('./features/admin/AdminPage').then((m) => ({ default: m.AdminPage }))
+);
+const AboutPage = lazyWithRetry(() =>
+  import('./features/about/AboutPage').then((m) => ({ default: m.AboutPage }))
+);
+const TermsPage = lazyWithRetry(() =>
+  import('./features/terms/TermsPage').then((m) => ({ default: m.TermsPage }))
+);
+const WatchedPage = lazyWithRetry(() =>
+  import('./features/watched/WatchedPage').then((m) => ({ default: m.WatchedPage }))
+);
+const CalendarPage = lazyWithRetry(() =>
+  import('./features/calendar/CalendarPage').then((m) => ({ default: m.CalendarPage }))
+);
+const EarnCoinsPage = lazyWithRetry(() =>
+  import('./features/minigames/EarnCoinsPage').then((m) => ({ default: m.EarnCoinsPage }))
+);
+const ShopPage = lazyWithRetry(() =>
+  import('./features/shop/ShopPage').then((m) => ({ default: m.ShopPage }))
+);
+const IdleRpgPage = lazyWithRetry(() =>
+  import('./features/idleRpg/IdleRpgPage').then((m) => ({ default: m.IdleRpgPage }))
+);
+const NewsPage = lazyWithRetry(() =>
+  import('./features/news/NewsPage').then((m) => ({ default: m.NewsPage }))
+);
+
+function AuthConditionalOverlays() {
+  const { user, isLoading } = useAuth();
+  if (isLoading || !user) return null;
+
+  const needsTerms = user.terms_accepted === false;
+  let needsReleaseOverlay = false;
+  if (!needsTerms && user.last_seen_release_id !== CURRENT_RELEASE_ID) {
+    try {
+      needsReleaseOverlay =
+        window.localStorage.getItem(`ww_seen_release_v1_${user.id}`) !== CURRENT_RELEASE_ID;
+    } catch {
+      needsReleaseOverlay = true;
+    }
+  }
+
+  if (!needsTerms && !needsReleaseOverlay) return null;
+
+  return (
+    <Suspense fallback={null}>
+      {needsTerms && <FirstLoginTermsModal />}
+      {needsReleaseOverlay && <ReleaseAnnouncementOverlay />}
+    </Suspense>
+  );
+}
 
 function FullPageLoader() {
   return (
@@ -119,8 +187,7 @@ export default function App() {
               <ToastProvider>
                 <EldoriaPortalProvider>
                   <AppLiveSync />
-                  <FirstLoginTermsModal />
-                  <ReleaseAnnouncementOverlay />
+                  <AuthConditionalOverlays />
                   <Suspense fallback={<FullPageLoader />}>
                     <Routes>
                       <Route element={<Layout />}>
@@ -147,6 +214,14 @@ export default function App() {
                           }
                         />
                         <Route
+                          path="/news"
+                          element={
+                            <RequireAuth>
+                              <NewsPage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
                           path="/auction"
                           element={
                             <RequireAuth>
@@ -166,7 +241,7 @@ export default function App() {
                           path="/winners"
                           element={
                             <RequireAuth>
-                              <WinnersPage />
+                              <Navigate to="/news?filter=winners" replace />
                             </RequireAuth>
                           }
                         />
@@ -222,7 +297,7 @@ export default function App() {
                           path="/profile"
                           element={
                             <RequireAuth>
-                              <ProfilePage />
+                              <Navigate to="/den#profile" replace />
                             </RequireAuth>
                           }
                         />

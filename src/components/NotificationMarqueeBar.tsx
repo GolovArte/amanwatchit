@@ -26,9 +26,10 @@ export function NotificationMarqueeBar() {
     queryKey: ['site-notifications', user?.id ?? null],
     queryFn: api.getNotifications,
     enabled: Boolean(user),
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: true,
-    staleTime: 0,
+    refetchInterval: 90_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
   });
 
   // Reset tracking when switching user session

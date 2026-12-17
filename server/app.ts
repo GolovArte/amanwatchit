@@ -50,6 +50,20 @@ import {
   listUserTransactions,
 } from './services/coinService.ts';
 import {
+  createNewsPost,
+  deleteNewsPost,
+  getNewsImageById,
+  getNewsSettings,
+  getUnreadNewsStatus,
+  listNewsPosts,
+  markNewsPostsViewed,
+  saveRemoteNewsImage,
+  saveUploadedNewsImage,
+  toggleNewsPostLike,
+  updateNewsPost,
+  updateNewsSettings,
+} from './services/newsService.ts';
+import {
   addTitleDirectlyToCatalog,
   approveTitleRequest,
   createTitleRequest,
@@ -91,6 +105,11 @@ import {
   submitMiniGameRun,
   updateMiniGameConfigForAdmin,
 } from './services/minigameService.ts';
+import {
+  deleteOrResetEldoriaEntity,
+  getEldoriaWorldRegistry,
+  upsertEldoriaEntity,
+} from './services/idleRpgRegistryService.ts';
 import {
   getUserWatchedRewardProgress,
   getWatchedReviewRewardSettings,
@@ -141,16 +160,21 @@ import {
   buyNpcShopItem,
   createIdleRpgCharacter,
   equipRpgItem,
+  getIdleRpgFatigueSettings,
   getIdleRpgState,
+  getTavernPatrons,
   listIdleRpgQuestRewardsForAdmin,
   resetIdleRpgQuestRewardsForAdmin,
   resolveQuestChoice,
   restAtPeacefulLocation,
   sellRpgItem,
+  talkToNpc,
   tickIdleRpg,
   travelToLocation,
   unequipRpgSlot,
+  updateIdleRpgFatigueSettings,
   updateIdleRpgQuestRewardsForAdmin,
+  useRpgConsumable,
 } from './services/idleRpgService.ts';
 import {
   clearShopAnnouncement,
@@ -215,6 +239,30 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     windowMs: 60 * 1000,
     maxRequests: 60,
     message: 'Превышен лимит поисковых запросов. Подождите немного.',
+  });
+
+  const newsPostRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 25,
+    message: 'Слишком много публикаций за короткое время. Подождите немного.',
+  });
+
+  const newsUploadRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много загрузок изображений. Подождите минуту.',
+  });
+
+  const newsLikeRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Слишком много реакций за минуту. Подождите немного.',
+  });
+
+  const newsViewsRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 120,
+    message: 'Слишком много запросов отметки просмотров. Подождите немного.',
   });
 
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
@@ -1074,6 +1122,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const updated = updateUserStatusForAdmin(db, userId, {
         role: req.body?.role,
         premium_active: req.body?.premium_active,
+        can_post_news: req.body?.can_post_news,
       });
       res.json(updated);
     } catch (err) {
@@ -1393,9 +1442,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // Collectible crafting recipes & fusion execution
-  router.get('/shop/craft-recipes', requireAuth, (_req: AuthenticatedRequest, res, next) => {
+  router.get('/shop/craft-recipes', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
-      res.json(listCraftRecipesForUser(db));
+      res.json(listCraftRecipesForUser(db, req.currentUser!.id));
     } catch (err) {
       next(err);
     }
@@ -1563,9 +1612,25 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // === Pixel Fantasy Idle RPG («Хроники Элдории») ===
+  router.get('/idle-rpg/world', requireAuth, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getEldoriaWorldRegistry(db).toDto());
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/idle-rpg/state', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       res.json(getIdleRpgState(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/idle-rpg/tavern-patrons', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getTavernPatrons(db, req.currentUser!.id));
     } catch (err) {
       next(err);
     }
@@ -1632,6 +1697,22 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/idle-rpg/rest', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       res.json(restAtPeacefulLocation(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/talk', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(talkToNpc(db, req.currentUser!.id, req.body?.npc_id, Boolean(req.body?.is_ambient)));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/use-item', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(useRpgConsumable(db, req.currentUser!.id, req.body?.instance_id));
     } catch (err) {
       next(err);
     }
@@ -1704,6 +1785,241 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
+  router.get(
+    '/admin/idle-rpg/fatigue-settings',
+    requireAdmin,
+    (_req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getIdleRpgFatigueSettings(db));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/idle-rpg/fatigue-settings',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = updateIdleRpgFatigueSettings(db, req.body ?? {}, {
+          id: req.currentUser!.id,
+          username: req.currentUser!.username,
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/idle-rpg/entities/:entityType',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = upsertEldoriaEntity(db, req.params.entityType, req.body, {
+          id: req.currentUser!.id,
+          username: req.currentUser!.username,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/admin/idle-rpg/entities/:entityType/:entityId',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = deleteOrResetEldoriaEntity(
+          db,
+          req.params.entityType,
+          req.params.entityId
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // News Feed (admin & selected users can publish posts with attached raster images)
+  router.get('/news/settings', requireAuth, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getNewsSettings(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/news/settings', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getNewsSettings(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/news/settings', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = updateNewsSettings(db, req.currentUser!.id, req.currentUser!.username, {
+        max_images_per_post: req.body?.max_images_per_post,
+        coins_per_like: req.body?.coins_per_like,
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/news/unread', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getUnreadNewsStatus(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/news/views',
+    requireAuth,
+    newsViewsRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(markNewsPostsViewed(db, req.currentUser!, req.body?.post_ids));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/news', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
+      const limit = Number.isFinite(rawLimit) ? rawLimit : 100;
+      res.json(listNewsPosts(db, limit, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/news',
+    requireAuth,
+    newsPostRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const created = createNewsPost(db, req.currentUser!, {
+          title: req.body?.title,
+          body: req.body?.body,
+          image_urls: req.body?.image_urls,
+          is_pinned: req.body?.is_pinned,
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch('/news/:postId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+      const updated = updateNewsPost(db, req.currentUser!, postId, {
+        title: req.body?.title,
+        body: req.body?.body,
+        image_urls: req.body?.image_urls,
+        is_pinned: req.body?.is_pinned,
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/news/:postId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+      res.json(deleteNewsPost(db, req.currentUser!, postId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/news/:postId/like',
+    requireAuth,
+    newsLikeRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+        res.json(toggleNewsPostLike(db, req.currentUser!, postId));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/news/images',
+    requireAuth,
+    newsUploadRateLimiter,
+    express.raw({
+      type: [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+        'application/octet-stream',
+      ],
+      limit: '5mb',
+    }),
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = saveUploadedNewsImage(db, req.currentUser!, buffer);
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/news/images/from-url',
+    requireAuth,
+    newsUploadRateLimiter,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const saved = await saveRemoteNewsImage(db, req.currentUser!, req.body?.url, {
+          imageFetcher: options.shopImageFetcher,
+        });
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/news/images/:imageId', requireAuth, (req, res, next) => {
+    try {
+      const imageId = Array.isArray(req.params.imageId) ? req.params.imageId[0] : req.params.imageId;
+      const image = getNewsImageById(db, imageId ?? '');
+      res.setHeader('Content-Type', image.content_type);
+      res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+      res.send(image.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use('/api/v1', router);
 
   // Fallback for unknown API routes
@@ -1715,6 +2031,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (isAppError(err)) {
       res.status(err.statusCode).json({ detail: err.detail });
+      return;
+    }
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      res.status(413).json({ detail: 'Файл слишком большой (максимум 5 МБ).' });
       return;
     }
     console.error('[api-error]', err);

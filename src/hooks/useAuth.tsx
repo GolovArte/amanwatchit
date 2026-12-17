@@ -29,7 +29,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const setupQuery = useQuery({
     queryKey: ['setup-status'],
     queryFn: api.getSetupStatus,
-    staleTime: 60_000,
+    enabled: authReady && !user,
+    staleTime: 300_000,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
@@ -129,9 +131,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateBalanceLocal = useCallback(
     (newBalance: number) => {
-      setUser((prev) => (prev ? { ...prev, coins_balance: newBalance } : prev));
+      setUser((prev) =>
+        prev && prev.coins_balance !== newBalance ? { ...prev, coins_balance: newBalance } : prev
+      );
       queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
-        prev ? { ...prev, coins_balance: newBalance } : prev
+        prev && prev.coins_balance !== newBalance ? { ...prev, coins_balance: newBalance } : prev
       );
     },
     [queryClient]
@@ -139,9 +143,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updatePersonalNewYearThemeLocal = useCallback(
     (enabled: boolean) => {
-      setUser((prev) => (prev ? { ...prev, new_year_theme_enabled: enabled } : prev));
+      setUser((prev) =>
+        prev && prev.new_year_theme_enabled !== enabled
+          ? { ...prev, new_year_theme_enabled: enabled }
+          : prev
+      );
       queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
-        prev ? { ...prev, new_year_theme_enabled: enabled } : prev
+        prev && prev.new_year_theme_enabled !== enabled
+          ? { ...prev, new_year_theme_enabled: enabled }
+          : prev
       );
     },
     [queryClient]
@@ -151,20 +161,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!isLoggedIn) return;
-    let lastSyncAt = 0;
+    let lastSyncAt = Date.now();
 
     const syncIfVisible = () => {
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastSyncAt < 5_000) return;
+      if (now - lastSyncAt < 60_000) return;
       lastSyncAt = now;
       void refreshUser();
     };
 
-    window.addEventListener('focus', syncIfVisible);
     document.addEventListener('visibilitychange', syncIfVisible);
     return () => {
-      window.removeEventListener('focus', syncIfVisible);
       document.removeEventListener('visibilitychange', syncIfVisible);
     };
   }, [isLoggedIn, refreshUser]);

@@ -34,6 +34,37 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    // Cache raw static artwork in dev so browser reloads don't burst-fetch dozens of PNG/JPG files
+    // through the preview reverse proxy, while still letting Vite handle ?import / ?url / ?raw queries.
+    const publicAssetsDir = path.resolve(process.cwd(), 'public', 'assets');
+    if (fs.existsSync(publicAssetsDir)) {
+      const publicStatic = express.static(publicAssetsDir, {
+        maxAge: '1h',
+        etag: true,
+      });
+      app.use('/assets', (req, res, next) => {
+        if (Object.keys(req.query).length > 0) {
+          next();
+          return;
+        }
+        publicStatic(req, res, next);
+      });
+    }
+    const srcImagesDir = path.resolve(process.cwd(), 'src', 'assets', 'images');
+    if (fs.existsSync(srcImagesDir)) {
+      const srcImagesStatic = express.static(srcImagesDir, {
+        maxAge: '1h',
+        etag: true,
+      });
+      app.use('/src/assets/images', (req, res, next) => {
+        if (Object.keys(req.query).length > 0) {
+          next();
+          return;
+        }
+        srcImagesStatic(req, res, next);
+      });
+    }
+
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

@@ -27,7 +27,8 @@ export type TransactionReason =
   | 'shop_purchase'
   | 'shop_sell'
   | 'inventory_passive_bonus'
-  | 'item_trade';
+  | 'item_trade'
+  | 'news_like_reward';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -43,12 +44,19 @@ export interface UserDTO {
   terms_accepted?: boolean;
   new_year_theme_enabled?: boolean;
   last_seen_release_id?: string | null;
+  can_post_news?: boolean;
 }
 
 export function hasActivePremiumPrivileges(user: UserDTO | null | undefined): boolean {
   if (!user) return false;
   if (user.role === 'admin') return true;
   return user.role === 'premium' && user.premium_active;
+}
+
+export function canUserPostNews(user: UserDTO | null | undefined): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  return Boolean(user.can_post_news);
 }
 
 export interface TitleSeasonDTO {
@@ -378,6 +386,8 @@ export interface CoinTransactionDTO {
   related_game_title?: string | null;
   related_shop_item_id?: string | null;
   related_shop_item_name?: string | null;
+  related_news_post_id?: number | null;
+  related_news_post_title?: string | null;
   granted_date: string | null;
   created_at: string;
 }
@@ -586,6 +596,7 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   shop_sell: 'Продажа из инвентаря',
   inventory_passive_bonus: 'Пассивный бонус инвентаря',
   item_trade: 'Обмен предметами',
+  news_like_reward: 'Лайк на пост в новостях',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
@@ -674,6 +685,62 @@ export interface SiteNotificationsDTO {
     active: boolean;
     announcement: ShopAnnouncementDTO | null;
   };
+}
+
+export interface NewsPostDTO {
+  id: number;
+  author_id: number;
+  author_username: string;
+  author_role: UserRole;
+  title: string;
+  body: string;
+  image_urls: string[];
+  is_pinned: boolean;
+  likes_count: number;
+  liked_by_me: boolean;
+  views_count: number;
+  viewer_usernames: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NewsUnreadStatusDTO {
+  unread_count: number;
+  has_unread: boolean;
+}
+
+export interface MarkNewsViewsResponseDTO {
+  marked_count: number;
+  unread_count: number;
+  has_unread: boolean;
+  views_by_post: Record<
+    number,
+    {
+      views_count: number;
+      viewer_usernames: string[];
+    }
+  >;
+}
+
+export interface NewsSettingsDTO {
+  max_images_per_post: number;
+  coins_per_like: number;
+  updated_by_username: string | null;
+  updated_at: string | null;
+}
+
+export interface ToggleNewsLikeResponseDTO {
+  post: NewsPostDTO;
+  liked: boolean;
+  likes_count: number;
+  coins_awarded: number;
+}
+
+export interface NewsImageUploadResponseDTO {
+  id: string;
+  url: string;
+  content_type: string;
+  size_bytes: number;
 }
 
 

@@ -54,6 +54,7 @@ export function runMigrations(db: AppDatabase): void {
       terms_accepted INTEGER NOT NULL DEFAULT 1,
       new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
       last_seen_release_id TEXT,
+      can_post_news INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -171,13 +172,15 @@ export function runMigrations(db: AppDatabase): void {
         'shop_purchase',
         'shop_sell',
         'inventory_passive_bonus',
-        'item_trade'
+        'item_trade',
+        'news_like_reward'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
       related_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
       related_game_id TEXT,
       related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL,
+      related_news_post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL,
       granted_date TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -395,6 +398,17 @@ export function runMigrations(db: AppDatabase): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_shop_purchases_user_id ON shop_purchases(user_id);
+
+    CREATE TABLE IF NOT EXISTS user_item_acquisitions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE RESTRICT,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      source TEXT NOT NULL CHECK (source IN ('purchase', 'craft', 'eldoria_quest', 'legacy_sync')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_item_acquisitions_user_item
+      ON user_item_acquisitions(user_id, item_id);
 
     CREATE TABLE IF NOT EXISTS item_trades (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -624,6 +638,63 @@ export function runMigrations(db: AppDatabase): void {
   if (!userCols.some((c) => c.name === 'last_seen_release_id')) {
     db.exec('ALTER TABLE users ADD COLUMN last_seen_release_id TEXT');
   }
+  if (!userCols.some((c) => c.name === 'can_post_news')) {
+    db.exec('ALTER TABLE users ADD COLUMN can_post_news INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // News feed posts & server-stored raster image attachments
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS news_images (
+      id TEXT PRIMARY KEY,
+      uploaded_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS news_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      image_urls_json TEXT NOT NULL DEFAULT '[]',
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_posts_pinned_created
+      ON news_posts(is_pinned DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS news_post_likes (
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (post_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_likes_user
+      ON news_post_likes(user_id);
+
+    CREATE TABLE IF NOT EXISTS news_post_like_rewards (
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      liker_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      coins_awarded INTEGER NOT NULL DEFAULT 0 CHECK (coins_awarded >= 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (post_id, liker_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_like_rewards_author
+      ON news_post_like_rewards(author_id);
+
+    CREATE TABLE IF NOT EXISTS news_post_views (
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      viewed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (post_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_views_user
+      ON news_post_views(user_id);
+  `);
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
   const calendarCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
@@ -707,7 +778,8 @@ export function runMigrations(db: AppDatabase): void {
       !coinTxSchemaRow.sql.includes("'shop_purchase'") ||
       !coinTxSchemaRow.sql.includes("'shop_sell'") ||
       !coinTxSchemaRow.sql.includes("'inventory_passive_bonus'") ||
-      !coinTxSchemaRow.sql.includes("'item_trade'"))
+      !coinTxSchemaRow.sql.includes("'item_trade'") ||
+      !coinTxSchemaRow.sql.includes("'news_like_reward'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
@@ -716,6 +788,9 @@ export function runMigrations(db: AppDatabase): void {
     const hasRelatedTitleCol = existingCoinTxCols.some((c) => c.name === 'related_title_id');
     const hasRelatedShopItemCol = existingCoinTxCols.some(
       (c) => c.name === 'related_shop_item_id'
+    );
+    const hasRelatedNewsPostCol = existingCoinTxCols.some(
+      (c) => c.name === 'related_news_post_id'
     );
 
     db.pragma('foreign_keys = OFF');
@@ -737,19 +812,21 @@ export function runMigrations(db: AppDatabase): void {
               'shop_purchase',
               'shop_sell',
               'inventory_passive_bonus',
-              'item_trade'
+              'item_trade',
+              'news_like_reward'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
             related_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
             related_game_id TEXT,
             related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL,
+            related_news_post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL,
             granted_date TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
           );
           INSERT INTO coin_transactions_new (
             id, user_id, amount, reason, related_lot_id, related_catalog_item_id,
-            related_title_id, related_game_id, related_shop_item_id, granted_date, created_at
+            related_title_id, related_game_id, related_shop_item_id, related_news_post_id, granted_date, created_at
           )
           SELECT
             id,
@@ -761,6 +838,7 @@ export function runMigrations(db: AppDatabase): void {
             ${hasRelatedTitleCol ? 'related_title_id' : 'NULL'},
             ${hasRelatedGameCol ? 'related_game_id' : 'NULL'},
             ${hasRelatedShopItemCol ? 'related_shop_item_id' : 'NULL'},
+            ${hasRelatedNewsPostCol ? 'related_news_post_id' : 'NULL'},
             granted_date,
             created_at
           FROM coin_transactions;
@@ -793,6 +871,9 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!coinTxCols.some((c) => c.name === 'related_shop_item_id')) {
     db.exec('ALTER TABLE coin_transactions ADD COLUMN related_shop_item_id TEXT REFERENCES shop_items(id) ON DELETE SET NULL');
+  }
+  if (!coinTxCols.some((c) => c.name === 'related_news_post_id')) {
+    db.exec('ALTER TABLE coin_transactions ADD COLUMN related_news_post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL');
   }
 
   // Idempotent column migration for watched_review_rewards (separate milestone credit for 'watched' tab only)
@@ -1094,6 +1175,10 @@ export function runMigrations(db: AppDatabase): void {
       active_combat_json TEXT,
       held_talismans_json TEXT NOT NULL DEFAULT '[]',
       vaulted_talismans_json TEXT NOT NULL DEFAULT '[]',
+      fatigue INTEGER,
+      sleep_started_at_ms INTEGER,
+      sleep_ends_at_ms INTEGER,
+      fatigue_buffs_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -1129,6 +1214,19 @@ export function runMigrations(db: AppDatabase): void {
       updated_by_username TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_custom_entities (
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('location', 'npc', 'enemy', 'equipment', 'consumable', 'quest')),
+      entity_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_username TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (entity_type, entity_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_custom_entities_type ON idle_rpg_custom_entities(entity_type, is_deleted);
   `);
 
   // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
@@ -1158,7 +1256,72 @@ export function runMigrations(db: AppDatabase): void {
   if (!rpgHeroCols.some((c) => c.name === 'vaulted_talismans_json')) {
     db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN vaulted_talismans_json TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!rpgHeroCols.some((c) => c.name === 'fatigue')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN fatigue INTEGER');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'sleep_started_at_ms')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN sleep_started_at_ms INTEGER');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'sleep_ends_at_ms')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN sleep_ends_at_ms INTEGER');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'fatigue_buffs_json')) {
+    db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN fatigue_buffs_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  // Idempotent column migration for idle_rpg_quests objective progress (visit locations / talk to NPCs)
+  const rpgQuestCols = db
+    .prepare('PRAGMA table_info(idle_rpg_quests)')
+    .all() as Array<{ name: string }>;
+  if (!rpgQuestCols.some((c) => c.name === 'progress_json')) {
+    db.exec("ALTER TABLE idle_rpg_quests ADD COLUMN progress_json TEXT NOT NULL DEFAULT '{}'");
+  }
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
   syncShopCatalog(db);
+
+  // One-time backfill of historical purchases & existing inventory into user_item_acquisitions
+  const backfillDone = db
+    .prepare("SELECT key FROM site_settings WHERE key = 'shop_item_acquisitions_backfill_v1'")
+    .get() as { key: string } | undefined;
+  if (!backfillDone) {
+    const backfillTx = db.transaction(() => {
+      const legacyRows = db
+        .prepare(
+          `SELECT
+             pairs.user_id,
+             pairs.item_id,
+             MAX(COALESCE(p.purchased_qty, 0), COALESCE(inv.quantity, 0)) AS initial_qty
+           FROM (
+             SELECT user_id, item_id FROM shop_purchases
+             UNION
+             SELECT user_id, item_id FROM user_inventory
+           ) AS pairs
+           LEFT JOIN (
+             SELECT user_id, item_id, SUM(quantity) AS purchased_qty
+             FROM shop_purchases
+             GROUP BY user_id, item_id
+           ) AS p ON p.user_id = pairs.user_id AND p.item_id = pairs.item_id
+           LEFT JOIN user_inventory AS inv
+             ON inv.user_id = pairs.user_id AND inv.item_id = pairs.item_id`
+        )
+        .all() as Array<{ user_id: number; item_id: string; initial_qty: number }>;
+
+      const insertStmt = db.prepare(
+        `INSERT INTO user_item_acquisitions (user_id, item_id, quantity, source)
+         VALUES (?, ?, ?, 'legacy_sync')`
+      );
+      for (const row of legacyRows) {
+        if (row.initial_qty > 0) {
+          insertStmt.run(row.user_id, row.item_id, row.initial_qty);
+        }
+      }
+
+      db.prepare(
+        `INSERT OR IGNORE INTO site_settings (key, value, updated_at)
+         VALUES ('shop_item_acquisitions_backfill_v1', '1', datetime('now'))`
+      ).run();
+    });
+    backfillTx.immediate();
+  }
 }

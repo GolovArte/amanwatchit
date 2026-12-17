@@ -517,7 +517,7 @@ export function ShopCraftPanel({
     return arr;
   }, [placedItemIds, visibleSlotCount]);
 
-  // Check if result item would exceed max_per_user
+  // Check if result item would exceed max_per_user across owned inventory and all acquisition sources
   const limitWarning = useMemo(() => {
     if (!exactRecipe) return null;
     const resultDef = exactRecipe.result_item;
@@ -525,9 +525,11 @@ export function ShopCraftPanel({
     if (effectiveLimit === null) return null;
     const currentOwned = inventoryByItemId.get(resultDef.id)?.quantity ?? 0;
     const consumedSelf = placedCounts.get(resultDef.id) ?? 0;
-    const projected = currentOwned - consumedSelf + exactRecipe.result_quantity;
-    if (projected > effectiveLimit) {
-      return `Достигнут лимит владения предметом «${resultDef.name}» (максимум ${effectiveLimit} шт.).`;
+    const projectedOwned = currentOwned - consumedSelf + exactRecipe.result_quantity;
+    const acquiredBefore = exactRecipe.result_acquired_quantity ?? 0;
+    const projectedAcquired = acquiredBefore + exactRecipe.result_quantity;
+    if (projectedOwned > effectiveLimit || projectedAcquired > effectiveLimit) {
+      return `Достигнут лимит получения предмета «${resultDef.name}» на игрока (максимум ${effectiveLimit} шт., учитывая покупки, крафт и награды Элдории).`;
     }
     return null;
   }, [exactRecipe, inventoryByItemId, placedCounts]);

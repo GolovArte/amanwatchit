@@ -10,7 +10,7 @@ import {
   type DenWallPlacementDTO,
 } from '../../src/types/den.ts';
 import { resolveCharacterClass } from '../../src/idleRpg/classes.ts';
-import { getEquipmentByIds } from '../../src/idleRpg/equipment.ts';
+import { getEldoriaWorldRegistry } from './idleRpgRegistryService.ts';
 import { AppError } from '../core/errors.ts';
 
 const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
@@ -179,7 +179,8 @@ function readDenRpgHero(db: AppDatabase, userId: number): DenRpgHeroDTO | null {
     )
     .all(userId) as Array<{ template_id: string }>;
 
-  const cls = resolveCharacterClass(getEquipmentByIds(equippedRows.map((r) => r.template_id)));
+  const world = getEldoriaWorldRegistry(db);
+  const cls = resolveCharacterClass(world.getEquipmentByIds(equippedRows.map((r) => r.template_id)));
 
   return {
     character_name: heroRow.character_name,

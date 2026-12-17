@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpToLine,
@@ -32,6 +32,7 @@ import {
 import { resolveShopItemIconUrl } from '../shop/shopItemIcons';
 import { PixelHeroSprite } from '../idleRpg/PixelSprites';
 import { useEldoriaPortal } from '../idleRpg/EldoriaPortalTransition';
+import { ProfilePage } from '../profile/ProfilePage';
 import { DenArmchairForeground, DenFireplaceWallBackdrop } from './DenRoomScene';
 
 const MIN_X_PERCENT = 2;
@@ -151,7 +152,9 @@ export function DenPage() {
   const { user } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
-  const { isDiving, isTransitioning, startEldoriaPortal } = useEldoriaPortal();
+  const { isDiving, isTransitioning, denArrivalPhase, startEldoriaPortal } = useEldoriaPortal();
+  const isZoomedInHearth = isDiving || denArrivalPhase === 'inside_hearth';
+  const isPortalCameraActive = isDiving || denArrivalPhase !== 'none';
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wallRef = useRef<HTMLDivElement | null>(null);
@@ -206,6 +209,19 @@ export function DenPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [isViewingOwnDen]);
+
+  const location = useLocation();
+
+  useEffect(() => {
+    if (location.hash !== '#profile') return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById('profile');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [location.hash]);
 
   const playersQuery = useQuery({
     queryKey: ['den-players'],
@@ -610,31 +626,33 @@ export function DenPage() {
             }
           }}
         >
-          {/* Animated camera wrapper that dives straight into the fireplace hearth on portal trigger */}
+          {/* Animated camera wrapper that dives into or pulls back out of the fireplace hearth */}
           <div
             className="absolute inset-0 will-change-transform"
             style={{
               transformOrigin: '50% 76.34%',
-              transform: isDiving ? 'scale(5.4)' : 'scale(1)',
-              filter: isDiving ? 'brightness(1.55) saturate(1.3)' : 'none',
+              transform: isZoomedInHearth ? 'scale(5.4)' : 'scale(1)',
+              filter: isZoomedInHearth ? 'brightness(1.55) saturate(1.3)' : 'none',
               transition: isDiving
                 ? 'transform 880ms cubic-bezier(0.55, 0.04, 0.85, 0.22), filter 880ms ease-in'
-                : 'none',
+                : denArrivalPhase === 'pulling_out'
+                  ? 'transform 940ms cubic-bezier(0.16, 1, 0.3, 1), filter 860ms ease-out'
+                  : 'none',
             }}
           >
             {/* Layer 1: Castle Hall Fireplace & Stone Wall Scene */}
             <DenFireplaceWallBackdrop />
 
-            {/* Intensifying hearth blaze inside firebox during camera dive */}
+            {/* Intensifying hearth blaze inside firebox during camera dive / pull-out */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-[15] transition-opacity duration-500"
+              className="pointer-events-none absolute z-[15] transition-opacity duration-700"
               style={{
                 left: '41.94%',
                 top: '64.56%',
                 width: '16.13%',
                 height: '23.56%',
-                opacity: isDiving ? 1 : 0,
+                opacity: isZoomedInHearth ? 1 : 0,
                 background:
                   'radial-gradient(ellipse at 50% 62%, rgba(255,252,224,0.98) 0%, rgba(255,190,64,0.9) 42%, rgba(249,102,20,0.68) 76%, transparent 100%)',
                 mixBlendMode: 'screen',
@@ -914,7 +932,7 @@ export function DenPage() {
             {!isEditingWall && (
               <div
                 className={`absolute bottom-[2.2%] sm:bottom-[3%] left-1/2 -translate-x-1/2 z-30 transition-opacity duration-200 ${
-                  isDiving ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                  isPortalCameraActive ? 'opacity-0 pointer-events-none' : 'opacity-100'
                 }`}
               >
                 <button
@@ -1164,6 +1182,9 @@ export function DenPage() {
       ) : (
         <div aria-hidden="true" style={{ minHeight: `${ownTrayHeight}px` }} />
       )}
+
+      {/* User Profile section relocated under all Den content */}
+      <ProfilePage embedded />
 
       {/* Clean Lightbox Modal when clicking a picture in view mode */}
       {previewPlacement && (

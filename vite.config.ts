@@ -61,6 +61,17 @@ export default defineConfig(({command}) => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react-router-dom',
+        '@tanstack/react-query',
+        'lucide-react',
+        'motion/react',
+      ],
+    },
     build: {
       rollupOptions: {
         output: {

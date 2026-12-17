@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { Coins, LogOut, Menu, X } from 'lucide-react';
+import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useSiteTheme } from '../hooks/useSiteTheme';
 import {
@@ -75,6 +77,7 @@ export function Layout() {
   const { newYearThemeEnabled } = useSiteTheme();
   const navigate = useNavigate();
   const location = useLocation();
+  const isEldoriaRoute = location.pathname === '/rpg' || location.pathname.startsWith('/rpg/');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [headerHidden, setHeaderHidden] = useState(false);
   const lastScrollYRef = useRef(0);
@@ -126,15 +129,27 @@ export function Layout() {
     navigate('/login');
   };
 
+  const newsUnreadQuery = useQuery({
+    queryKey: ['news-unread', user?.id ?? null],
+    queryFn: api.getNewsUnreadStatus,
+    enabled: Boolean(user),
+    refetchInterval: 90_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  });
+
+  const unreadNewsCount = newsUnreadQuery.data?.unread_count ?? 0;
+  const hasUnreadNews = Boolean(user && newsUnreadQuery.data?.has_unread);
+
   const navItems = [
     { to: '/catalog', label: 'Главное' },
-    { to: '/winners', label: 'Победители' },
+    { to: '/news', label: 'Новости' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
-    { to: '/profile', label: 'Профиль' },
     ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
   ];
 
@@ -149,7 +164,9 @@ export function Layout() {
 
       {/* Strict 3-zone top bar contract */}
       <header
-        className={`sticky top-0 z-40 border-b backdrop-blur-xl backdrop-saturate-150 transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
+        className={`${
+          isEldoriaRoute ? 'md:hidden ' : ''
+        }sticky top-0 z-40 border-b backdrop-blur-xl backdrop-saturate-150 transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
           headerHidden && !mobileMenuOpen
             ? '-translate-y-[calc(100%+16px)] opacity-0 pointer-events-none'
             : 'translate-y-0 opacity-100'
@@ -171,22 +188,45 @@ export function Layout() {
 
           {/* Zone 2: Concise single-line nav links */}
           {user && (
-            <nav className="hidden md:flex items-center gap-3.5 lg:gap-5 text-[13px] lg:text-sm font-medium">
-              {navItems.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'text-[#F5F3EE] border-[#D4A853]'
-                        : 'text-[#9A968E] border-transparent hover:text-[#F5F3EE]'
-                    }`
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
+            <nav className="hidden md:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium">
+              {navItems.map((item) => {
+                const showNewsAlert = item.to === '/news' && hasUnreadNews;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    title={
+                      showNewsAlert
+                        ? `Непрочитанных новостей: ${unreadNewsCount}`
+                        : undefined
+                    }
+                    className={({ isActive }) =>
+                      showNewsAlert
+                        ? `relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all whitespace-nowrap shrink-0 ${
+                            isActive
+                              ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5F3EE] shadow-[0_0_16px_rgba(212,168,83,0.5)]'
+                              : 'border-[#D4A853]/85 bg-[#D4A853]/12 text-[#F5F3EE] shadow-[0_0_14px_rgba(212,168,83,0.42)] hover:border-[#E5BC6B] hover:bg-[#D4A853]/18'
+                          }`
+                        : `py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                            isActive
+                              ? 'text-[#F5F3EE] border-[#D4A853]'
+                              : 'text-[#9A968E] border-transparent hover:text-[#F5F3EE]'
+                          }`
+                    }
+                  >
+                    <span>{item.label}</span>
+                    {showNewsAlert && (
+                      <span
+                        aria-label={`Непрочитанных постов: ${unreadNewsCount}`}
+                        className="relative flex h-2 w-2 shrink-0"
+                      >
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FB7185] opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#FB7185] shadow-[0_0_8px_rgba(251,113,133,0.9)]" />
+                      </span>
+                    )}
+                  </NavLink>
+                );
+              })}
             </nav>
           )}
 
@@ -195,7 +235,7 @@ export function Layout() {
             {user ? (
               <>
                 <Link
-                  to="/profile"
+                  to="/den#profile"
                   className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"
                   title="Баланс е-баллов и история операций"
                 >
@@ -216,9 +256,18 @@ export function Layout() {
                   type="button"
                   onClick={() => setMobileMenuOpen((v) => !v)}
                   aria-label="Открыть меню навигации"
-                  className="md:hidden p-2 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                  className="relative md:hidden p-2 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
                 >
                   {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                  {hasUnreadNews && !mobileMenuOpen && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 flex h-2 w-2"
+                    >
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FB7185] opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-[#FB7185]" />
+                    </span>
+                  )}
                 </button>
               </>
             ) : location.pathname !== '/login' ? (
@@ -235,20 +284,38 @@ export function Layout() {
         {/* Mobile navigation drawer */}
         {user && mobileMenuOpen && (
           <div className="md:hidden border-t border-white/[0.1] bg-[#141419]/55 backdrop-blur-xl px-4 py-3 flex flex-col gap-1">
-            {navItems.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileMenuOpen(false)}
-                className={({ isActive }) =>
-                  `px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                    isActive ? 'bg-white/[0.08] text-[#D4A853]' : 'text-[#9A968E] hover:text-[#F5F3EE]'
-                  }`
-                }
-              >
-                {item.label}
-              </NavLink>
-            ))}
+            {navItems.map((item) => {
+              const showNewsAlert = item.to === '/news' && hasUnreadNews;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    showNewsAlert
+                      ? `px-3 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-between border border-[#D4A853]/85 bg-[#D4A853]/12 text-[#F5F3EE] shadow-[0_0_14px_rgba(212,168,83,0.35)]`
+                      : `px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                          isActive
+                            ? 'bg-white/[0.08] text-[#D4A853]'
+                            : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                        }`
+                  }
+                >
+                  <span>{item.label}</span>
+                  {showNewsAlert && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="font-mono tabular-nums text-xs text-[#D4A853]">
+                        +{unreadNewsCount}
+                      </span>
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FB7185] opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#FB7185]" />
+                      </span>
+                    </span>
+                  )}
+                </NavLink>
+              );
+            })}
             <div className="pt-2 mt-2 border-t border-white/[0.08] flex items-center justify-between px-3">
               <span className="text-xs text-[#9A968E]">
                 {user.username} · {USER_ROLE_LABELS[user.role]}
@@ -268,13 +335,21 @@ export function Layout() {
 
       <div
         className={`sticky z-30 transition-[top] duration-300 ease-out ${
-          headerHidden && !mobileMenuOpen ? 'top-0' : 'top-16'
+          headerHidden && !mobileMenuOpen
+            ? 'top-0'
+            : isEldoriaRoute
+              ? 'top-16 md:top-0'
+              : 'top-16'
         }`}
       >
         <NotificationMarqueeBar />
       </div>
 
-      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main
+        className={`relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${
+          isEldoriaRoute ? 'py-6 md:pt-5 md:pb-8' : 'py-8'
+        }`}
+      >
         <Outlet />
       </main>
 

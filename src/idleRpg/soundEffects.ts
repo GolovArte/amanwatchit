@@ -655,3 +655,371 @@ export function playEldoriaFirePortalSfx(reducedMotion = false): void {
   }
 }
 
+/**
+ * Reverse hearth fire-vortex soundscape for returning from Eldoria back into the Den:
+ * - Swirling flame vortex contracting inward
+ * - Cozy warm hearth harmonic resolve for "Берлога"
+ * - Soft receding fireplace crackle as camera pulls back out of the firebox
+ */
+export function playDenReturnPortalSfx(reducedMotion = false): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const totalDuration = reducedMotion ? 0.72 : 2.9;
+
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, now);
+  master.gain.linearRampToValueAtTime(0.8, now + 0.12);
+  master.gain.setValueAtTime(0.75, now + totalDuration * 0.62);
+  master.gain.exponentialRampToValueAtTime(0.0001, now + totalDuration);
+
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-16, now);
+  compressor.knee.setValueAtTime(18, now);
+  compressor.ratio.setValueAtTime(4, now);
+  compressor.attack.setValueAtTime(0.01, now);
+  compressor.release.setValueAtTime(0.2, now);
+
+  master.connect(compressor);
+  compressor.connect(ctx.destination);
+
+  // Reverse vortex whoosh (high -> deep cozy hearth lowpass)
+  const flameSource = ctx.createBufferSource();
+  flameSource.buffer = createFireNoiseBuffer(ctx, totalDuration + 0.1, 'pink');
+
+  const flameFilter = ctx.createBiquadFilter();
+  flameFilter.type = 'bandpass';
+  flameFilter.Q.setValueAtTime(1.2, now);
+  flameFilter.frequency.setValueAtTime(reducedMotion ? 780 : 1180, now);
+  if (reducedMotion) {
+    flameFilter.frequency.exponentialRampToValueAtTime(260, now + totalDuration);
+  } else {
+    flameFilter.frequency.exponentialRampToValueAtTime(640, now + 0.98);
+    flameFilter.frequency.exponentialRampToValueAtTime(220, now + totalDuration);
+  }
+
+  const flameGain = ctx.createGain();
+  flameGain.gain.setValueAtTime(0.0001, now);
+  flameGain.gain.linearRampToValueAtTime(0.42, now + 0.25);
+  if (!reducedMotion) {
+    flameGain.gain.linearRampToValueAtTime(0.5, now + 0.96);
+    flameGain.gain.linearRampToValueAtTime(0.24, now + 1.9);
+  }
+  flameGain.gain.exponentialRampToValueAtTime(0.0001, now + totalDuration);
+
+  flameSource.connect(flameFilter);
+  flameFilter.connect(flameGain);
+  flameGain.connect(master);
+  flameSource.start(now);
+  flameSource.stop(now + totalDuration + 0.05);
+
+  // Deep hearth warmth rumble settling into the fireplace
+  const rumbleSource = ctx.createBufferSource();
+  rumbleSource.buffer = createFireNoiseBuffer(ctx, totalDuration + 0.1, 'brown');
+  const rumbleFilter = ctx.createBiquadFilter();
+  rumbleFilter.type = 'lowpass';
+  rumbleFilter.frequency.setValueAtTime(340, now);
+  rumbleFilter.frequency.exponentialRampToValueAtTime(115, now + totalDuration);
+  const rumbleGain = ctx.createGain();
+  rumbleGain.gain.setValueAtTime(0.0001, now);
+  rumbleGain.gain.linearRampToValueAtTime(0.45, now + (reducedMotion ? 0.15 : 0.72));
+  rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + totalDuration);
+  rumbleSource.connect(rumbleFilter);
+  rumbleFilter.connect(rumbleGain);
+  rumbleGain.connect(master);
+  rumbleSource.start(now);
+  rumbleSource.stop(now + totalDuration + 0.05);
+
+  // Descending hearth ember crackles
+  const crackleCount = reducedMotion ? 6 : 22;
+  const crackleWindow = totalDuration - 0.15;
+  for (let i = 0; i < crackleCount; i++) {
+    const progress = i / crackleCount;
+    const offset = Math.max(0.04, Math.min(crackleWindow, progress * crackleWindow));
+    const popDur = 0.009 + Math.random() * 0.014;
+    const popFreq = 1900 + Math.random() * 2800;
+    const popVol = (0.04 + Math.random() * 0.07) * (1 - progress * 0.55);
+    scheduleNoiseBurst(ctx, offset, popDur, popFreq, popVol);
+  }
+
+  // Warm cozy descending home chord when "Берлога" appears
+  if (!reducedMotion) {
+    scheduleTone(ctx, {
+      freq: 392.0, // G4 -> warm hearth resolve
+      endFreq: 390.0,
+      startOffset: 0.92,
+      duration: 1.25,
+      volume: 0.026,
+      type: 'triangle',
+      attack: 0.18,
+      filterFreq: 1050,
+    });
+    scheduleTone(ctx, {
+      freq: 293.66, // D4
+      endFreq: 292.0,
+      startOffset: 1.04,
+      duration: 1.35,
+      volume: 0.03,
+      type: 'sine',
+      attack: 0.2,
+      filterFreq: 900,
+    });
+  }
+}
+
+
+export type CombatSfxKind =
+  | 'sword_slash'
+  | 'cross_slash'
+  | 'axe_cleave'
+  | 'dagger_flurry'
+  | 'claw_swipe'
+  | 'bite_chomp'
+  | 'thunder_strike'
+  | 'fire_burst'
+  | 'arrow_volley'
+  | 'parry_shield'
+  | 'victory_burst';
+
+/**
+ * Crisp procedural Web Audio combat sound effects synchronized with battle VFX.
+ * Automatically respects the RPG mute toggle and keeps volume balanced.
+ */
+export function playCombatVfxSfx(kind: CombatSfxKind, isCrit = false): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const volBoost = isCrit ? 1.25 : 1.0;
+
+  switch (kind) {
+    case 'sword_slash':
+    case 'cross_slash': {
+      scheduleNoiseBurst(ctx, 0, 0.14, 2400, 0.085 * volBoost);
+      scheduleTone(ctx, {
+        freq: isCrit ? 980 : 760,
+        endFreq: 210,
+        startOffset: 0.01,
+        duration: 0.13,
+        volume: 0.065 * volBoost,
+        type: 'sawtooth',
+        attack: 0.006,
+        filterFreq: 2200,
+      });
+      if (kind === 'cross_slash' || isCrit) {
+        scheduleNoiseBurst(ctx, 0.09, 0.15, 2900, 0.09 * volBoost);
+        scheduleTone(ctx, {
+          freq: 1280,
+          endFreq: 320,
+          startOffset: 0.095,
+          duration: 0.16,
+          volume: 0.07 * volBoost,
+          type: 'triangle',
+          attack: 0.005,
+          filterFreq: 3200,
+        });
+      }
+      break;
+    }
+
+    case 'axe_cleave': {
+      scheduleNoiseBurst(ctx, 0, 0.18, 950, 0.11 * volBoost);
+      scheduleTone(ctx, {
+        freq: 165,
+        endFreq: 48,
+        startOffset: 0.04,
+        duration: 0.24,
+        volume: 0.15 * volBoost,
+        type: 'triangle',
+        attack: 0.006,
+        filterFreq: 480,
+      });
+      break;
+    }
+
+    case 'dagger_flurry': {
+      [0, 0.075, 0.15].forEach((offset, idx) => {
+        scheduleNoiseBurst(ctx, offset, 0.075, 3400 + idx * 450, 0.068 * volBoost);
+        scheduleTone(ctx, {
+          freq: 1120 + idx * 180,
+          endFreq: 420,
+          startOffset: offset,
+          duration: 0.08,
+          volume: 0.048 * volBoost,
+          type: 'triangle',
+          attack: 0.004,
+          filterFreq: 3400,
+        });
+      });
+      break;
+    }
+
+    case 'claw_swipe': {
+      [0, 0.05, 0.105].forEach((offset, idx) => {
+        scheduleNoiseBurst(ctx, offset, 0.11, 1850 + idx * 520, 0.085 * volBoost);
+      });
+      scheduleTone(ctx, {
+        freq: 320,
+        endFreq: 115,
+        startOffset: 0.02,
+        duration: 0.18,
+        volume: 0.075 * volBoost,
+        type: 'sawtooth',
+        attack: 0.008,
+        filterFreq: 950,
+      });
+      break;
+    }
+
+    case 'bite_chomp': {
+      scheduleNoiseBurst(ctx, 0.14, 0.09, 1300, 0.11 * volBoost);
+      scheduleNoiseBurst(ctx, 0.18, 0.07, 2600, 0.085 * volBoost);
+      scheduleTone(ctx, {
+        freq: 210,
+        endFreq: 52,
+        startOffset: 0.14,
+        duration: 0.22,
+        volume: 0.16 * volBoost,
+        type: 'sine',
+        attack: 0.005,
+      });
+      scheduleTone(ctx, {
+        freq: 460,
+        endFreq: 110,
+        startOffset: 0.15,
+        duration: 0.11,
+        volume: 0.075 * volBoost,
+        type: 'sawtooth',
+        attack: 0.004,
+        filterFreq: 1200,
+      });
+      break;
+    }
+
+    case 'thunder_strike': {
+      scheduleNoiseBurst(ctx, 0, 0.09, 4200, 0.13 * volBoost);
+      scheduleTone(ctx, {
+        freq: 1480,
+        endFreq: 180,
+        startOffset: 0,
+        duration: 0.13,
+        volume: 0.07 * volBoost,
+        type: 'sawtooth',
+        attack: 0.003,
+        filterFreq: 3800,
+      });
+      const now = ctx.currentTime;
+      const rumbleSrc = ctx.createBufferSource();
+      rumbleSrc.buffer = createFireNoiseBuffer(ctx, 0.72, 'brown');
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(340, now + 0.04);
+      filter.frequency.exponentialRampToValueAtTime(78, now + 0.7);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + 0.03);
+      gain.gain.linearRampToValueAtTime(0.22 * volBoost, now + 0.07);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+      rumbleSrc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      rumbleSrc.start(now + 0.03);
+      rumbleSrc.stop(now + 0.75);
+      break;
+    }
+
+    case 'fire_burst': {
+      const now = ctx.currentTime;
+      const fireSrc = ctx.createBufferSource();
+      fireSrc.buffer = createFireNoiseBuffer(ctx, 0.56, 'pink');
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(1.1, now);
+      filter.frequency.setValueAtTime(280, now);
+      filter.frequency.exponentialRampToValueAtTime(1180, now + 0.14);
+      filter.frequency.exponentialRampToValueAtTime(220, now + 0.54);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.2 * volBoost, now + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+      fireSrc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      fireSrc.start(now);
+      fireSrc.stop(now + 0.58);
+      scheduleTone(ctx, {
+        freq: 120,
+        endFreq: 48,
+        startOffset: 0.01,
+        duration: 0.25,
+        volume: 0.12 * volBoost,
+        type: 'sine',
+        attack: 0.008,
+      });
+      scheduleNoiseBurst(ctx, 0.12, 0.04, 3100, 0.06);
+      scheduleNoiseBurst(ctx, 0.24, 0.035, 3700, 0.05);
+      break;
+    }
+
+    case 'arrow_volley': {
+      scheduleTone(ctx, {
+        freq: 290,
+        endFreq: 160,
+        startOffset: 0,
+        duration: 0.08,
+        volume: 0.075,
+        type: 'triangle',
+        attack: 0.004,
+      });
+      scheduleNoiseBurst(ctx, 0.04, 0.12, 3200, 0.065 * volBoost);
+      scheduleTone(ctx, {
+        freq: 180,
+        endFreq: 75,
+        startOffset: 0.13,
+        duration: 0.1,
+        volume: 0.095 * volBoost,
+        type: 'sine',
+        attack: 0.004,
+      });
+      break;
+    }
+
+    case 'parry_shield': {
+      scheduleTone(ctx, {
+        freq: 920,
+        endFreq: 860,
+        startOffset: 0,
+        duration: 0.22,
+        volume: 0.09,
+        type: 'triangle',
+        attack: 0.004,
+        filterFreq: 3400,
+      });
+      scheduleTone(ctx, {
+        freq: 1380,
+        endFreq: 1310,
+        startOffset: 0.01,
+        duration: 0.26,
+        volume: 0.065,
+        type: 'sine',
+        attack: 0.004,
+      });
+      break;
+    }
+
+    case 'victory_burst': {
+      [523.25, 659.25, 783.99].forEach((freq, i) => {
+        scheduleTone(ctx, {
+          freq,
+          startOffset: i * 0.055,
+          duration: 0.26,
+          volume: 0.075,
+          type: 'triangle',
+          filterFreq: 2600,
+        });
+      });
+      break;
+    }
+  }
+}

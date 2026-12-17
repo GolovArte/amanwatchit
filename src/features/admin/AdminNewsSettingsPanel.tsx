@@ -1,0 +1,201 @@
+import React, { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Newspaper, Save } from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useToast } from '../../components/Layout';
+import type { NewsSettingsDTO } from '../../types';
+
+interface NewsSettingsDraft {
+  max_images_per_post: string;
+  coins_per_like: string;
+}
+
+function toDraft(cfg: NewsSettingsDTO): NewsSettingsDraft {
+  return {
+    max_images_per_post: String(cfg.max_images_per_post),
+    coins_per_like: String(cfg.coins_per_like),
+  };
+}
+
+export function AdminNewsSettingsPanel() {
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const settingsQuery = useQuery({
+    queryKey: ['admin-news-settings'],
+    queryFn: api.getAdminNewsSettings,
+  });
+
+  const [draft, setDraft] = useState<NewsSettingsDraft>({
+    max_images_per_post: '4',
+    coins_per_like: '1',
+  });
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      setDraft(toDraft(settingsQuery.data));
+    }
+  }, [settingsQuery.data]);
+
+  const updateMutation = useMutation({
+    mutationFn: api.updateAdminNewsSettings,
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['admin-news-settings'], updated);
+      queryClient.setQueryData(['news-settings'], updated);
+      notify('Настройки ленты новостей сохранены.', 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить настройки ленты новостей.',
+        'error'
+      );
+    },
+  });
+
+  if (settingsQuery.isLoading) {
+    return (
+      <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-6 text-sm text-[#9A968E]">
+        Загрузка настроек ленты новостей...
+      </div>
+    );
+  }
+
+  if (settingsQuery.isError || !settingsQuery.data) {
+    return (
+      <div className="rounded-xl border border-[#EF4444]/30 bg-[#1D1214] p-5 text-sm text-[#FCA5A5]">
+        Не удалось загрузить настройки ленты новостей.
+      </div>
+    );
+  }
+
+  const config = settingsQuery.data;
+  const parsedMaxImages = Math.min(
+    20,
+    Math.max(0, Math.floor(Number(draft.max_images_per_post) || 0))
+  );
+  const parsedCoinsPerLike = Math.min(
+    1000,
+    Math.max(0, Math.floor(Number(draft.coins_per_like) || 0))
+  );
+
+  const isDirty =
+    parsedMaxImages !== config.max_images_per_post ||
+    parsedCoinsPerLike !== config.coins_per_like;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    updateMutation.mutate({
+      max_images_per_post: parsedMaxImages,
+      coins_per_like: parsedCoinsPerLike,
+    });
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 space-y-5"
+    >
+      <div className="flex items-start gap-3 border-b border-white/[0.06] pb-4">
+        <div className="mt-0.5 w-9 h-9 rounded-lg border border-white/10 bg-[#0B0B0E] flex items-center justify-center text-[#D4A853] shrink-0">
+          <Newspaper className="w-4 h-4" />
+        </div>
+        <div className="min-w-0">
+          <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+            Настройки ленты новостей
+          </h2>
+          <p className="mt-0.5 text-xs text-[#9A968E]">
+            Лимит прикрепляемых изображений в одном посте и награда автору в е-баллах за каждый
+            уникальный лайк от других участников.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label
+            htmlFor="news-settings-max-images"
+            className="block text-xs font-medium text-[#9A968E] mb-1.5"
+          >
+            Максимум картинок в посте (0–20)
+          </label>
+          <input
+            id="news-settings-max-images"
+            type="number"
+            min={0}
+            max={20}
+            required
+            value={draft.max_images_per_post}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, max_images_per_post: e.target.value }))
+            }
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="news-settings-coins-per-like"
+            className="block text-xs font-medium text-[#9A968E] mb-1.5"
+          >
+            Е-баллов автору за 1 лайк (0–1000)
+          </label>
+          <input
+            id="news-settings-coins-per-like"
+            type="number"
+            min={0}
+            max={1000}
+            required
+            value={draft.coins_per_like}
+            onChange={(e) => setDraft((prev) => ({ ...prev, coins_per_like: e.target.value }))}
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="pt-3 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 text-xs text-[#9A968E]">
+          <p className="text-[#D4D0C8]">
+            Текущее правило:{' '}
+            <span className="font-mono tabular-nums text-[#F5F3EE]">
+              {parsedMaxImages === 0
+                ? 'без картинок'
+                : `до ${parsedMaxImages} картинок в посте`}
+            </span>
+            {' · '}
+            <span className="font-mono tabular-nums text-[#D4A853]">
+              {parsedCoinsPerLike > 0
+                ? `+${parsedCoinsPerLike} Е автору за лайк`
+                : 'лайки без начисления е-баллов'}
+            </span>
+          </p>
+          {config.updated_by_username && config.updated_at && (
+            <p>
+              Последнее изменение: {config.updated_by_username} ·{' '}
+              {new Date(`${config.updated_at}Z`).toLocaleString('ru-RU')}
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isDirty && (
+            <button
+              type="button"
+              onClick={() => setDraft(toDraft(config))}
+              className="px-3.5 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Сбросить
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={updateMutation.isPending || !isDirty}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5 shrink-0" />
+            <span>{updateMutation.isPending ? 'Сохраняем...' : 'Сохранить'}</span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}

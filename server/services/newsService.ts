@@ -1,0 +1,747 @@
+import crypto from 'crypto';
+import type { AppDatabase } from '../db/database.ts';
+import type {
+  MarkNewsViewsResponseDTO,
+  NewsImageUploadResponseDTO,
+  NewsPostDTO,
+  NewsSettingsDTO,
+  NewsUnreadStatusDTO,
+  ToggleNewsLikeResponseDTO,
+  UserDTO,
+  UserRole,
+} from '../../src/types/index.ts';
+import { AppError } from '../core/errors.ts';
+import {
+  detectRasterImageContentType,
+  fetchRemoteShopImage,
+  type AllowedRasterMimeType,
+  type ShopImageFetcher,
+} from './shopImageCacheService.ts';
+
+export const NEWS_IMAGE_PREFIX = '/api/v1/news/images/';
+export const DEFAULT_MAX_NEWS_IMAGES_PER_POST = 4;
+export const MAX_ALLOWED_NEWS_IMAGES_PER_POST = 20;
+export const DEFAULT_NEWS_COINS_PER_LIKE = 1;
+export const MAX_ALLOWED_NEWS_COINS_PER_LIKE = 1000;
+export const MAX_NEWS_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB
+
+const NEWS_SETTINGS_KEY = 'news_settings';
+const VALID_NEWS_IMAGE_ID_RE = /^[a-f0-9]{32,64}$/;
+const MAX_TITLE_LENGTH = 160;
+const MAX_BODY_LENGTH = 8000;
+
+interface StoredNewsSettings {
+  max_images_per_post: number;
+  coins_per_like: number;
+}
+
+interface NewsPostRow {
+  id: number;
+  author_id: number;
+  author_username: string;
+  author_role: UserRole;
+  title: string;
+  body: string;
+  image_urls_json: string;
+  is_pinned: number;
+  likes_count: number;
+  liked_by_me: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoredNewsImageRow {
+  id: string;
+  uploaded_by_user_id: number;
+  content_type: AllowedRasterMimeType;
+  data: Buffer;
+  size_bytes: number;
+  created_at: string;
+}
+
+export function canUserPublishNews(user: Pick<UserDTO, 'role' | 'can_post_news'>): boolean {
+  return user.role === 'admin' || Boolean(user.can_post_news);
+}
+
+function parseBoundedInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return fallback;
+  }
+  return num;
+}
+
+function assertBoundedInt(raw: unknown, label: string, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
+    throw new AppError(400, `Поле «${label}» должно быть целым числом от ${min} до ${max}.`);
+  }
+  return raw;
+}
+
+export function getNewsSettings(db: AppDatabase): NewsSettingsDTO {
+  const row = db
+    .prepare(
+      `SELECT value, updated_by_username, updated_at
+       FROM site_settings
+       WHERE key = ?`
+    )
+    .get(NEWS_SETTINGS_KEY) as
+    | { value: string; updated_by_username: string | null; updated_at: string | null }
+    | undefined;
+
+  if (!row) {
+    return {
+      max_images_per_post: DEFAULT_MAX_NEWS_IMAGES_PER_POST,
+      coins_per_like: DEFAULT_NEWS_COINS_PER_LIKE,
+      updated_by_username: null,
+      updated_at: null,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(row.value) as Partial<StoredNewsSettings>;
+    return {
+      max_images_per_post: parseBoundedInt(
+        parsed.max_images_per_post,
+        DEFAULT_MAX_NEWS_IMAGES_PER_POST,
+        0,
+        MAX_ALLOWED_NEWS_IMAGES_PER_POST
+      ),
+      coins_per_like: parseBoundedInt(
+        parsed.coins_per_like,
+        DEFAULT_NEWS_COINS_PER_LIKE,
+        0,
+        MAX_ALLOWED_NEWS_COINS_PER_LIKE
+      ),
+      updated_by_username: row.updated_by_username,
+      updated_at: row.updated_at,
+    };
+  } catch {
+    return {
+      max_images_per_post: DEFAULT_MAX_NEWS_IMAGES_PER_POST,
+      coins_per_like: DEFAULT_NEWS_COINS_PER_LIKE,
+      updated_by_username: row.updated_by_username,
+      updated_at: row.updated_at,
+    };
+  }
+}
+
+export function updateNewsSettings(
+  db: AppDatabase,
+  adminUserId: number,
+  adminUsername: string,
+  payload: {
+    max_images_per_post?: unknown;
+    coins_per_like?: unknown;
+  }
+): NewsSettingsDTO {
+  const current = getNewsSettings(db);
+
+  const nextMaxImages =
+    payload.max_images_per_post !== undefined
+      ? assertBoundedInt(
+          payload.max_images_per_post,
+          'Максимум картинок в посте',
+          0,
+          MAX_ALLOWED_NEWS_IMAGES_PER_POST
+        )
+      : current.max_images_per_post;
+
+  const nextCoinsPerLike =
+    payload.coins_per_like !== undefined
+      ? assertBoundedInt(
+          payload.coins_per_like,
+          'Е-баллов за 1 лайк',
+          0,
+          MAX_ALLOWED_NEWS_COINS_PER_LIKE
+        )
+      : current.coins_per_like;
+
+  const serialized = JSON.stringify({
+    max_images_per_post: nextMaxImages,
+    coins_per_like: nextCoinsPerLike,
+  });
+
+  db.prepare(
+    `INSERT INTO site_settings (key, value, updated_by_user_id, updated_by_username, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_by_user_id = excluded.updated_by_user_id,
+       updated_by_username = excluded.updated_by_username,
+       updated_at = datetime('now')`
+  ).run(NEWS_SETTINGS_KEY, serialized, adminUserId, adminUsername);
+
+  return getNewsSettings(db);
+}
+
+function parseImageUrlsJson(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (u): u is string =>
+        typeof u === 'string' &&
+        u.startsWith(NEWS_IMAGE_PREFIX) &&
+        VALID_NEWS_IMAGE_ID_RE.test(u.slice(NEWS_IMAGE_PREFIX.length))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function loadViewerUsernamesByPostIds(
+  db: AppDatabase,
+  postIds: number[]
+): Map<number, string[]> {
+  const result = new Map<number, string[]>();
+  if (postIds.length === 0) return result;
+
+  const uniqueIds = Array.from(new Set(postIds));
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT v.post_id, u.username
+       FROM news_post_views v
+       INNER JOIN users u ON u.id = v.user_id
+       WHERE v.post_id IN (${placeholders})
+       ORDER BY v.viewed_at ASC, u.username ASC`
+    )
+    .all(...uniqueIds) as Array<{ post_id: number; username: string }>;
+
+  for (const row of rows) {
+    const list = result.get(row.post_id);
+    if (list) {
+      list.push(row.username);
+    } else {
+      result.set(row.post_id, [row.username]);
+    }
+  }
+
+  return result;
+}
+
+function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPostDTO {
+  return {
+    id: row.id,
+    author_id: row.author_id,
+    author_username: row.author_username,
+    author_role: row.author_role,
+    title: row.title,
+    body: row.body,
+    image_urls: parseImageUrlsJson(row.image_urls_json),
+    is_pinned: Boolean(row.is_pinned),
+    likes_count: Number(row.likes_count) || 0,
+    liked_by_me: Boolean(row.liked_by_me),
+    views_count: viewerUsernames.length,
+    viewer_usernames: viewerUsernames,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function getNewsPostRowById(
+  db: AppDatabase,
+  postId: number,
+  viewerUserId: number | null = null
+): NewsPostRow | undefined {
+  return db
+    .prepare(
+      `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
+              p.title, p.body, p.image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+              (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
+              CASE
+                WHEN ? IS NOT NULL AND EXISTS(
+                  SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS liked_by_me
+       FROM news_posts p
+       INNER JOIN users u ON u.id = p.author_id
+       WHERE p.id = ?`
+    )
+    .get(viewerUserId, viewerUserId, postId) as NewsPostRow | undefined;
+}
+
+function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): string[] {
+  if (rawImages === undefined || rawImages === null) {
+    return [];
+  }
+  if (!Array.isArray(rawImages)) {
+    throw new AppError(400, 'Список изображений должен быть массивом.');
+  }
+
+  const maxImages = getNewsSettings(db).max_images_per_post;
+  if (rawImages.length > maxImages) {
+    if (maxImages === 0) {
+      throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
+    }
+    throw new AppError(
+      400,
+      `К одному посту можно прикрепить не более ${maxImages} изображений.`
+    );
+  }
+
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  const existsStmt = db.prepare('SELECT id FROM news_images WHERE id = ?');
+
+  for (const item of rawImages) {
+    if (typeof item !== 'string') {
+      throw new AppError(400, 'Некорректная ссылка на изображение.');
+    }
+    const trimmed = item.trim();
+    if (!trimmed.startsWith(NEWS_IMAGE_PREFIX)) {
+      throw new AppError(400, 'Изображения должны быть предварительно загружены на сервер.');
+    }
+    const imageId = trimmed.slice(NEWS_IMAGE_PREFIX.length);
+    if (!VALID_NEWS_IMAGE_ID_RE.test(imageId)) {
+      throw new AppError(400, 'Некорректный идентификатор изображения.');
+    }
+    const found = existsStmt.get(imageId) as { id: string } | undefined;
+    if (!found) {
+      throw new AppError(400, 'Одно из прикреплённых изображений не найдено на сервере.');
+    }
+    const canonicalUrl = `${NEWS_IMAGE_PREFIX}${imageId}`;
+    if (!seen.has(canonicalUrl)) {
+      seen.add(canonicalUrl);
+      normalized.push(canonicalUrl);
+    }
+  }
+
+  return normalized;
+}
+
+function validatePostFields(
+  db: AppDatabase,
+  input: { title?: unknown; body?: unknown; image_urls?: unknown }
+): { title: string; body: string; imageUrls: string[] } {
+  let title = '';
+  if (input.title !== undefined && input.title !== null) {
+    if (typeof input.title !== 'string') {
+      throw new AppError(400, 'Заголовок должен быть строкой.');
+    }
+    title = input.title.trim();
+    if (title.length > MAX_TITLE_LENGTH) {
+      throw new AppError(400, `Заголовок не должен превышать ${MAX_TITLE_LENGTH} символов.`);
+    }
+  }
+
+  let body = '';
+  if (input.body !== undefined && input.body !== null) {
+    if (typeof input.body !== 'string') {
+      throw new AppError(400, 'Текст новости должен быть строкой.');
+    }
+    body = input.body.trim();
+    if (body.length > MAX_BODY_LENGTH) {
+      throw new AppError(400, `Текст новости не должен превышать ${MAX_BODY_LENGTH} символов.`);
+    }
+  }
+
+  const imageUrls = validateAndNormalizeImageUrls(db, input.image_urls);
+
+  if (!body && imageUrls.length === 0) {
+    throw new AppError(400, 'Добавьте текст новости или прикрепите хотя бы одну картинку.');
+  }
+
+  return { title, body, imageUrls };
+}
+
+export function saveUploadedNewsImage(
+  db: AppDatabase,
+  user: UserDTO,
+  rawBuffer: Buffer
+): NewsImageUploadResponseDTO {
+  if (!canUserPublishNews(user)) {
+    throw new AppError(403, 'У вас нет прав на публикацию новостей и загрузку изображений.');
+  }
+  if (getNewsSettings(db).max_images_per_post === 0) {
+    throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
+  }
+  if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
+    throw new AppError(400, 'Файл изображения пустой.');
+  }
+  if (rawBuffer.length > MAX_NEWS_IMAGE_BYTES) {
+    throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
+  }
+
+  const contentType = detectRasterImageContentType(rawBuffer);
+  if (!contentType) {
+    throw new AppError(
+      400,
+      'Поддерживаются только растровые изображения PNG, JPEG, WebP, GIF или AVIF.'
+    );
+  }
+
+  const id = crypto.createHash('sha256').update(rawBuffer).digest('hex');
+
+  db.prepare(
+    `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO NOTHING`
+  ).run(id, user.id, contentType, rawBuffer, rawBuffer.length);
+
+  return {
+    id,
+    url: `${NEWS_IMAGE_PREFIX}${id}`,
+    content_type: contentType,
+    size_bytes: rawBuffer.length,
+  };
+}
+
+export async function saveRemoteNewsImage(
+  db: AppDatabase,
+  user: UserDTO,
+  rawUrl: unknown,
+  options?: { imageFetcher?: ShopImageFetcher }
+): Promise<NewsImageUploadResponseDTO> {
+  if (!canUserPublishNews(user)) {
+    throw new AppError(403, 'У вас нет прав на публикацию новостей и загрузку изображений.');
+  }
+  if (getNewsSettings(db).max_images_per_post === 0) {
+    throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
+  }
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new AppError(400, 'Укажите ссылку на изображение (https://...).');
+  }
+
+  const fetcher = options?.imageFetcher ?? fetchRemoteShopImage;
+  const downloaded = await fetcher(rawUrl.trim());
+  return saveUploadedNewsImage(db, user, downloaded.data);
+}
+
+export function getNewsImageById(db: AppDatabase, imageId: string): StoredNewsImageRow {
+  if (!VALID_NEWS_IMAGE_ID_RE.test(imageId)) {
+    throw new AppError(404, 'Изображение не найдено.');
+  }
+  const row = db
+    .prepare(
+      `SELECT id, uploaded_by_user_id, content_type, data, size_bytes, created_at
+       FROM news_images
+       WHERE id = ?`
+    )
+    .get(imageId) as StoredNewsImageRow | undefined;
+
+  if (!row) {
+    throw new AppError(404, 'Изображение не найдено.');
+  }
+  return row;
+}
+
+export function listNewsPosts(
+  db: AppDatabase,
+  limit = 100,
+  viewerUserId: number | null = null
+): NewsPostDTO[] {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const rows = db
+    .prepare(
+      `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
+              p.title, p.body, p.image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+              (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
+              CASE
+                WHEN ? IS NOT NULL AND EXISTS(
+                  SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS liked_by_me
+       FROM news_posts p
+       INNER JOIN users u ON u.id = p.author_id
+       ORDER BY p.is_pinned DESC, p.id DESC
+       LIMIT ?`
+    )
+    .all(viewerUserId, viewerUserId, safeLimit) as NewsPostRow[];
+
+  const viewersByPost = loadViewerUsernamesByPostIds(
+    db,
+    rows.map((r) => r.id)
+  );
+  return rows.map((row) => toNewsPostDTO(row, viewersByPost.get(row.id) ?? []));
+}
+
+export function createNewsPost(
+  db: AppDatabase,
+  actor: UserDTO,
+  input: { title?: unknown; body?: unknown; image_urls?: unknown; is_pinned?: unknown }
+): NewsPostDTO {
+  if (!canUserPublishNews(actor)) {
+    throw new AppError(403, 'Публиковать новости могут только администратор и избранные авторы.');
+  }
+
+  const { title, body, imageUrls } = validatePostFields(db, input);
+  const isPinned = actor.role === 'admin' && input.is_pinned === true ? 1 : 0;
+
+  const result = db
+    .prepare(
+      `INSERT INTO news_posts (author_id, title, body, image_urls_json, is_pinned)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(actor.id, title, body, JSON.stringify(imageUrls), isPinned);
+
+  const createdId = Number(result.lastInsertRowid);
+  // Author has inherently seen their own newly published post
+  db.prepare(
+    `INSERT OR IGNORE INTO news_post_views (post_id, user_id)
+     VALUES (?, ?)`
+  ).run(createdId, actor.id);
+
+  const created = getNewsPostRowById(db, createdId, actor.id);
+  if (!created) {
+    throw new AppError(500, 'Не удалось сохранить новость.');
+  }
+  const viewers = loadViewerUsernamesByPostIds(db, [createdId]).get(createdId) ?? [];
+  return toNewsPostDTO(created, viewers);
+}
+
+export function updateNewsPost(
+  db: AppDatabase,
+  actor: UserDTO,
+  postId: number,
+  input: { title?: unknown; body?: unknown; image_urls?: unknown; is_pinned?: unknown }
+): NewsPostDTO {
+  const existing = getNewsPostRowById(db, postId, actor.id);
+  if (!existing) {
+    throw new AppError(404, 'Новость не найдена.');
+  }
+
+  const isAdmin = actor.role === 'admin';
+  const isOwnerWithRights = existing.author_id === actor.id && canUserPublishNews(actor);
+  if (!isAdmin && !isOwnerWithRights) {
+    throw new AppError(403, 'Недостаточно прав для редактирования этой новости.');
+  }
+
+  const nextTitleInput = input.title !== undefined ? input.title : existing.title;
+  const nextBodyInput = input.body !== undefined ? input.body : existing.body;
+  const nextImagesInput =
+    input.image_urls !== undefined ? input.image_urls : parseImageUrlsJson(existing.image_urls_json);
+
+  const { title, body, imageUrls } = validatePostFields(db, {
+    title: nextTitleInput,
+    body: nextBodyInput,
+    image_urls: nextImagesInput,
+  });
+
+  let nextPinned = existing.is_pinned;
+  if (input.is_pinned !== undefined) {
+    if (!isAdmin) {
+      throw new AppError(403, 'Закреплять новости может только администратор.');
+    }
+    if (typeof input.is_pinned !== 'boolean') {
+      throw new AppError(400, 'Поле is_pinned должно быть логическим значением.');
+    }
+    nextPinned = input.is_pinned ? 1 : 0;
+  }
+
+  db.prepare(
+    `UPDATE news_posts
+     SET title = ?, body = ?, image_urls_json = ?, is_pinned = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(title, body, JSON.stringify(imageUrls), nextPinned, postId);
+
+  const updated = getNewsPostRowById(db, postId, actor.id);
+  if (!updated) {
+    throw new AppError(404, 'Новость не найдена.');
+  }
+  const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+  return toNewsPostDTO(updated, viewers);
+}
+
+export function deleteNewsPost(db: AppDatabase, actor: UserDTO, postId: number): { deleted: true } {
+  const existing = getNewsPostRowById(db, postId, actor.id);
+  if (!existing) {
+    throw new AppError(404, 'Новость не найдена.');
+  }
+
+  if (actor.role !== 'admin' && existing.author_id !== actor.id) {
+    throw new AppError(403, 'Недостаточно прав для удаления этой новости.');
+  }
+
+  db.prepare('DELETE FROM news_posts WHERE id = ?').run(postId);
+  return { deleted: true };
+}
+
+/**
+ * Toggles a like on a news post for the authenticated user.
+ * - Blocks self-likes server-side (403).
+ * - Atomically awards configured coins_per_like to the post author AT MOST ONCE
+ *   per (post_id, liker_user_id) via news_post_like_rewards, preventing like/unlike farming.
+ */
+export function toggleNewsPostLike(
+  db: AppDatabase,
+  actor: UserDTO,
+  postId: number
+): ToggleNewsLikeResponseDTO {
+  const tx = db.transaction(() => {
+    const postRow = db
+      .prepare('SELECT id, author_id FROM news_posts WHERE id = ?')
+      .get(postId) as { id: number; author_id: number } | undefined;
+
+    if (!postRow) {
+      throw new AppError(404, 'Новость не найдена.');
+    }
+
+    if (postRow.author_id === actor.id) {
+      throw new AppError(403, 'Нельзя ставить лайк на свой собственный пост.');
+    }
+
+    const existingLike = db
+      .prepare('SELECT 1 AS ok FROM news_post_likes WHERE post_id = ? AND user_id = ?')
+      .get(postId, actor.id) as { ok: number } | undefined;
+
+    let liked: boolean;
+    let coinsAwarded = 0;
+
+    if (existingLike) {
+      db.prepare('DELETE FROM news_post_likes WHERE post_id = ? AND user_id = ?').run(
+        postId,
+        actor.id
+      );
+      liked = false;
+    } else {
+      db.prepare('INSERT INTO news_post_likes (post_id, user_id) VALUES (?, ?)').run(
+        postId,
+        actor.id
+      );
+      liked = true;
+
+      const settings = getNewsSettings(db);
+      if (settings.coins_per_like > 0) {
+        const alreadyRewarded = db
+          .prepare(
+            'SELECT 1 AS ok FROM news_post_like_rewards WHERE post_id = ? AND liker_user_id = ?'
+          )
+          .get(postId, actor.id) as { ok: number } | undefined;
+
+        if (!alreadyRewarded) {
+          db.prepare(
+            `INSERT INTO news_post_like_rewards (post_id, liker_user_id, author_id, coins_awarded)
+             VALUES (?, ?, ?, ?)`
+          ).run(postId, actor.id, postRow.author_id, settings.coins_per_like);
+
+          db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+            settings.coins_per_like,
+            postRow.author_id
+          );
+
+          db.prepare(
+            `INSERT INTO coin_transactions (user_id, amount, reason, related_news_post_id)
+             VALUES (?, ?, 'news_like_reward', ?)`
+          ).run(postRow.author_id, settings.coins_per_like, postId);
+
+          coinsAwarded = settings.coins_per_like;
+        }
+      }
+    }
+
+    const updatedPostRow = getNewsPostRowById(db, postId, actor.id);
+    if (!updatedPostRow) {
+      throw new AppError(404, 'Новость не найдена.');
+    }
+
+    const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+    const post = toNewsPostDTO(updatedPostRow, viewers);
+    return {
+      post,
+      liked,
+      likes_count: post.likes_count,
+      coins_awarded: coinsAwarded,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function getUnreadNewsStatus(db: AppDatabase, userId: number): NewsUnreadStatusDTO {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS unread_count
+       FROM news_posts p
+       WHERE p.author_id != ?
+         AND NOT EXISTS (
+           SELECT 1 FROM news_post_views v
+           WHERE v.post_id = p.id AND v.user_id = ?
+         )`
+    )
+    .get(userId, userId) as { unread_count: number } | undefined;
+
+  const unreadCount = Number(row?.unread_count) || 0;
+  return {
+    unread_count: unreadCount,
+    has_unread: unreadCount > 0,
+  };
+}
+
+export function markNewsPostsViewed(
+  db: AppDatabase,
+  actor: UserDTO,
+  rawPostIds: unknown
+): MarkNewsViewsResponseDTO {
+  if (!Array.isArray(rawPostIds)) {
+    throw new AppError(400, 'Список идентификаторов постов должен быть массивом.');
+  }
+
+  const normalizedIds: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of rawPostIds) {
+    if (normalizedIds.length >= 100) break;
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new AppError(400, 'Идентификатор поста должен быть положительным целым числом.');
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      normalizedIds.push(id);
+    }
+  }
+
+  if (normalizedIds.length === 0) {
+    const status = getUnreadNewsStatus(db, actor.id);
+    return {
+      marked_count: 0,
+      unread_count: status.unread_count,
+      has_unread: status.has_unread,
+      views_by_post: {},
+    };
+  }
+
+  const tx = db.transaction(() => {
+    const placeholders = normalizedIds.map(() => '?').join(', ');
+    const existingRows = db
+      .prepare(`SELECT id FROM news_posts WHERE id IN (${placeholders})`)
+      .all(...normalizedIds) as Array<{ id: number }>;
+
+    const existingIds = existingRows.map((r) => r.id);
+    const insertStmt = db.prepare(
+      `INSERT OR IGNORE INTO news_post_views (post_id, user_id)
+       VALUES (?, ?)`
+    );
+
+    let markedCount = 0;
+    for (const postId of existingIds) {
+      const res = insertStmt.run(postId, actor.id);
+      if (res.changes > 0) {
+        markedCount += 1;
+      }
+    }
+
+    const viewersByPost = loadViewerUsernamesByPostIds(db, existingIds);
+    const viewsByPostRecord: MarkNewsViewsResponseDTO['views_by_post'] = {};
+    for (const postId of existingIds) {
+      const usernames = viewersByPost.get(postId) ?? [];
+      viewsByPostRecord[postId] = {
+        views_count: usernames.length,
+        viewer_usernames: usernames,
+      };
+    }
+
+    const status = getUnreadNewsStatus(db, actor.id);
+    return {
+      marked_count: markedCount,
+      unread_count: status.unread_count,
+      has_unread: status.has_unread,
+      views_by_post: viewsByPostRecord,
+    };
+  });
+
+  return tx.immediate();
+}

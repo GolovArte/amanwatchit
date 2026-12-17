@@ -329,6 +329,7 @@ export const NPC_SPRITE_URLS: Record<string, string> = {
   artisan: '/assets/npcs/artisan.png',
   jeweler: '/assets/npcs/jeweler.png',
   relic_peddler: '/assets/npcs/relic_peddler.png',
+  aman: '/assets/npcs/aman.png',
 };
 
 /**
@@ -653,6 +654,42 @@ export function PixelEquipIcon({
             <rect x="12" y="2" width="2" height="3" fill="#FEF3C7" />
           </>
         )}
+      </svg>
+    );
+  }
+  if (iconKey.startsWith('food')) {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="3" y="6" width="10" height="5" fill="#B45309" />
+        <rect x="4" y="5" width="8" height="2" fill="#D97706" />
+        <rect x="4" y="7" width="8" height="3" fill="#F59E0B" />
+        <rect x="6" y="6" width="1" height="2" fill="#FEF3C7" />
+        <rect x="9" y="6" width="1" height="2" fill="#FEF3C7" />
+        <rect x="3" y="11" width="10" height="1" fill="#78350F" />
+      </svg>
+    );
+  }
+  if (iconKey.startsWith('potion')) {
+    const liquid =
+      iconKey === 'potion_sun'
+        ? '#FBBF24'
+        : iconKey === 'potion_vigor'
+          ? '#38BDF8'
+          : '#F97316';
+    const highlight =
+      iconKey === 'potion_sun'
+        ? '#FEF9C3'
+        : iconKey === 'potion_vigor'
+          ? '#BAE6FD'
+          : '#FED7AA';
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="6" y="2" width="4" height="2" fill="#92400E" />
+        <rect x="5" y="4" width="6" height="2" fill="#CBD5E1" />
+        <rect x="4" y="6" width="8" height="7" fill="#E2E8F0" />
+        <rect x="5" y="7" width="6" height="5" fill={liquid} />
+        <rect x="6" y="8" width="2" height="2" fill={highlight} />
+        <rect x="5" y="13" width="6" height="1" fill="#94A3B8" />
       </svg>
     );
   }

@@ -376,7 +376,7 @@ export interface ShopItemDefinition {
   /** Optional safe image URL for future externally-configured items. */
   icon_url?: string | null;
   stackable: boolean;
-  /** Maximum quantity a single user may own (`null` = unlimited). */
+  /** Maximum quantity a single user may obtain across purchases, crafting, and Eldoria quests (`null` = unlimited). */
   max_per_user: number | null;
   /** Remaining global stock available in the shop (`null` = unlimited). */
   stock_remaining: number | null;
@@ -403,6 +403,10 @@ export interface ShopItemDefinition {
 
 export interface ShopItemDTO extends ShopItemDefinition {
   owned_quantity: number;
+  /** Total units obtained across purchases, crafting, and Eldoria quest rewards. */
+  acquired_quantity?: number;
+  /** Effective count used against `max_per_user` (max of owned and acquired). */
+  limit_used_quantity?: number;
   max_reached: boolean;
   stock_sold_out: boolean;
   can_purchase: boolean;
@@ -561,6 +565,8 @@ export interface ShopCraftRecipeDTO {
   result_item_id: string;
   result_quantity: number;
   result_item: ShopItemDefinition;
+  /** Total units of `result_item_id` already acquired by the current user across all sources. */
+  result_acquired_quantity?: number;
   ingredients: ShopCraftIngredientDTO[];
   /** Total individual slots required (sum of ingredient quantities). */
   total_slots: number;

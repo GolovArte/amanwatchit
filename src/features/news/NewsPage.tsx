@@ -1,0 +1,1387 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AnimatePresence,
+  motion,
+  useReducedMotion,
+  useScroll,
+  useSpring,
+} from 'motion/react';
+import {
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  Link2,
+  Loader2,
+  Newspaper,
+  Plus,
+  Send,
+  Trophy,
+  X,
+} from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useToast } from '../../components/Layout';
+import {
+  CATEGORY_LABELS,
+  canUserPostNews,
+  type NewsPostDTO,
+  type TitleCategory,
+} from '../../types';
+import { WinnerTimelineCard, type TimelineWinnerEntry } from '../winners/WinnerTimelineCard';
+import { WinnerDetailModal } from '../winners/WinnerDetailModal';
+import { NewsPostTimelineCard, type TimelineNewsPostEntry } from './NewsPostTimelineCard';
+
+const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
+const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
+const DEFAULT_MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+type FeedTab = 'posts' | 'winners';
+
+const FEED_TAB_OPTIONS: Array<{ value: FeedTab; label: string }> = [
+  { value: 'posts', label: 'Посты пользователей' },
+  { value: 'winners', label: 'Победители' },
+];
+
+function parseUtcDate(raw: string): Date {
+  if (!raw) return new Date(0);
+  const trimmed = raw.trim();
+  const normalized = trimmed.includes('T')
+    ? trimmed
+    : `${trimmed.replace(' ', 'T')}${trimmed.endsWith('Z') ? '' : 'Z'}`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
+}
+
+function formatChapterLabel(date: Date): string {
+  const formatted = date.toLocaleDateString('ru-RU', {
+    month: 'long',
+    year: 'numeric',
+  });
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1).replace(/\s*г\.?$/, '');
+}
+
+function formatFullDate(date: Date): string {
+  return date
+    .toLocaleDateString('ru-RU', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    })
+    .replace(/\s*г\.?$/, '');
+}
+
+function formatTime(date: Date): string {
+  return date.toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+interface WinnerTimelineChapter {
+  key: string;
+  label: string;
+  items: TimelineWinnerEntry[];
+}
+
+interface NewsEditorFormProps {
+  mode: 'create' | 'edit';
+  maxImages: number;
+  initialTitle?: string;
+  initialBody?: string;
+  initialImages?: string[];
+  initialPinned?: boolean;
+  isAdmin: boolean;
+  isSubmitting: boolean;
+  onCancel: () => void;
+  onSubmit: (payload: {
+    title: string;
+    body: string;
+    image_urls: string[];
+    is_pinned?: boolean;
+  }) => void;
+}
+
+function NewsEditorForm({
+  mode,
+  maxImages,
+  initialTitle = '',
+  initialBody = '',
+  initialImages = [],
+  initialPinned = false,
+  isAdmin,
+  isSubmitting,
+  onCancel,
+  onSubmit,
+}: NewsEditorFormProps) {
+  const { notify } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [title, setTitle] = useState(initialTitle);
+  const [body, setBody] = useState(initialBody);
+  const [images, setImages] = useState<string[]>(initialImages);
+  const [isPinned, setIsPinned] = useState(initialPinned);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [showUrlInput, setShowUrlInput] = useState(false);
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+
+  const uploadFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
+      if (maxImages <= 0) {
+        notify('Прикрепление изображений к постам сейчас отключено администратором.', 'error');
+        return;
+      }
+
+      const availableSlots = maxImages - images.length;
+      if (availableSlots <= 0) {
+        notify(`Можно прикрепить не более ${maxImages} изображений к одному посту.`, 'error');
+        return;
+      }
+
+      const toUpload = files.slice(0, availableSlots);
+      if (files.length > availableSlots) {
+        notify(`Добавлены первые ${availableSlots} изображений (лимит ${maxImages}).`, 'info');
+      }
+
+      for (const file of toUpload) {
+        if (file.type && !ALLOWED_MIME_TYPES.has(file.type)) {
+          notify('Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.', 'error');
+          continue;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+          notify(`Файл «${file.name}» превышает лимит 5 МБ.`, 'error');
+          continue;
+        }
+
+        setUploadingCount((c) => c + 1);
+        try {
+          const uploaded = await api.uploadNewsImage(file);
+          setImages((prev) =>
+            prev.length < maxImages && !prev.includes(uploaded.url)
+              ? [...prev, uploaded.url]
+              : prev
+          );
+        } catch (err) {
+          notify(
+            err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение.',
+            'error'
+          );
+        } finally {
+          setUploadingCount((c) => Math.max(0, c - 1));
+        }
+      }
+    },
+    [images.length, maxImages, notify]
+  );
+
+  const handleAddByUrl = async () => {
+    const clean = remoteUrl.trim();
+    if (!clean) return;
+    if (maxImages <= 0) {
+      notify('Прикрепление изображений к постам сейчас отключено администратором.', 'error');
+      return;
+    }
+    if (images.length >= maxImages) {
+      notify(`Максимум ${maxImages} изображений на пост.`, 'error');
+      return;
+    }
+
+    setUploadingCount((c) => c + 1);
+    try {
+      const uploaded = await api.uploadNewsImageFromUrl(clean);
+      setImages((prev) =>
+        prev.length < maxImages && !prev.includes(uploaded.url)
+          ? [...prev, uploaded.url]
+          : prev
+      );
+      setRemoteUrl('');
+      setShowUrlInput(false);
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение по ссылке.',
+        'error'
+      );
+    } finally {
+      setUploadingCount((c) => Math.max(0, c - 1));
+    }
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles: File[] = [];
+    for (const item of Array.from(event.clipboardData.items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length > 0) {
+      event.preventDefault();
+      void uploadFiles(pastedFiles);
+    }
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      void uploadFiles(event.dataTransfer.files);
+    }
+  };
+
+  const exceedsImageLimit = images.length > maxImages;
+  const canSubmit =
+    !isSubmitting &&
+    uploadingCount === 0 &&
+    !exceedsImageLimit &&
+    (body.trim().length > 0 || images.length > 0);
+
+  const handleFormSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    onSubmit({
+      title: title.trim(),
+      body: body.trim(),
+      image_urls: images,
+      ...(isAdmin ? { is_pinned: isPinned } : {}),
+    });
+  };
+
+  return (
+    <form
+      onSubmit={handleFormSubmit}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+      className={`rounded-2xl border backdrop-blur-md p-5 sm:p-6 space-y-4 transition-colors shadow-xl ${
+        isDragging
+          ? 'border-[#D4A853] bg-[#191820]/90'
+          : 'border-white/15 bg-[#141419]/80'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+          {mode === 'create' ? 'Новая публикация' : 'Редактирование публикации'}
+        </h2>
+        <button
+          type="button"
+          onClick={onCancel}
+          aria-label="Закрыть редактор"
+          className="p-2 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] transition-colors cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="space-y-3">
+        <input
+          type="text"
+          maxLength={160}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Заголовок (необязательно)"
+          aria-label="Заголовок новости"
+          className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E]/85 border border-white/12 text-base font-medium text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+        />
+
+        <textarea
+          rows={5}
+          maxLength={8000}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          onPaste={handlePaste}
+          placeholder="Напишите новость... Можно перетащить картинку сюда или вставить из буфера обмена (Ctrl+V)."
+          aria-label="Текст новости"
+          className="w-full px-3.5 py-3 rounded-lg bg-[#0B0B0E]/85 border border-white/12 text-sm sm:text-base text-[#F5F3EE] placeholder:text-[#68655F] leading-relaxed focus:border-[#D4A853] focus:outline-none resize-y min-h-[120px]"
+        />
+      </div>
+
+      {(images.length > 0 || uploadingCount > 0) && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {images.map((url, idx) => (
+            <div
+              key={`${url}-${idx}`}
+              className="relative aspect-[4/3] rounded-lg overflow-hidden border border-white/12 bg-[#0B0B0E]"
+            >
+              <img
+                src={url}
+                alt={`Прикреплённое изображение ${idx + 1}`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <button
+                type="button"
+                onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                aria-label="Удалить изображение"
+                className="absolute top-1.5 right-1.5 w-7 h-7 rounded-md bg-black/80 text-[#F5F3EE] hover:bg-[#EF4444] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+          {uploadingCount > 0 && (
+            <div className="aspect-[4/3] rounded-lg border border-dashed border-[#D4A853]/45 bg-[#0B0B0E]/70 flex flex-col items-center justify-center gap-1.5 text-xs text-[#D4A853]">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span>Загрузка...</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {showUrlInput && (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="url"
+            value={remoteUrl}
+            onChange={(e) => setRemoteUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleAddByUrl();
+              }
+            }}
+            placeholder="https://example.com/image.jpg"
+            aria-label="Ссылка на изображение"
+            className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0B0E]/85 border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={!remoteUrl.trim() || uploadingCount > 0}
+            onClick={() => void handleAddByUrl()}
+            className="px-4 py-2 rounded-lg border border-[#D4A853]/45 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/12 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Прикрепить
+          </button>
+        </div>
+      )}
+
+      {exceedsImageLimit && (
+        <p className="text-xs text-[#FCA5A5]">
+          Превышен текущий лимит картинок ({images.length}/{maxImages}). Удалите лишние изображения,
+          чтобы сохранить пост.
+        </p>
+      )}
+
+      <div className="pt-2 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) {
+                void uploadFiles(e.target.files);
+                e.target.value = '';
+              }
+            }}
+          />
+
+          {maxImages > 0 ? (
+            <>
+              <button
+                type="button"
+                disabled={images.length >= maxImages || uploadingCount > 0}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/55 hover:text-[#D4A853] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 shrink-0" />
+                <span className="font-mono tabular-nums">
+                  Фото ({images.length}/{maxImages})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={images.length >= maxImages || uploadingCount > 0}
+                onClick={() => setShowUrlInput((v) => !v)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-xs font-medium text-[#9A968E] hover:border-[#D4A853]/55 hover:text-[#F5F3EE] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Link2 className="w-4 h-4 shrink-0" />
+                <span>По ссылке</span>
+              </button>
+            </>
+          ) : (
+            <span className="text-xs text-[#68655F]">
+              Прикрепление картинок отключено в настройках
+            </span>
+          )}
+
+          {isAdmin && (
+            <label className="inline-flex items-center gap-2 px-2 py-1.5 text-xs text-[#9A968E] hover:text-[#F5F3EE] select-none cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPinned}
+                onChange={(e) => setIsPinned(e.target.checked)}
+                className="w-4 h-4 rounded border-white/20 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer"
+              />
+              <span>Закрепить вверху</span>
+            </label>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isSubmitting}
+            className="px-4 py-2 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Отмена
+          </button>
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs sm:text-sm font-semibold disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isSubmitting
+                ? 'Сохраняем...'
+                : mode === 'create'
+                  ? 'Опубликовать'
+                  : 'Сохранить'}
+            </span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+export function NewsPage() {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const prefersReducedMotion = useReducedMotion();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const canPublish = canUserPostNews(user);
+  const isAdmin = user?.role === 'admin';
+
+  const paramFilter = searchParams.get('filter');
+  const feedTab: FeedTab = paramFilter === 'winners' ? 'winners' : 'posts';
+
+  const setFeedTab = (next: FeedTab) => {
+    const updated = new URLSearchParams(searchParams);
+    if (next === 'posts') {
+      updated.delete('filter');
+    } else {
+      updated.set('filter', 'winners');
+    }
+    setSearchParams(updated, { replace: true });
+  };
+
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [editingPostId, setEditingPostId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
+  const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
+
+  useBodyScrollLock(Boolean(lightbox));
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setLightbox(null);
+      } else if (event.key === 'ArrowRight' && lightbox.images.length > 1) {
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null
+        );
+      } else if (event.key === 'ArrowLeft' && lightbox.images.length > 1) {
+        setLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
+            : null
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
+
+  const newsSettingsQuery = useQuery({
+    queryKey: ['news-settings'],
+    queryFn: api.getNewsSettings,
+  });
+
+  const maxImagesPerPost = newsSettingsQuery.data?.max_images_per_post ?? DEFAULT_MAX_IMAGES;
+  const coinsPerLike = newsSettingsQuery.data?.coins_per_like ?? 1;
+
+  const newsQuery = useQuery({
+    queryKey: ['news-posts'],
+    queryFn: () => api.listNewsPosts(100),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+
+  const winnersQuery = useQuery({
+    queryKey: ['winners'],
+    queryFn: api.listWinners,
+  });
+
+  const newsUnreadQuery = useQuery({
+    queryKey: ['news-unread', user?.id ?? null],
+    queryFn: api.getNewsUnreadStatus,
+    enabled: Boolean(user),
+  });
+
+  const hasUnreadPosts = Boolean(newsUnreadQuery.data?.has_unread);
+  const markedPostIdsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    markedPostIdsRef.current.clear();
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (feedTab === 'posts' && hasUnreadPosts && !newsQuery.isFetching) {
+      void newsQuery.refetch();
+    }
+  }, [feedTab, hasUnreadPosts]);
+
+  const markViewsMutation = useMutation({
+    mutationFn: api.markNewsPostsViewed,
+    onSuccess: (res) => {
+      queryClient.setQueryData(['news-unread', user?.id ?? null], {
+        unread_count: res.unread_count,
+        has_unread: res.has_unread,
+      });
+      if (Object.keys(res.views_by_post).length > 0) {
+        queryClient.setQueryData<NewsPostDTO[]>(['news-posts'], (prev) =>
+          prev
+            ? prev.map((p) => {
+                const updatedViews = res.views_by_post[p.id];
+                if (!updatedViews) return p;
+                return {
+                  ...p,
+                  views_count: updatedViews.views_count,
+                  viewer_usernames: updatedViews.viewer_usernames,
+                };
+              })
+            : prev
+        );
+      }
+    },
+    onError: (_err, postIds) => {
+      for (const id of postIds) {
+        markedPostIdsRef.current.delete(id);
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (!user || feedTab !== 'posts' || !newsQuery.data || newsQuery.data.length === 0) {
+      return;
+    }
+
+    const unseenIds: number[] = [];
+    for (const post of newsQuery.data) {
+      if (
+        !post.viewer_usernames.includes(user.username) &&
+        !markedPostIdsRef.current.has(post.id)
+      ) {
+        unseenIds.push(post.id);
+      }
+    }
+
+    if (unseenIds.length === 0) return;
+
+    for (const id of unseenIds) {
+      markedPostIdsRef.current.add(id);
+    }
+    markViewsMutation.mutate(unseenIds);
+  }, [feedTab, newsQuery.data, user]);
+
+  const createMutation = useMutation({
+    mutationFn: api.createNewsPost,
+    onSuccess: () => {
+      notify('Новость опубликована.', 'success');
+      setComposerOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+      void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.detail : 'Не удалось опубликовать новость.', 'error'),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({
+      postId,
+      payload,
+    }: {
+      postId: number;
+      payload: {
+        title?: string;
+        body?: string;
+        image_urls?: string[];
+        is_pinned?: boolean;
+      };
+    }) => api.updateNewsPost(postId, payload),
+    onSuccess: () => {
+      notify('Публикация обновлена.', 'success');
+      setEditingPostId(null);
+      void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить публикацию.', 'error'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: api.deleteNewsPost,
+    onSuccess: () => {
+      notify('Публикация удалена.', 'info');
+      setConfirmDeleteId(null);
+      void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+      void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить публикацию.', 'error'),
+  });
+
+  const likeMutation = useMutation({
+    mutationFn: api.toggleNewsPostLike,
+    onSuccess: (res) => {
+      queryClient.setQueryData<NewsPostDTO[]>(['news-posts'], (prev) =>
+        prev ? prev.map((p) => (p.id === res.post.id ? res.post : p)) : prev
+      );
+      if (res.coins_awarded > 0) {
+        notify(
+          `Лайк поставлен! Автору начислено +${res.coins_awarded} Е.`,
+          'success'
+        );
+      }
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить лайк.', 'error'),
+  });
+
+  const returnToLotsMutation = useMutation({
+    mutationFn: ({ titleId, category }: { titleId: number; category: TitleCategory }) =>
+      api.returnWinnerToLots(titleId, category),
+    onSuccess: (created) => {
+      notify(
+        `«${created.catalog_item.title.name}» возвращён в лоты (${CATEGORY_LABELS[created.catalog_item.category]}) с 0 е-баллов.`,
+        'success'
+      );
+      void queryClient.invalidateQueries({ queryKey: ['winners'] });
+      void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      void queryClient.invalidateQueries({ queryKey: ['site-titles'] });
+      void queryClient.invalidateQueries({ queryKey: ['requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['current-auction'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+      void queryClient.invalidateQueries({ queryKey: ['watched'] });
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось вернуть тайтл в лоты.',
+        'error'
+      );
+    },
+  });
+
+  // Stable historical win numbers (#1 = first win ever, #N = most recent win)
+  const indexedWinners = useMemo<TimelineWinnerEntry[]>(() => {
+    const raw = winnersQuery.data ?? [];
+    const total = raw.length;
+    return raw.map((winner, idx) => {
+      const date = parseUtcDate(winner.won_at);
+      return {
+        winner,
+        winNumber: total - idx,
+        date,
+        formattedDate: formatFullDate(date),
+        formattedTime: formatTime(date),
+        isLatest: idx === 0,
+      };
+    });
+  }, [winnersQuery.data]);
+
+  const indexedPosts = useMemo<TimelineNewsPostEntry[]>(() => {
+    const raw = newsQuery.data ?? [];
+    return raw.map((post) => {
+      const date = parseUtcDate(post.created_at);
+      return {
+        post,
+        date,
+        formattedDate: formatFullDate(date),
+        formattedTime: formatTime(date),
+      };
+    });
+  }, [newsQuery.data]);
+
+  const sortedPosts = useMemo<TimelineNewsPostEntry[]>(() => {
+    const pinned: TimelineNewsPostEntry[] = [];
+    const regular: TimelineNewsPostEntry[] = [];
+    for (const entry of indexedPosts) {
+      if (entry.post.is_pinned) {
+        pinned.push(entry);
+      } else {
+        regular.push(entry);
+      }
+    }
+    pinned.sort((a, b) => b.date.getTime() - a.date.getTime());
+    regular.sort((a, b) => b.date.getTime() - a.date.getTime());
+    return [...pinned, ...regular];
+  }, [indexedPosts]);
+
+  const winnerChapters = useMemo<WinnerTimelineChapter[]>(() => {
+    const sorted = [...indexedWinners].sort((a, b) => b.date.getTime() - a.date.getTime());
+    const groups: WinnerTimelineChapter[] = [];
+    for (const entry of sorted) {
+      const year = entry.date.getFullYear();
+      const month = String(entry.date.getMonth() + 1).padStart(2, '0');
+      const key = `${year}-${month}`;
+      const existing = groups[groups.length - 1];
+      if (existing && existing.key === key) {
+        existing.items.push(entry);
+      } else {
+        groups.push({
+          key,
+          label: formatChapterLabel(entry.date),
+          items: [entry],
+        });
+      }
+    }
+    return groups;
+  }, [indexedWinners]);
+
+  const selectedWinnerEntry = useMemo(
+    () => indexedWinners.find((item) => item.winner.spin_id === selectedSpinId) ?? null,
+    [indexedWinners, selectedSpinId]
+  );
+
+  const totalPosts = indexedPosts.length;
+  const totalWinners = indexedWinners.length;
+  const totalAll = totalPosts + totalWinners;
+
+  const scrollToChapter = (chapterKey: string) => {
+    const el = document.getElementById(`news-chapter-${chapterKey}`);
+    if (el) {
+      el.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+  };
+
+  return (
+    <>
+      {/* Full-viewport atmospheric backdrop taken from the Winners page */}
+      <div
+        aria-hidden="true"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+      >
+        <img
+          src={WINNERS_PAGE_BG_URL}
+          alt=""
+          className="w-full h-full object-contain object-center opacity-45"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/65 via-[#0B0B0E]/45 to-[#0B0B0E]/88" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.8)_100%)]" />
+      </div>
+
+      <div className="relative z-10 space-y-8 pb-10">
+        {/* Editorial Chronicle Header */}
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.48, ease: EASE_OUT_EXPO }}
+          className="flex flex-col gap-5 border-b border-white/[0.08] pb-6"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E] mb-1.5">
+                <span>Клубная хроника</span>
+                {isAdmin && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <Link
+                      to="/admin"
+                      className="text-[#D4A853] hover:text-[#E5BC6B] transition-colors"
+                    >
+                      Назначить авторов в Админке
+                    </Link>
+                  </>
+                )}
+              </div>
+              <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+                Лента новостей
+              </h1>
+              <p className="mt-2 text-sm text-[#9A968E] max-w-2xl leading-relaxed">
+                Публикации пользователей клуба и хроника победителей колеса аукциона. Любого
+                победителя можно вернуть в активные лоты с 0 е-баллов.
+              </p>
+            </div>
+
+            {canPublish && !composerOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPostId(null);
+                  setFeedTab('posts');
+                  setComposerOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Написать пост</span>
+              </button>
+            )}
+          </div>
+
+          <div className="w-full pt-4 border-t border-white/[0.08]">
+            <div className="w-full grid grid-cols-3 items-center">
+              <div className="text-center px-3">
+                <p className="text-xs text-[#9A968E]">Всего в ленте</p>
+                <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#F5F3EE]">
+                  {totalAll}
+                </p>
+              </div>
+              <div className="text-center px-3 border-l border-white/[0.08]">
+                <p className="text-xs text-[#9A968E]">Публикаций</p>
+                <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#F5F3EE]">
+                  {totalPosts}
+                </p>
+              </div>
+              <div className="text-center px-3 border-l border-white/[0.08]">
+                <p className="text-xs text-[#9A968E]">Побед на колесе</p>
+                <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#D4A853]">
+                  {totalWinners}
+                </p>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+
+        {/* Inline Post Composer */}
+        {canPublish && composerOpen && (
+          <div className="max-w-3xl mx-auto">
+            <NewsEditorForm
+              mode="create"
+              maxImages={maxImagesPerPost}
+              isAdmin={Boolean(isAdmin)}
+              isSubmitting={createMutation.isPending}
+              onCancel={() => setComposerOpen(false)}
+              onSubmit={(payload) => createMutation.mutate(payload)}
+            />
+          </div>
+        )}
+
+        {/* Feed Section Switcher & Winners Chapter Quick-Jump Rail */}
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.42, delay: 0.06, ease: EASE_OUT_EXPO }}
+          className="space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div
+              role="tablist"
+              aria-label="Раздел ленты новостей"
+              className="inline-flex items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0"
+            >
+              {FEED_TAB_OPTIONS.map((opt) => {
+                const active = feedTab === opt.value;
+                const count = opt.value === 'posts' ? totalPosts : totalWinners;
+                const showTabDot = opt.value === 'posts' && !active && hasUnreadPosts;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFeedTab(opt.value)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                        : showTabDot
+                          ? 'text-[#F5F3EE] ring-1 ring-[#D4A853]/70 bg-[#D4A853]/10'
+                          : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`font-mono tabular-nums text-[11px] ${
+                        active ? 'text-[#0B0B0E]/80' : 'text-[#68655F]'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                    {showTabDot && (
+                      <span
+                        aria-label="Есть непрочитанные посты"
+                        className="w-2 h-2 rounded-full bg-[#FB7185] shadow-[0_0_8px_rgba(251,113,133,0.85)] shrink-0"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Chapter Quick-Jump Rail for Winners */}
+          {feedTab === 'winners' && winnerChapters.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <span className="inline-flex items-center gap-1.5 text-xs text-[#68655F] whitespace-nowrap shrink-0">
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>Периоды:</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                {winnerChapters.map((chapter) => (
+                  <button
+                    key={chapter.key}
+                    type="button"
+                    onClick={() => scrollToChapter(chapter.key)}
+                    className="px-2.5 py-1 rounded-md border border-white/15 bg-[#141419]/35 backdrop-blur-md text-xs text-[#9A968E] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {chapter.label}{' '}
+                    <span className="font-mono tabular-nums text-[#68655F]">
+                      ({chapter.items.length})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </motion.div>
+
+        {/* Active Tab Content */}
+        {feedTab === 'posts' ? (
+          newsQuery.isLoading ? (
+            <div className="max-w-3xl mx-auto space-y-5 py-2">
+              {[1, 2, 3].map((n) => (
+                <div
+                  key={n}
+                  className="h-48 rounded-xl bg-[#141419]/30 backdrop-blur-md animate-pulse border border-white/15"
+                />
+              ))}
+            </div>
+          ) : newsQuery.isError ? (
+            <div className="max-w-3xl mx-auto p-6 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5] text-center space-y-3">
+              <p>Не удалось загрузить посты пользователей. Обновите страницу.</p>
+              <button
+                type="button"
+                onClick={() => void newsQuery.refetch()}
+                className="px-4 py-2 rounded-lg border border-white/15 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
+          ) : sortedPosts.length === 0 ? (
+            <div className="max-w-3xl mx-auto p-12 rounded-xl border border-white/15 bg-[#141419]/35 backdrop-blur-md text-center space-y-3">
+              <Newspaper className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
+              <p className="font-display text-xl text-[#F5F3EE]">Постов пока нет</p>
+              <p className="text-sm text-[#9A968E] max-w-md mx-auto">
+                {canPublish
+                  ? 'Напишите первый пост — он появится здесь для всех участников клуба.'
+                  : 'Скоро здесь появятся публикации от авторов клуба.'}
+              </p>
+              {canPublish && !composerOpen && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setComposerOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Написать первый пост</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="max-w-3xl mx-auto space-y-5">
+              <AnimatePresence mode="popLayout">
+                {sortedPosts.map((entry) => {
+                  const post = entry.post;
+                  if (editingPostId === post.id) {
+                    return (
+                      <div key={`post-${post.id}`}>
+                        <NewsEditorForm
+                          mode="edit"
+                          maxImages={maxImagesPerPost}
+                          initialTitle={post.title}
+                          initialBody={post.body}
+                          initialImages={post.image_urls}
+                          initialPinned={post.is_pinned}
+                          isAdmin={Boolean(isAdmin)}
+                          isSubmitting={updateMutation.isPending}
+                          onCancel={() => setEditingPostId(null)}
+                          onSubmit={(payload) =>
+                            updateMutation.mutate({ postId: post.id, payload })
+                          }
+                        />
+                      </div>
+                    );
+                  }
+
+                  const isOwnPost = user?.id !== undefined && post.author_id === user.id;
+                  const canEdit = Boolean(isAdmin || (isOwnPost && canPublish));
+                  const canDelete = Boolean(isAdmin || isOwnPost);
+
+                  return (
+                    <NewsPostTimelineCard
+                      key={`post-${post.id}`}
+                      entry={entry}
+                      isAdmin={Boolean(isAdmin)}
+                      isOwnPost={isOwnPost}
+                      canEdit={canEdit}
+                      canDelete={canDelete}
+                      coinsPerLike={coinsPerLike}
+                      isLiking={
+                        likeMutation.isPending && likeMutation.variables === post.id
+                      }
+                      isConfirmingDelete={confirmDeleteId === post.id}
+                      isUpdating={updateMutation.isPending}
+                      isDeleting={deleteMutation.isPending}
+                      onToggleLike={(postId) => likeMutation.mutate(postId)}
+                      onTogglePin={(target) =>
+                        updateMutation.mutate({
+                          postId: target.id,
+                          payload: { is_pinned: !target.is_pinned },
+                        })
+                      }
+                      onStartEdit={(target) => {
+                        setComposerOpen(false);
+                        setConfirmDeleteId(null);
+                        setEditingPostId(target.id);
+                      }}
+                      onRequestDelete={(postId) => setConfirmDeleteId(postId)}
+                      onCancelDelete={() => setConfirmDeleteId(null)}
+                      onConfirmDelete={(postId) => deleteMutation.mutate(postId)}
+                      onOpenLightbox={(imgs, index) => setLightbox({ images: imgs, index })}
+                    />
+                  );
+                })}
+              </AnimatePresence>
+
+              <div className="pt-4 flex justify-center">
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-white/15 bg-[#141419]/35 backdrop-blur-md text-xs text-[#9A968E]">
+                  <Newspaper className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                  <span>
+                    Показано публикаций:{' '}
+                    <span className="font-mono tabular-nums text-[#F5F3EE] font-semibold">
+                      {sortedPosts.length}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          )
+        ) : winnersQuery.isLoading ? (
+          <div className="relative max-w-5xl mx-auto py-6 space-y-8">
+            <div
+              aria-hidden="true"
+              className="hidden lg:block absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-white/[0.08]"
+            />
+            {[1, 2, 3].map((n) => (
+              <div
+                key={n}
+                className="grid grid-cols-1 lg:grid-cols-[1fr_72px_1fr] items-center gap-4"
+              >
+                <div
+                  className={
+                    n % 2 === 1
+                      ? 'h-48 rounded-xl bg-[#141419]/30 backdrop-blur-md animate-pulse border border-white/15'
+                      : 'hidden lg:block'
+                  }
+                />
+                <div className="hidden lg:flex justify-center">
+                  <div className="w-10 h-10 rounded-full bg-[#141419]/40 border border-white/15" />
+                </div>
+                <div
+                  className={
+                    n % 2 === 0
+                      ? 'h-48 rounded-xl bg-[#141419]/30 backdrop-blur-md animate-pulse border border-white/15'
+                      : 'hidden lg:block'
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        ) : winnersQuery.isError ? (
+          <div className="p-6 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5] text-center space-y-3">
+            <p>Не удалось загрузить победителей. Обновите страницу.</p>
+            <button
+              type="button"
+              onClick={() => void winnersQuery.refetch()}
+              className="px-4 py-2 rounded-lg border border-white/15 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] cursor-pointer"
+            >
+              Повторить
+            </button>
+          </div>
+        ) : totalWinners === 0 ? (
+          <div className="p-12 rounded-xl border border-white/15 bg-[#141419]/35 backdrop-blur-md text-center space-y-3">
+            <Trophy className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
+            <p className="font-display text-xl text-[#F5F3EE]">Победителей пока нет</p>
+            <p className="text-sm text-[#9A968E] max-w-md mx-auto">
+              Проведите аукцион — победители колеса появятся здесь автоматически.
+            </p>
+            <div className="pt-2">
+              <Link
+                to="/catalog#auctions"
+                className="inline-flex px-4 py-2 rounded-lg border border-white/15 text-[#F5F3EE] text-xs font-semibold hover:border-[#D4A853] hover:text-[#D4A853] transition-colors"
+              >
+                Перейти к аукциону
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <WinnersTimelineTrack
+            chapters={winnerChapters}
+            totalShown={totalWinners}
+            prefersReducedMotion={Boolean(prefersReducedMotion)}
+            returningTitleId={
+              returnToLotsMutation.isPending
+                ? (returnToLotsMutation.variables?.titleId ?? null)
+                : null
+            }
+            onReturnToLots={(titleId, category) =>
+              returnToLotsMutation.mutate({ titleId, category })
+            }
+            onSelectWinner={(spinId) => setSelectedSpinId(spinId)}
+          />
+        )}
+      </div>
+
+      {/* Expanded Winner Detail Modal */}
+      <WinnerDetailModal
+        entry={selectedWinnerEntry}
+        returningTitleId={
+          returnToLotsMutation.isPending
+            ? (returnToLotsMutation.variables?.titleId ?? null)
+            : null
+        }
+        onReturnToLots={(titleId, category) =>
+          returnToLotsMutation.mutate({ titleId, category })
+        }
+        onClose={() => setSelectedSpinId(null)}
+      />
+
+      {/* Fullscreen Post Image Lightbox */}
+      {lightbox && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/92 backdrop-blur-md p-4 sm:p-8"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Просмотр изображения"
+          onClick={() => setLightbox(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightbox(null)}
+            aria-label="Закрыть просмотр"
+            className="fixed top-4 right-4 sm:top-6 sm:right-6 z-20 inline-flex items-center justify-center w-11 h-11 rounded-lg border border-white/15 bg-[#141419]/85 text-[#F5F3EE] hover:border-[#D4A853] transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          {lightbox.images.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightbox((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                        }
+                      : null
+                  );
+                }}
+                aria-label="Предыдущее изображение"
+                className="fixed left-3 sm:left-6 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-11 h-11 rounded-lg border border-white/15 bg-[#141419]/85 text-[#F5F3EE] hover:border-[#D4A853] transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightbox((prev) =>
+                    prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null
+                  );
+                }}
+                aria-label="Следующее изображение"
+                className="fixed right-3 sm:right-6 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-11 h-11 rounded-lg border border-white/15 bg-[#141419]/85 text-[#F5F3EE] hover:border-[#D4A853] transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </>
+          )}
+
+          <div
+            className="relative max-w-5xl max-h-[86vh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightbox.images[lightbox.index]}
+              alt={`Изображение ${lightbox.index + 1} из ${lightbox.images.length}`}
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-[80vh] rounded-xl border border-white/10 object-contain shadow-2xl"
+            />
+            {lightbox.images.length > 1 && (
+              <span className="font-mono text-xs tabular-nums text-[#9A968E]">
+                {lightbox.index + 1} / {lightbox.images.length}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+interface WinnersTimelineTrackProps {
+  chapters: WinnerTimelineChapter[];
+  totalShown: number;
+  prefersReducedMotion: boolean;
+  returningTitleId: number | null;
+  onReturnToLots: (titleId: number, category: TitleCategory) => void;
+  onSelectWinner: (spinId: number) => void;
+}
+
+function WinnersTimelineTrack({
+  chapters,
+  totalShown,
+  prefersReducedMotion,
+  returningTitleId,
+  onReturnToLots,
+  onSelectWinner,
+}: WinnersTimelineTrackProps) {
+  const timelineRef = useRef<HTMLDivElement | null>(null);
+  const { scrollYProgress } = useScroll({
+    target: timelineRef,
+    offset: ['start 72%', 'end 82%'],
+  });
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 110,
+    damping: 26,
+    restDelta: 0.001,
+  });
+
+  let runningCardIndex = 0;
+
+  return (
+    <div ref={timelineRef} className="relative pt-2 pb-10">
+      {/* Vertical Timeline Spine: left-aligned on mobile/tablet, centered on desktop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 bottom-4 left-5 lg:left-1/2 -translate-x-1/2 w-[2px] overflow-hidden"
+      >
+        <div className="absolute inset-0 bg-gradient-to-b from-white/[0.04] via-white/[0.11] to-white/[0.03]" />
+
+        {!prefersReducedMotion && (
+          <div className="animate-timeline-beam-flow absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-transparent via-[#E5BC6B]/65 to-transparent" />
+        )}
+
+        <motion.div
+          style={{
+            scaleY: prefersReducedMotion ? 1 : smoothProgress,
+            transformOrigin: 'top center',
+          }}
+          className="absolute inset-0 bg-gradient-to-b from-[#D4A853] via-[#F2D28B] to-[#D4A853]/85 shadow-[0_0_16px_rgba(212,168,83,0.65)]"
+        />
+      </div>
+
+      {/* Chapters & Alternating Entries */}
+      <div className="space-y-12">
+        {chapters.map((chapter) => (
+          <section
+            key={chapter.key}
+            id={`news-chapter-${chapter.key}`}
+            className="scroll-mt-24 space-y-8"
+          >
+            {/* Chapter Divider straddling the central spine */}
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
+              whileInView={{ opacity: 1, y: 0, scale: 1 }}
+              viewport={{ once: true, amount: 0.4 }}
+              transition={{ duration: 0.45, ease: EASE_OUT_EXPO }}
+              className="relative z-20 flex items-center lg:justify-center pl-12 sm:pl-14 lg:pl-0"
+            >
+              <span
+                aria-hidden="true"
+                className="lg:hidden absolute left-5 -translate-x-1/2 w-2.5 h-2.5 rotate-45 border border-[#D4A853] bg-[#0B0B0E]"
+              />
+              <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-lg border border-[#D4A853]/30 bg-[#141419]/45 backdrop-blur-md shadow-[0_6px_24px_rgba(0,0,0,0.45)]">
+                <span className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE]">
+                  {chapter.label}
+                </span>
+                <span aria-hidden="true" className="text-[#68655F]">
+                  ·
+                </span>
+                <span className="text-xs font-mono tabular-nums text-[#D4A853]">
+                  {chapter.items.length}
+                </span>
+              </div>
+            </motion.div>
+
+            {/* Alternating Tree Entries */}
+            <div className="space-y-8 lg:space-y-10">
+              <AnimatePresence mode="popLayout">
+                {chapter.items.map((entry) => {
+                  const side: 'left' | 'right' = runningCardIndex % 2 === 0 ? 'left' : 'right';
+                  runningCardIndex += 1;
+
+                  return (
+                    <WinnerTimelineCard
+                      key={`winner-${entry.winner.spin_id}`}
+                      entry={entry}
+                      side={side}
+                      isReturning={returningTitleId === entry.winner.title.id}
+                      onReturnToLots={onReturnToLots}
+                      onSelectDetail={(selected) => onSelectWinner(selected.winner.spin_id)}
+                    />
+                  );
+                })}
+              </AnimatePresence>
+            </div>
+          </section>
+        ))}
+      </div>
+
+      {/* Bottom Chronicle Finial Cap */}
+      <motion.div
+        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.85 }}
+        whileInView={{ opacity: 1, scale: 1 }}
+        viewport={{ once: true, amount: 0.6 }}
+        transition={{ duration: 0.45, ease: EASE_OUT_EXPO }}
+        className="relative z-20 mt-12 flex items-center lg:justify-center pl-12 sm:pl-14 lg:pl-0"
+      >
+        <span
+          aria-hidden="true"
+          className="lg:hidden absolute left-5 -translate-x-1/2 w-3 h-3 rounded-full border border-[#D4A853]/70 bg-[#141419]"
+        />
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-white/15 bg-[#141419]/35 backdrop-blur-md text-xs text-[#9A968E]">
+          <Trophy className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+          <span>
+            Показано побед:{' '}
+            <span className="font-mono tabular-nums text-[#F5F3EE] font-semibold">
+              {totalShown}
+            </span>
+          </span>
+        </div>
+      </motion.div>
+    </div>
+  );
+}

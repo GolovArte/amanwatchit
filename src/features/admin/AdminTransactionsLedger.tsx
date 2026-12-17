@@ -12,6 +12,7 @@ type TransactionCategoryTab =
   | 'all'
   | 'daily_bonus'
   | 'reviews'
+  | 'news_like_reward'
   | 'minigame_reward'
   | 'admin_grant'
   | 'bet'
@@ -30,6 +31,7 @@ const CATEGORY_TABS: Array<{
     label: 'За отзывы',
     matches: (r) => r === 'watched_review_reward' || r === 'watched_milestone_bonus',
   },
+  { key: 'news_like_reward', label: 'Лайки постов', matches: (r) => r === 'news_like_reward' },
   { key: 'minigame_reward', label: 'Мини-игры', matches: (r) => r === 'minigame_reward' },
   { key: 'admin_grant', label: 'От админа', matches: (r) => r === 'admin_grant' },
   { key: 'bet', label: 'Ставки', matches: (r) => r === 'bet' },
@@ -79,6 +81,7 @@ export function AdminTransactionsLedger() {
       all: allTransactions.length,
       daily_bonus: 0,
       reviews: 0,
+      news_like_reward: 0,
       minigame_reward: 0,
       admin_grant: 0,
       bet: 0,
@@ -87,6 +90,7 @@ export function AdminTransactionsLedger() {
     };
     for (const tx of allTransactions) {
       if (tx.reason === 'daily_bonus') counts.daily_bonus += 1;
+      else if (tx.reason === 'news_like_reward') counts.news_like_reward += 1;
       else if (tx.reason === 'watched_review_reward' || tx.reason === 'watched_milestone_bonus') {
         counts.reviews += 1;
       } else if (tx.reason === 'minigame_reward') counts.minigame_reward += 1;
@@ -314,7 +318,11 @@ export function AdminTransactionsLedger() {
                   <td className="py-3 px-4 text-xs text-[#9A968E]">
                     {tx.related_shop_item_name
                       ? `Предмет: ${tx.related_shop_item_name}`
-                      : tx.related_title_name ?? tx.granted_date ?? '—'}
+                      : tx.related_news_post_title
+                        ? `Пост: ${tx.related_news_post_title}`
+                        : tx.related_news_post_id
+                          ? `Пост #${tx.related_news_post_id}`
+                          : tx.related_title_name ?? tx.granted_date ?? '—'}
                   </td>
                   <td
                     className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${

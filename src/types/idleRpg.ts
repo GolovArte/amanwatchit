@@ -6,6 +6,7 @@ export type RpgStatKey =
   | 'damage'
   | 'defense'
   | 'maxHp'
+  | 'maxFatigue'
   | 'critChance'
   | 'strength'
   | 'agility'
@@ -108,6 +109,7 @@ export interface RpgStatsBlock {
   damage: number;
   defense: number;
   maxHp: number;
+  maxFatigue: number;
   critChance: number;
   strength: number;
   agility: number;
@@ -158,6 +160,25 @@ export interface EquipmentTemplate {
   dropLocations?: readonly string[];
 }
 
+export interface RpgConsumableTemplate {
+  id: string;
+  name: string;
+  rarity: RpgRarity;
+  levelReq: number;
+  iconKey: string;
+  description: string;
+  /** Immediate fatigue points restored upon using this item. */
+  restoreFatigue: number;
+  /** Optional HP restored upon using this item. */
+  restoreHp?: number;
+  /** Optional temporary buff granting extra max fatigue for a duration. */
+  buffName?: string;
+  buffMaxFatigue?: number;
+  buffDurationMinutes?: number;
+  sellGold: number;
+  buyGold: number;
+}
+
 export interface EnemyDefinition {
   id: string;
   name: string;
@@ -194,6 +215,8 @@ export interface LocationZoneDefinition {
   focusY: number;
   /** Camera zoom factor when focused on this zone (e.g., 1.95). */
   zoom: number;
+  /** Optional dedicated scene backdrop shown after zooming into this segment (replaces panorama). */
+  backdropUrl?: string;
   /** Clickable building region on the full panorama (percentages 0..100). */
   hotspot: {
     left: number;
@@ -247,7 +270,9 @@ export interface NpcDefinition {
   equippedIds: readonly string[];
   /** Optional RPG equipment IDs sold by this NPC for in-game gold. */
   shopItemIds?: readonly string[];
-  /** Whether this NPC offers free/cheap inn rest to restore full HP. */
+  /** Optional fatigue-restoring consumables sold by this NPC for in-game gold. */
+  shopConsumableIds?: readonly string[];
+  /** Whether this NPC offers town inn sleep to restore fatigue and HP. */
   canRest?: boolean;
 }
 
@@ -326,6 +351,10 @@ export interface QuestStage {
   id: string;
   title: string;
   narrative: string;
+  /** Optional location where the hero must be stationed to make this stage's choice. */
+  requiredLocationId?: string;
+  /** Optional NPC the hero should be meeting (by location) to make this stage's choice. */
+  requiredNpcId?: string;
   /** Optional comedic/story dialogue exchange displayed before choices. */
   dialogue?: readonly QuestDialogueLine[];
   choices: readonly QuestChoice[];
@@ -355,9 +384,15 @@ export interface QuestDefinition {
   sealsAllTalismansOnComplete?: boolean;
   /** Optional intro dialogue lines displayed when previewing or accepting the quest. */
   introDialogue?: readonly QuestDialogueLine[];
-  /** Optional number of battles the player must win in `requiredBattleLocationId` before final stage (0 = narrative/choice only). */
+  /** Optional location the hero must travel to before resolving choices. */
+  requiredVisitLocationId?: string;
+  /** Optional NPC the hero must talk to while the quest is active before resolving choices. */
+  requiredTalkNpcId?: string;
+  /** Optional number of battles the player must win in `requiredBattleLocationId` (or against `requiredEnemyId`) before resolving choices. */
   requiredKills?: number;
   requiredBattleLocationId?: string;
+  /** Optional specific enemy ID to defeat for `requiredKills`. */
+  requiredEnemyId?: string;
   initialStageId: string;
   stages: Readonly<Record<string, QuestStage>>;
   rewards: QuestRewardBundle;
@@ -366,9 +401,32 @@ export interface QuestDefinition {
 export interface RpgInventoryItemDTO {
   instance_id: string;
   template_id: string;
+  item_kind: 'equipment' | 'consumable';
   equipped_slot: EquipmentSlot | null;
   acquired_at: string;
-  template: EquipmentTemplate;
+  template: EquipmentTemplate | null;
+  consumable: RpgConsumableTemplate | null;
+}
+
+export interface RpgActiveFatigueBuffDTO {
+  id: string;
+  name: string;
+  max_fatigue_bonus: number;
+  expires_at_ms: number;
+  remaining_ms: number;
+}
+
+export interface IdleRpgFatigueSettingsDTO {
+  base_fatigue: number;
+  dialogue_cost: number;
+  quest_cost: number;
+  battle_cost: number;
+  trade_cost: number;
+  sleep_duration_minutes: number;
+  idle_recovery_per_tick: number;
+  idle_recovery_cap_pct: number;
+  updated_by_username: string | null;
+  updated_at: string | null;
 }
 
 export interface ActiveQuestProgressDTO {
@@ -376,6 +434,8 @@ export interface ActiveQuestProgressDTO {
   stage_id: string;
   kills_done: number;
   kills_required: number;
+  visited_location_ids: string[];
+  talked_npc_ids: string[];
   accepted_at: string;
   last_outcome: QuestCheckOutcomeDTO | null;
 }
@@ -459,6 +519,8 @@ export interface IdleSummaryReportDTO {
   items_found: EquipmentTemplate[];
   healed_hp: number;
   retreated_to_town: boolean;
+  exhausted_in_combat?: boolean;
+  woke_up_from_sleep?: boolean;
 }
 
 export interface IdleRpgHeroDTO {
@@ -472,6 +534,14 @@ export interface IdleRpgHeroDTO {
   xp_to_next: number;
   hp: number;
   max_hp: number;
+  fatigue: number;
+  max_fatigue: number;
+  is_exhausted: boolean;
+  is_sleeping: boolean;
+  sleep_started_at_ms: number | null;
+  sleep_ends_at_ms: number | null;
+  sleep_remaining_ms: number;
+  active_fatigue_buffs: RpgActiveFatigueBuffDTO[];
   gold: number;
   location_id: string;
   class_id: RpgClassId;
@@ -530,8 +600,29 @@ export interface AdminRpgQuestRewardsResponseDTO {
   eligible_items: AdminRpgRewardEligibleItemDTO[];
 }
 
+export type IdleRpgEntityType =
+  | 'location'
+  | 'npc'
+  | 'enemy'
+  | 'equipment'
+  | 'consumable'
+  | 'quest';
+
+export type IdleRpgEntityOrigin = 'builtin' | 'overridden' | 'custom';
+
+export interface IdleRpgWorldRegistryDTO {
+  locations: LocationDefinition[];
+  npcs: NpcDefinition[];
+  enemies: EnemyDefinition[];
+  equipment: EquipmentTemplate[];
+  consumables: RpgConsumableTemplate[];
+  quests: QuestDefinition[];
+  entity_origins: Record<IdleRpgEntityType, Record<string, IdleRpgEntityOrigin>>;
+}
+
 export interface IdleRpgStateDTO {
   hero: IdleRpgHeroDTO;
+  fatigue_settings: IdleRpgFatigueSettingsDTO;
   active_combat: RpgActiveCombatDTO | null;
   inventory: RpgInventoryItemDTO[];
   active_quests: ActiveQuestProgressDTO[];
@@ -605,6 +696,7 @@ export const RPG_STAT_LABELS: Record<RpgStatKey, string> = {
   damage: 'Урон',
   defense: 'Защита',
   maxHp: 'Здоровье',
+  maxFatigue: 'Усталость',
   critChance: 'Крит %',
   strength: 'Сила',
   agility: 'Ловкость',
@@ -635,3 +727,27 @@ export const RPG_LOCATION_KIND_META: Record<
     textClass: 'text-[#FB7185]',
   },
 };
+
+export interface TavernPatronDTO {
+  user_id: number;
+  username: string;
+  character_name: string;
+  gender: RpgHeroGender;
+  level: number;
+  class_id: RpgClassId;
+  class_name: string;
+  class_accent_hex: string;
+  battles_won: number;
+  quests_completed_count: number;
+  equipped_weapon_name: string | null;
+  location_name: string;
+  has_hero: boolean;
+  table_slot: 0 | 1 | 2;
+  toast_line: string;
+}
+
+export interface TavernPatronsResponseDTO {
+  patrons: TavernPatronDTO[];
+  total_other_players: number;
+}
+

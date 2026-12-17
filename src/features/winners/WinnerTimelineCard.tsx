@@ -209,7 +209,7 @@ function MarginDateCallout({
       }`}
     >
       <p className="text-xs font-mono tabular-nums text-[#D4A853]">
-        {isLatest ? `Последняя победа · #${winNumber}` : `Победа #${winNumber}`}
+        {isLatest ? `Автопост сайта · Победа #${winNumber}` : `Автопост сайта · #${winNumber}`}
       </p>
       <p className="font-display text-xl text-[#F5F3EE] leading-snug">{formattedDate}</p>
       <div

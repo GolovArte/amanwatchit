@@ -16,7 +16,17 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const rawMessage = error instanceof Error ? error.message : String(error);
+    const lower = rawMessage.toLowerCase();
     let friendly = 'Произошла непредвиденная ошибка при загрузке данных.';
+    if (
+      lower.includes('failed to fetch dynamically imported module') ||
+      lower.includes('importing a module script failed') ||
+      lower.includes('loading chunk')
+    ) {
+      friendly =
+        'Не удалось загрузить модуль страницы из-за временного ограничения сети или обновления сервера. Подождите пару секунд и нажмите кнопку ниже.';
+      return { hasError: true, message: friendly };
+    }
     try {
       const parsed = JSON.parse(rawMessage) as { error?: string };
       if (parsed?.error) {

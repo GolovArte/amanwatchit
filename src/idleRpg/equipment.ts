@@ -1,4 +1,4 @@
-import type { EquipmentTemplate } from '../types/idleRpg.ts';
+import type { EquipmentTemplate, RpgConsumableTemplate } from '../types/idleRpg.ts';
 
 /**
  * Declarative registry of all in-game RPG equipment.
@@ -265,7 +265,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 1,
     iconKey: 'armor_leather',
     description: 'Лёгкая походная одежда, не сковывающая движений в дороге.',
-    stats: { defense: 4, maxHp: 20, agility: 2 },
+    stats: { defense: 4, maxHp: 20, maxFatigue: 15, agility: 2 },
     classTags: ['leather'],
     sellGold: 12,
     buyGold: 30,
@@ -279,7 +279,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 2,
     iconKey: 'armor_fur',
     description: 'Тёплая меховая накидка, внушающая трепет и усиливающая натиск варвара.',
-    stats: { defense: 7, maxHp: 35, strength: 5, damage: 4 },
+    stats: { defense: 7, maxHp: 35, maxFatigue: 20, strength: 5, damage: 4 },
     classTags: ['furry', 'leather'],
     sellGold: 32,
     buyGold: 85,
@@ -293,7 +293,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 2,
     iconKey: 'armor_robe',
     description: 'Тёмно-синее облачение, прошитое серебряными нитями для концентрации маны.',
-    stats: { defense: 6, maxHp: 25, intellect: 6, charisma: 3 },
+    stats: { defense: 6, maxHp: 25, maxFatigue: 15, intellect: 6, charisma: 3 },
     classTags: ['robe'],
     sellGold: 34,
     buyGold: 90,
@@ -321,7 +321,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 5,
     iconKey: 'armor_shadow',
     description: 'Почти невесомая броня разведчиков и теневых клинков.',
-    stats: { defense: 13, maxHp: 55, agility: 10, critChance: 9 },
+    stats: { defense: 13, maxHp: 55, maxFatigue: 25, agility: 10, critChance: 9 },
     classTags: ['leather'],
     sellGold: 138,
     dropLocations: ['sunken_ruins', 'ashen_citadel_peak'],
@@ -349,7 +349,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 1,
     iconKey: 'helm_hood',
     description: 'Укрывает от дождя и помогает незаметно двигаться в чаще.',
-    stats: { defense: 3, agility: 3 },
+    stats: { defense: 3, maxFatigue: 10, agility: 3 },
     classTags: ['leather'],
     sellGold: 14,
     buyGold: 38,
@@ -406,7 +406,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 1,
     iconKey: 'amulet_amber',
     description: 'Капля древней смолы с застывшим листом. Приносит удачу и расположение собеседников.',
-    stats: { maxHp: 22, charisma: 4, critChance: 3 },
+    stats: { maxHp: 22, maxFatigue: 15, charisma: 4, critChance: 3 },
     classTags: [],
     sellGold: 28,
     buyGold: 72,
@@ -420,7 +420,7 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 3,
     iconKey: 'ring_holy',
     description: 'Священный знак цитадели, наделяющий носителя аурой паладина.',
-    stats: { defense: 5, maxHp: 35, charisma: 7 },
+    stats: { defense: 5, maxHp: 35, maxFatigue: 25, charisma: 7 },
     classTags: ['holy'],
     sellGold: 76,
     buyGold: 205,
@@ -434,12 +434,88 @@ export const RPG_EQUIPMENT_LIST: readonly EquipmentTemplate[] = [
     levelReq: 6,
     iconKey: 'amulet_dragon',
     description: 'Пульсирующий алый кристалл, усиливающий все дары героя.',
-    stats: { damage: 12, defense: 8, maxHp: 60, strength: 6, agility: 6, intellect: 6, charisma: 6, critChance: 6 },
+    stats: {
+      damage: 12,
+      defense: 8,
+      maxHp: 60,
+      maxFatigue: 40,
+      strength: 6,
+      agility: 6,
+      intellect: 6,
+      charisma: 6,
+      critChance: 6,
+    },
     classTags: [],
     sellGold: 240,
     dropLocations: ['ashen_citadel_peak'],
   },
 ];
+
+export const RPG_CONSUMABLE_LIST: readonly RpgConsumableTemplate[] = [
+  {
+    id: 'travellers_bread',
+    name: 'Походная лепёшка с травами',
+    rarity: 'common',
+    levelReq: 1,
+    iconKey: 'food_bread',
+    description: 'Сытная лепёшка из печи Дубового Щита. Быстро утоляет усталость в дороге.',
+    restoreFatigue: 25,
+    restoreHp: 15,
+    sellGold: 7,
+    buyGold: 18,
+  },
+  {
+    id: 'spiced_ale',
+    name: 'Пряный эль «Золотого Кубка»',
+    rarity: 'uncommon',
+    levelReq: 1,
+    iconKey: 'potion_ale',
+    description: 'Фирменный напиток корчмаря Брама: восстанавливает силы и даёт бафф бодрости на 1 час.',
+    restoreFatigue: 40,
+    buffName: 'Бодрость таверны',
+    buffMaxFatigue: 15,
+    buffDurationMinutes: 60,
+    sellGold: 14,
+    buyGold: 36,
+  },
+  {
+    id: 'vigor_elixir',
+    name: 'Эликсир неутомимости',
+    rarity: 'rare',
+    levelReq: 2,
+    iconKey: 'potion_vigor',
+    description: 'Алхимический отвар Миры: восполняет большой запас усталости и усиливает выносливость на 2 часа.',
+    restoreFatigue: 65,
+    restoreHp: 30,
+    buffName: 'Неутомимость',
+    buffMaxFatigue: 25,
+    buffDurationMinutes: 120,
+    sellGold: 28,
+    buyGold: 72,
+  },
+  {
+    id: 'sunleaf_tonic',
+    name: 'Настойка Солнечного Листа',
+    rarity: 'epic',
+    levelReq: 3,
+    iconKey: 'potion_sun',
+    description: 'Редкий эликсир следопытов: мгновенно возвращает бодрость и дарует мощный бафф усталости на 3 часа.',
+    restoreFatigue: 100,
+    restoreHp: 60,
+    buffName: 'Солнечное дыхание',
+    buffMaxFatigue: 35,
+    buffDurationMinutes: 180,
+    sellGold: 48,
+    buyGold: 125,
+  },
+];
+
+export const RPG_CONSUMABLE_MAP: Readonly<Record<string, RpgConsumableTemplate>> =
+  Object.fromEntries(RPG_CONSUMABLE_LIST.map((item) => [item.id, item]));
+
+export function getConsumableById(id: string): RpgConsumableTemplate | undefined {
+  return RPG_CONSUMABLE_MAP[id];
+}
 
 export const RPG_EQUIPMENT_MAP: Readonly<Record<string, EquipmentTemplate>> = Object.fromEntries(
   RPG_EQUIPMENT_LIST.map((item) => [item.id, item])

@@ -22,6 +22,7 @@ interface UserRow {
   terms_accepted?: number;
   new_year_theme_enabled?: number;
   last_seen_release_id?: string | null;
+  can_post_news?: number;
   created_at: string;
 }
 
@@ -60,6 +61,7 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     terms_accepted: row.terms_accepted !== 0,
     new_year_theme_enabled: row.new_year_theme_enabled !== 0,
     last_seen_release_id: row.last_seen_release_id ?? null,
+    can_post_news: row.role === 'admin' || Boolean(row.can_post_news),
   };
 }
 
@@ -353,7 +355,7 @@ export function listUsersForAdmin(db: AppDatabase): UserDTO[] {
 export function updateUserStatusForAdmin(
   db: AppDatabase,
   targetUserId: number,
-  updates: { role?: unknown; premium_active?: unknown }
+  updates: { role?: unknown; premium_active?: unknown; can_post_news?: unknown }
 ): UserDTO {
   const existing = db
     .prepare('SELECT * FROM users WHERE id = ?')
@@ -383,11 +385,17 @@ export function updateUserStatusForAdmin(
     nextPremiumActive = updates.premium_active;
   }
 
-  db.prepare('UPDATE users SET role = ?, premium_active = ? WHERE id = ?').run(
-    nextRole,
-    nextPremiumActive ? 1 : 0,
-    targetUserId
-  );
+  let nextCanPostNews = Boolean(existing.can_post_news);
+  if (updates.can_post_news !== undefined) {
+    if (typeof updates.can_post_news !== 'boolean') {
+      throw new AppError(400, 'Флаг доступа к публикации новостей должен быть логическим значением.');
+    }
+    nextCanPostNews = updates.can_post_news;
+  }
+
+  db.prepare(
+    'UPDATE users SET role = ?, premium_active = ?, can_post_news = ? WHERE id = ?'
+  ).run(nextRole, nextPremiumActive ? 1 : 0, nextCanPostNews ? 1 : 0, targetUserId);
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
   return toUserDTO(db, updated);

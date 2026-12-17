@@ -9,7 +9,7 @@ import { TRANSACTION_REASON_LABELS, USER_ROLE_LABELS } from '../../types';
 
 const PROFILE_PAGE_BG_URL = '/assets/aistudio/images__6__1d249de6.jpg';
 
-export function ProfilePage() {
+export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
   const { user, setupStatus } = useAuth();
   const { notify } = useToast();
   const {
@@ -55,27 +55,18 @@ export function ProfilePage() {
 
   const totalSpent = bets.reduce((sum, b) => sum + b.amount, 0);
 
-  return (
+  const content = (
     <>
-      {/* Full-viewport atmospheric backdrop for the Profile («Профиль») tab */}
-      <div
-        aria-hidden="true"
-        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
-      >
-        <img
-          src={PROFILE_PAGE_BG_URL}
-          alt=""
-          className="w-full h-full object-contain object-center opacity-45"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/65 via-[#0B0B0E]/45 to-[#0B0B0E]/88" />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.8)_100%)]" />
-      </div>
-
-      <div className="relative z-10 space-y-8">
       {/* Profile summary */}
       <div className="border-b border-white/[0.08] pb-6 flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div>
           <p className="text-xs text-[#9A968E] mb-1">
+            {embedded && (
+              <>
+                <span className="text-[#D4A853] font-medium">Профиль</span>
+                <span aria-hidden="true"> · </span>
+              </>
+            )}
             <span
               className={
                 user?.role === 'premium' && user.premium_active
@@ -93,9 +84,15 @@ export function ProfilePage() {
               {user ? new Date(`${user.created_at}Z`).toLocaleDateString('ru-RU') : '—'}
             </span>
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
-            {user?.username}
-          </h1>
+          {embedded ? (
+            <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+              {user?.username}
+            </h2>
+          ) : (
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#F5F3EE]">
+              {user?.username}
+            </h1>
+          )}
         </div>
 
         <div className="grid grid-cols-3 gap-6 sm:gap-10">
@@ -242,11 +239,15 @@ export function ProfilePage() {
                     <td className="py-3.5 px-4 text-xs text-[#9A968E]">
                       {tx.related_shop_item_name
                         ? `Предмет: ${tx.related_shop_item_name}`
-                        : tx.related_title_name
-                        ? `Тайтл: ${tx.related_title_name}`
-                        : tx.granted_date
-                        ? `За дату ${tx.granted_date}`
-                        : '—'}
+                        : tx.related_news_post_title
+                          ? `Пост: ${tx.related_news_post_title}`
+                          : tx.related_news_post_id
+                            ? `Пост #${tx.related_news_post_id}`
+                            : tx.related_title_name
+                              ? `Тайтл: ${tx.related_title_name}`
+                              : tx.granted_date
+                                ? `За дату ${tx.granted_date}`
+                                : '—'}
                     </td>
                     <td
                       className={`py-3.5 px-4 text-right font-mono font-semibold tabular-nums ${
@@ -338,7 +339,38 @@ export function ProfilePage() {
           )}
         </section>
       )}
-    </div>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section
+        id="profile"
+        aria-label="Профиль"
+        className="scroll-mt-20 pt-8 border-t border-white/[0.08] space-y-8"
+      >
+        {content}
+      </section>
+    );
+  }
+
+  return (
+    <>
+      {/* Full-viewport atmospheric backdrop for the Profile («Профиль») tab */}
+      <div
+        aria-hidden="true"
+        className="page-backdrop-fixed z-0 pointer-events-none select-none overflow-hidden bg-[#0B0B0E]"
+      >
+        <img
+          src={PROFILE_PAGE_BG_URL}
+          alt=""
+          className="w-full h-full object-contain object-center opacity-45"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B0B0E]/65 via-[#0B0B0E]/45 to-[#0B0B0E]/88" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.8)_100%)]" />
+      </div>
+
+      <div className="relative z-10 space-y-8">{content}</div>
     </>
   );
 }

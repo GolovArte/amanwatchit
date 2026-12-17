@@ -174,6 +174,8 @@ export function listUserTransactions(db: AppDatabase, userId: number, limit = 10
          ct.related_game_id,
          ct.related_shop_item_id,
          si.name AS related_shop_item_name,
+         ct.related_news_post_id,
+         np.title AS related_news_post_title,
          COALESCE(t.name, t_direct.name) AS related_title_name,
          ct.granted_date,
          ct.created_at
@@ -183,6 +185,7 @@ export function listUserTransactions(db: AppDatabase, userId: number, limit = 10
        LEFT JOIN titles t ON t.id = ci.title_id
        LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
        LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
+       LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
        WHERE ct.user_id = ?
        ORDER BY ct.id DESC
        LIMIT ?`
@@ -263,6 +266,8 @@ export function listAllTransactions(
            ct.related_game_id,
            ct.related_shop_item_id,
            si.name AS related_shop_item_name,
+           ct.related_news_post_id,
+           np.title AS related_news_post_title,
            COALESCE(t.name, t_direct.name) AS related_title_name,
            ct.granted_date,
            ct.created_at
@@ -272,6 +277,7 @@ export function listAllTransactions(
          LEFT JOIN titles t ON t.id = ci.title_id
          LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
          LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
+         LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
          WHERE ct.created_at >= ? AND ct.created_at < ?
          ORDER BY ct.id DESC
          LIMIT ?`
@@ -294,6 +300,8 @@ export function listAllTransactions(
          ct.related_game_id,
          ct.related_shop_item_id,
          si.name AS related_shop_item_name,
+         ct.related_news_post_id,
+         np.title AS related_news_post_title,
          COALESCE(t.name, t_direct.name) AS related_title_name,
          ct.granted_date,
          ct.created_at
@@ -303,6 +311,7 @@ export function listAllTransactions(
        LEFT JOIN titles t ON t.id = ci.title_id
        LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
        LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
+       LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
        ORDER BY ct.id DESC
        LIMIT ?`
     )

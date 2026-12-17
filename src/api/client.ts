@@ -15,16 +15,24 @@ import type {
   DenRoomViewDTO,
   DenStateDTO,
   EquipmentSlot,
+  IdleRpgEntityType,
+  IdleRpgFatigueSettingsDTO,
   IdleRpgStateDTO,
+  IdleRpgWorldRegistryDTO,
   IgdbSearchResultDTO,
   InventoryPassiveBonusStatusDTO,
   InventoryUserSummaryDTO,
   ItemTradeDTO,
   LotBetDTO,
+  MarkNewsViewsResponseDTO,
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
+  NewsImageUploadResponseDTO,
+  NewsPostDTO,
+  NewsSettingsDTO,
+  NewsUnreadStatusDTO,
   PlaceBetResponseDTO,
   QuestCheckOutcomeDTO,
   QuestCompletionRewardDTO,
@@ -46,9 +54,11 @@ import type {
   SiteNotificationsDTO,
   SpinResultDTO,
   SpinStepResultDTO,
+  TavernPatronsResponseDTO,
   TitleCategory,
   TitleRequestDTO,
   TmdbSearchResultDTO,
+  ToggleNewsLikeResponseDTO,
   TradePartnerDTO,
   UserDTO,
   UserInventoryItemDTO,
@@ -130,6 +140,12 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new ApiError(
+        429,
+        'Слишком много запросов к серверу (Rate exceeded). Подождите 10–15 секунд и повторите.'
+      );
+    }
     const detail =
       parsed &&
       typeof parsed === 'object' &&
@@ -640,7 +656,7 @@ export const api = {
 
   updateAdminUser(
     userId: number,
-    updates: { role?: 'user' | 'premium'; premium_active?: boolean }
+    updates: { role?: 'user' | 'premium'; premium_active?: boolean; can_post_news?: boolean }
   ): Promise<UserDTO> {
     return requestJson<UserDTO>(`/admin/users/${userId}`, {
       method: 'PATCH',
@@ -671,6 +687,9 @@ export const api = {
     let active = true;
 
     const sync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       api
         .getSiteAppearanceSettings()
         .then((settings) => {
@@ -682,14 +701,11 @@ export const api = {
     };
 
     sync();
-    const intervalId = window.setInterval(sync, 30_000);
-    const handleFocus = () => sync();
-    window.addEventListener('focus', handleFocus);
+    const intervalId = window.setInterval(sync, 120_000);
 
     return () => {
       active = false;
       window.clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocus);
     };
   },
 
@@ -1051,8 +1067,16 @@ export const api = {
   },
 
   // === Pixel Fantasy Idle RPG («Хроники Элдории») ===
+  getIdleRpgWorld(): Promise<IdleRpgWorldRegistryDTO> {
+    return requestJson<IdleRpgWorldRegistryDTO>('/idle-rpg/world');
+  },
+
   getIdleRpgState(): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/state');
+  },
+
+  getIdleRpgTavernPatrons(): Promise<TavernPatronsResponseDTO> {
+    return requestJson<TavernPatronsResponseDTO>('/idle-rpg/tavern-patrons');
   },
 
   createIdleRpgCharacter(payload: {
@@ -1114,6 +1138,20 @@ export const api = {
     });
   },
 
+  talkIdleRpgNpc(npc_id: string, is_ambient = false): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/talk', {
+      method: 'POST',
+      body: { npc_id, is_ambient },
+    });
+  },
+
+  useIdleRpgConsumable(instance_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/use-item', {
+      method: 'POST',
+      body: { instance_id },
+    });
+  },
+
   acceptIdleRpgQuest(quest_id: string): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/accept', {
       method: 'POST',
@@ -1166,5 +1204,170 @@ export const api = {
         method: 'DELETE',
       }
     );
+  },
+
+  getAdminIdleRpgFatigueSettings(): Promise<IdleRpgFatigueSettingsDTO> {
+    return requestJson<IdleRpgFatigueSettingsDTO>('/admin/idle-rpg/fatigue-settings');
+  },
+
+  updateAdminIdleRpgFatigueSettings(payload: {
+    base_fatigue: number;
+    dialogue_cost: number;
+    quest_cost: number;
+    battle_cost: number;
+    trade_cost: number;
+    sleep_duration_minutes: number;
+    idle_recovery_per_tick: number;
+    idle_recovery_cap_pct: number;
+  }): Promise<IdleRpgFatigueSettingsDTO> {
+    return requestJson<IdleRpgFatigueSettingsDTO>('/admin/idle-rpg/fatigue-settings', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  upsertAdminIdleRpgEntity(
+    entityType: IdleRpgEntityType,
+    payload: unknown
+  ): Promise<{ world: IdleRpgWorldRegistryDTO; entity_id: string }> {
+    return requestJson<{ world: IdleRpgWorldRegistryDTO; entity_id: string }>(
+      `/admin/idle-rpg/entities/${encodeURIComponent(entityType)}`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+
+  deleteAdminIdleRpgEntity(
+    entityType: IdleRpgEntityType,
+    entityId: string
+  ): Promise<{ world: IdleRpgWorldRegistryDTO; action: 'reset' | 'deleted' }> {
+    return requestJson<{ world: IdleRpgWorldRegistryDTO; action: 'reset' | 'deleted' }>(
+      `/admin/idle-rpg/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  getNewsSettings(): Promise<NewsSettingsDTO> {
+    return requestJson<NewsSettingsDTO>('/news/settings');
+  },
+
+  getAdminNewsSettings(): Promise<NewsSettingsDTO> {
+    return requestJson<NewsSettingsDTO>('/admin/news/settings');
+  },
+
+  updateAdminNewsSettings(payload: {
+    max_images_per_post?: number;
+    coins_per_like?: number;
+  }): Promise<NewsSettingsDTO> {
+    return requestJson<NewsSettingsDTO>('/admin/news/settings', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  getNewsUnreadStatus(): Promise<NewsUnreadStatusDTO> {
+    return requestJson<NewsUnreadStatusDTO>('/news/unread');
+  },
+
+  markNewsPostsViewed(postIds: number[]): Promise<MarkNewsViewsResponseDTO> {
+    return requestJson<MarkNewsViewsResponseDTO>('/news/views', {
+      method: 'POST',
+      body: { post_ids: postIds },
+    });
+  },
+
+  listNewsPosts(limit = 100): Promise<NewsPostDTO[]> {
+    return requestJson<NewsPostDTO[]>(`/news?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  createNewsPost(payload: {
+    title?: string;
+    body: string;
+    image_urls?: string[];
+    is_pinned?: boolean;
+  }): Promise<NewsPostDTO> {
+    return requestJson<NewsPostDTO>('/news', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateNewsPost(
+    postId: number,
+    payload: {
+      title?: string;
+      body?: string;
+      image_urls?: string[];
+      is_pinned?: boolean;
+    }
+  ): Promise<NewsPostDTO> {
+    return requestJson<NewsPostDTO>(`/news/${postId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteNewsPost(postId: number): Promise<{ deleted: true }> {
+    return requestJson<{ deleted: true }>(`/news/${postId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  toggleNewsPostLike(postId: number): Promise<ToggleNewsLikeResponseDTO> {
+    return requestJson<ToggleNewsLikeResponseDTO>(`/news/${postId}/like`, {
+      method: 'POST',
+    });
+  },
+
+  async uploadNewsImage(file: File): Promise<NewsImageUploadResponseDTO> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/news/images`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: file,
+        credentials: 'include',
+      });
+    } catch {
+      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    let parsed: unknown = null;
+    if (contentType.includes('application/json')) {
+      try {
+        parsed = await response.json();
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        parsed &&
+        typeof parsed === 'object' &&
+        'detail' in parsed &&
+        typeof (parsed as { detail?: unknown }).detail === 'string'
+          ? (parsed as { detail: string }).detail
+          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
+      throw new ApiError(response.status, detail);
+    }
+
+    return parsed as NewsImageUploadResponseDTO;
+  },
+
+  uploadNewsImageFromUrl(url: string): Promise<NewsImageUploadResponseDTO> {
+    return requestJson<NewsImageUploadResponseDTO>('/news/images/from-url', {
+      method: 'POST',
+      body: { url },
+    });
   },
 };
