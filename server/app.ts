@@ -51,10 +51,13 @@ import {
 } from './services/coinService.ts';
 import {
   createNewsPost,
+  createNewsPostComment,
   deleteNewsPost,
+  deleteNewsPostComment,
   getNewsImageById,
   getNewsSettings,
   getUnreadNewsStatus,
+  listNewsPostComments,
   listNewsPosts,
   markNewsPostsViewed,
   saveRemoteNewsImage,
@@ -277,6 +280,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     windowMs: 60 * 1000,
     maxRequests: 120,
     message: 'Слишком много запросов отметки просмотров. Подождите немного.',
+  });
+
+  const newsCommentRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много комментариев за минуту. Подождите немного.',
   });
 
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
@@ -2158,6 +2167,47 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       try {
         const postId = parsePositiveIntParam(req.params.postId, 'post_id');
         res.json(toggleNewsPostLike(db, req.currentUser!, postId));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/news/:postId/comments', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+      res.json(listNewsPostComments(db, postId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/news/:postId/comments',
+    requireAuth,
+    newsCommentRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+        const created = createNewsPostComment(db, req.currentUser!, postId, {
+          body: req.body?.body,
+          parent_comment_id: req.body?.parent_comment_id,
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/news/:postId/comments/:commentId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+        const commentId = parsePositiveIntParam(req.params.commentId, 'comment_id');
+        res.json(deleteNewsPostComment(db, req.currentUser!, postId, commentId));
       } catch (err) {
         next(err);
       }

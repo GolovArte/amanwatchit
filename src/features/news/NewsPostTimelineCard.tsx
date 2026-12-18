@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Eye, Heart, ImagePlus, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { Eye, Heart, ImagePlus, MessageSquare, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { NewsPostDTO } from '../../types';
+import { NewsPostComments } from './NewsPostComments';
 
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
@@ -135,6 +136,7 @@ export function NewsPostTimelineCard({
 }: NewsPostTimelineCardProps) {
   const prefersReducedMotion = useReducedMotion();
   const cardRef = useRef<HTMLElement | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
   const { post, formattedDate, formattedTime } = entry;
   const wasEdited = post.updated_at !== post.created_at;
 
@@ -325,6 +327,25 @@ export function NewsPostTimelineCard({
                 +{coinsPerLike} Е автору за лайк
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => setCommentsOpen((prev) => !prev)}
+              aria-expanded={commentsOpen}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                commentsOpen
+                  ? 'border-[#D4A853]/55 bg-[#D4A853]/12 text-[#F5E0B3] hover:bg-[#D4A853]/18'
+                  : 'border-white/12 bg-[#0B0B0E]/50 text-[#D4D0C8] hover:border-[#D4A853]/45 hover:text-[#F5F3EE]'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Комментарии</span>
+              {post.comments_count > 0 && (
+                <span className="font-mono tabular-nums font-semibold">
+                  {post.comments_count}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Views counter with hover/focus viewer list */}
@@ -362,6 +383,9 @@ export function NewsPostTimelineCard({
             </div>
           </div>
         </div>
+
+        {/* Collapsible text-only comments section */}
+        {commentsOpen && <NewsPostComments postId={post.id} />}
       </div>
     </motion.article>
   );

@@ -698,10 +698,22 @@ export interface NewsPostDTO {
   is_pinned: boolean;
   likes_count: number;
   liked_by_me: boolean;
+  comments_count: number;
   views_count: number;
   viewer_usernames: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface NewsPostCommentDTO {
+  id: number;
+  post_id: number;
+  parent_comment_id: number | null;
+  author_id: number;
+  author_username: string;
+  author_role: UserRole;
+  body: string;
+  created_at: string;
 }
 
 export interface NewsUnreadStatusDTO {

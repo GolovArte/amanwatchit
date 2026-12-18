@@ -263,10 +263,15 @@ export function AdminPage() {
       if (user && res.user_id === user.id) {
         updateBalanceLocal(res.coins_balance);
       }
-      notify(`Начислено +${res.amount} е-баллов. Новый баланс: ${res.coins_balance}.`, 'success');
+      notify(
+        res.amount >= 0
+          ? `Начислено +${res.amount} е-баллов. Новый баланс: ${res.coins_balance}.`
+          : `Списано ${Math.abs(res.amount)} е-баллов. Новый баланс: ${res.coins_balance}.`,
+        'success'
+      );
       invalidateAll();
     },
-    onError: (err) => notify(err instanceof ApiError ? err.detail : 'Ошибка начисления.', 'error'),
+    onError: (err) => notify(err instanceof ApiError ? err.detail : 'Ошибка изменения баланса.', 'error'),
   });
 
   const updateUserMutation = useMutation({
@@ -1058,7 +1063,7 @@ export function AdminPage() {
                     <th className="py-3 px-4 font-medium">Активность Премиум</th>
                     <th className="py-3 px-4 font-medium">Посты в новостях</th>
                     <th className="py-3 px-4 font-medium text-right">Баланс</th>
-                    <th className="py-3 px-4 font-medium">Начислить е-баллы</th>
+                    <th className="py-3 px-4 font-medium">Изменить е-баллы</th>
                     <th className="py-3 px-4 font-medium text-right">Регистрация</th>
                   </tr>
                 </thead>
@@ -1079,10 +1084,16 @@ export function AdminPage() {
                         Number.isInteger(rowAmountNum) &&
                         rowAmountNum >= 1 &&
                         rowAmountNum <= 100000;
+                      const canDeductRow = canGrantRow && rowAmountNum <= u.coins_balance;
 
                       const submitRowGrant = () => {
                         if (!canGrantRow) return;
                         grantCoinsMutation.mutate({ userId: u.id, amount: rowAmountNum });
+                      };
+
+                      const submitRowDeduct = () => {
+                        if (!canDeductRow) return;
+                        grantCoinsMutation.mutate({ userId: u.id, amount: -rowAmountNum });
                       };
 
                       return (
@@ -1214,6 +1225,19 @@ export function AdminPage() {
                                 <Coins className="w-3.5 h-3.5" />
                                 <span>Добавить</span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={!canDeductRow}
+                                onClick={submitRowDeduct}
+                                title={
+                                  canGrantRow && rowAmountNum > u.coins_balance
+                                    ? `Нельзя списать больше баланса (${u.coins_balance})`
+                                    : 'Списать указанное количество е-баллов'
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5] text-xs font-semibold hover:bg-[#EF4444]/20 hover:border-[#EF4444]/65 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                              >
+                                <span>Убрать</span>
+                              </button>
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
@@ -1257,7 +1281,7 @@ export function AdminPage() {
           >
             <div className="flex-1">
               <label htmlFor="grant-user" className="block text-xs font-medium text-[#9A968E] mb-1.5">
-                Участник для начисления е-баллов
+                Участник для изменения е-баллов
               </label>
               <select
                 id="grant-user"
@@ -1289,14 +1313,35 @@ export function AdminPage() {
                 className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE]"
               />
             </div>
-            <button
-              type="submit"
-              disabled={grantCoinsMutation.isPending || !grantUserId}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
-            >
-              <Coins className="w-4 h-4" />
-              <span>Начислить</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={grantCoinsMutation.isPending || !grantUserId}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
+              >
+                <Coins className="w-4 h-4" />
+                <span>Начислить</span>
+              </button>
+              <button
+                type="button"
+                disabled={
+                  grantCoinsMutation.isPending ||
+                  !grantUserId ||
+                  !Number.isInteger(Number(grantAmount)) ||
+                  Number(grantAmount) <= 0
+                }
+                onClick={() => {
+                  const uid = Number(grantUserId);
+                  const amt = Number(grantAmount);
+                  if (uid > 0 && Number.isInteger(amt) && amt > 0) {
+                    grantCoinsMutation.mutate({ userId: uid, amount: -amt });
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5] text-xs font-semibold hover:bg-[#EF4444]/20 hover:border-[#EF4444]/65 disabled:opacity-45 cursor-pointer"
+              >
+                <span>Убрать</span>
+              </button>
+            </div>
           </form>
 
           {/* News feed settings (max images & like coin reward) */}

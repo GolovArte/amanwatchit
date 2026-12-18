@@ -13,6 +13,7 @@ import {
   SantaHatLogoAccent,
 } from './NewYearDecorations';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
+import { UpdateNoticeBanner } from './UpdateNoticeBanner';
 import { USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
@@ -344,6 +345,8 @@ export function Layout() {
       >
         <NotificationMarqueeBar />
       </div>
+
+      <UpdateNoticeBanner />
 
       <main
         className={`relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${

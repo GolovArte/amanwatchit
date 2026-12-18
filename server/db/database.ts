@@ -700,6 +700,19 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_news_post_views_user
       ON news_post_views(user_id);
+
+    CREATE TABLE IF NOT EXISTS news_post_comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      parent_comment_id INTEGER REFERENCES news_post_comments(id) ON DELETE CASCADE,
+      author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_comments_post_id
+      ON news_post_comments(post_id, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_news_post_comments_parent_id
+      ON news_post_comments(parent_comment_id);
   `);
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind

@@ -95,15 +95,19 @@ export function grantDailyBonusToAllActiveUsers(
 }
 
 /**
- * Admin-only coin grant creating an audited coin_transactions record and updating balance atomically.
+ * Admin-only coin adjustment creating an audited coin_transactions record and updating balance atomically.
+ * Positive amount credits coins; negative amount deducts coins (cannot drop below 0).
  */
 export function adminGrantCoins(
   db: AppDatabase,
   targetUserId: number,
   amount: number
 ): { user_id: number; coins_balance: number; amount: number } {
-  if (!Number.isInteger(amount) || amount <= 0 || amount > 100000) {
-    throw new AppError(400, 'Сумма начисления должна быть целым числом от 1 до 100 000.');
+  if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 100000) {
+    throw new AppError(
+      400,
+      'Сумма должна быть ненулевым целым числом от -100 000 до 100 000.'
+    );
   }
 
   const tx = db.transaction(() => {
@@ -113,6 +117,13 @@ export function adminGrantCoins(
 
     if (!user) {
       throw new AppError(404, 'Пользователь не найден.');
+    }
+
+    if (amount < 0 && user.coins_balance + amount < 0) {
+      throw new AppError(
+        400,
+        `Нельзя списать больше текущего баланса (${user.coins_balance.toLocaleString('ru-RU')} е-баллов).`
+      );
     }
 
     db.prepare(

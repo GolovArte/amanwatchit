@@ -313,7 +313,9 @@ export function AdminTransactionsLedger() {
                   <td className="py-3 px-4 text-xs text-[#D4D0C8]">
                     {tx.reason === 'minigame_reward' && tx.related_game_title
                       ? `Награда за игру: ${tx.related_game_title}`
-                      : TRANSACTION_REASON_LABELS[tx.reason]}
+                      : tx.reason === 'admin_grant' && tx.amount < 0
+                        ? 'Списание админа'
+                        : TRANSACTION_REASON_LABELS[tx.reason]}
                   </td>
                   <td className="py-3 px-4 text-xs text-[#9A968E]">
                     {tx.related_shop_item_name

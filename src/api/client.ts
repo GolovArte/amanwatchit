@@ -32,6 +32,7 @@ import type {
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
   NewsImageUploadResponseDTO,
+  NewsPostCommentDTO,
   NewsPostDTO,
   NewsSettingsDTO,
   NewsUnreadStatusDTO,
@@ -1416,6 +1417,35 @@ export const api = {
     return requestJson<ToggleNewsLikeResponseDTO>(`/news/${postId}/like`, {
       method: 'POST',
     });
+  },
+
+  listNewsPostComments(postId: number): Promise<NewsPostCommentDTO[]> {
+    return requestJson<NewsPostCommentDTO[]>(`/news/${postId}/comments`);
+  },
+
+  createNewsPostComment(
+    postId: number,
+    payload: { body: string; parent_comment_id?: number | null }
+  ): Promise<{ comment: NewsPostCommentDTO; comments_count: number }> {
+    return requestJson<{ comment: NewsPostCommentDTO; comments_count: number }>(
+      `/news/${postId}/comments`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+
+  deleteNewsPostComment(
+    postId: number,
+    commentId: number
+  ): Promise<{ deleted: true; comments_count: number }> {
+    return requestJson<{ deleted: true; comments_count: number }>(
+      `/news/${postId}/comments/${commentId}`,
+      {
+        method: 'DELETE',
+      }
+    );
   },
 
   async uploadNewsImage(file: File): Promise<NewsImageUploadResponseDTO> {
