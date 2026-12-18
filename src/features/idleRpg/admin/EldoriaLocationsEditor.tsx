@@ -1,6 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { MapPin, Plus, RotateCcw, Save, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Frame, MapPin, Plus, RotateCcw, Save, Search, Trash2 } from 'lucide-react';
 import { WORLD_MAP_IMAGE_URL } from '../../../idleRpg/world';
+import {
+  computeStageBackdropLayout,
+  DEFAULT_INTERIOR_WALKABLE_BOUNDS,
+  DEFAULT_PANORAMA_WALKABLE_BOUNDS,
+  ELDORIA_STAGE_SPEC,
+  normalizeWalkableBounds,
+} from '../../../idleRpg/stageSpec';
 import {
   RPG_LOCATION_KIND_META,
   type IdleRpgEntityType,
@@ -8,7 +15,10 @@ import {
   type LocationZoneDefinition,
   type RpgLocationKind,
   type RpgLocationType,
+  type RpgWalkableBounds,
 } from '../../../types/idleRpg';
+import { EldoriaOrnamentalFrame } from '../EldoriaOrnamentalFrame';
+import { WalkableBoundsControls, WalkableBoundsOverlay } from '../WalkableBoundsEditor';
 import type { EldoriaWorldView } from '../useEldoriaWorld';
 import {
   EDITOR_INPUT_CLASS,
@@ -27,6 +37,166 @@ interface EldoriaLocationsEditorProps {
   onDeleteOrResetEntity: (type: IdleRpgEntityType, entityId: string) => Promise<void>;
 }
 
+function StageBackdropPreview({
+  url,
+  accentHex,
+  alt,
+  walkableBounds,
+  defaultBounds,
+  onChangeBounds,
+}: {
+  url: string;
+  accentHex?: string;
+  alt: string;
+  walkableBounds?: RpgWalkableBounds;
+  defaultBounds: RpgWalkableBounds;
+  onChangeBounds?: (next: RpgWalkableBounds) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [boxSize, setBoxSize] = useState({ width: 420, height: 280 });
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [editingBounds, setEditingBounds] = useState(true);
+
+  useEffect(() => {
+    setNaturalSize(null);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }, [url]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setBoxSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+      }
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const layout = useMemo(
+    () =>
+      computeStageBackdropLayout({
+        stageWidth: boxSize.width,
+        stageHeight: boxSize.height,
+        naturalWidth: naturalSize?.width ?? 0,
+        naturalHeight: naturalSize?.height ?? 0,
+      }),
+    [boxSize.height, boxSize.width, naturalSize]
+  );
+
+  const effectiveBounds = useMemo(
+    () => normalizeWalkableBounds(walkableBounds, defaultBounds),
+    [defaultBounds, walkableBounds]
+  );
+
+  if (!url.trim()) return null;
+
+  return (
+    <div className="mt-2.5 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="text-[#9A968E]">
+          Предпросмотр окна игры ({ELDORIA_STAGE_SPEC.recommendedSizeLabel})
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {naturalSize && (
+            <span
+              className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                layout.needsOrnamentalFrame
+                  ? 'border-[#D4A853]/40 bg-[#D4A853]/12 text-[#E5BC6B]'
+                  : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300'
+              }`}
+            >
+              {naturalSize.width}×{naturalSize.height} ·{' '}
+              {layout.needsOrnamentalFrame ? 'Авто-рамка' : 'Полный экран 3:2'}
+            </span>
+          )}
+          {onChangeBounds && (
+            <button
+              type="button"
+              onClick={() => setEditingBounds((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer transition-colors ${
+                editingBounds
+                  ? 'border-[#FBBF24] bg-[#FBBF24]/18 text-[#FDE68A]'
+                  : 'border-white/[0.12] bg-[#0B0B0E] text-[#9A968E] hover:text-[#F5F3EE]'
+              }`}
+            >
+              <Frame className="w-3 h-3" />
+              <span>{editingBounds ? 'Скрыть рамки ходьбы' : 'Настроить рамки ходьбы'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div
+        ref={containerRef}
+        className="relative aspect-[3/2] w-full max-w-xl rounded-xl overflow-hidden border border-white/[0.12] bg-[#0B0B0E]"
+      >
+        <div
+          style={
+            layout.needsOrnamentalFrame
+              ? {
+                  top: `${layout.artworkTopPx}px`,
+                  height: `${layout.artworkHeightPx}px`,
+                }
+              : undefined
+          }
+          className={
+            layout.needsOrnamentalFrame
+              ? 'absolute inset-x-0 overflow-hidden'
+              : 'absolute inset-0'
+          }
+        >
+          <img
+            ref={imgRef}
+            src={url}
+            alt={alt}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+              }
+            }}
+            className="w-full h-full object-cover object-center select-none"
+            draggable={false}
+            style={{ imageRendering: 'pixelated' }}
+          />
+          {onChangeBounds && editingBounds && (
+            <WalkableBoundsOverlay
+              bounds={effectiveBounds}
+              onChange={onChangeBounds}
+              compact
+            />
+          )}
+        </div>
+
+        {layout.needsOrnamentalFrame && (
+          <EldoriaOrnamentalFrame
+            topHeightPx={layout.topFramePx}
+            bottomHeightPx={layout.bottomFramePx}
+            accentHex={accentHex}
+          />
+        )}
+      </div>
+
+      {onChangeBounds && editingBounds && (
+        <WalkableBoundsControls
+          bounds={effectiveBounds}
+          defaultBounds={defaultBounds}
+          onChange={onChangeBounds}
+        />
+      )}
+    </div>
+  );
+}
+
 function createEmptyLocation(firstLocId: string): LocationDefinition {
   return {
     id: slugifyEntityId('loc'),
@@ -39,7 +209,7 @@ function createEmptyLocation(firstLocId: string): LocationDefinition {
     connectedLocationIds: firstLocId ? [firstLocId] : [],
     recommendedLevel: 2,
     minLevel: 1,
-    backdropUrl: '/assets/locations/whispering_grove.jpg',
+    backdropUrl: LOCATION_BACKDROP_PRESETS[1]?.url ?? '/src/assets/images/whispering_grove_tall_1797585584585.jpg',
     accentHex: '#FBBF24',
     enemyIds: [],
     npcIds: [],
@@ -506,7 +676,20 @@ export function EldoriaLocationsEditor({
           {/* Backdrop & Connections & Inhabitants */}
           <div className={EDITOR_SECTION_CLASS}>
             <div>
-              <label className={EDITOR_LABEL_CLASS}>Фон локации (пресет или ссылка /assets/... или https://...)</label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className={`${EDITOR_LABEL_CLASS} mb-0`}>
+                  Фон локации (пресет или ссылка /src/assets/... или https://...)
+                </label>
+                <span className="text-[10px] font-mono text-[#E5BC6B]">
+                  Стандарт окна: {ELDORIA_STAGE_SPEC.recommendedSizeLabel}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#9A968E] mb-2">
+                Рекомендуемый размер для новых локаций —{' '}
+                <span className="text-[#F5F3EE] font-mono">{ELDORIA_STAGE_SPEC.recommendedSizeLabel}</span>.
+                Если загружена более низкая сцена (например 16:9), орнаментные рамки сверху и снизу
+                добавятся автоматически без обрезки композиции.
+              </p>
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {LOCATION_BACKDROP_PRESETS.map((preset) => (
                   <button
@@ -529,6 +712,16 @@ export function EldoriaLocationsEditor({
                 onChange={(e) => setDraft((d) => ({ ...d, backdropUrl: e.target.value }))}
                 className={`${EDITOR_INPUT_CLASS} font-mono`}
                 required
+              />
+              <StageBackdropPreview
+                url={draft.backdropUrl}
+                accentHex={draft.accentHex}
+                alt={draft.name || draft.id}
+                walkableBounds={draft.walkableBounds}
+                defaultBounds={DEFAULT_PANORAMA_WALKABLE_BOUNDS}
+                onChangeBounds={(nextBounds) =>
+                  setDraft((d) => ({ ...d, walkableBounds: nextBounds }))
+                }
               />
             </div>
 
@@ -784,6 +977,18 @@ export function EldoriaLocationsEditor({
                           placeholder="/src/assets/images/... или /assets/... или https://..."
                           className={`${EDITOR_INPUT_CLASS} font-mono`}
                         />
+                        {zone.backdropUrl && (
+                          <StageBackdropPreview
+                            url={zone.backdropUrl}
+                            accentHex={draft.accentHex}
+                            alt={zone.name || zone.id}
+                            walkableBounds={zone.walkableBounds}
+                            defaultBounds={DEFAULT_INTERIOR_WALKABLE_BOUNDS}
+                            onChangeBounds={(nextBounds) =>
+                              updateZone({ walkableBounds: nextBounds })
+                            }
+                          />
+                        )}
                       </div>
 
                       <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">

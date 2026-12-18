@@ -1183,7 +1183,7 @@ export const BattleVfxOverlay: React.FC<BattleVfxOverlayProps> = ({
 
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-30 overflow-hidden select-none"
+      className="pointer-events-none absolute inset-0 z-[38] overflow-hidden select-none"
       aria-hidden="true"
     >
       {/* Active Combat VFX Layers */}

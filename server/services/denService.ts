@@ -5,6 +5,7 @@ import {
   type DenPlayerSummaryDTO,
   type DenRoomViewDTO,
   type DenRpgHeroDTO,
+  type DenSettingsDTO,
   type DenStateDTO,
   type DenWallAvailableItemDTO,
   type DenWallPlacementDTO,
@@ -15,14 +16,110 @@ import { AppError } from '../core/errors.ts';
 
 const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
 const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
-const MAX_WALL_PLACEMENTS_PER_USER = 40;
+const MAX_WALL_PLACEMENTS_PER_SEGMENT = 40;
+
+const DEN_MAX_WALL_SEGMENTS_KEY = 'den_max_wall_segments';
+const DEFAULT_MAX_WALL_SEGMENTS = 4;
+const MIN_CONFIGURABLE_WALL_SEGMENTS = 1;
+const MAX_CONFIGURABLE_WALL_SEGMENTS = 12;
 
 const MIN_X_PERCENT = 2;
 const MAX_X_PERCENT = 98;
-const MIN_Y_PERCENT = 5;
-const MAX_Y_PERCENT = 95;
 const MIN_WIDTH_PERCENT = 8;
 const MAX_WIDTH_PERCENT = 55;
+
+function getWallYBounds(wallSegments: number): { minY: number; maxY: number } {
+  const segs = Math.max(1, Math.floor(wallSegments));
+  const pad = Math.max(0.5, roundToTwo(5 / segs));
+  return {
+    minY: pad,
+    maxY: roundToTwo(100 - pad),
+  };
+}
+
+function getUserWallSegments(db: AppDatabase, userId: number): number {
+  const row = db
+    .prepare('SELECT wall_segments FROM den_user_settings WHERE user_id = ?')
+    .get(userId) as { wall_segments: number } | undefined;
+  const parsed = Number(row?.wall_segments);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    return 1;
+  }
+  return Math.min(20, parsed);
+}
+
+export function getDenSettings(db: AppDatabase): DenSettingsDTO {
+  const row = db
+    .prepare(
+      `SELECT value, updated_by_username, updated_at
+       FROM site_settings
+       WHERE key = ?`
+    )
+    .get(DEN_MAX_WALL_SEGMENTS_KEY) as
+    | { value: string; updated_by_username: string | null; updated_at: string | null }
+    | undefined;
+
+  const parsed = row ? Number.parseInt(row.value, 10) : NaN;
+  const maxWallSegments =
+    Number.isInteger(parsed) &&
+    parsed >= MIN_CONFIGURABLE_WALL_SEGMENTS &&
+    parsed <= MAX_CONFIGURABLE_WALL_SEGMENTS
+      ? parsed
+      : DEFAULT_MAX_WALL_SEGMENTS;
+
+  return {
+    max_wall_segments: maxWallSegments,
+    updated_by_username: row?.updated_by_username ?? null,
+    updated_at: row?.updated_at ?? null,
+  };
+}
+
+export function updateDenSettings(
+  db: AppDatabase,
+  payload: { max_wall_segments?: unknown },
+  actor: { id: number; username: string }
+): DenSettingsDTO {
+  const raw = payload.max_wall_segments;
+  const parsed =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : NaN;
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < MIN_CONFIGURABLE_WALL_SEGMENTS ||
+    parsed > MAX_CONFIGURABLE_WALL_SEGMENTS
+  ) {
+    throw new AppError(
+      400,
+      `Максимальное количество сегментов стены должно быть целым числом от ${MIN_CONFIGURABLE_WALL_SEGMENTS} до ${MAX_CONFIGURABLE_WALL_SEGMENTS}.`
+    );
+  }
+
+  db.prepare(
+    `INSERT INTO site_settings (key, value, updated_by_user_id, updated_by_username, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_by_user_id = excluded.updated_by_user_id,
+       updated_by_username = excluded.updated_by_username,
+       updated_at = datetime('now')`
+  ).run(DEN_MAX_WALL_SEGMENTS_KEY, String(parsed), actor.id, actor.username);
+
+  return getDenSettings(db);
+}
+
+function hasPlacementOnTopSegment(
+  placements: ReadonlyArray<{ y_percent: number }>,
+  wallSegments: number
+): boolean {
+  if (placements.length === 0) return false;
+  if (wallSegments <= 1) return true;
+  const topSegmentThreshold = 100 / wallSegments + 0.5;
+  return placements.some((p) => p.y_percent <= topSegmentThreshold);
+}
 
 interface RawPlacementRow {
   id: number;
@@ -252,10 +349,15 @@ function readDenState(db: AppDatabase, userId: number): DenStateDTO {
     placed_count: placedCountByItem.get(row.item_id) ?? 0,
   }));
 
+  const wallSegments = getUserWallSegments(db, userId);
+  const denSettings = getDenSettings(db);
+
   return {
     placements,
     available_items,
     rpg_hero: readDenRpgHero(db, userId),
+    wall_segments: wallSegments,
+    max_wall_segments: denSettings.max_wall_segments,
   };
 }
 
@@ -340,6 +442,8 @@ export function getPlayerDenState(
       // Never expose another player's unhung private inventory items
       available_items: isOwner ? fullState.available_items : [],
       rpg_hero: fullState.rpg_hero,
+      wall_segments: fullState.wall_segments,
+      max_wall_segments: fullState.max_wall_segments,
     };
   });
 
@@ -394,14 +498,18 @@ export function addDenWallPlacement(
       throw new AppError(400, 'У вас нет этого предмета в инвентаре.');
     }
 
+    const wallSegments = getUserWallSegments(db, userId);
+    const maxWallPlacements = MAX_WALL_PLACEMENTS_PER_SEGMENT * wallSegments;
+    const { minY, maxY } = getWallYBounds(wallSegments);
+
     const totalPlacedRow = db
       .prepare('SELECT COUNT(*) AS cnt FROM den_wall_placements WHERE user_id = ?')
       .get(userId) as { cnt: number };
     const totalPlaced = totalPlacedRow?.cnt ?? 0;
-    if (totalPlaced >= MAX_WALL_PLACEMENTS_PER_USER) {
+    if (totalPlaced >= maxWallPlacements) {
       throw new AppError(
         400,
-        `На стене можно разместить не более ${MAX_WALL_PLACEMENTS_PER_USER} картин одновременно.`
+        `На стене можно разместить не более ${maxWallPlacements} картин одновременно.`
       );
     }
 
@@ -413,7 +521,7 @@ export function addDenWallPlacement(
       throw new AppError(400, 'Все имеющиеся экземпляры этого предмета уже висят на стене.');
     }
 
-    // Stagger default coordinates cleanly across the gallery wall if omitted
+    // Stagger default coordinates cleanly across the current top segment if omitted
     const defaultSlots: ReadonlyArray<[number, number]> = [
       [50, 48],
       [25, 48],
@@ -425,7 +533,8 @@ export function addDenWallPlacement(
       [18, 30],
       [82, 30],
     ];
-    const [defaultX, defaultY] = defaultSlots[totalPlaced % defaultSlots.length];
+    const [defaultX, defaultLocalY] = defaultSlots[totalPlaced % defaultSlots.length];
+    const defaultY = roundToTwo(Math.min(maxY, Math.max(minY, defaultLocalY / wallSegments)));
 
     const xPercent =
       payload.x_percent !== undefined && payload.x_percent !== null
@@ -433,7 +542,7 @@ export function addDenWallPlacement(
         : defaultX;
     const yPercent =
       payload.y_percent !== undefined && payload.y_percent !== null
-        ? validateCoordinate(payload.y_percent, MIN_Y_PERCENT, MAX_Y_PERCENT, 'y_percent')
+        ? validateCoordinate(payload.y_percent, minY, maxY, 'y_percent')
         : defaultY;
     const widthPercent =
       payload.width_percent !== undefined && payload.width_percent !== null
@@ -496,13 +605,16 @@ export function updateDenWallPlacement(
       throw new AppError(404, 'Картина не найдена на стене.');
     }
 
+    const wallSegments = getUserWallSegments(db, userId);
+    const { minY, maxY } = getWallYBounds(wallSegments);
+
     const nextX =
       updates.x_percent !== undefined
         ? validateCoordinate(updates.x_percent, MIN_X_PERCENT, MAX_X_PERCENT, 'x_percent')
         : existing.x_percent;
     const nextY =
       updates.y_percent !== undefined
-        ? validateCoordinate(updates.y_percent, MIN_Y_PERCENT, MAX_Y_PERCENT, 'y_percent')
+        ? validateCoordinate(updates.y_percent, minY, maxY, 'y_percent')
         : existing.y_percent;
     const nextWidth =
       updates.width_percent !== undefined
@@ -557,6 +669,61 @@ export function removeDenWallPlacement(
     }
 
     reconcileUserDenPlacements(db, userId);
+    return readDenState(db, userId);
+  });
+
+  return tx.immediate();
+}
+
+export function expandDenWallSegment(db: AppDatabase, userId: number): DenStateDTO {
+  const tx = db.transaction(() => {
+    reconcileUserDenPlacements(db, userId);
+
+    const currentSegments = getUserWallSegments(db, userId);
+    const settings = getDenSettings(db);
+
+    if (currentSegments >= settings.max_wall_segments) {
+      throw new AppError(
+        400,
+        `Достигнута максимальная высота стены (${settings.max_wall_segments}).`
+      );
+    }
+
+    const currentPlacements = db
+      .prepare('SELECT id, y_percent FROM den_wall_placements WHERE user_id = ?')
+      .all(userId) as Array<{ id: number; y_percent: number }>;
+
+    if (!hasPlacementOnTopSegment(currentPlacements, currentSegments)) {
+      throw new AppError(
+        400,
+        'Чтобы надстроить стену, сначала повесьте хотя бы одну картину на текущем верхнем сегменте.'
+      );
+    }
+
+    const nextSegments = currentSegments + 1;
+    const { minY, maxY } = getWallYBounds(nextSegments);
+
+    db.prepare(
+      `INSERT INTO den_user_settings (user_id, wall_segments, updated_at)
+       VALUES (?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         wall_segments = excluded.wall_segments,
+         updated_at = datetime('now')`
+    ).run(userId, nextSegments);
+
+    // Remap every existing painting's y_percent so it stays visually locked in place
+    // on the lower segments while the new segment opens above it.
+    const updateStmt = db.prepare(
+      `UPDATE den_wall_placements
+       SET y_percent = ?, updated_at = datetime('now')
+       WHERE id = ? AND user_id = ?`
+    );
+    for (const row of currentPlacements) {
+      const remapped = ((1 + (row.y_percent / 100) * currentSegments) / nextSegments) * 100;
+      const clamped = roundToTwo(Math.min(maxY, Math.max(minY, remapped)));
+      updateStmt.run(clamped, row.id, userId);
+    }
+
     return readDenState(db, userId);
   });
 

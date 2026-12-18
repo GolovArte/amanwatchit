@@ -1,90 +1,163 @@
 import React from 'react';
 
 const DEN_CASTLE_ROOM_IMAGE_URL = '/assets/den/castle_room.jpg';
+const DEN_CASTLE_CEILING_IMAGE_URL = '/assets/den/castle_ceiling.jpg';
+const DEN_CASTLE_WALL_SEGMENT_IMAGE_URL = '/assets/den/castle_wall_segment.jpg';
+const DEN_CASTLE_LOWER_IMAGE_URL = '/assets/den/castle_lower.jpg';
 const DEN_FIREBOX_STRIP_URL = '/assets/den/castle_firebox_strip.png';
 const DEN_CANDLE_TALL_STRIP_URL = '/assets/den/castle_candle_tall_strip.png';
 const DEN_CANDLE_SHORT_STRIP_URL = '/assets/den/castle_candle_short_strip.png';
 const DEN_ARMCHAIR_IMAGE_URL = '/assets/den/armchair_pepe.png';
 
+export const DEN_BASE_WIDTH_PX = 1600;
+export const DEN_BASE_HEIGHT_PX = 900;
+export const DEN_CEILING_CAP_PX = 248;
+export const DEN_LOWER_ROOM_PX = 652;
+export const DEN_WALL_SEGMENT_PX = 360;
+export const DEN_WALL_TOP_OFFSET_PX = 121.5; // 13.5% of 900px
+export const DEN_WALL_BOTTOM_OFFSET_PX = 418.5; // 46.5% of 900px
+export const DEN_FIREBOX_CENTER_FROM_BOTTOM_PX = 212.94; // (1 - 0.7634) * 900px
+
+export function getDenTotalHeightPx(wallSegments: number): number {
+  const safeSegments = Math.max(1, Math.floor(wallSegments || 1));
+  return DEN_BASE_HEIGHT_PX + (safeSegments - 1) * DEN_WALL_SEGMENT_PX;
+}
+
 /**
  * Renders the pixel-art medieval castle hall interior with live 6-frame animated gothic fireplace flames,
  * flickering dual mantelpiece candles, and subtle ambient hearth glow.
- * All coordinates are percentage-locked to the exact 16:9 castle hall backdrop.
+ * Supports seamless vertical wall extension by lifting the ceiling cap and inserting matched stone segments.
  */
-export function DenFireplaceWallBackdrop() {
+export function DenFireplaceWallBackdrop({ wallSegments = 1 }: { wallSegments?: number }) {
+  const safeSegments = Math.max(1, Math.floor(wallSegments || 1));
+  const totalHeightPx = getDenTotalHeightPx(safeSegments);
+  const baseRoomHeightPct = (DEN_BASE_HEIGHT_PX / totalHeightPx) * 100;
+  const extraSegments = safeSegments - 1;
+
   return (
-    <div aria-hidden="true" className="absolute inset-0 select-none pointer-events-none overflow-hidden">
-      {/* Pixel-art castle hall room (16:9) */}
-      <img
-        src={DEN_CASTLE_ROOM_IMAGE_URL}
-        alt=""
-        draggable={false}
-        className="absolute inset-0 w-full h-full object-fill [image-rendering:pixelated]"
-      />
-
-      {/* Live 6-frame animated gothic firebox flames, glowing logs & rising sparks */}
-      <div
-        className="absolute overflow-hidden"
-        style={{
-          left: '41.94%',
-          top: '64.56%',
-          width: '16.13%',
-          height: '23.56%',
-        }}
-      >
+    <div
+      aria-hidden="true"
+      className="absolute inset-0 select-none pointer-events-none overflow-hidden bg-[#7A6C59]"
+    >
+      {extraSegments === 0 ? (
+        /* Default 1-segment 16:9 castle hall backdrop */
         <img
-          src={DEN_FIREBOX_STRIP_URL}
+          src={DEN_CASTLE_ROOM_IMAGE_URL}
           alt=""
           draggable={false}
-          className="h-full w-[600%] max-w-none block den-sprite-fire [image-rendering:pixelated]"
+          className="absolute inset-0 w-full h-full object-fill [image-rendering:pixelated]"
         />
-      </div>
+      ) : (
+        /* Seamless stacked multi-segment castle hall: ceiling cap + repeatable stone wall + lower room */
+        <>
+          <img
+            src={DEN_CASTLE_CEILING_IMAGE_URL}
+            alt=""
+            draggable={false}
+            style={{
+              top: '0%',
+              height: `${(DEN_CEILING_CAP_PX / totalHeightPx) * 100}%`,
+            }}
+            className="absolute left-0 w-full object-fill block z-[3] [image-rendering:pixelated]"
+          />
 
-      {/* Live 6-frame animated tall candle flame (left of mantel) */}
+          {Array.from({ length: extraSegments }).map((_, idx) => (
+            <img
+              key={idx}
+              src={DEN_CASTLE_WALL_SEGMENT_IMAGE_URL}
+              alt=""
+              draggable={false}
+              style={{
+                top: `${((DEN_CEILING_CAP_PX + idx * DEN_WALL_SEGMENT_PX) / totalHeightPx) * 100}%`,
+                // 2px bleed tucked behind the next slice eliminates subpixel hairline seams at any zoom level
+                height: `${((DEN_WALL_SEGMENT_PX + 2) / totalHeightPx) * 100}%`,
+              }}
+              className="absolute left-0 w-full object-fill block z-[2] [image-rendering:pixelated]"
+            />
+          ))}
+
+          <img
+            src={DEN_CASTLE_LOWER_IMAGE_URL}
+            alt=""
+            draggable={false}
+            style={{
+              top: `${((DEN_CEILING_CAP_PX + extraSegments * DEN_WALL_SEGMENT_PX) / totalHeightPx) * 100}%`,
+              height: `${(DEN_LOWER_ROOM_PX / totalHeightPx) * 100}%`,
+            }}
+            className="absolute left-0 w-full object-fill block z-[3] [image-rendering:pixelated]"
+          />
+        </>
+      )}
+
+      {/* Lower-room animated overlays stay pixel-locked to the original 16:9 base coordinate box */}
       <div
-        className="absolute overflow-hidden"
-        style={{
-          left: '38.69%',
-          top: '44.56%',
-          width: '1.5%',
-          height: '4%',
-        }}
+        className="absolute inset-x-0 bottom-0 z-[4]"
+        style={{ height: `${baseRoomHeightPct}%` }}
       >
-        <img
-          src={DEN_CANDLE_TALL_STRIP_URL}
-          alt=""
-          draggable={false}
-          className="h-full w-[600%] max-w-none block den-sprite-candle [image-rendering:pixelated]"
+        {/* Live 6-frame animated gothic firebox flames, glowing logs & rising sparks */}
+        <div
+          className="absolute overflow-hidden"
+          style={{
+            left: '41.94%',
+            top: '64.56%',
+            width: '16.13%',
+            height: '23.56%',
+          }}
+        >
+          <img
+            src={DEN_FIREBOX_STRIP_URL}
+            alt=""
+            draggable={false}
+            className="h-full w-[600%] max-w-none block den-sprite-fire [image-rendering:pixelated]"
+          />
+        </div>
+
+        {/* Live 6-frame animated tall candle flame (left of mantel) */}
+        <div
+          className="absolute overflow-hidden"
+          style={{
+            left: '38.69%',
+            top: '44.56%',
+            width: '1.5%',
+            height: '4%',
+          }}
+        >
+          <img
+            src={DEN_CANDLE_TALL_STRIP_URL}
+            alt=""
+            draggable={false}
+            className="h-full w-[600%] max-w-none block den-sprite-candle [image-rendering:pixelated]"
+          />
+        </div>
+
+        {/* Live 6-frame animated short candle flame (beside tall candle, offset phase for natural flicker) */}
+        <div
+          className="absolute overflow-hidden"
+          style={{
+            left: '41.56%',
+            top: '47%',
+            width: '1.38%',
+            height: '3.78%',
+          }}
+        >
+          <img
+            src={DEN_CANDLE_SHORT_STRIP_URL}
+            alt=""
+            draggable={false}
+            style={{ animationDelay: '-0.38s' }}
+            className="h-full w-[600%] max-w-none block den-sprite-candle [image-rendering:pixelated]"
+          />
+        </div>
+
+        {/* Subtle warm firelight pulse over the castle hearth & mantelpiece candles */}
+        <div
+          className="absolute inset-0 den-firelight-glow mix-blend-screen"
+          style={{
+            background:
+              'radial-gradient(ellipse 24% 22% at 50% 76%, rgba(255, 164, 62, 0.22) 0%, rgba(235, 114, 34, 0.08) 52%, transparent 100%), radial-gradient(circle at 40.4% 48%, rgba(255, 202, 98, 0.16) 0%, transparent 11%)',
+          }}
         />
       </div>
-
-      {/* Live 6-frame animated short candle flame (beside tall candle, offset phase for natural flicker) */}
-      <div
-        className="absolute overflow-hidden"
-        style={{
-          left: '41.56%',
-          top: '47%',
-          width: '1.38%',
-          height: '3.78%',
-        }}
-      >
-        <img
-          src={DEN_CANDLE_SHORT_STRIP_URL}
-          alt=""
-          draggable={false}
-          style={{ animationDelay: '-0.38s' }}
-          className="h-full w-[600%] max-w-none block den-sprite-candle [image-rendering:pixelated]"
-        />
-      </div>
-
-      {/* Subtle warm firelight pulse over the castle hearth & mantelpiece candles */}
-      <div
-        className="absolute inset-0 den-firelight-glow mix-blend-screen"
-        style={{
-          background:
-            'radial-gradient(ellipse 24% 22% at 50% 76%, rgba(255, 164, 62, 0.22) 0%, rgba(235, 114, 34, 0.08) 52%, transparent 100%), radial-gradient(circle at 40.4% 48%, rgba(255, 202, 98, 0.16) 0%, transparent 11%)',
-        }}
-      />
     </div>
   );
 }

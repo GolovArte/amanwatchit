@@ -36,21 +36,25 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Мэр Олдрик',
             speakerRole: 'npc',
             text: 'Ш-ш-ш! В подвале под ратушей есть секретный «Отдел № 13». Вчера древний свиток предупредил: просыпается Каменный Дракон Шэнь, а трое бандитов уже ищут его первую печать!',
+            audioUrl: '/assets/audio/quests/talisman_01_rooster_find/rooster_alley_01_mayor_aldrick.wav',
           },
           {
             speaker: 'Финник (Чёрная Перчатка)',
             speakerRole: 'villain',
             text: 'Эй, путник! Отдай-ка нам этот булыжник с петухом. Босс Вальмонт обещал премию, а у меня сапоги прохудились!',
+            audioUrl: '/assets/audio/quests/talisman_01_rooster_find/rooster_alley_02_finnick.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Плохой день, очень плохой день... Я вообще-то просто шёл за грибами и неприятностей не ищу!',
+            audioUrl: '/assets/audio/quests/talisman_01_rooster_find/rooster_alley_03_hero.wav',
           },
           {
             speaker: 'Чой (Чёрная Перчатка)',
             speakerRole: 'villain',
             text: 'Крыс, хватай его! Только не урони опять щит себе на ногу!',
+            audioUrl: '/assets/audio/quests/talisman_01_rooster_find/rooster_alley_04_chow.wav',
           },
         ],
         choices: [
@@ -125,16 +129,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Мэр Олдрик',
             speakerRole: 'npc',
             text: 'Ого! Пожалуйста, спустись на пол — у меня от вида летающих налогоплательщиков кружится голова! Кстати, Летописец Элдрин прислал записку.',
+            audioUrl: '/assets/audio/talisman_02/01_mayor_aldrick_levitation.wav',
           },
           {
             speaker: 'Мэр Олдрик',
             speakerRole: 'npc',
             text: 'Цитирую: «Ай-яй-я! Никому не отдавай камни! Запри Петуха в сейф Отдела № 13! И ещё кое-что — следующий камень уже ищут возле кузницы!»',
+            audioUrl: '/assets/audio/talisman_02/02_mayor_aldrick_note.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Жаль расставаться с левитацией — так удобно было не наступать в лужи. Ладно, запирай её на тройной засов!',
+            audioUrl: '/assets/audio/talisman_02/03_hero_reply.wav',
           },
         ],
         choices: [
@@ -168,11 +175,32 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
     storylineStep: 3,
     prerequisiteQuestId: 'talisman_02_rooster_deliver',
     grantsTalismanId: 'ox',
+    npcMovesOnAccept: [
+      {
+        npcId: 'el_toro',
+        locationId: 'oakshield_citadel',
+        zoneId: 'blacksmith',
+        greeting:
+          'ХА! Эль Торо вышел на ярмарочный помост у кузницы Фреи — держитесь крепче, амигос!',
+      },
+      {
+        npcId: 'finnick',
+        locationId: 'oakshield_citadel',
+        zoneId: 'blacksmith',
+        greeting:
+          'Тсс! Мы тут... э-э... инспектируем качество мыла на ярмарочном помосте!',
+      },
+    ],
+    npcMovesOnComplete: [
+      { npcId: 'el_toro', locationId: null },
+      { npcId: 'finnick', locationId: null },
+    ],
     initialStageId: 'ox_ring',
     stages: {
       ox_ring: {
         id: 'ox_ring',
         title: 'Ярмарочный помост силачей',
+        participantNpcIds: ['artisan_freya', 'el_toro', 'finnick'],
         narrative:
           'Возле кузницы толпа ахает: великан в расписной маске быка жонглирует наковальнями, а сбоку уже крадутся громилы Чёрной Перчатки с огромной сетью.',
         dialogue: [
@@ -180,16 +208,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Оружейница Фрея',
             speakerRole: 'npc',
             text: 'Он загнул три мои лучшие подковы в бантик и заявил, что Эль Торо никогда не снимает маску! Но смотри на его пряжку — это же восьмиугольный камень!',
+            audioUrl: '/assets/audio/quests/talisman_03_ox_find/ox_ring_01_artisan_freya.wav',
           },
           {
             speaker: 'Эль Торо',
             speakerRole: 'npc',
             text: 'ХА! Никто не победит великого Эль Торо! Даже эти подозрительные типы в чёрных перчатках, которые подсыпают мыло на помост!',
+            audioUrl: '/assets/audio/quests/talisman_03_ox_find/ox_ring_02_el_toro.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Эль Торо, ваша пряжка — древний артефакт каменного дракона! Без неё вы всё равно сильнее любого в городе, но с ней за вами пойдёт вся банда!',
+            audioUrl: '/assets/audio/quests/talisman_03_ox_find/ox_ring_03_hero.wav',
           },
         ],
         choices: [
@@ -255,16 +286,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Оружейница Фрея',
             speakerRole: 'npc',
             text: 'Пожалуйста, не трогай дверную ручку — ты вчера уже согнул мою кочергу в крендель! Давай скорее уберём Печать Быка в бронированный ларец.',
+            audioUrl: '/assets/audio/quests/talisman_04_ox_deliver/ox_deliver_01_artisan_freya.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Эх, а я только вошёл во вкус... Кто там следующий в списке странностей?',
+            audioUrl: '/assets/audio/quests/talisman_04_ox_deliver/ox_deliver_02_hero.wav',
           },
           {
             speaker: 'Оружейница Фрея',
             speakerRole: 'npc',
             text: 'Загляни к Торговке Марте на рыночной площади — у неё яблоки сами по воздуху уплывают!',
+            audioUrl: '/assets/audio/quests/talisman_04_ox_deliver/ox_deliver_03_artisan_freya.wav',
           },
         ],
         choices: [
@@ -310,16 +344,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Торговка Марта',
             speakerRole: 'npc',
             text: 'Клянусь передником, это либо привидение-обжора, либо тот тощий бандит с очками! Вон — пирожок опять откусили!',
+            audioUrl: '/assets/audio/quests/talisman_05_snake_find/snake_market_01_shopkeeper_marta.wav',
           },
           {
             speaker: 'Чой (невидимый)',
             speakerRole: 'villain',
             text: 'Ммм... кхе-кхе! Тихо, я же невидимый! Меня никто не видит! Ой, зачем я это вслух сказал?!',
+            audioUrl: '/assets/audio/quests/talisman_05_snake_find/snake_market_02_chow.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Марта, у тебя тут случайно мешок муки не завалялся?',
+            audioUrl: '/assets/audio/quests/talisman_05_snake_find/snake_market_03_hero.wav',
           },
         ],
         choices: [
@@ -385,16 +422,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Торговка Марта',
             speakerRole: 'npc',
             text: 'Ой, батюшки! Предупреждай хотя бы кашлем! Давай-ка эту зелёную штуку в сундук с печатью мэра, пока я не поседела!',
+            audioUrl: '/assets/audio/quests/talisman_06_snake_deliver/snake_deliver_01_shopkeeper_marta.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Удобная штука — монстры в роще даже не поняли, откуда прилетело. Держи, прячь надёжнее!',
+            audioUrl: '/assets/audio/quests/talisman_06_snake_deliver/snake_deliver_02_hero.wav',
           },
           {
             speaker: 'Торговка Марта',
             speakerRole: 'npc',
             text: 'Спрячу! А ты сходи к Барду Люциану у фонтана — он уверяет, что видел черепаху, которая обогнала почтового голубя!',
+            audioUrl: '/assets/audio/quests/talisman_06_snake_deliver/snake_deliver_03_shopkeeper_marta.wav',
           },
         ],
         choices: [
@@ -440,16 +480,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Бард Люциан',
             speakerRole: 'npc',
             text: 'Я тебе клянусь тремя струнами! Она промчалась так быстро, что сдула парик с городского глашатая! Это же чистый сюжет для оперы!',
+            audioUrl: '/assets/audio/quests/talisman_07_rabbit_find/rabbit_chase_01_bard_lucian.wav',
           },
           {
             speaker: 'Финник (запыхавшись)',
             speakerRole: 'villain',
             text: 'Стой, суп черепаший! Вальмонт нас в подвал закроет, если мы её не догоним!',
+            audioUrl: '/assets/audio/quests/talisman_07_rabbit_find/rabbit_chase_02_finnick.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Интересно, черепахи любят свежий салат? Или придётся бежать наперегонки?',
+            audioUrl: '/assets/audio/quests/talisman_07_rabbit_find/rabbit_chase_03_hero.wav',
           },
         ],
         choices: [
@@ -515,16 +558,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Бард Люциан',
             speakerRole: 'npc',
             text: 'Потрясающе! Ты успел сбегать в рощу, победить врага и даже завязать шнурки стражнику у ворот! Но давай-ка уберём Печать Кролика в сейф, пока не протёрлись сапоги.',
+            audioUrl: '/assets/audio/quests/talisman_08_rabbit_deliver/rabbit_deliver_01_bard_lucian.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Забирай, пока я случайно не убежал в соседнее королевство. Где искать пятую печать?',
+            audioUrl: '/assets/audio/quests/talisman_08_rabbit_deliver/rabbit_deliver_02_hero.wav',
           },
           {
             speaker: 'Бард Люциан',
             speakerRole: 'npc',
             text: 'Шепнись с Информатором Сайласом в таверне «Золотой Кубок» — он поймал кого-то, кто умудряется шпионить во сне!',
+            audioUrl: '/assets/audio/quests/talisman_08_rabbit_deliver/rabbit_deliver_03_bard_lucian.wav',
           },
         ],
         choices: [
@@ -570,16 +616,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Информатор Сайлас',
             speakerRole: 'npc',
             text: 'Видишь этот фокус? Дух улетел подсматривать пароль от Отдела № 13, а тело забыло запереть дверь. Монетка говорит — пора забирать камень.',
+            audioUrl: '/assets/audio/quests/talisman_09_sheep_find/sheep_tavern_01_informant_silas.wav',
           },
           {
             speaker: 'Дух Крыса (эхом)',
             speakerRole: 'villain',
             text: 'Эй! Отойдите от моего тела! Не щекочите ему нос пером! Эй, кто-нибудь, разбудите меня!',
+            audioUrl: '/assets/audio/quests/talisman_09_sheep_find/sheep_tavern_02_krys.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Интересно, а если я просто аккуратно разожму ему пальцы, пока он видит десятый сон?',
+            audioUrl: '/assets/audio/quests/talisman_09_sheep_find/sheep_tavern_03_hero.wav',
           },
         ],
         choices: [
@@ -645,16 +694,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Каменный Дракон Шэнь (в видении)',
             speakerRole: 'villain',
             text: 'Глупцы! Пять печатей упущено! Немедленно отправьтесь на Ярмарку Перекрёстка — там в караване ювелира лежит МОЯ огненная печать!',
+            audioUrl: '/assets/audio/quests/talisman_10_sheep_deliver/sheep_deliver_01_shen.wav',
           },
           {
             speaker: 'Информатор Сайлас',
             speakerRole: 'npc',
             text: 'Отличная разведка! Прячу Печать Овцы в сейф. Собирайся на Ярмарку Перекрёстка — ищи Ювелира Корвуса и старого Летописца Элдрина!',
+            audioUrl: '/assets/audio/quests/talisman_10_sheep_deliver/sheep_deliver_02_informant_silas.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Наконец-то познакомлюсь с этим загадочным Летописцем. Чувствую, он прочитает мне длинную лекцию...',
+            audioUrl: '/assets/audio/quests/talisman_10_sheep_deliver/sheep_deliver_03_hero.wav',
           },
         ],
         choices: [
@@ -700,16 +752,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Ювелир Корвус',
             speakerRole: 'npc',
             text: 'Я всего лишь хотел отполировать восьмиугольник с драконом — и он спалил мою лучшую бархатную подушку! Забирай его, пока тут не сгорела вся ярмарка!',
+            audioUrl: '/assets/audio/quests/talisman_11_dragon_find/dragon_caravan_01_jeweler_corvus.wav',
           },
           {
             speaker: 'Вальмонт (Глава Чёрной Перчатки)',
             speakerRole: 'villain',
             text: 'Какая удача! Печать Дракона прямо в моих... эй, почему этот герой уже держит её?! Осторожно, он сейчас чихнёт огнём!',
+            audioUrl: '/assets/audio/quests/talisman_11_dragon_find/dragon_caravan_02_valmont.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Не подходите! Я сам ещё не понял, где у неё предохранитель!',
+            audioUrl: '/assets/audio/quests/talisman_11_dragon_find/dragon_caravan_03_hero.wav',
           },
         ],
         choices: [
@@ -775,16 +830,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Ай-яй-я! Кто так носит Печать Дракона?! Ты чуть не вскипятил мой редкий чай! Запомни правило номер один: магия бьёт только магию!',
+            audioUrl: '/assets/audio/quests/talisman_12_dragon_deliver/dragon_deliver_01_chronicler_eldrin.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Понял, понял! Больше никакого огня рядом с чайником. Половина печатей уже собрана — шесть из двенадцати!',
+            audioUrl: '/assets/audio/quests/talisman_12_dragon_deliver/dragon_deliver_02_hero.wav',
           },
           {
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Хм, неплохо... И ещё кое-что! В Дубовом Щите у Торговки Марты сегодня ожила деревянная кукла и требует выборов. Беги туда — это точно Печать Крысы!',
+            audioUrl: '/assets/audio/quests/talisman_12_dragon_deliver/dragon_deliver_03_chronicler_eldrin.wav',
           },
         ],
         choices: [
@@ -830,16 +888,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Сэр Супер-Лось (ожившая статуэтка)',
             speakerRole: 'npc',
             text: 'Стоять, злодей! Я — Сэр Супер-Лось, защитник справедливости и свежих пряников! Ни шагу к моей волшебной бляшке!',
+            audioUrl: '/assets/audio/quests/talisman_13_rat_find/rat_toy_01_sir_super_moose.wav',
           },
           {
             speaker: 'Торговка Марта',
             speakerRole: 'npc',
             text: 'Он уже загнал на бочку троих разбойников, которые пытались его стащить, и теперь читает им лекцию о хороших манерах!',
+            audioUrl: '/assets/audio/quests/talisman_13_rat_find/rat_toy_02_shopkeeper_marta.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Сэр Супер-Лось, у меня к вам дело государственной важности! Без этого камня мир не спасти — но я обещаю поставить вас на самое почётное место!',
+            audioUrl: '/assets/audio/quests/talisman_13_rat_find/rat_toy_03_hero.wav',
           },
         ],
         choices: [
@@ -905,16 +966,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Странник Зарк',
             speakerRole: 'npc',
             text: 'Ой-ой, забирай скорее эту печать в ящик Элдрина! Если мои сапоги оживут и расскажут страже, где я взял те кубки, мне крышка!',
+            audioUrl: '/assets/audio/quests/talisman_14_rat_deliver/rat_deliver_01_peddler_zark.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Уже несу в Хранилище! А ты, Зарк, заодно расскажи, что там слышно про восьмую печать.',
+            audioUrl: '/assets/audio/quests/talisman_14_rat_deliver/rat_deliver_02_hero.wav',
           },
           {
             speaker: 'Странник Зарк',
             speakerRole: 'npc',
             text: 'Корчмарь Брам в Дубовом Щите жаловался, что какой-то гость прожёг ему стену взглядом! Похоже на Печать Кабана!',
+            audioUrl: '/assets/audio/quests/talisman_14_rat_deliver/rat_deliver_03_peddler_zark.wav',
           },
         ],
         choices: [
@@ -960,16 +1024,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Корчмарь Брам',
             speakerRole: 'npc',
             text: 'Он глянул на мою дубовую стойку — и на ней выгорел смайлик! Вытряси из него этот огненный камень, пока он не испарил бочки с элем!',
+            audioUrl: '/assets/audio/quests/talisman_15_pig_find/pig_clocktower_01_innkeeper_bram.wav',
           },
           {
             speaker: 'Наёмник Чёрной Перчатки',
             speakerRole: 'villain',
             text: 'Ха! Смотри мне в глаза, герой! Сейчас я сделаю из твоих доспехов горячую сковородку!',
+            audioUrl: '/assets/audio/quests/talisman_15_pig_find/pig_clocktower_02_black_hand_mercenary.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Надеюсь, полированный медный поднос Брама хорошо отражает свет...',
+            audioUrl: '/assets/audio/quests/talisman_15_pig_find/pig_clocktower_03_hero.wav',
           },
         ],
         choices: [
@@ -1035,16 +1102,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Корчмарь Брам',
             speakerRole: 'npc',
             text: 'Не смотри на бочку с порохом, дружище! Давай-ка уберём Печать Кабана в свинцовый футляр Отдела № 13.',
+            audioUrl: '/assets/audio/quests/talisman_16_pig_deliver/pig_deliver_01_innkeeper_bram.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Восемь из двенадцати! Если честно, для ночных походов штука была невероятная.',
+            audioUrl: '/assets/audio/quests/talisman_16_pig_deliver/pig_deliver_02_hero.wav',
           },
           {
             speaker: 'Корчмарь Брам',
             speakerRole: 'npc',
             text: 'А теперь сходи в Храм Света к Жрице Элиаре — она нашла упоминание о камне, который снимает даже древнее окаменение!',
+            audioUrl: '/assets/audio/quests/talisman_16_pig_deliver/pig_deliver_03_innkeeper_bram.wav',
           },
         ],
         choices: [
@@ -1090,16 +1160,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Жрица Элиара',
             speakerRole: 'npc',
             text: 'Печать Лошади снимает любые недуги — именно ею враги надеются пробудить окаменевшее тело Дракона! Мы обязаны забрать её первыми.',
+            audioUrl: '/assets/audio/quests/talisman_17_horse_find/horse_shrine_01_priestess_eliara.wav',
           },
           {
             speaker: 'Вальмонт (простуженно)',
             speakerRole: 'villain',
             text: 'Апчхи! Быстрее, Финник! Мне нужно вылечить насморк, а потом уже покорять мир! О нет, опять этот несносный герой!',
+            audioUrl: '/assets/audio/quests/talisman_17_horse_find/horse_shrine_02_valmont.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Будьте здоровы, господин Вальмонт! Но камень я, пожалуй, заберу — а вам советую малиновый чай.',
+            audioUrl: '/assets/audio/quests/talisman_17_horse_find/horse_shrine_03_hero.wav',
           },
         ],
         choices: [
@@ -1165,16 +1238,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Жрица Элиара',
             speakerRole: 'npc',
             text: 'Слава Свету! Без Печати Лошади Каменный Дракон не сможет просто так сбросить свои оковы. Передаю её под стражу Отдела № 13.',
+            audioUrl: '/assets/audio/quests/talisman_18_horse_deliver/horse_deliver_01_priestess_eliara.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Уже девять печатей в сейфе! Осталось всего три. Не подскажешь, где на этот раз шумит Чёрная Перчатка?',
+            audioUrl: '/assets/audio/quests/talisman_18_horse_deliver/horse_deliver_02_hero.wav',
           },
           {
             speaker: 'Жрица Элиара',
             speakerRole: 'npc',
             text: 'Слышишь гоготание и блеяние с площади? Беги к Барду Люциану — кажется, кто-то нашёл Печать Обезьяны!',
+            audioUrl: '/assets/audio/quests/talisman_18_horse_deliver/horse_deliver_03_priestess_eliara.wav',
           },
         ],
         choices: [
@@ -1220,16 +1296,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Бард Люциан',
             speakerRole: 'npc',
             text: 'Ха-ха-ха! Лучшего представления город не видел сто лет! Вон та утка только что пыталась сказать «Отдай камень!», но вышло «Кря-кря-кря!»',
+            audioUrl: '/assets/audio/quests/talisman_19_monkey_find/monkey_chaos_01_bard_lucian.wav',
           },
           {
             speaker: 'Утка (бывший Финник)',
             speakerRole: 'villain',
             text: 'КРЯ! Кря-кря-кря! (Перевод: «Превратите меня обратно, я больше не буду грабить ювелиров!»)',
+            audioUrl: '/assets/audio/quests/talisman_19_monkey_find/monkey_chaos_02_finnick.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Так, сначала я заберу Печать Обезьяны, а потом решу, оставлять вас утками до вечера или нет!',
+            audioUrl: '/assets/audio/quests/talisman_19_monkey_find/monkey_chaos_03_hero.wav',
           },
         ],
         choices: [
@@ -1295,16 +1374,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Странник Зарк',
             speakerRole: 'npc',
             text: 'Эй, не вздумай сказать «хорёк», держа этот камень! Я тебе и так бесплатно скажу, где одиннадцатая печать — только запри Обезьяну!',
+            audioUrl: '/assets/audio/quests/talisman_20_monkey_deliver/monkey_deliver_01_peddler_zark.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Договорились, Зарк, останешься в своём облике. Куда дальше?',
+            audioUrl: '/assets/audio/quests/talisman_20_monkey_deliver/monkey_deliver_02_hero.wav',
           },
           {
             speaker: 'Странник Зарк',
             speakerRole: 'npc',
             text: 'В Дубовом Щите Жрица Элиара слышала про девяностолетнего сторожа мельницы, который внезапно начал крутить сальто. Бессмертная стойкость — точно Печать Собаки!',
+            audioUrl: '/assets/audio/quests/talisman_20_monkey_deliver/monkey_deliver_03_peddler_zark.wav',
           },
         ],
         choices: [
@@ -1350,16 +1432,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Сторож мельницы',
             speakerRole: 'npc',
             text: 'Эге-гей! Колени больше не хрустят! Хоть на Пепельный Хребет пешком! Но погоди... эти обормоты за камнем пришли?',
+            audioUrl: '/assets/audio/quests/talisman_21_dog_find/dog_windmill_01_windmill_watchman.wav',
           },
           {
             speaker: 'Крыс (держась за шишку)',
             speakerRole: 'villain',
             text: 'Босс! Дедушка неуязвимый! Он только что поймал мой щит зубами и улыбнулся!',
+            audioUrl: '/assets/audio/quests/talisman_21_dog_find/dog_windmill_02_krys.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Дедушка, если эта печать попадёт к Каменному Дракону, он станет бессмертным! Поможете мне проучить банду и спасти Элдорию?',
+            audioUrl: '/assets/audio/quests/talisman_21_dog_find/dog_windmill_03_hero.wav',
           },
         ],
         choices: [
@@ -1425,16 +1510,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Хм... Печать Собаки! Может, оставить её мне на денёк, чтобы спина не ныла?.. Ай-яй-я, шучу! Убираем в сейф, магия — не игрушка!',
+            audioUrl: '/assets/audio/quests/talisman_22_dog_deliver/dog_deliver_01_chronicler_eldrin.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Одиннадцать из двенадцати! Осталась последняя — Печать Тигра. Где её искать?',
+            audioUrl: '/assets/audio/quests/talisman_22_dog_deliver/dog_deliver_02_hero.wav',
           },
           {
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Мэр Олдрик прислал тревожную весть из Дубового Щита: печать нашли в... праздничном пироге?! И ещё кое-что — не вздумай её ронять, она любит делить людей пополам!',
+            audioUrl: '/assets/audio/quests/talisman_22_dog_deliver/dog_deliver_03_chronicler_eldrin.wav',
           },
         ],
         choices: [
@@ -1480,16 +1568,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Мэр Олдрик',
             speakerRole: 'npc',
             text: 'Караул! У меня двоится в глазах! Один герой предлагает вежливо помыть посуду в ратуше, а второй уже собирается устроить вечеринку в подвале Отдела № 13!',
+            audioUrl: '/assets/audio/quests/talisman_23_tiger_find/tiger_split_01_mayor_aldrick.wav',
           },
           {
             speaker: 'Дерзкий Двойник (Ян)',
             speakerRole: 'villain',
             text: 'Слушай, скучный, отдай мне вторую половинку Тигра — и мы сами захватим трон Пепельного Дракона! Будет весело!',
+            audioUrl: '/assets/audio/quests/talisman_23_tiger_find/tiger_split_02_hero_yang.wav',
           },
           {
             speaker: 'Герой (Инь)',
             speakerRole: 'hero',
             text: 'Так, успокойся, я! Нам нужно соединить обе половинки Печати Тигра, пока Чёрная Перчатка не поняла, что у меня сегодня скидка «два героя по цене одного»!',
+            audioUrl: '/assets/audio/quests/talisman_23_tiger_find/tiger_split_03_hero.wav',
           },
         ],
         choices: [
@@ -1555,16 +1646,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Все двенадцать! Отличная работа! Теперь можно спокойно выпить чаю... Погоди-ка. Почему на Пепельном Хребте только что вспыхнул вулкан?!',
+            audioUrl: '/assets/audio/quests/talisman_24_tiger_deliver/tiger_deliver_01_chronicler_eldrin.wav',
           },
           {
             speaker: 'Информатор Сайлас (вбегая запыхавшимся)',
             speakerRole: 'npc',
             text: 'Беда! Вальмонт не стал ждать печатей — он провёл запретный ритуал крови и силой разбудил Огненного Дракона Шэня! Дракон летит на арену и клянётся сжечь всю Элдорию!',
+            audioUrl: '/assets/audio/quests/talisman_24_tiger_deliver/tiger_deliver_02_informant_silas.wav',
           },
           {
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Ай-яй-я! Я так и знал! Обычным мечом древнего демона не пробить — магия бьёт только магию! Готовься: сейчас ты возьмёшь СРАЗУ ВСЕ ДВЕНАДЦАТЬ ПЕЧАТЕЙ!',
+            audioUrl: '/assets/audio/quests/talisman_24_tiger_deliver/tiger_deliver_03_chronicler_eldrin.wav',
           },
         ],
         choices: [
@@ -1599,6 +1693,54 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
     prerequisiteQuestId: 'talisman_24_tiger_deliver',
     equipsAllTalismansOnAccept: true,
     sealsAllTalismansOnComplete: true,
+    npcMovesOnAccept: [
+      {
+        npcId: 'chronicler_eldrin',
+        locationId: 'ashen_citadel_peak',
+        zoneId: 'dragon_arena',
+        greeting:
+          'Я прикрою тебя за каменным щитом — обрушь на Шэня силу всех Двенадцати Печатей!',
+      },
+      {
+        npcId: 'finnick',
+        locationId: 'ashen_citadel_peak',
+        zoneId: 'dragon_arena',
+        greeting:
+          'Босс, я вообще-то уже написал заявление об увольнении из Чёрной Перчатки!',
+      },
+      {
+        npcId: 'valmont',
+        locationId: 'ashen_citadel_peak',
+        zoneId: 'dragon_arena',
+        greeting:
+          'Проклятый дракон обещал золотые горы, а вместо этого подпалил мне плащ!',
+      },
+    ],
+    npcMovesOnComplete: [
+      { npcId: 'chronicler_eldrin', locationId: null },
+      { npcId: 'valmont', locationId: null },
+      {
+        npcId: 'finnick',
+        locationId: 'oakshield_citadel',
+        zoneId: 'tavern',
+        greeting:
+          'Да-да, мы теперь моем посуду в таверне Брама... Зато тут тепло и без драконов!',
+      },
+      {
+        npcId: 'chow',
+        locationId: 'oakshield_citadel',
+        zoneId: 'tavern',
+        greeting:
+          'Если ещё хоть раз кто-то попросит меня украсть каменный талисман — брошу в него мочалку!',
+      },
+      {
+        npcId: 'krys',
+        locationId: 'oakshield_citadel',
+        zoneId: 'tavern',
+        greeting:
+          'Гы-гы! Зато Брам кормит супом бесплатно, пока тарелки блестят!',
+      },
+    ],
     requiredKills: 2,
     requiredBattleLocationId: 'ashen_citadel_peak',
     initialStageId: 'finale_descent',
@@ -1606,6 +1748,7 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
       finale_descent: {
         id: 'finale_descent',
         title: 'Акт I: Штурм Драконьей Арены со всеми 12 печатями',
+        participantNpcIds: ['chronicler_eldrin', 'shen', 'finnick', 'valmont'],
         narrative:
           'Вокруг вас парят двенадцать сияющих восьмиугольных печатей! На вершине Пепельного Хребта возвышается колоссальный Огненный Дракон Шэнь, а у его лап дрожит незадачливая «Чёрная Перчатка».',
         dialogue: [
@@ -1613,21 +1756,25 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Летописец Элдрин',
             speakerRole: 'npc',
             text: 'Держи все двенадцать камней! Левитация, сила Быка, скорость Кролика, огонь Дракона, исцеление Лошади — всё в твоих руках! И ещё кое-что — не потеряй ни один!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_descent_01_chronicler_eldrin.wav',
           },
           {
             speaker: 'Пепельный Император Шэнь',
             speakerRole: 'villain',
             text: 'СМЕРТНЫЙ! Ты принёс мои Двенадцать Печатей прямо ко мне в логово?! Ха-ха-ха! О, как любезно! Отдай их — и я сделаю тебя главным чистильщиком моей чешуи!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_descent_02_shen.wav',
           },
           {
             speaker: 'Финник (прячась за колонной)',
             speakerRole: 'villain',
             text: 'Босс, я же говорил, что он придёт с полным комплектом! Можно нам уже уволиться из Чёрной Перчатки по собственному желанию?!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_descent_03_finnick.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Шэнь, у меня сегодня наконец-то ХОРОШИЙ день! Попробуй поймать двенадцать стихий сразу!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_descent_04_hero.wav',
           },
         ],
         choices: [
@@ -1681,6 +1828,7 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
       finale_clash: {
         id: 'finale_clash',
         title: 'Акт II: Вдохновлённый удар Равновесия',
+        participantNpcIds: ['shen', 'chronicler_eldrin'],
         narrative:
           'Шэнь в ярости набирает в грудь вулканическое пламя, готовый расплавить всю арену! Но Печать Тигра сливает все одиннадцать остальных камней в единую ослепительную сферу!',
         dialogue: [
@@ -1688,16 +1836,19 @@ export const TALISMAN_STORY_QUESTS: readonly QuestDefinition[] = [
             speaker: 'Пепельный Император Шэнь',
             speakerRole: 'villain',
             text: 'НЕВОЗМОЖНО! Как простой искатель приключений удерживает равновесие всех двенадцати печатей?!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_clash_01_shen.wav',
           },
           {
             speaker: 'Летописец Элдрин (кричит из-за щита внизу)',
             speakerRole: 'npc',
             text: 'Сейчас! Пока он открыл пасть — повторяй за мной древнее заклинание запечатывания! Умо-гвай-дуб-ши-бао!!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_clash_02_chronicler_eldrin.wav',
           },
           {
             speaker: 'Герой',
             speakerRole: 'hero',
             text: 'Умо-гвай-дуб-ши-бао! Пора возвращаться в камень, Ваше Огнедышащее Величество!',
+            audioUrl: '/assets/audio/quests/talisman_25_dragon_finale/finale_clash_03_hero.wav',
           },
         ],
         choices: [

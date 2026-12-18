@@ -482,7 +482,7 @@ export function runMigrations(db: AppDatabase): void {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
       x_percent REAL NOT NULL DEFAULT 50 CHECK (x_percent >= 2 AND x_percent <= 98),
-      y_percent REAL NOT NULL DEFAULT 50 CHECK (y_percent >= 5 AND y_percent <= 95),
+      y_percent REAL NOT NULL DEFAULT 50 CHECK (y_percent >= 0.5 AND y_percent <= 99.5),
       width_percent REAL NOT NULL DEFAULT 22 CHECK (width_percent >= 8 AND width_percent <= 55),
       frame_style TEXT NOT NULL DEFAULT 'gold' CHECK (frame_style IN ('gold', 'wood', 'none')),
       z_index INTEGER NOT NULL DEFAULT 1,
@@ -491,6 +491,12 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_den_wall_placements_user
       ON den_wall_placements(user_id, z_index);
+
+    CREATE TABLE IF NOT EXISTS den_user_settings (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      wall_segments INTEGER NOT NULL DEFAULT 1 CHECK (wall_segments >= 1 AND wall_segments <= 20),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
 
     UPDATE shop_items
     SET category = 'cosmetic', usable = 1, updated_at = datetime('now')
@@ -1227,6 +1233,40 @@ export function runMigrations(db: AppDatabase): void {
       PRIMARY KEY (entity_type, entity_id)
     );
     CREATE INDEX IF NOT EXISTS idx_idle_rpg_custom_entities_type ON idle_rpg_custom_entities(entity_type, is_deleted);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_audio (
+      id TEXT PRIMARY KEY,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      content_type TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_npc_placements (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      npc_id TEXT NOT NULL,
+      location_id TEXT NOT NULL,
+      zone_id TEXT,
+      greeting_override TEXT,
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'quest')),
+      source_quest_id TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, npc_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_npc_placements_user ON idle_rpg_npc_placements(user_id);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_companions (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      npc_id TEXT NOT NULL,
+      slot_index INTEGER NOT NULL DEFAULT 0 CHECK (slot_index >= 0 AND slot_index <= 2),
+      hp INTEGER NOT NULL DEFAULT 100 CHECK (hp >= 0),
+      recruited_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, npc_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_companions_user ON idle_rpg_companions(user_id);
   `);
 
   // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
@@ -1268,6 +1308,38 @@ export function runMigrations(db: AppDatabase): void {
   if (!rpgHeroCols.some((c) => c.name === 'fatigue_buffs_json')) {
     db.exec("ALTER TABLE idle_rpg_heroes ADD COLUMN fatigue_buffs_json TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!rpgHeroCols.some((c) => c.name === 'sleep_start_fatigue')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN sleep_start_fatigue INTEGER');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'sleep_start_hp')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN sleep_start_hp INTEGER');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'in_battle_arena')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN in_battle_arena INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'location_arena_id')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN location_arena_id TEXT');
+  }
+
+  // One-time idempotent migration: invert legacy remaining-stamina fatigue (100=rested, 0=exhausted)
+  // into accumulated fatigue (0=rested, max=exhausted).
+  const fatigueInvertedFlag = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_fatigue_inverted_v1'")
+    .get() as { value: string } | undefined;
+  if (!fatigueInvertedFlag) {
+    db.exec(
+      `UPDATE idle_rpg_heroes
+       SET fatigue = CASE
+         WHEN fatigue IS NULL THEN 0
+         ELSE MAX(0, 100 - fatigue)
+       END`
+    );
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_fatigue_inverted_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  }
 
   // Idempotent column migration for idle_rpg_quests objective progress (visit locations / talk to NPCs)
   const rpgQuestCols = db
@@ -1275,6 +1347,57 @@ export function runMigrations(db: AppDatabase): void {
     .all() as Array<{ name: string }>;
   if (!rpgQuestCols.some((c) => c.name === 'progress_json')) {
     db.exec("ALTER TABLE idle_rpg_quests ADD COLUMN progress_json TEXT NOT NULL DEFAULT '{}'");
+  }
+
+  // Idempotent column migration for companion-equipped items in shared party inventory
+  const rpgInventoryCols = db
+    .prepare('PRAGMA table_info(idle_rpg_inventory)')
+    .all() as Array<{ name: string }>;
+  if (!rpgInventoryCols.some((c) => c.name === 'companion_npc_id')) {
+    db.exec('ALTER TABLE idle_rpg_inventory ADD COLUMN companion_npc_id TEXT');
+  }
+
+  // Idempotent migration relaxing den_wall_placements.y_percent CHECK for multi-segment walls
+  const denWallTableSqlRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'den_wall_placements'")
+    .get() as { sql?: string } | undefined;
+  if (
+    denWallTableSqlRow?.sql &&
+    denWallTableSqlRow.sql.includes('y_percent >= 5') &&
+    denWallTableSqlRow.sql.includes('y_percent <= 95')
+  ) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateDenWallTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE den_wall_placements_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
+            x_percent REAL NOT NULL DEFAULT 50 CHECK (x_percent >= 2 AND x_percent <= 98),
+            y_percent REAL NOT NULL DEFAULT 50 CHECK (y_percent >= 0.5 AND y_percent <= 99.5),
+            width_percent REAL NOT NULL DEFAULT 22 CHECK (width_percent >= 8 AND width_percent <= 55),
+            frame_style TEXT NOT NULL DEFAULT 'gold' CHECK (frame_style IN ('gold', 'wood', 'none')),
+            z_index INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO den_wall_placements_new (
+            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, created_at, updated_at
+          )
+          SELECT
+            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, created_at, updated_at
+          FROM den_wall_placements;
+          DROP TABLE den_wall_placements;
+          ALTER TABLE den_wall_placements_new RENAME TO den_wall_placements;
+          CREATE INDEX IF NOT EXISTS idx_den_wall_placements_user
+            ON den_wall_placements(user_id, z_index);
+        `);
+      });
+      migrateDenWallTx.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
   }
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)

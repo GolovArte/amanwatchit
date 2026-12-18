@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  ArrowRight,
   Backpack,
   BatteryCharging,
   CheckCircle2,
@@ -11,21 +12,28 @@ import {
   Clock,
   Coins,
   Compass,
+  CornerDownLeft,
+  CornerDownRight,
   Crown,
   Dice5,
   Flame,
+  Footprints,
   Heart,
   List,
+  Lock,
   Map as MapIcon,
   MapPin,
   MessageSquare,
   Moon,
+  Move,
   RefreshCw,
+  Save,
   ScrollText,
   Search,
   Shield,
   ShoppingBag,
   Sparkles,
+  Sun,
   Swords,
   Users,
   Volume2,
@@ -38,13 +46,14 @@ import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useToast } from '../../components/Layout';
-import { getEquipmentClasses, RPG_CLASS_LIST, resolveCharacterClass } from '../../idleRpg/classes';
+import { getEquipmentClasses, resolveCharacterClass } from '../../idleRpg/classes';
 import {
   getNpcVoiceTone,
   isRpgSfxMuted,
   playAllTwelveTalismansSfx,
   playAmanGreetingVoiceSfx,
   playCombatVfxSfx,
+  playCustomAudioTrack,
   playDialogueSceneSfx,
   playNpcDialogueOpenSfx,
   playQuestAcceptSfx,
@@ -53,8 +62,10 @@ import {
   playTalismanObtainSfx,
   playTalismanVaultSfx,
   setRpgSfxMuted,
+  stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
-import { getTalismanById, RPG_TALISMAN_LIST, sumTalismanBonuses } from '../../idleRpg/talismans';
+import { getTalismanById, RPG_TALISMAN_LIST } from '../../idleRpg/talismans';
+import { getBattleArenaById, resolveStickyBattleArena } from '../../idleRpg/battleArenas';
 import {
   EQUIPMENT_SLOT_LABELS,
   EQUIPMENT_SLOT_ORDER,
@@ -62,6 +73,7 @@ import {
   RPG_RARITY_META,
   RPG_STAT_LABELS,
   type ActiveQuestProgressDTO,
+  type EnemyDefinition,
   type EquipmentSlot,
   type EquipmentTemplate,
   type IdleRpgStateDTO,
@@ -75,9 +87,9 @@ import {
   type RpgClassId,
   type RpgRarity,
   type RpgStatsBlock,
+  type RpgWalkableBounds,
   type TavernPatronDTO,
 } from '../../types';
-import { RPG_GENDER_LABELS } from '../../idleRpg/characterCreation';
 import {
   NPC_SPRITE_URLS,
   PixelEnemySprite,
@@ -90,8 +102,16 @@ import {
   type CharacterCreationSubmitPayload,
 } from './CharacterCreationScreen';
 import { WorldMapPanel } from './WorldMapPanel';
-import { useEldoriaWorld } from './useEldoriaWorld';
+import { useEldoriaWorld, type EldoriaWorldView } from './useEldoriaWorld';
 import { AdminEldoriaStudioPanel } from './admin/AdminEldoriaStudioPanel';
+import { EldoriaOrnamentalFrame } from './EldoriaOrnamentalFrame';
+import {
+  computeStageBackdropLayout,
+  DEFAULT_INTERIOR_WALKABLE_BOUNDS,
+  DEFAULT_PANORAMA_WALKABLE_BOUNDS,
+  ELDORIA_STAGE_SPEC,
+  resolveSceneWalkableBounds,
+} from '../../idleRpg/stageSpec';
 import { useEldoriaPortal } from './EldoriaPortalTransition';
 import {
   BattleVfxOverlay,
@@ -104,13 +124,17 @@ import {
   type SpriteCombatPose,
 } from './BattleVfxOverlay';
 import { EldoriaDialogueOverlay } from './EldoriaDialogueOverlay';
+import { HeroAndCompanionsPanel } from './HeroAndCompanionsPanel';
+import { WalkableBoundsControls, WalkableBoundsOverlay } from './WalkableBoundsEditor';
+import { useStageMovement } from './useStageMovement';
 
-type OverlayPanelId = 'locations' | 'npcs' | 'quests';
+type OverlayPanelId = 'locations' | 'npcs' | 'quests' | 'party';
 
 const OVERLAY_EXCLUSIVE_WITH: Record<OverlayPanelId, readonly OverlayPanelId[]> = {
-  locations: ['npcs', 'quests'],
-  npcs: ['locations', 'quests'],
-  quests: ['locations', 'npcs'],
+  locations: ['npcs', 'quests', 'party'],
+  npcs: ['locations', 'quests', 'party'],
+  quests: ['locations', 'npcs', 'party'],
+  party: ['locations', 'npcs', 'quests'],
 };
 
 interface NpcConversationEntry {
@@ -259,11 +283,13 @@ export function IdleRpgPage() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const { isTransitioning: isPortalTransitioning, startReturnToDenPortal } = useEldoriaPortal();
-  const world = useEldoriaWorld();
+  const baseWorld = useEldoriaWorld();
   const isAdmin = user?.role === 'admin';
 
   const [openOverlays, setOpenOverlays] = useState<OverlayPanelId[]>([]);
   const [adminModalOpen, setAdminModalOpen] = useState<boolean>(false);
+  const [boundsEditActive, setBoundsEditActive] = useState<boolean>(false);
+  const [draftBounds, setDraftBounds] = useState<RpgWalkableBounds | null>(null);
   const [npcShopOverlayOpen, setNpcShopOverlayOpen] = useState<boolean>(false);
   const [locationsView, setLocationsView] = useState<'map' | 'list'>('map');
   const [questsJournalTab, setQuestsJournalTab] = useState<'quests' | 'log'>('quests');
@@ -271,7 +297,6 @@ export function IdleRpgPage() {
   const [questJournalFilter, setQuestJournalFilter] = useState<
     'all' | 'active' | 'available' | 'completed'
   >('all');
-  const [inventoryTab, setInventoryTab] = useState<'equipment' | 'seals'>('equipment');
   const [inventoryModalMode, setInventoryModalMode] = useState<
     null | { kind: 'slot'; slot: EquipmentSlot } | { kind: 'all' }
   >(null);
@@ -364,6 +389,9 @@ export function IdleRpgPage() {
     if (id === 'npcs') {
       setNpcShopOverlayOpen(false);
     }
+    if (id === 'npcs' || id === 'quests') {
+      stopDialogueAudio();
+    }
     setOpenOverlays((prev) => prev.filter((item) => item !== id));
   }, []);
 
@@ -372,6 +400,9 @@ export function IdleRpgPage() {
       if (prev.includes(id)) {
         if (id === 'npcs') {
           setNpcShopOverlayOpen(false);
+        }
+        if (id === 'npcs' || id === 'quests') {
+          stopDialogueAudio();
         }
         return prev.filter((item) => item !== id);
       }
@@ -424,6 +455,9 @@ export function IdleRpgPage() {
         if (popped === 'npcs') {
           setNpcShopOverlayOpen(false);
         }
+        if (popped === 'npcs' || popped === 'quests') {
+          stopDialogueAudio();
+        }
         return prev.slice(0, -1);
       });
     };
@@ -431,6 +465,7 @@ export function IdleRpgPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [adminModalOpen, inventoryModalMode, npcShopOverlayOpen, openOverlays]);
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
+  const [npcCatalogScope, setNpcCatalogScope] = useState<'location' | 'all'>('location');
   const [stageDialogueNpcId, setStageDialogueNpcId] = useState<string | null>(null);
   const [stageQuestId, setStageQuestId] = useState<string | null>(null);
   const [stageCompletion, setStageCompletion] = useState<QuestCompletionRewardDTO | null>(null);
@@ -447,7 +482,6 @@ export function IdleRpgPage() {
   const [latestIdleReport, setLatestIdleReport] = useState<IdleSummaryReportDTO | null>(null);
   const [latestCompletion, setLatestCompletion] = useState<QuestCompletionRewardDTO | null>(null);
   const [latestOutcome, setLatestOutcome] = useState<QuestCheckOutcomeDTO | null>(null);
-  const [showClassGuide, setShowClassGuide] = useState<boolean>(false);
   const [tickProgress, setTickProgress] = useState<number>(0);
   const [sfxMuted, setSfxMuted] = useState<boolean>(() => isRpgSfxMuted());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -470,11 +504,36 @@ export function IdleRpgPage() {
     setSfxMuted((prev) => {
       const next = !prev;
       setRpgSfxMuted(next);
-      if (!next) {
+      if (next) {
+        stopDialogueAudio();
+      } else {
         playDialogueSceneSfx();
       }
       return next;
     });
+  }, []);
+
+  const playNpcGreetingVoice = useCallback(
+    (npcId: string, greetingAudioUrl?: string | null) => {
+      stopDialogueAudio();
+      const customAudio = greetingAudioUrl?.trim();
+      const playedCustomVoice =
+        npcId === 'aman'
+          ? playAmanGreetingVoiceSfx(false, customAudio || undefined)
+          : customAudio
+            ? playCustomAudioTrack(customAudio)
+            : false;
+      if (!playedCustomVoice) {
+        playNpcDialogueOpenSfx(getNpcVoiceTone(npcId));
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      stopDialogueAudio();
+    };
   }, []);
 
   const stageSectionRef = useRef<HTMLElement | null>(null);
@@ -482,17 +541,64 @@ export function IdleRpgPage() {
   const heroPoseRef = useRef<HTMLDivElement | null>(null);
   const enemyPoseRef = useRef<HTMLDivElement | null>(null);
   const pendingNpcAfterTravelRef = useRef<string | null>(null);
+  const heroBlockedBySleepOrFatigueRef = useRef<boolean>(false);
+  const wasStageDialogueAnyOpenRef = useRef<boolean>(false);
   const wakeTickTriggeredForRef = useRef<number | null>(null);
   const combatTimersRef = useRef<number[]>([]);
   const sceneTimersRef = useRef<number[]>([]);
+  const arenaTimersRef = useRef<number[]>([]);
+  const [arenaTransition, setArenaTransition] = useState<
+    'idle' | 'entering' | 'entered' | 'exiting' | 'exited'
+  >('idle');
   const prevSceneLocationIdRef = useRef<string | null>(null);
   const prevSceneZoneRef = useRef<LocationZoneDefinition | null>(null);
+  const [pendingStageAction, setPendingStageAction] = useState<
+    | {
+        type: 'enter_zone';
+        zoneId: string;
+        zoneName: string;
+        targetX: number;
+        targetY: number;
+      }
+    | {
+        type: 'exit_zone';
+        targetX: number;
+        targetY: number;
+      }
+    | {
+        type: 'travel_location';
+        locationId: string;
+        locationName: string;
+        targetX: number;
+        targetY: number;
+      }
+    | {
+        type: 'engage_enemy';
+        enemyId: string;
+        enemyName: string;
+        targetX: number;
+        targetY: number;
+      }
+    | null
+  >(null);
+  const sceneReadyAtRef = useRef<number>(Date.now());
+  const triggeredTransitionKeyRef = useRef<string | null>(null);
+  const blockedEdgeWarnKeyRef = useRef<string | null>(null);
   const lastAnimatedCombatLogIdRef = useRef<string | null>(null);
   const prevBattlesWonRef = useRef<number | null>(null);
   const prevCombatRoundRef = useRef<number | null>(null);
   const lastCombatAnimAtRef = useRef<number>(0);
   const skirmishCounterRef = useRef<number>(0);
   const combatSeededRef = useRef<boolean>(false);
+
+  const clearArenaTimers = useCallback(() => {
+    for (const id of arenaTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    arenaTimersRef.current = [];
+  }, []);
+
+  useEffect(() => clearArenaTimers, [clearArenaTimers]);
 
   const restartElementAnim = useCallback((el: HTMLDivElement | null, className: string) => {
     if (!el) return;
@@ -636,6 +742,104 @@ export function IdleRpgPage() {
 
   const state = stateQuery.data;
 
+  const npcPlacementsJson = useMemo(
+    () => JSON.stringify(state?.npc_placements ?? null),
+    [state?.npc_placements]
+  );
+  const stableNpcPlacements = useMemo(
+    () => state?.npc_placements ?? null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [npcPlacementsJson]
+  );
+
+  // Overlay per-player dynamic NPC placements (quest moves & manual relocations) onto baseWorld
+  const world = useMemo<EldoriaWorldView>(() => {
+    const placements = stableNpcPlacements;
+    if (!placements || Object.keys(placements).length === 0) {
+      return baseWorld;
+    }
+
+    const effectiveNpcs = baseWorld.npcs.map((npc) => {
+      const pl = placements[npc.id];
+      if (!pl || !baseWorld.locationMap[pl.location_id]) return npc;
+      return {
+        ...npc,
+        locationId: pl.location_id,
+        ...(pl.zone_id ? { zoneId: pl.zone_id } : { zoneId: undefined }),
+        ...(pl.greeting_override ? { greeting: pl.greeting_override } : {}),
+      };
+    });
+
+    const effectiveNpcMap: Record<string, (typeof effectiveNpcs)[number]> = {};
+    for (const n of effectiveNpcs) effectiveNpcMap[n.id] = n;
+
+    const effectiveLocations = baseWorld.locations.map((loc) => ({
+      ...loc,
+      npcIds: [...loc.npcIds],
+      ...(loc.zones
+        ? {
+            zones: loc.zones.map((z) => ({
+              ...z,
+              npcIds: [...z.npcIds],
+            })),
+          }
+        : {}),
+    }));
+
+    const effectiveLocationMap: Record<string, (typeof effectiveLocations)[number]> = {};
+    for (const loc of effectiveLocations) effectiveLocationMap[loc.id] = loc;
+
+    for (const npc of effectiveNpcs) {
+      const pl = placements[npc.id];
+      if (!pl || !effectiveLocationMap[pl.location_id]) continue;
+
+      // Strip relocated NPC from all non-target locations and zones
+      for (const loc of effectiveLocations) {
+        if (loc.id !== npc.locationId) {
+          const idx = (loc.npcIds as string[]).indexOf(npc.id);
+          if (idx !== -1) (loc.npcIds as string[]).splice(idx, 1);
+          if (loc.zones) {
+            for (const z of loc.zones) {
+              const zIdx = (z.npcIds as string[]).indexOf(npc.id);
+              if (zIdx !== -1) (z.npcIds as string[]).splice(zIdx, 1);
+            }
+          }
+        }
+      }
+
+      const targetLoc = effectiveLocationMap[npc.locationId];
+      if (!targetLoc.npcIds.includes(npc.id)) {
+        (targetLoc.npcIds as string[]).push(npc.id);
+      }
+      if (targetLoc.zones && targetLoc.zones.length > 0) {
+        if (pl.zone_id && targetLoc.zones.some((z) => z.id === pl.zone_id)) {
+          for (const z of targetLoc.zones) {
+            const list = z.npcIds as string[];
+            const existingIdx = list.indexOf(npc.id);
+            if (z.id === pl.zone_id) {
+              if (existingIdx === -1) list.push(npc.id);
+            } else if (existingIdx !== -1) {
+              list.splice(existingIdx, 1);
+            }
+          }
+        } else if (!targetLoc.zones.some((z) => z.npcIds.includes(npc.id))) {
+          (targetLoc.zones[0].npcIds as string[]).push(npc.id);
+        }
+      }
+    }
+
+    const fallbackLoc = effectiveLocations[0] ?? baseWorld.locations[0];
+    return {
+      ...baseWorld,
+      npcs: effectiveNpcs,
+      npcMap: effectiveNpcMap,
+      locations: effectiveLocations,
+      locationMap: effectiveLocationMap,
+      getLocationById: (id: string) => effectiveLocationMap[id] ?? fallbackLoc,
+      getLocationByIdStrict: (id: string) => effectiveLocationMap[id],
+    };
+  }, [baseWorld, stableNpcPlacements]);
+
   const syncState = useCallback(
     (next: IdleRpgStateDTO) => {
       queryClient.setQueryData(['idle-rpg-state'], next);
@@ -751,16 +955,62 @@ export function IdleRpgPage() {
       }
     }, stepMs);
     return () => window.clearInterval(timer);
-  }, [state?.hero.character_created, state?.hero.location_id, tickIntervalMs]);
+  }, [
+    state?.hero.character_created,
+    state?.hero.location_id,
+    state?.hero.in_battle_arena,
+    tickIntervalMs,
+  ]);
 
   const travelMutation = useMutation({
     mutationFn: (locationId: string) => api.travelIdleRpg(locationId),
+    onMutate: () => {
+      stopDialogueAudio();
+      clearArenaTimers();
+      setArenaTransition('idle');
+    },
     onSuccess: (next) => {
       syncState(next);
       const loc = world.getLocationByIdStrict(next.hero.location_id);
       if (loc) notify(`Герой прибыл в «${loc.name}».`, 'info');
     },
     onError: handleError,
+  });
+
+  const enterArenaMutation = useMutation({
+    mutationFn: (enemyId?: string) => api.enterIdleRpgBattleArena(enemyId),
+    onSuccess: (next) => {
+      syncState(next);
+      setArenaTransition('entered');
+      const id = window.setTimeout(() => {
+        arenaTimersRef.current = arenaTimersRef.current.filter((t) => t !== id);
+        setArenaTransition('idle');
+      }, 460);
+      arenaTimersRef.current.push(id);
+    },
+    onError: (err) => {
+      clearArenaTimers();
+      setArenaTransition('idle');
+      handleError(err);
+    },
+  });
+
+  const leaveArenaMutation = useMutation({
+    mutationFn: () => api.leaveIdleRpgBattleArena(),
+    onSuccess: (next) => {
+      syncState(next);
+      setArenaTransition('exited');
+      const id = window.setTimeout(() => {
+        arenaTimersRef.current = arenaTimersRef.current.filter((t) => t !== id);
+        setArenaTransition('idle');
+      }, 380);
+      arenaTimersRef.current.push(id);
+    },
+    onError: (err) => {
+      clearArenaTimers();
+      setArenaTransition('idle');
+      handleError(err);
+    },
   });
 
   const equipMutation = useMutation({
@@ -807,13 +1057,26 @@ export function IdleRpgPage() {
     mutationFn: api.restIdleRpg,
     onSuccess: (next) => {
       syncState(next);
+      stopDialogueAudio();
       setStageDialogueNpcId(null);
       setStageQuestId(null);
       setActiveAmbientNpc(null);
       const sleepLabel = formatDurationMinutesShort(next.fatigue_settings.sleep_duration_minutes);
       notify(
-        `Герой лёг спать в городе на ${sleepLabel}. После пробуждения силы и здоровье полностью восстановятся.`,
+        `Герой лёг спать в городе на ${sleepLabel}. Усталость постепенно снижается — вы можете проснуться в любой момент.`,
         'info'
+      );
+    },
+    onError: handleError,
+  });
+
+  const wakeMutation = useMutation({
+    mutationFn: api.wakeIdleRpg,
+    onSuccess: (next) => {
+      syncState(next);
+      notify(
+        `Герой проснулся! Текущая усталость: ${next.hero.fatigue}/${next.hero.max_fatigue}, HP: ${next.hero.hp}/${next.hero.max_hp}.`,
+        'success'
       );
     },
     onError: handleError,
@@ -841,10 +1104,97 @@ export function IdleRpgPage() {
   });
 
   const useConsumableMutation = useMutation({
-    mutationFn: (instanceId: string) => api.useIdleRpgConsumable(instanceId),
+    mutationFn: (payload: string | { instanceId: string; targetNpcId?: string | null }) => {
+      if (typeof payload === 'string') {
+        return api.useIdleRpgConsumable(payload);
+      }
+      return api.useIdleRpgConsumable(payload.instanceId, payload.targetNpcId);
+    },
+    onSuccess: (next, payload) => {
+      syncState(next);
+      const targetNpcId = typeof payload === 'string' ? null : payload.targetNpcId;
+      if (targetNpcId) {
+        const comp = next.companions?.find((c) => c.npc_id === targetNpcId);
+        notify(`Припас использован для спутника «${comp?.name ?? targetNpcId}»!`, 'success');
+      } else {
+        notify('Припас использован — силы восстановлены!', 'success');
+      }
+    },
+    onError: handleError,
+  });
+
+  const recruitCompanionMutation = useMutation({
+    mutationFn: (npcId: string) => api.recruitIdleRpgCompanion(npcId),
+    onSuccess: (next, npcId) => {
+      syncState(next);
+      const npc = world.npcMap[npcId];
+      notify(`«${npc?.name ?? npcId}» присоединился к вашему отряду!`, 'success');
+    },
+    onError: handleError,
+  });
+
+  const dismissCompanionMutation = useMutation({
+    mutationFn: (npcId: string) => api.dismissIdleRpgCompanion(npcId),
+    onSuccess: (next, npcId) => {
+      syncState(next);
+      const npc = world.npcMap[npcId];
+      notify(`«${npc?.name ?? npcId}» покинул отряд. Снаряжение возвращено в рюкзак.`, 'info');
+    },
+    onError: handleError,
+  });
+
+  const equipCompanionMutation = useMutation({
+    mutationFn: ({ npcId, instanceId }: { npcId: string; instanceId: string }) =>
+      api.equipIdleRpgCompanionItem(npcId, instanceId),
+    onSuccess: (next, vars) => {
+      syncState(next);
+      const comp = next.companions?.find((c) => c.npc_id === vars.npcId);
+      notify(`Снаряжение надето на спутника «${comp?.name ?? vars.npcId}».`, 'success');
+    },
+    onError: handleError,
+  });
+
+  const unequipCompanionMutation = useMutation({
+    mutationFn: ({ npcId, slot }: { npcId: string; slot: EquipmentSlot }) =>
+      api.unequipIdleRpgCompanionSlot(npcId, slot),
     onSuccess: (next) => {
       syncState(next);
-      notify('Припас использован — усталость восстановлена!', 'success');
+    },
+    onError: handleError,
+  });
+
+  const saveWalkableBoundsMutation = useMutation({
+    mutationFn: async ({
+      locationId,
+      zoneId,
+      bounds,
+    }: {
+      locationId: string;
+      zoneId: string | null;
+      bounds: RpgWalkableBounds;
+    }) => {
+      const rawLoc = baseWorld.locationMap[locationId];
+      if (!rawLoc) {
+        throw new Error('Локация не найдена в реестре.');
+      }
+      const nextLoc = zoneId
+        ? {
+            ...rawLoc,
+            zones: (rawLoc.zones ?? []).map((z) =>
+              z.id === zoneId ? { ...z, walkableBounds: bounds } : z
+            ),
+          }
+        : {
+            ...rawLoc,
+            walkableBounds: bounds,
+          };
+      return api.upsertAdminIdleRpgEntity('location', nextLoc);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['idle-rpg-world'] });
+      setBoundsEditActive(false);
+      setDraftBounds(null);
+      notify('Рамки передвижения для сцены сохранены!', 'success');
     },
     onError: handleError,
   });
@@ -887,7 +1237,7 @@ export function IdleRpgPage() {
         const loc = world.getLocationByIdStrict(next.hero.location_id);
         const matchingZone = loc?.zones?.find((z) => z.npcIds.includes(acceptedDef.npcId));
         if (matchingZone) {
-          setActiveZoneId(matchingZone.id);
+          setActiveZoneId((prev) => prev ?? matchingZone.id);
         }
       }
       if (acceptedDef?.equipsAllTalismansOnAccept) {
@@ -974,6 +1324,18 @@ export function IdleRpgPage() {
 
   const locationZones = currentLocation.zones ?? [];
   const hasPanoramicZones = locationZones.length > 0;
+  const inBattleArena = Boolean(
+    state?.hero.in_battle_arena &&
+      currentLocation.type === 'hostile' &&
+      !state?.hero.is_sleeping
+  );
+  const activeBattleArena = useMemo(() => {
+    if (currentLocation.type !== 'hostile') return null;
+    return (
+      getBattleArenaById(state?.hero.location_arena_id) ??
+      resolveStickyBattleArena(currentLocation, state?.hero.location_arena_id)
+    );
+  }, [currentLocation, state?.hero.location_arena_id]);
 
   const scrollToStage = useCallback(() => {
     if (typeof window === 'undefined' || !stageSectionRef.current) return;
@@ -991,15 +1353,46 @@ export function IdleRpgPage() {
     }
   }, [isWorldMapOpen, scrollToStage]);
 
-  // Reset zoomed zone & townsfolk speech bubble when changing locations (or focus pending NPC after travel)
+  heroBlockedBySleepOrFatigueRef.current = Boolean(
+    state?.hero.is_sleeping || state?.hero.is_exhausted
+  );
+
+  // Stop any playing dialogue audio whenever all stage dialogue states close
+  const isAnyStageDialogueStateOpen = Boolean(
+    stageCompletion ||
+      stageQuestId ||
+      stageDialogueNpcId ||
+      activeAmbientNpc ||
+      selectedTavernPatron
+  );
   useEffect(() => {
+    if (wasStageDialogueAnyOpenRef.current && !isAnyStageDialogueStateOpen) {
+      stopDialogueAudio();
+    }
+    wasStageDialogueAnyOpenRef.current = isAnyStageDialogueStateOpen;
+  }, [isAnyStageDialogueStateOpen]);
+
+  const latestWorldNpcMapRef = useRef(world.npcMap);
+  latestWorldNpcMapRef.current = world.npcMap;
+  const latestLocationZonesRef = useRef(currentLocation.zones);
+  latestLocationZonesRef.current = currentLocation.zones;
+  const lastVisitedLocationIdRef = useRef<string | null>(null);
+
+  // Reset zoomed zone & townsfolk speech bubble ONLY when actually traveling to a different location
+  useEffect(() => {
+    if (lastVisitedLocationIdRef.current === currentLocation.id) {
+      return;
+    }
+    const isInitialMount = lastVisitedLocationIdRef.current === null;
+    lastVisitedLocationIdRef.current = currentLocation.id;
+
     setNpcShopOverlayOpen(false);
     const pendingNpcId = pendingNpcAfterTravelRef.current;
     if (pendingNpcId) {
-      const pendingNpc = world.npcMap[pendingNpcId];
+      const pendingNpc = latestWorldNpcMapRef.current[pendingNpcId];
       if (pendingNpc && pendingNpc.locationId === currentLocation.id) {
         pendingNpcAfterTravelRef.current = null;
-        const matchingZone = (currentLocation.zones ?? []).find((z) =>
+        const matchingZone = (latestLocationZonesRef.current ?? []).find((z) =>
           z.npcIds.includes(pendingNpcId)
         );
         setActiveZoneId(matchingZone?.id ?? null);
@@ -1009,17 +1402,25 @@ export function IdleRpgPage() {
         setStageCompletion(null);
         setActiveAmbientNpc(null);
         setPanoramaLocked(false);
-        playNpcDialogueOpenSfx(getNpcVoiceTone(pendingNpcId));
+        if (!heroBlockedBySleepOrFatigueRef.current) {
+          playNpcGreetingVoice(pendingNpcId, pendingNpc.greetingAudioUrl);
+        }
         return;
       }
     }
+    if (isInitialMount) {
+      return;
+    }
+    stopDialogueAudio();
+    clearArenaTimers();
+    setArenaTransition('idle');
     setActiveZoneId(null);
     setPanoramaLocked(false);
     setActiveAmbientNpc(null);
     setStageDialogueNpcId(null);
     setStageQuestId(null);
     setStageCompletion(null);
-  }, [currentLocation.id, currentLocation.zones, world.npcMap]);
+  }, [currentLocation.id, playNpcGreetingVoice, clearArenaTimers]);
 
   const activeZone = useMemo(
     () => (activeZoneId ? locationZones.find((z) => z.id === activeZoneId) ?? null : null),
@@ -1087,6 +1488,60 @@ export function IdleRpgPage() {
     isTransitioning: false,
   }));
 
+  const dioramaStageRef = useRef<HTMLDivElement | null>(null);
+  const backdropImgRef = useRef<HTMLImageElement | null>(null);
+  const [dioramaStageSize, setDioramaStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [backdropNaturalSizes, setBackdropNaturalSizes] = useState<
+    Record<string, { width: number; height: number }>
+  >({});
+
+  useEffect(() => {
+    const el = dioramaStageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setDioramaStageSize((prev) =>
+        Math.abs(prev.width - rect.width) > 0.5 || Math.abs(prev.height - rect.height) > 0.5
+          ? { width: rect.width, height: rect.height }
+          : prev
+      );
+    };
+    syncSize();
+    const observer = new ResizeObserver(syncSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [state?.hero.character_created]);
+
+  const recordBackdropNaturalSize = useCallback((url: string, width: number, height: number) => {
+    if (!url || width <= 0 || height <= 0) return;
+    setBackdropNaturalSizes((prev) => {
+      const existing = prev[url];
+      if (existing && existing.width === width && existing.height === height) return prev;
+      return { ...prev, [url]: { width, height } };
+    });
+  }, []);
+
+  useEffect(() => {
+    const img = backdropImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      recordBackdropNaturalSize(sceneCamera.backdropUrl, img.naturalWidth, img.naturalHeight);
+    }
+  }, [sceneCamera.backdropUrl, recordBackdropNaturalSize]);
+
+  const stageBackdropLayout = useMemo(() => {
+    const nat = backdropNaturalSizes[sceneCamera.backdropUrl];
+    return computeStageBackdropLayout({
+      stageWidth: dioramaStageSize.width,
+      stageHeight: dioramaStageSize.height,
+      naturalWidth: nat?.width ?? 0,
+      naturalHeight: nat?.height ?? 0,
+    });
+  }, [backdropNaturalSizes, sceneCamera.backdropUrl, dioramaStageSize.width, dioramaStageSize.height]);
+
   const clearSceneTimers = useCallback(() => {
     for (const id of sceneTimersRef.current) {
       window.clearTimeout(id);
@@ -1102,6 +1557,7 @@ export function IdleRpgPage() {
     const urls = Array.from(
       new Set<string>([
         currentLocation.backdropUrl,
+        ...(activeBattleArena ? [activeBattleArena.backdropUrl] : []),
         ...locationZones.map((z) => z.backdropUrl).filter((u): u is string => Boolean(u)),
       ])
     );
@@ -1124,7 +1580,7 @@ export function IdleRpgPage() {
       timers.forEach((id) => window.clearTimeout(id));
       imgs.length = 0;
     };
-  }, [currentLocation.backdropUrl, locationZones]);
+  }, [currentLocation.backdropUrl, activeBattleArena, locationZones]);
 
   // Collapse completed quests whenever the player switches to another NPC
   useEffect(() => {
@@ -1137,11 +1593,19 @@ export function IdleRpgPage() {
 
   // Cinematic camera transition engine: zoom deeply into building -> swap to dedicated segment scene -> zoom out onto interior
   useEffect(() => {
-    clearSceneTimers();
-
     const locChanged = prevSceneLocationIdRef.current !== currentLocation.id;
     const prevZone = locChanged ? null : prevSceneZoneRef.current;
     const targetZone = activeZone;
+    const prevBackdrop = prevZone?.backdropUrl || currentLocation.backdropUrl;
+    const nextBackdrop = targetZone?.backdropUrl || currentLocation.backdropUrl;
+
+    // Ignore world/NPC metadata refreshes for the exact same zone & backdrop (never interrupt transitions or eject hero)
+    if (!locChanged && prevZone?.id === targetZone?.id && prevBackdrop === nextBackdrop) {
+      prevSceneZoneRef.current = targetZone;
+      return;
+    }
+
+    clearSceneTimers();
 
     prevSceneLocationIdRef.current = currentLocation.id;
     prevSceneZoneRef.current = targetZone;
@@ -1442,17 +1906,24 @@ export function IdleRpgPage() {
     [currentLocation.id, world.npcs]
   );
 
+  const companions = useMemo(() => state?.companions ?? [], [state?.companions]);
+  const companionNpcIdSet = useMemo(
+    () => new Set(companions.map((c) => c.npc_id)),
+    [companions]
+  );
+
   const barAmanNpc = useMemo(() => {
     if (
       currentLocation.id !== 'oakshield_citadel' ||
-      displayedZone?.id !== 'tavern'
+      displayedZone?.id !== 'tavern' ||
+      companionNpcIdSet.has('aman')
     ) {
       return null;
     }
     const tavernIds = displayedZone.npcIds ?? [];
     if (!tavernIds.includes('aman')) return null;
     return world.npcMap['aman'] ?? null;
-  }, [currentLocation.id, displayedZone, world.npcMap]);
+  }, [currentLocation.id, displayedZone, world.npcMap, companionNpcIdSet]);
 
   const stageNpcs = useMemo(() => {
     if (hasPanoramicZones) {
@@ -1460,6 +1931,7 @@ export function IdleRpgPage() {
       return displayedZone.npcIds
         .filter(
           (id) =>
+            !companionNpcIdSet.has(id) &&
             !(
               currentLocation.id === 'oakshield_citadel' &&
               displayedZone.id === 'tavern' &&
@@ -1469,16 +1941,81 @@ export function IdleRpgPage() {
         .map((id) => world.npcMap[id])
         .filter((n): n is NonNullable<typeof n> => Boolean(n));
     }
-    return locationNpcs.slice(0, 2);
-  }, [hasPanoramicZones, displayedZone, locationNpcs, world.npcMap, currentLocation.id]);
+    return locationNpcs.filter((n) => !companionNpcIdSet.has(n.id));
+  }, [hasPanoramicZones, displayedZone, locationNpcs, world.npcMap, currentLocation.id, companionNpcIdSet]);
 
   const stageAmbientNpcs = useMemo(
     () => (displayedZone?.ambientNpcs ? [...displayedZone.ambientNpcs] : []),
     [displayedZone]
   );
 
+  const savedSceneWalkableBounds = useMemo(
+    () => resolveSceneWalkableBounds(currentLocation, displayedZone),
+    [currentLocation, displayedZone]
+  );
+
+  const defaultSceneWalkableBounds = useMemo(
+    () =>
+      displayedZone
+        ? DEFAULT_INTERIOR_WALKABLE_BOUNDS
+        : DEFAULT_PANORAMA_WALKABLE_BOUNDS,
+    [displayedZone]
+  );
+
+  const activeWalkableBounds = boundsEditActive && draftBounds ? draftBounds : savedSceneWalkableBounds;
+
+  // Reset live bounds editor whenever the player moves to another location or zone
+  useEffect(() => {
+    setBoundsEditActive(false);
+    setDraftBounds(null);
+  }, [currentLocation.id, displayedZone?.id]);
+
+  const stageSceneKey = `${currentLocation.id}:${displayedZone?.id ?? 'overview'}`;
+  const companionIdsForStage = useMemo(
+    () => companions.map((c) => c.npc_id),
+    [companions]
+  );
+  const stageNpcIdsForMovement = useMemo(
+    () => [
+      ...stageNpcs.map((n) => n.id),
+      ...stageAmbientNpcs.map((a) => `ambient:${a.id}`),
+    ],
+    [stageNpcs, stageAmbientNpcs]
+  );
+
+  const handleClearPendingStageAction = useCallback(() => {
+    setPendingStageAction(null);
+  }, []);
+
+  const stageMovement = useStageMovement({
+    sceneKey: stageSceneKey,
+    bounds: activeWalkableBounds,
+    isHostile: inBattleArena,
+    companionIds: companionIdsForStage,
+    npcIds: stageNpcIdsForMovement,
+    pausedNpcId:
+      stageDialogueNpcId ?? (activeAmbientNpc ? `ambient:${activeAmbientNpc.id}` : null),
+    disableKeyboard:
+      boundsEditActive ||
+      inBattleArena ||
+      arenaTransition !== 'idle' ||
+      adminModalOpen ||
+      openOverlays.length > 0 ||
+      Boolean(inventoryModalMode) ||
+      Boolean(stageDialogueNpcId) ||
+      Boolean(stageQuestId) ||
+      Boolean(activeAmbientNpc) ||
+      Boolean(selectedTavernPatron) ||
+      Boolean(stageCompletion),
+    onManualMoveInput: handleClearPendingStageAction,
+  });
+
   const handleSelectZone = useCallback(
     (zoneId: string | null) => {
+      if (zoneId === null || zoneId !== activeZoneId) {
+        stopDialogueAudio();
+      }
+      setPendingStageAction(null);
       setActiveZoneId(zoneId);
       setActiveAmbientNpc(null);
       setSelectedTavernPatron(null);
@@ -1499,8 +2036,551 @@ export function IdleRpgPage() {
         setStageDialogueNpcId(null);
       }
     },
-    [locationZones, currentLocation.type, stageDialogueNpcId]
+    [activeZoneId, locationZones, currentLocation.type, stageDialogueNpcId]
   );
+
+  // Connected location exits positioned along the left and right edges of the walkable road
+  const overviewLocationExits = useMemo(() => {
+    if (displayedZone || activeZone) return [];
+    const connectedLocs = currentLocation.connectedLocationIds
+      .map((id) => world.getLocationById(id))
+      .filter((loc): loc is NonNullable<typeof loc> => Boolean(loc));
+    if (connectedLocs.length === 0) return [];
+
+    const leftList: typeof connectedLocs = [];
+    const rightList: typeof connectedLocs = [];
+    for (const dest of connectedLocs) {
+      if (dest.mapPosition.x < currentLocation.mapPosition.x) {
+        leftList.push(dest);
+      } else {
+        rightList.push(dest);
+      }
+    }
+    if (leftList.length === 0 && rightList.length >= 2) {
+      rightList.sort((a, b) => a.minLevel - b.minLevel || a.mapPosition.x - b.mapPosition.x);
+      const moved = rightList.shift();
+      if (moved) leftList.push(moved);
+    } else if (rightList.length === 0 && leftList.length >= 2) {
+      leftList.sort((a, b) => a.mapPosition.x - b.mapPosition.x || a.minLevel - b.minLevel);
+      const moved = leftList.pop();
+      if (moved) rightList.push(moved);
+    }
+
+    leftList.sort((a, b) => a.mapPosition.y - b.mapPosition.y || a.minLevel - b.minLevel);
+    rightList.sort((a, b) => a.mapPosition.y - b.mapPosition.y || a.minLevel - b.minLevel);
+
+    const spanY = Math.max(1, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+    const heroLevel = state?.hero.level ?? 1;
+    const isSleeping = Boolean(state?.hero.is_sleeping);
+    const isExhausted = Boolean(state?.hero.is_exhausted);
+
+    const buildSideExits = (list: typeof connectedLocs, side: 'left' | 'right') => {
+      const count = list.length;
+      return list.map((dest, idx) => {
+        const bandMinY = activeWalkableBounds.minY + (idx / count) * spanY;
+        const bandMaxY = activeWalkableBounds.minY + ((idx + 1) / count) * spanY;
+        const anchorY =
+          count === 1
+            ? activeWalkableBounds.minY + spanY * 0.52
+            : idx === 0
+              ? activeWalkableBounds.minY
+              : idx === count - 1
+                ? activeWalkableBounds.maxY
+                : bandMinY + (bandMaxY - bandMinY) * 0.5;
+        const walkTargetY =
+          count === 1
+            ? activeWalkableBounds.minY + spanY * 0.52
+            : idx === 0
+              ? activeWalkableBounds.minY + spanY * 0.22
+              : idx === count - 1
+                ? activeWalkableBounds.maxY - spanY * 0.22
+                : bandMinY + (bandMaxY - bandMinY) * 0.5;
+        const anchorX = side === 'left' ? activeWalkableBounds.minX : activeWalkableBounds.maxX;
+        const walkTargetX =
+          side === 'left'
+            ? activeWalkableBounds.minX + 0.6
+            : activeWalkableBounds.maxX - 0.6;
+
+        let blockReason: string | null = null;
+        if (isSleeping) {
+          blockReason = 'Герой спит — разбудите его, чтобы отправиться в путь.';
+        } else if (heroLevel < dest.minLevel) {
+          blockReason = `Локация «${dest.name}» открывается с ${dest.minLevel} уровня.`;
+        } else if (dest.type === 'hostile' && isExhausted) {
+          blockReason =
+            'Вы слишком устали для враждебной локации — отдохните в городе или используйте припас.';
+        }
+
+        return {
+          key: `${currentLocation.id}:${dest.id}`,
+          location: dest,
+          side,
+          idx,
+          count,
+          bandMinY,
+          bandMaxY,
+          anchorX,
+          anchorY,
+          walkTargetX,
+          walkTargetY,
+          blockReason,
+        };
+      });
+    };
+
+    return [...buildSideExits(leftList, 'left'), ...buildSideExits(rightList, 'right')];
+  }, [
+    displayedZone,
+    activeZone,
+    currentLocation,
+    world,
+    activeWalkableBounds,
+    state?.hero.level,
+    state?.hero.is_sleeping,
+    state?.hero.is_exhausted,
+  ]);
+
+  const interiorCornerExits = useMemo(() => {
+    if (!hasPanoramicZones || !displayedZone) return [];
+    const spanY = Math.max(1, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+    const cornerY = Math.max(
+      activeWalkableBounds.minY,
+      activeWalkableBounds.maxY - Math.min(1.2, spanY * 0.12)
+    );
+    return [
+      {
+        corner: 'left' as const,
+        anchorX: activeWalkableBounds.minX,
+        anchorY: activeWalkableBounds.maxY,
+        walkTargetX: activeWalkableBounds.minX + 0.8,
+        walkTargetY: cornerY,
+      },
+    ];
+  }, [hasPanoramicZones, displayedZone, activeWalkableBounds]);
+
+  const startApproachToZone = useCallback(
+    (zone: LocationZoneDefinition) => {
+      if (
+        boundsEditActive ||
+        sceneCamera.isTransitioning ||
+        travelMutation.isPending
+      ) {
+        return;
+      }
+      const hotspotCenterX = zone.hotspot.left + zone.hotspot.width / 2;
+      const targetX = Math.max(
+        activeWalkableBounds.minX,
+        Math.min(activeWalkableBounds.maxX, hotspotCenterX)
+      );
+      const spanY = Math.max(1, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+      const targetY = Math.min(
+        activeWalkableBounds.maxY,
+        activeWalkableBounds.minY + Math.min(2.2, spanY * 0.28)
+      );
+      setPendingStageAction({
+        type: 'enter_zone',
+        zoneId: zone.id,
+        zoneName: zone.name,
+        targetX,
+        targetY,
+      });
+      stageMovement.walkHeroTo(targetX, targetY, {
+        allowFullWidth: true,
+        speedMultiplier: 1.45,
+      });
+    },
+    [
+      boundsEditActive,
+      sceneCamera.isTransitioning,
+      travelMutation.isPending,
+      activeWalkableBounds,
+      stageMovement,
+    ]
+  );
+
+  const startWalkToZoneExit = useCallback(
+    (corner: 'left' | 'right') => {
+      if (
+        boundsEditActive ||
+        sceneCamera.isTransitioning ||
+        travelMutation.isPending
+      ) {
+        return;
+      }
+      const target = interiorCornerExits.find((c) => c.corner === corner);
+      if (!target) return;
+      setPendingStageAction({
+        type: 'exit_zone',
+        targetX: target.walkTargetX,
+        targetY: target.walkTargetY,
+      });
+      stageMovement.walkHeroTo(target.walkTargetX, target.walkTargetY, {
+        allowFullWidth: true,
+        speedMultiplier: 1.45,
+      });
+    },
+    [
+      boundsEditActive,
+      sceneCamera.isTransitioning,
+      travelMutation.isPending,
+      interiorCornerExits,
+      stageMovement,
+    ]
+  );
+
+  const startWalkToLocationExit = useCallback(
+    (exit: (typeof overviewLocationExits)[number]) => {
+      if (
+        boundsEditActive ||
+        sceneCamera.isTransitioning ||
+        travelMutation.isPending
+      ) {
+        return;
+      }
+      if (exit.blockReason) {
+        notify(exit.blockReason, 'info');
+        return;
+      }
+      setPendingStageAction({
+        type: 'travel_location',
+        locationId: exit.location.id,
+        locationName: exit.location.name,
+        targetX: exit.walkTargetX,
+        targetY: exit.walkTargetY,
+      });
+      stageMovement.walkHeroTo(exit.walkTargetX, exit.walkTargetY, {
+        allowFullWidth: true,
+        speedMultiplier: 1.45,
+      });
+    },
+    [
+      boundsEditActive,
+      sceneCamera.isTransitioning,
+      travelMutation.isPending,
+      notify,
+      stageMovement,
+    ]
+  );
+
+  // Clickable enemies patrolling the general hostile location (before entering Battle Arena)
+  const overworldEnemies = useMemo(() => {
+    if (currentLocation.type !== 'hostile' || inBattleArena) return [];
+    const sourceIds =
+      displayedZone?.enemyIds && displayedZone.enemyIds.length > 0
+        ? displayedZone.enemyIds
+        : currentLocation.enemyIds;
+    const uniqueEnemies: EnemyDefinition[] = [];
+    const seen = new Set<string>();
+    for (const id of sourceIds) {
+      if (seen.has(id)) continue;
+      const def = world.enemyMap[id];
+      if (def) {
+        seen.add(id);
+        uniqueEnemies.push(def);
+      }
+    }
+    const spanX = Math.max(8, activeWalkableBounds.maxX - activeWalkableBounds.minX);
+    const spanY = Math.max(4, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+    const count = uniqueEnemies.length;
+    const ySlots = count === 1 ? [0.64] : count === 2 ? [0.46, 0.78] : [0.42, 0.78, 0.56];
+    return uniqueEnemies.map((enemy, idx) => {
+      const xRatio =
+        count === 1
+          ? 0.72
+          : count === 2
+            ? idx === 0
+              ? 0.62
+              : 0.81
+            : 0.54 + (idx / Math.max(1, count - 1)) * 0.29;
+      const yRatio = ySlots[idx % ySlots.length];
+      return {
+        enemy,
+        x: activeWalkableBounds.minX + spanX * xRatio,
+        y: activeWalkableBounds.minY + spanY * yRatio,
+      };
+    });
+  }, [
+    currentLocation.type,
+    currentLocation.enemyIds,
+    inBattleArena,
+    displayedZone,
+    world.enemyMap,
+    activeWalkableBounds,
+  ]);
+
+  const beginEnterBattleArena = useCallback(
+    (enemyId: string) => {
+      if (
+        arenaTransition !== 'idle' ||
+        enterArenaMutation.isPending ||
+        leaveArenaMutation.isPending
+      ) {
+        return;
+      }
+      stopDialogueAudio();
+      clearArenaTimers();
+      setStageDialogueNpcId(null);
+      setStageQuestId(null);
+      setStageCompletion(null);
+      setActiveAmbientNpc(null);
+      setArenaTransition('entering');
+      playCombatVfxSfx('sword_slash');
+      const id = window.setTimeout(() => {
+        arenaTimersRef.current = arenaTimersRef.current.filter((t) => t !== id);
+        enterArenaMutation.mutate(enemyId);
+      }, 290);
+      arenaTimersRef.current.push(id);
+    },
+    [
+      arenaTransition,
+      enterArenaMutation,
+      leaveArenaMutation.isPending,
+      clearArenaTimers,
+    ]
+  );
+
+  const handleLeaveBattleArena = useCallback(() => {
+    if (
+      !inBattleArena ||
+      arenaTransition !== 'idle' ||
+      leaveArenaMutation.isPending ||
+      enterArenaMutation.isPending
+    ) {
+      return;
+    }
+    clearCombatTimers();
+    clearArenaTimers();
+    setArenaTransition('exiting');
+    playDialogueSceneSfx();
+    const id = window.setTimeout(() => {
+      arenaTimersRef.current = arenaTimersRef.current.filter((t) => t !== id);
+      leaveArenaMutation.mutate();
+    }, 290);
+    arenaTimersRef.current.push(id);
+  }, [
+    inBattleArena,
+    arenaTransition,
+    leaveArenaMutation,
+    enterArenaMutation.isPending,
+    clearCombatTimers,
+    clearArenaTimers,
+  ]);
+
+  const startApproachToEnemy = useCallback(
+    (enemy: EnemyDefinition, enemyX: number, enemyY: number) => {
+      if (
+        boundsEditActive ||
+        sceneCamera.isTransitioning ||
+        travelMutation.isPending ||
+        inBattleArena ||
+        arenaTransition !== 'idle' ||
+        enterArenaMutation.isPending ||
+        leaveArenaMutation.isPending
+      ) {
+        return;
+      }
+      if (state?.hero.is_sleeping) {
+        notify('Герой спит — разбудите его, чтобы сражаться.', 'info');
+        return;
+      }
+      if (state?.hero.is_exhausted) {
+        notify(
+          'Усталость заполнена — отдохните в мирном городе или используйте припас из рюкзака.',
+          'info'
+        );
+        return;
+      }
+      const targetX = Math.max(
+        activeWalkableBounds.minX + 3,
+        Math.min(activeWalkableBounds.maxX - 3, enemyX - 10.5)
+      );
+      const targetY = Math.max(
+        activeWalkableBounds.minY,
+        Math.min(activeWalkableBounds.maxY, enemyY)
+      );
+      setPendingStageAction({
+        type: 'engage_enemy',
+        enemyId: enemy.id,
+        enemyName: enemy.name,
+        targetX,
+        targetY,
+      });
+      stageMovement.walkHeroTo(targetX, targetY, {
+        allowFullWidth: true,
+        speedMultiplier: 1.55,
+      });
+    },
+    [
+      boundsEditActive,
+      sceneCamera.isTransitioning,
+      travelMutation.isPending,
+      inBattleArena,
+      arenaTransition,
+      enterArenaMutation.isPending,
+      leaveArenaMutation.isPending,
+      state?.hero.is_sleeping,
+      state?.hero.is_exhausted,
+      activeWalkableBounds,
+      notify,
+      stageMovement,
+    ]
+  );
+
+  // Reset scene transition guards when switching scene, leaving arena, or finishing camera transition
+  useEffect(() => {
+    setPendingStageAction(null);
+    triggeredTransitionKeyRef.current = null;
+    blockedEdgeWarnKeyRef.current = null;
+    sceneReadyAtRef.current = Date.now();
+  }, [stageSceneKey, inBattleArena]);
+
+  useEffect(() => {
+    if (!sceneCamera.isTransitioning) {
+      sceneReadyAtRef.current = Date.now();
+    }
+  }, [sceneCamera.isTransitioning]);
+
+  const stageOverlayOrDialogueActive = Boolean(
+    stageCompletion ||
+      stageQuestId ||
+      stageDialogueNpcId ||
+      (activeAmbientNpc && activeZone) ||
+      (selectedTavernPatron &&
+        currentLocation.id === 'oakshield_citadel' &&
+        activeZone?.id === 'tavern')
+  );
+
+  // Handle arrival for explicit walk-up goals AND manual WASD/click walking into corner/edge exits
+  useEffect(() => {
+    if (
+      !state?.hero.character_created ||
+      sceneCamera.isTransitioning ||
+      boundsEditActive ||
+      inBattleArena ||
+      arenaTransition !== 'idle' ||
+      stageOverlayOrDialogueActive ||
+      hasBlockingModalOpen ||
+      isWorldMapOpen ||
+      travelMutation.isPending ||
+      enterArenaMutation.isPending ||
+      leaveArenaMutation.isPending
+    ) {
+      return;
+    }
+
+    const heroPos = stageMovement.heroPos;
+
+    // 1. Explicit click-triggered walk-up / exit approach / enemy engagement
+    if (pendingStageAction) {
+      const dist = Math.hypot(
+        heroPos.x - pendingStageAction.targetX,
+        heroPos.y - pendingStageAction.targetY
+      );
+      if (dist <= 3.2 || (!heroPos.isMoving && dist <= 5.2)) {
+        const action = pendingStageAction;
+        setPendingStageAction(null);
+        if (action.type === 'engage_enemy') {
+          beginEnterBattleArena(action.enemyId);
+          return;
+        }
+        if (triggeredTransitionKeyRef.current === stageSceneKey) {
+          return;
+        }
+        triggeredTransitionKeyRef.current = stageSceneKey;
+        if (action.type === 'enter_zone') {
+          handleSelectZone(action.zoneId);
+        } else if (action.type === 'exit_zone') {
+          handleSelectZone(null);
+        } else if (action.type === 'travel_location') {
+          travelMutation.mutate(action.locationId);
+        }
+      }
+      return;
+    }
+
+    // 2. Manual WASD / floor-click proximity into corners or world road exits
+    if (!stageMovement.hasMoved || Date.now() - sceneReadyAtRef.current < 420) {
+      return;
+    }
+
+    const spanX = Math.max(1, activeWalkableBounds.maxX - activeWalkableBounds.minX);
+    const spanY = Math.max(1, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+
+    // 2a. Internal sub-zone bottom-left corner exit back to overview
+    if (hasPanoramicZones && displayedZone) {
+      const cornerPadX = Math.min(4.2, spanX * 0.08);
+      const cornerPadY = Math.min(5.2, spanY * 0.34);
+      const inBottomLeft =
+        heroPos.x <= activeWalkableBounds.minX + cornerPadX &&
+        heroPos.y >= activeWalkableBounds.maxY - cornerPadY;
+      if (inBottomLeft && triggeredTransitionKeyRef.current !== stageSceneKey) {
+        triggeredTransitionKeyRef.current = stageSceneKey;
+        handleSelectZone(null);
+      }
+      return;
+    }
+
+    // 2b. Overview road left/right edge portal transition between world locations
+    if (!displayedZone && !activeZone && overviewLocationExits.length > 0) {
+      const edgePadX = Math.min(2.6, spanX * 0.055);
+      const hitLeft = heroPos.x <= activeWalkableBounds.minX + edgePadX;
+      const hitRight = heroPos.x >= activeWalkableBounds.maxX - edgePadX;
+
+      if (hitLeft || hitRight) {
+        const hitSide = hitLeft ? 'left' : 'right';
+        const sideExits = overviewLocationExits.filter((ex) => ex.side === hitSide);
+        const matched =
+          sideExits.length === 1
+            ? sideExits[0]
+            : sideExits.find(
+                (ex, idx) =>
+                  heroPos.y >= ex.bandMinY - (idx === 0 ? 1 : 0) &&
+                  heroPos.y <= ex.bandMaxY + (idx === sideExits.length - 1 ? 1 : 0)
+              ) ?? sideExits[0];
+
+        if (matched) {
+          if (matched.blockReason) {
+            if (blockedEdgeWarnKeyRef.current !== matched.key) {
+              blockedEdgeWarnKeyRef.current = matched.key;
+              notify(matched.blockReason, 'info');
+            }
+          } else if (triggeredTransitionKeyRef.current !== stageSceneKey) {
+            triggeredTransitionKeyRef.current = stageSceneKey;
+            travelMutation.mutate(matched.location.id);
+          }
+          return;
+        }
+      }
+
+      if (blockedEdgeWarnKeyRef.current !== null) {
+        blockedEdgeWarnKeyRef.current = null;
+      }
+    }
+  }, [
+    state?.hero.character_created,
+    sceneCamera.isTransitioning,
+    boundsEditActive,
+    inBattleArena,
+    arenaTransition,
+    stageOverlayOrDialogueActive,
+    hasBlockingModalOpen,
+    isWorldMapOpen,
+    travelMutation,
+    enterArenaMutation.isPending,
+    leaveArenaMutation.isPending,
+    stageMovement.heroPos,
+    stageMovement.hasMoved,
+    pendingStageAction,
+    stageSceneKey,
+    activeWalkableBounds,
+    hasPanoramicZones,
+    displayedZone,
+    activeZone,
+    overviewLocationExits,
+    beginEnterBattleArena,
+    handleSelectZone,
+    notify,
+  ]);
 
   const handleFocusNpc = useCallback(
     (npcId: string, openInStage = true) => {
@@ -1515,10 +2595,13 @@ export function IdleRpgPage() {
         setStageDialogueNpcId(npcId);
         setStageQuestId(null);
         setStageCompletion(null);
-        playNpcDialogueOpenSfx(getNpcVoiceTone(npcId));
+        if (!heroBlockedBySleepOrFatigueRef.current) {
+          const targetNpc = world.npcMap[npcId];
+          playNpcGreetingVoice(npcId, targetNpc?.greetingAudioUrl);
+        }
       }
     },
-    [locationZones]
+    [locationZones, world.npcMap, playNpcGreetingVoice]
   );
 
   const activeNpc = useMemo(() => {
@@ -1533,7 +2616,7 @@ export function IdleRpgPage() {
     const map: Partial<Record<EquipmentSlot, IdleRpgStateDTO['inventory'][number]>> = {};
     if (!state) return map;
     for (const item of state.inventory) {
-      if (item.equipped_slot) {
+      if (item.equipped_slot && !item.companion_npc_id) {
         map[item.equipped_slot] = item;
       }
     }
@@ -1577,24 +2660,8 @@ export function IdleRpgPage() {
     return world.enemyMap[currentLocation.enemyIds[idx]] ?? null;
   }, [currentLocation, state?.active_combat, state?.hero.battles_won, world.enemyMap]);
 
-  // Auto-glide panoramic camera onto the active enemy's hunting zone in hostile locations
-  useEffect(() => {
-    if (
-      currentLocation.type !== 'hostile' ||
-      !stageEnemy ||
-      locationZones.length === 0 ||
-      panoramaLocked
-    ) {
-      return;
-    }
-    const enemyZone = locationZones.find((z) => z.enemyIds?.includes(stageEnemy.id));
-    if (enemyZone) {
-      setActiveZoneId(enemyZone.id);
-    }
-  }, [currentLocation.type, stageEnemy, locationZones, panoramaLocked]);
-
   const activeCombat =
-    currentLocation.type === 'hostile' &&
+    inBattleArena &&
     state?.active_combat &&
     currentLocation.enemyIds.includes(state.active_combat.enemy_id)
       ? state.active_combat
@@ -1609,10 +2676,10 @@ export function IdleRpgPage() {
     );
   }, [state]);
 
-  // Reset active battle animations cleanly when leaving a hostile zone or falling asleep
+  // Reset active battle animations cleanly when outside Battle Arena or falling asleep
   useEffect(() => {
     if (
-      currentLocation.type !== 'hostile' ||
+      !inBattleArena ||
       state?.hero.is_sleeping ||
       state?.hero.is_exhausted
     ) {
@@ -1625,13 +2692,13 @@ export function IdleRpgPage() {
     }
   }, [
     currentLocation.id,
-    currentLocation.type,
+    inBattleArena,
     state?.hero.is_sleeping,
     state?.hero.is_exhausted,
     clearCombatTimers,
   ]);
 
-  // Trigger full choreographed battle VFX on every real server combat tick
+  // Trigger full choreographed battle VFX on every real server combat tick inside Battle Arena
   useEffect(() => {
     if (!state || !state.hero.character_created) return;
 
@@ -1661,7 +2728,7 @@ export function IdleRpgPage() {
 
     if (
       (!logChanged && !winsIncreased && !roundChanged) ||
-      currentLocation.type !== 'hostile' ||
+      !inBattleArena ||
       state.hero.is_sleeping ||
       state.hero.is_exhausted
     ) {
@@ -1688,18 +2755,19 @@ export function IdleRpgPage() {
   }, [
     state,
     latestCombatLog,
-    currentLocation.type,
+    inBattleArena,
     equippedBySlot.weapon,
     stageEnemy,
     triggerCombatBeats,
   ]);
 
-  // Lively mid-round skirmish animations during active hostile combat between 6s server ticks
+  // Lively mid-round skirmish animations strictly inside the active Battle Arena
   useEffect(() => {
     if (
       !state ||
       !state.hero.character_created ||
-      currentLocation.type !== 'hostile' ||
+      !inBattleArena ||
+      arenaTransition !== 'idle' ||
       !stageEnemy ||
       state.hero.is_sleeping ||
       state.hero.is_exhausted ||
@@ -1738,7 +2806,8 @@ export function IdleRpgPage() {
     state?.hero.is_sleeping,
     state?.hero.is_exhausted,
     currentLocation.id,
-    currentLocation.type,
+    inBattleArena,
+    arenaTransition,
     stageEnemy,
     equippedBySlot.weapon,
     hasBlockingModalOpen,
@@ -1797,7 +2866,7 @@ export function IdleRpgPage() {
   const sleepProgressPct = hero.is_sleeping
     ? Math.max(0, Math.min(100, Math.round(((liveSleepTotalMs - liveSleepRemainingMs) / liveSleepTotalMs) * 100)))
     : 0;
-  const needsRest = hero.fatigue < hero.max_fatigue || hero.hp < hero.max_hp;
+  const needsRest = hero.fatigue > 0 || hero.hp < hero.max_hp;
   const bagConsumablesCount = bagItems.filter(
     (item) => item.item_kind === 'consumable' && Boolean(item.consumable)
   ).length;
@@ -1805,12 +2874,6 @@ export function IdleRpgPage() {
 
   const heldTalismanIds = hero.held_talisman_ids ?? [];
   const vaultedTalismanIds = hero.vaulted_talisman_ids ?? [];
-  const heldTalismans = heldTalismanIds
-    .map((id) => getTalismanById(id))
-    .filter((t): t is NonNullable<typeof t> => Boolean(t));
-  const allTwelveTalismansHeld = heldTalismans.length === RPG_TALISMAN_LIST.length;
-  const combinedTalismanBonuses =
-    heldTalismanIds.length > 0 ? sumTalismanBonuses(heldTalismanIds) : null;
 
   const talismanStoryQuests = world.quests
     .filter((q) => q.storylineId === 'twelve_seals')
@@ -1910,7 +2973,9 @@ export function IdleRpgPage() {
     });
 
   const stageDialogueNpc =
-    stageDialogueNpcId && locationNpcs.some((n) => n.id === stageDialogueNpcId)
+    stageDialogueNpcId &&
+    (locationNpcs.some((n) => n.id === stageDialogueNpcId) ||
+      companionNpcIdSet.has(stageDialogueNpcId))
       ? world.npcMap[stageDialogueNpcId] ?? null
       : null;
 
@@ -1945,15 +3010,23 @@ export function IdleRpgPage() {
 
   const isBusy =
     travelMutation.isPending ||
+    enterArenaMutation.isPending ||
+    leaveArenaMutation.isPending ||
     equipMutation.isPending ||
     unequipMutation.isPending ||
     sellMutation.isPending ||
     buyMutation.isPending ||
     restMutation.isPending ||
+    wakeMutation.isPending ||
     talkMutation.isPending ||
     useConsumableMutation.isPending ||
     acceptQuestMutation.isPending ||
-    chooseQuestMutation.isPending;
+    chooseQuestMutation.isPending ||
+    recruitCompanionMutation.isPending ||
+    dismissCompanionMutation.isPending ||
+    equipCompanionMutation.isPending ||
+    unequipCompanionMutation.isPending ||
+    saveWalkableBoundsMutation.isPending;
 
   return (
     <div className="space-y-6 pb-10">
@@ -2019,7 +3092,7 @@ export function IdleRpgPage() {
             </p>
             <p className="text-[#C7C2B8]">
               {latestIdleReport.woke_up_from_sleep &&
-                `Усталость (${hero.max_fatigue}/${hero.max_fatigue}) и здоровье (${hero.max_hp}/${hero.max_hp} HP) полностью восстановлены!`}
+                `Усталость полностью снята (0/${hero.max_fatigue}), здоровье (${hero.max_hp}/${hero.max_hp} HP) восстановлено!`}
               {latestIdleReport.battles_won > 0 && `Побед в бою: ${latestIdleReport.battles_won} · `}
               {latestIdleReport.xp_gained > 0 && `+${latestIdleReport.xp_gained} XP · `}
               {latestIdleReport.gold_gained > 0 && `+${latestIdleReport.gold_gained} золота`}
@@ -2031,7 +3104,7 @@ export function IdleRpgPage() {
               {latestIdleReport.retreated_to_town &&
                 ' · Герой отступил в Дубовый Щит для восстановления сил.'}
               {latestIdleReport.exhausted_in_combat &&
-                ' · Усталость закончилась — герой остановил охоту. Вернитесь в мирный город, чтобы лечь спать.'}
+                ' · Шкала усталости заполнена — герой остановил охоту. Вернитесь в мирный город, чтобы отдохнуть.'}
             </p>
           </div>
           <button
@@ -2058,14 +3131,26 @@ export function IdleRpgPage() {
                   Герой спит в «{currentLocation.name}»
                 </p>
                 <p className="text-xs text-[#A5B4FC]/85">
-                  Во время сна действия, охота и переходы приостановлены. После пробуждения
-                  усталость и здоровье восстановятся на 100%.
+                  Во сне усталость постепенно снимается (сейчас {hero.fatigue} / {hero.max_fatigue}),
+                  а здоровье восстанавливается. Вы можете проснуться в любой момент и продолжить путь
+                  с уже сброшенной усталостью.
                 </p>
               </div>
             </div>
-            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#818CF8]/35 bg-[#0C0D1A] text-xs sm:text-sm font-mono tabular-nums text-[#C7D2FE] whitespace-nowrap shrink-0">
-              <Clock className="w-4 h-4 text-[#818CF8]" />
-              <span>До пробуждения: {formatCountdownRu(liveSleepRemainingMs)}</span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#818CF8]/35 bg-[#0C0D1A] text-xs sm:text-sm font-mono tabular-nums text-[#C7D2FE] whitespace-nowrap">
+                <Clock className="w-4 h-4 text-[#818CF8]" />
+                <span>До полного сна: {formatCountdownRu(liveSleepRemainingMs)}</span>
+              </div>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => wakeMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Sun className="w-4 h-4" />
+                <span>Проснуться</span>
+              </button>
             </div>
           </div>
           <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -2077,7 +3162,7 @@ export function IdleRpgPage() {
         </div>
       )}
 
-      {/* Exhausted Warning Banner (Fatigue === 0) */}
+      {/* Exhausted Warning Banner (Fatigue >= max_fatigue) */}
       {!hero.is_sleeping && hero.is_exhausted && (
         <div className="rounded-2xl border border-[#F59E0B]/45 bg-[#1F170E] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -2086,12 +3171,12 @@ export function IdleRpgPage() {
             </div>
             <div className="space-y-0.5">
               <p className="text-sm font-semibold text-[#FDE68A]">
-                Усталость закончилась (0 / {hero.max_fatigue})
+                Усталость заполнена ({hero.fatigue} / {hero.max_fatigue})
               </p>
               <p className="text-xs text-[#E7CFA0]/85 leading-relaxed">
-                Герой истощён и не может сражаться, говорить с NPC, торговать или выполнять
-                задания. Отправляйтесь в мирный город, чтобы лечь спать ({sleepDurationLabel}),
-                или используйте припас из рюкзака.
+                Герой полностью устал и не может сражаться, говорить с NPC, торговать или выполнять
+                задания. Отправляйтесь в мирный город, чтобы лечь спать ({sleepDurationLabel}) или
+                передохнуть, либо используйте припас из рюкзака.
               </p>
             </div>
           </div>
@@ -2099,12 +3184,7 @@ export function IdleRpgPage() {
             {bagConsumablesCount > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setInvKindFilter('consumable');
-                  setInvSlotFilter('all');
-                  setInvLocationFilter('bag');
-                  setInventoryModalMode({ kind: 'all' });
-                }}
+                onClick={() => openOverlay('party')}
                 className="px-3 py-2 rounded-lg border border-[#22C55E]/45 bg-[#10241A] hover:bg-[#143022] text-xs font-semibold text-[#86EFAC] whitespace-nowrap cursor-pointer"
               >
                 Припасы в рюкзаке ({bagConsumablesCount})
@@ -2128,7 +3208,7 @@ export function IdleRpgPage() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
                 <Moon className="w-3.5 h-3.5" />
-                <span>В Дубовый Щит (лечь спать)</span>
+                <span>В Дубовый Щит (отдохнуть)</span>
               </button>
             )}
           </div>
@@ -2141,8 +3221,8 @@ export function IdleRpgPage() {
         className="relative rounded-2xl border border-[#D4A853]/25 bg-[#101116] overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
       >
         {/* Top Stage Status Strip */}
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 sm:px-6 py-3 bg-[#0B0B0E]/85 border-b border-white/[0.08] text-xs sm:text-sm">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 sm:px-4 py-1.5 bg-[#0B0B0E]/85 border-b border-white/[0.08] text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
             <span className="font-semibold text-[#F5F3EE]">{currentLocation.name}</span>
             <span aria-hidden="true" className="text-white/20">
               ·
@@ -2161,10 +3241,12 @@ export function IdleRpgPage() {
               {hero.is_sleeping
                 ? `Сон в городе (${formatCountdownRu(liveSleepRemainingMs)})`
                 : hero.is_exhausted
-                  ? 'Истощён · нужен сон'
+                  ? 'Усталость 100% · нужен отдых'
                   : currentLocation.type === 'peaceful'
                     ? 'Мирная зона'
-                    : 'Враждебная зона · Автобой'}
+                    : inBattleArena
+                      ? 'Боевая арена · Бой'
+                      : 'Опасная зона · Вне боя'}
             </span>
             <span aria-hidden="true" className="text-white/20">
               ·
@@ -2174,7 +3256,18 @@ export function IdleRpgPage() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hero.is_sleeping && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => wakeMutation.mutate()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[11px] sm:text-xs font-semibold text-[#0B0B0E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span>Проснуться</span>
+              </button>
+            )}
             {!isOverlayOpen('locations') && (
               <button
                 type="button"
@@ -2182,7 +3275,7 @@ export function IdleRpgPage() {
                   openOverlay('locations');
                   setLocationsView('map');
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 hover:bg-[#D4A853]/20 text-xs text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 hover:bg-[#D4A853]/20 text-[11px] sm:text-xs text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MapIcon className="w-3.5 h-3.5" />
                 <span>Карта</span>
@@ -2193,7 +3286,7 @@ export function IdleRpgPage() {
               onClick={handleToggleSfx}
               title={sfxMuted ? 'Включить звуковые эффекты' : 'Выключить звуковые эффекты'}
               aria-label={sfxMuted ? 'Включить звуковые эффекты' : 'Выключить звуковые эффекты'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] sm:text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 sfxMuted
                   ? 'border-white/10 bg-white/[0.02] text-[#7D7971] hover:text-[#D5D1C8]'
                   : 'border-[#D4A853]/35 bg-[#D4A853]/10 hover:bg-[#D4A853]/18 text-[#F5E0A8]'
@@ -2206,7 +3299,7 @@ export function IdleRpgPage() {
               type="button"
               disabled={tickMutation.isPending}
               onClick={() => tickMutation.mutate()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-xs text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-[11px] sm:text-xs text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${tickMutation.isPending ? 'animate-spin' : ''}`}
@@ -2216,9 +3309,12 @@ export function IdleRpgPage() {
             <button
               type="button"
               disabled={isPortalTransitioning}
-              onClick={startReturnToDenPortal}
+              onClick={() => {
+                stopDialogueAudio();
+                startReturnToDenPortal();
+              }}
               title="Вернуться в берлогу через очаг"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#F97316]/45 bg-[#F97316]/12 hover:bg-[#F97316]/24 disabled:opacity-50 text-xs font-medium text-[#FED7AA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#F97316]/45 bg-[#F97316]/12 hover:bg-[#F97316]/24 disabled:opacity-50 text-[11px] sm:text-xs font-medium text-[#FED7AA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Flame className="w-3.5 h-3.5 text-[#FB923C]" />
               <span>В берлогу</span>
@@ -2226,8 +3322,9 @@ export function IdleRpgPage() {
           </div>
         </div>
 
-        {/* Panoramic Zone Switcher Strip (when location has zoomable sub-zones) */}
-        {hasPanoramicZones && (
+        <div className="relative">
+        {/* Panoramic Zone Switcher Strip (when location has zoomable sub-zones and not in Battle Arena) */}
+        {hasPanoramicZones && !inBattleArena && (
           <div className="relative z-10 flex items-center gap-1.5 px-4 sm:px-6 py-2 bg-[#0F1016] border-b border-white/[0.07] overflow-x-auto">
             <button
               type="button"
@@ -2243,15 +3340,23 @@ export function IdleRpgPage() {
             </button>
             {locationZones.map((zone) => {
               const isSelected = activeZone?.id === zone.id;
+              const isApproaching =
+                pendingStageAction?.type === 'enter_zone' && pendingStageAction.zoneId === zone.id;
               const zoneHasTurnIn = zone.npcIds.some((id) => npcHasTurnInQuest(id));
               const zoneHasNewQuest = zone.npcIds.some((id) => npcHasReadyQuest(id));
               return (
                 <button
                   key={zone.id}
                   type="button"
-                  onClick={() => handleSelectZone(zone.id)}
+                  onClick={() => {
+                    if (!activeZone && !displayedZone) {
+                      startApproachToZone(zone);
+                    } else {
+                      handleSelectZone(zone.id);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                    isSelected
+                    isSelected || isApproaching
                       ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E0A8]'
                       : 'border-white/10 bg-white/[0.03] text-[#B5B0A6] hover:border-white/25 hover:text-[#F5F3EE]'
                   }`}
@@ -2273,13 +3378,10 @@ export function IdleRpgPage() {
           </div>
         )}
 
-        {/* Pixel Diorama Canvas */}
+        {/* Pixel Diorama Canvas (expanded canonical stage height for spacious internal windows) */}
         <div
-          className={`relative w-full overflow-hidden bg-[#0B0B0E] [container-type:size] ${
-            hasPanoramicZones
-              ? 'h-[300px] sm:h-[370px] lg:h-[410px]'
-              : 'h-[280px] sm:h-[330px]'
-          }`}
+          ref={dioramaStageRef}
+          className={`relative w-full overflow-hidden bg-[#0B0B0E] [container-type:size] ${ELDORIA_STAGE_SPEC.stageHeightClassName}`}
         >
           {/* Inner Stage Shake Layer (keeps outer rounded overflow crisp with zero remounts) */}
           <div
@@ -2299,56 +3401,102 @@ export function IdleRpgPage() {
             className="absolute inset-0 will-change-transform"
             style={cameraTransformStyle}
           >
-            <img
-              src={sceneCamera.backdropUrl}
-              alt={displayedZone ? `${currentLocation.name} — ${displayedZone.name}` : currentLocation.name}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-bottom select-none"
-              draggable={false}
-              style={{ imageRendering: 'pixelated' }}
-            />
+            <div
+              className={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? 'absolute inset-x-0 overflow-hidden'
+                  : 'absolute inset-0'
+              }
+              style={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? {
+                      top: `${stageBackdropLayout.artworkTopPx}px`,
+                      height: `${stageBackdropLayout.artworkHeightPx}px`,
+                    }
+                  : undefined
+              }
+            >
+              <img
+                ref={backdropImgRef}
+                src={sceneCamera.backdropUrl}
+                alt={displayedZone ? `${currentLocation.name} — ${displayedZone.name}` : currentLocation.name}
+                referrerPolicy="no-referrer"
+                onLoad={(e) => {
+                  const { naturalWidth, naturalHeight } = e.currentTarget;
+                  recordBackdropNaturalSize(sceneCamera.backdropUrl, naturalWidth, naturalHeight);
+                }}
+                className="w-full h-full object-cover object-center select-none"
+                draggable={false}
+                style={{ imageRendering: 'pixelated' }}
+              />
 
-            {/* Clickable Building Hotspots in Full-Panorama Overview */}
-            {hasPanoramicZones &&
-              sceneCamera.mode === 'panorama' &&
-              !activeZone &&
-              !sceneCamera.isTransitioning && (
-              <div className="absolute inset-0 z-10">
-                {locationZones.map((zone) => {
-                  const zoneHasTurnIn = zone.npcIds.some((id) => npcHasTurnInQuest(id));
-                  const zoneHasNewQuest = zone.npcIds.some((id) => npcHasReadyQuest(id));
-                  return (
-                    <button
-                      key={zone.id}
-                      type="button"
-                      onClick={() => handleSelectZone(zone.id)}
-                      style={{
-                        left: `${zone.hotspot.left}%`,
-                        top: `${zone.hotspot.top}%`,
-                        width: `${zone.hotspot.width}%`,
-                        height: `${zone.hotspot.height}%`,
-                      }}
-                      className="group absolute rounded-xl border border-transparent hover:border-[#D4A853]/80 hover:bg-[#D4A853]/10 transition-all duration-200 cursor-pointer flex flex-col items-center justify-start pt-2 sm:pt-3"
-                      aria-label={`Перейти в зону: ${zone.name}`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#0B0B0E]/82 border border-[#D4A853]/45 group-hover:border-[#D4A853] group-hover:bg-[#0B0B0E]/95 text-[10px] sm:text-xs font-medium text-[#F5F3EE] shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition-transform group-hover:-translate-y-0.5 whitespace-nowrap">
-                        <span>{zone.name}</span>
-                        {zoneHasTurnIn ? (
-                          <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold">
-                            ?
-                          </span>
-                        ) : zoneHasNewQuest ? (
-                          <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold">
-                            !
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+              {/* Clickable Building Hotspots in Full-Panorama Overview (hero walks up before entering) */}
+              {hasPanoramicZones &&
+                sceneCamera.mode === 'panorama' &&
+                !activeZone &&
+                !sceneCamera.isTransitioning && (
+                <div className="absolute inset-0 z-10">
+                  {locationZones.map((zone) => {
+                    const zoneHasTurnIn = zone.npcIds.some((id) => npcHasTurnInQuest(id));
+                    const zoneHasNewQuest = zone.npcIds.some((id) => npcHasReadyQuest(id));
+                    const isApproaching =
+                      pendingStageAction?.type === 'enter_zone' &&
+                      pendingStageAction.zoneId === zone.id;
+                    return (
+                      <button
+                        key={zone.id}
+                        type="button"
+                        onClick={() => startApproachToZone(zone)}
+                        style={{
+                          left: `${zone.hotspot.left}%`,
+                          top: `${zone.hotspot.top}%`,
+                          width: `${zone.hotspot.width}%`,
+                          height: `${zone.hotspot.height}%`,
+                        }}
+                        className={`group absolute rounded-xl border transition-all duration-200 cursor-pointer flex flex-col items-center justify-start pt-2 sm:pt-3 ${
+                          isApproaching
+                            ? 'border-[#FBBF24] bg-[#D4A853]/16 shadow-[0_0_24px_rgba(251,191,36,0.22)]'
+                            : 'border-transparent hover:border-[#D4A853]/80 hover:bg-[#D4A853]/10'
+                        }`}
+                        aria-label={`Подойти и войти в зону: ${zone.name}`}
+                      >
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] sm:text-xs font-medium shadow-[0_4px_12px_rgba(0,0,0,0.75)] transition-transform whitespace-nowrap ${
+                            isApproaching
+                              ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] -translate-y-0.5'
+                              : 'bg-[#0B0B0E]/82 border-[#D4A853]/45 group-hover:border-[#D4A853] group-hover:bg-[#0B0B0E]/95 text-[#F5F3EE] group-hover:-translate-y-0.5'
+                          }`}
+                        >
+                          {isApproaching && (
+                            <Footprints className="w-3 h-3 text-[#FBBF24] animate-pulse shrink-0" />
+                          )}
+                          <span>{isApproaching ? `${zone.name}…` : zone.name}</span>
+                          {zoneHasTurnIn ? (
+                            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold">
+                              ?
+                            </span>
+                          ) : zoneHasNewQuest ? (
+                            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold">
+                              !
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Automatic Medieval Ornamental RPG Frame when location height is shorter than expanded stage */}
+          {stageBackdropLayout.needsOrnamentalFrame && (
+            <EldoriaOrnamentalFrame
+              topHeightPx={stageBackdropLayout.topFramePx}
+              bottomHeightPx={stageBackdropLayout.bottomFramePx}
+              accentHex={currentLocation.accentHex}
+            />
+          )}
 
           {/* Cinematic Doorway Transition Veil (bridges deep zoom-in -> interior scene swap -> zoom-out) */}
           <div
@@ -2357,7 +3505,7 @@ export function IdleRpgPage() {
             style={{ opacity: sceneCamera.veilOpacity }}
           />
 
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0E]/90 via-transparent to-[#0B0B0E]/30" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0B0E]/80 via-transparent to-[#0B0B0E]/25" />
 
           {/* Native NPC Aman Behind the Bar & Visiting Other Players Seated at Tables in «Таверна «Золотой Кубок»» */}
           {currentLocation.id === 'oakshield_citadel' &&
@@ -2366,11 +3514,22 @@ export function IdleRpgPage() {
             (Boolean(barAmanNpc) || tavernPatrons.length > 0) && (
               <div
                 aria-label="Гости за столами и бармен таверны"
-                className="pointer-events-none absolute bottom-0 left-1/2 -translate-x-1/2 z-[18]"
-                style={{
-                  width: 'max(100cqw, calc(100cqh * 16 / 9))',
-                  height: 'max(100cqh, calc(100cqw * 9 / 16))',
-                }}
+                className={
+                  stageBackdropLayout.needsOrnamentalFrame
+                    ? 'pointer-events-none absolute inset-x-0 z-[18]'
+                    : 'pointer-events-none absolute bottom-0 left-1/2 -translate-x-1/2 z-[18]'
+                }
+                style={
+                  stageBackdropLayout.needsOrnamentalFrame
+                    ? {
+                        top: `${stageBackdropLayout.artworkTopPx}px`,
+                        height: `${stageBackdropLayout.artworkHeightPx}px`,
+                      }
+                    : {
+                        width: 'max(100cqw, calc(100cqh * 16 / 9))',
+                        height: 'max(100cqh, calc(100cqw * 9 / 16))',
+                      }
+                }
               >
                 {/* Native Eldoria NPC Aman standing behind the wooden bar counter */}
                 {barAmanNpc && (() => {
@@ -2391,19 +3550,17 @@ export function IdleRpgPage() {
                         setSelectedTavernPatron(null);
                         setStageCompletion(null);
                         if (isTalkingToAman && !stageQuestId) {
+                          stopDialogueAudio();
                           setStageDialogueNpcId(null);
                           return;
                         }
-                        const playedFirstVoice = playAmanGreetingVoiceSfx();
                         talkMutation.mutate(
                           { npcId: barAmanNpc.id, isAmbient: false },
                           {
                             onSuccess: () => {
                               setStageDialogueNpcId(barAmanNpc.id);
                               setStageQuestId(null);
-                              if (!playedFirstVoice) {
-                                playNpcDialogueOpenSfx(getNpcVoiceTone(barAmanNpc.id));
-                              }
+                              playNpcGreetingVoice(barAmanNpc.id, barAmanNpc.greetingAudioUrl);
                             },
                           }
                         );
@@ -2413,8 +3570,32 @@ export function IdleRpgPage() {
                         top: '57.6%',
                       }}
                       title={`${barAmanNpc.name} — ${barAmanNpc.roleTitle}`}
-                      className="pointer-events-auto absolute -translate-x-1/2 -translate-y-[calc(100%-24px)] flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-60 focus-visible:outline-none"
+                      className="pointer-events-auto absolute -translate-x-1/2 -translate-y-full flex flex-col items-center gap-0.5 group cursor-pointer disabled:opacity-60 focus-visible:outline-none"
                     >
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          isTalkingToAman
+                            ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                            : 'bg-[#0B0B0E]/88 border-[#D4A853]/55 text-[#F5E0A8] group-hover:border-[#D4A853]'
+                        }`}
+                      >
+                        <span>{barAmanNpc.name}</span>
+                        {amanHasTurnIn ? (
+                          <span
+                            className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold"
+                            title="Активное задание готово к диалогу"
+                          >
+                            ?
+                          </span>
+                        ) : amanHasNewQuest ? (
+                          <span
+                            className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold"
+                            title="Есть доступное задание"
+                          >
+                            !
+                          </span>
+                        ) : null}
+                      </span>
                       <div className="relative h-[74px] sm:h-[106px] w-[104px] sm:w-[148px] overflow-hidden flex items-start justify-center">
                         {amanSpriteUrl ? (
                           <img
@@ -2439,30 +3620,6 @@ export function IdleRpgPage() {
                           />
                         )}
                       </div>
-                      <span
-                        className={`relative z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#180E16]/92 border text-[10px] sm:text-[11px] font-semibold leading-tight tracking-wide whitespace-nowrap shadow-[0_3px_12px_rgba(0,0,0,0.85)] transition-colors ${
-                          isTalkingToAman
-                            ? 'border-[#FBBF24] text-[#FDE68A] shadow-[0_0_14px_rgba(251,191,36,0.4)]'
-                            : 'border-[#D4A853]/70 text-[#FDE68A] group-hover:border-[#FBBF24]'
-                        }`}
-                      >
-                        <span>{barAmanNpc.name}</span>
-                        {amanHasTurnIn ? (
-                          <span
-                            className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#4ADE80] text-[#052E16] text-[9px] font-bold"
-                            title="Активное задание готово к диалогу"
-                          >
-                            ?
-                          </span>
-                        ) : amanHasNewQuest ? (
-                          <span
-                            className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[9px] font-bold"
-                            title="Есть доступное задание"
-                          >
-                            !
-                          </span>
-                        ) : null}
-                      </span>
                     </button>
                   );
                 })()}
@@ -2481,9 +3638,11 @@ export function IdleRpgPage() {
                         setStageQuestId(null);
                         setStageCompletion(null);
                         if (isSelectedPatron) {
+                          stopDialogueAudio();
                           setSelectedTavernPatron(null);
                           return;
                         }
+                        stopDialogueAudio();
                         playNpcDialogueOpenSfx('warm');
                         setSelectedTavernPatron(patron);
                       }}
@@ -2537,20 +3696,18 @@ export function IdleRpgPage() {
               </div>
             )}
 
-          {/* Active Zoomed Zone Header & Back-to-Panorama Button */}
+          {/* Active Zoomed Zone Header */}
           {hasPanoramicZones && activeZone && (
-            <div className="absolute top-3 left-3 sm:top-4 sm:left-5 z-30 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSelectZone(null)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/85 hover:bg-[#15161F] border border-[#D4A853]/50 text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Вся панорама</span>
-              </button>
+            <div
+              style={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? { top: `${Math.max(12, stageBackdropLayout.topFramePx + 10)}px` }
+                  : undefined
+              }
+              className="absolute top-3 left-3 sm:top-4 sm:left-5 z-30 flex flex-wrap items-center gap-2"
+            >
               <div className="px-3 py-1 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-xs text-[#E5E2DC]">
                 <span className="font-semibold text-[#F5F3EE]">{activeZone.name}</span>
-                <span className="hidden sm:inline text-[#9A968E]"> · {activeZone.subtitle}</span>
               </div>
             </div>
           )}
@@ -2591,16 +3748,24 @@ export function IdleRpgPage() {
               evaluateQuestProgress={evaluateQuestProgress}
               computeCheckSuccessChance={computeCheckSuccessChance}
               onCloseAll={() => {
+                stopDialogueAudio();
                 setStageCompletion(null);
                 setStageQuestId(null);
                 setStageDialogueNpcId(null);
                 setActiveAmbientNpc(null);
                 setSelectedTavernPatron(null);
               }}
-              onCloseCompletion={() => setStageCompletion(null)}
-              onBackToNpc={() => setStageQuestId(null)}
+              onCloseCompletion={() => {
+                stopDialogueAudio();
+                setStageCompletion(null);
+              }}
+              onBackToNpc={() => {
+                stopDialogueAudio();
+                setStageQuestId(null);
+              }}
               onFocusNpc={(npcId, openInStage = true) => handleFocusNpc(npcId, openInStage)}
               onTravel={(locationId, pendingNpcId) => {
+                stopDialogueAudio();
                 if (pendingNpcId) {
                   pendingNpcAfterTravelRef.current = pendingNpcId;
                 }
@@ -2643,397 +3808,1206 @@ export function IdleRpgPage() {
               onChooseQuestOption={(questId, choiceId) =>
                 chooseQuestMutation.mutate({ questId, choiceId })
               }
+              onRecruitCompanion={(npcId) => recruitCompanionMutation.mutate(npcId)}
+              onDismissCompanion={(npcId) => dismissCompanionMutation.mutate(npcId)}
             />
           )}
 
-          {/* Standing Sprites */}
-          <div
-            className={`pointer-events-none absolute inset-x-0 bottom-3 sm:bottom-5 px-5 sm:px-14 z-20 flex items-end justify-between transition-opacity duration-300 ${
-              sceneCamera.isTransitioning ? 'opacity-0' : 'opacity-100'
-            }`}
-          >
-            {/* Player Hero */}
-            <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-              <div className="px-2.5 py-1 rounded bg-[#0B0B0E]/85 border border-white/15 text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap">
-                <span>{heroDisplayName}</span>
-                <span className="mx-1.5 text-white/25">·</span>
-                <span style={{ color: hero.class_info.accentHex }}>{hero.class_info.name}</span>
-                <span className="mx-1.5 text-white/25">·</span>
-                <span className="font-mono tabular-nums">Ур. {hero.level}</span>
-              </div>
-              {activeCombat && activeCombat.hero_effects.length > 0 && (
-                <div className="flex flex-wrap justify-center gap-1 max-w-[200px]">
-                  {activeCombat.hero_effects.map((eff) => (
-                    <span
-                      key={eff.id}
-                      title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap ${
-                        eff.type === 'buff'
-                          ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
-                          : 'bg-[#2B1216]/90 border-[#EF4444]/55 text-[#FCA5A5]'
-                      }`}
-                    >
-                      {eff.name} ({eff.remaining_ticks})
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div
-                ref={heroPoseRef}
-                className={
-                  heroCombatPose.pose === 'lunge'
-                    ? 'battle-hero-lunge'
-                    : heroCombatPose.pose === 'hit'
-                      ? 'battle-hit-recoil-left'
-                      : heroCombatPose.pose === 'dodge'
-                        ? 'battle-hero-dodge'
-                        : ''
-                }
-              >
-                <PixelHeroSprite
-                  classId={hero.class_id}
-                  gender={hero.gender}
-                  className={`${
-                    hasPanoramicZones && !activeZone && currentLocation.type !== 'hostile'
-                      ? 'w-20 h-20 sm:w-28 sm:h-28'
-                      : 'w-28 h-28 sm:w-36 sm:h-36'
-                  } drop-shadow-[0_8px_14px_rgba(0,0,0,0.85)] ${
-                    heroCombatPose.pose === 'idle' ? 'animate-bounce [animation-duration:2.6s]' : ''
-                  } transition-all duration-500`}
-                />
-              </div>
-            </div>
-
-            {/* Center Combat Indicator or Peaceful Notice + Next-Turn Progress Animation */}
-            <div className="hidden md:flex flex-col items-center pb-5 text-center gap-2">
+          {/* Top-Center Floating Status & Next-Turn Progress Bar (kept above road so walking characters never collide) */}
+          {!showStageDialogueBox &&
+            !boundsEditActive &&
+            !sceneCamera.isTransitioning &&
+            !inBattleArena && (
+            <div
+              style={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? { top: `${Math.max(10, stageBackdropLayout.topFramePx + 8)}px` }
+                  : undefined
+              }
+              className="pointer-events-none hidden md:flex flex-col items-center gap-1.5 absolute top-3 left-1/2 -translate-x-1/2 z-[24] text-center"
+            >
               {hero.is_sleeping ? (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/88 border border-[#818CF8]/45 text-xs text-[#C7D2FE] flex items-center gap-2">
-                  <Moon className="w-4 h-4 text-[#818CF8]" />
+                <div className="pointer-events-auto px-3.5 py-1 rounded-lg bg-[#0B0B0E]/88 border border-[#818CF8]/45 text-xs text-[#C7D2FE] flex items-center gap-2.5">
+                  <Moon className="w-3.5 h-3.5 text-[#818CF8]" />
                   <span className="font-mono tabular-nums">
-                    Спит · осталось {formatCountdownRu(liveSleepRemainingMs)}
+                    Спит · усталость {hero.fatigue}/{hero.max_fatigue} · {formatCountdownRu(liveSleepRemainingMs)}
                   </span>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => wakeMutation.mutate()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Sun className="w-3 h-3" />
+                    <span>Проснуться</span>
+                  </button>
                 </div>
               ) : hero.is_exhausted ? (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/88 border border-[#F59E0B]/45 text-xs text-[#FDE68A] flex items-center gap-2">
-                  <BatteryCharging className="w-4 h-4 text-[#FBBF24]" />
-                  <span>Усталость 0/{hero.max_fatigue} · нужен сон в мирном городе или припас</span>
+                <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/86 border border-[#F59E0B]/45 text-xs text-[#FDE68A] flex items-center gap-2">
+                  <BatteryCharging className="w-3.5 h-3.5 text-[#FBBF24]" />
+                  <span>Усталость {hero.fatigue}/{hero.max_fatigue} · нужен отдых в мирном городе или припас</span>
                 </div>
               ) : currentLocation.type === 'hostile' ? (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/88 border border-[#FB923C]/45 text-xs text-[#FDBA74] flex items-center gap-2 shadow-[0_4px_14px_rgba(0,0,0,0.6)]">
-                  <Swords className="w-4 h-4 text-[#FB923C]" />
+                <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/86 border border-[#FB923C]/45 text-xs text-[#FED7AA] flex items-center gap-2 shadow-[0_4px_14px_rgba(0,0,0,0.6)]">
+                  <Swords className="w-3.5 h-3.5 text-[#FB923C]" />
                   <span>
-                    {activeCombat
-                      ? `Бой · Тик ${activeCombat.round}/8 · Побед: ${hero.battles_won}`
-                      : `Автоматический бой · Побед: ${hero.battles_won}${
-                          fatigueSettings.battle_cost > 0
-                            ? ` · −${fatigueSettings.battle_cost} уст./бой`
-                            : ''
-                        }`}
+                    Нажмите на врага, чтобы подойти и вступить в бой на арене
+                    {fatigueSettings.battle_cost > 0
+                      ? ` (+${fatigueSettings.battle_cost} уст./бой)`
+                      : ''}
                   </span>
                 </div>
               ) : hasPanoramicZones && !activeZone ? (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/85 border border-[#D4A853]/40 text-xs text-[#F5E0A8] flex items-center gap-2">
-                  <Compass className="w-4 h-4 text-[#D4A853]" />
-                  <span>Нажмите на любое здание на панораме, чтобы подойти к жителям</span>
+                <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#D4A853]/40 text-xs text-[#F5E0A8] flex items-center gap-2">
+                  <Compass className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>Нажмите на здание, чтобы войти, или на дорогу (WASD), чтобы пройтись</span>
                 </div>
-              ) : stageNpcs.length > 0 && !showStageDialogueBox ? (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/82 border border-[#D4A853]/40 text-xs text-[#F5E0A8] flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-[#D4A853]" />
+              ) : stageNpcs.length > 0 ? (
+                <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/82 border border-[#D4A853]/40 text-xs text-[#F5E0A8] flex items-center gap-2">
+                  <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" />
                   <span>
-                    Нажмите на персонажа справа для диалога
+                    Нажмите на персонажа для диалога или на пол (WASD) для ходьбы
                     {fatigueSettings.dialogue_cost > 0
-                      ? ` (−${fatigueSettings.dialogue_cost} уст.)`
+                      ? ` (+${fatigueSettings.dialogue_cost} уст.)`
                       : ''}
                   </span>
                 </div>
               ) : (
-                <div className="px-3.5 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-[#4ADE80]/35 text-xs text-[#86EFAC] flex items-center gap-2">
-                  <Heart className="w-4 h-4 text-[#4ADE80]" />
+                <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/80 border border-[#4ADE80]/35 text-xs text-[#86EFAC] flex items-center gap-2">
+                  <Heart className="w-3.5 h-3.5 text-[#4ADE80]" />
                   <span>
-                    Спокойная зона · +{currentLocation.peacefulGoldPerTick ?? 4} з. и восстановление
-                    HP
+                    Спокойная зона · +{currentLocation.peacefulGoldPerTick ?? 4} з. и восстановление HP
                   </span>
                 </div>
               )}
 
-              {/* Next-Turn Progress Bar positioned right beneath the combat / zone notice */}
-              <div
-                className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-lg bg-[#0B0B0E]/86 border shadow-[0_4px_12px_rgba(0,0,0,0.65)] ${
-                  currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted
-                    ? 'border-[#FB923C]/40'
-                    : 'border-[#D4A853]/35'
-                }`}
-              >
-                <span className="text-[11px] font-medium text-[#E5E0D6] whitespace-nowrap">
-                  Следующий ход
-                </span>
-                <div className="w-28 sm:w-36 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className={`h-full transition-[width] duration-200 ${
-                      currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted
-                        ? 'bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#FDE047]'
-                        : 'bg-gradient-to-r from-[#D4A853] to-[#FDE68A]'
-                    }`}
-                    style={{ width: `${tickProgress}%` }}
-                  />
+              {currentLocation.type === 'peaceful' && (
+                <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#D4A853]/35 shadow-[0_4px_12px_rgba(0,0,0,0.65)]">
+                  <span className="text-[11px] font-medium text-[#E5E0D6] whitespace-nowrap">
+                    Следующий ход
+                  </span>
+                  <div className="w-28 sm:w-36 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#D4A853] to-[#FDE68A]"
+                      style={{ width: `${tickProgress}%` }}
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
+          )}
 
-            {/* Enemy OR Town NPCs */}
-            {currentLocation.type === 'hostile' && stageEnemy ? (
-              <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-                <div className="px-2.5 py-1 rounded bg-[#0B0B0E]/85 border border-[#FB923C]/40 text-[11px] font-medium text-[#FDBA74] whitespace-nowrap">
-                  {stageEnemy.name}
-                  <span className="mx-1.5 text-white/25">·</span>
-                  <span className="font-mono tabular-nums">Ур. {stageEnemy.level}</span>
-                </div>
-                {activeCombat && (
-                  <div className="w-32 sm:w-40 space-y-0.5 bg-[#0B0B0E]/80 px-2 py-1 rounded border border-white/10">
-                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#FDBA74]">
-                      <span>HP врага</span>
-                      <span>
-                        {activeCombat.enemy_hp}/{activeCombat.enemy_max_hp}
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                      <div
-                        className="h-full bg-[#FB923C] transition-[width] duration-300"
-                        style={{
-                          width: `${Math.max(
-                            0,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (activeCombat.enemy_hp / Math.max(1, activeCombat.enemy_max_hp)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {activeCombat && activeCombat.enemy_effects.length > 0 && (
-                  <div className="flex flex-wrap justify-center gap-1 max-w-[200px]">
-                    {activeCombat.enemy_effects.map((eff) => (
-                      <span
-                        key={eff.id}
-                        title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap ${
-                          eff.type === 'debuff'
-                            ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
-                            : 'bg-[#2B1216]/90 border-[#FB923C]/55 text-[#FDBA74]'
-                        }`}
-                      >
-                        {eff.name} ({eff.remaining_ticks})
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div
-                  ref={enemyPoseRef}
-                  className={
-                    enemyCombatPose.pose === 'lunge'
-                      ? 'battle-enemy-lunge'
-                      : enemyCombatPose.pose === 'hit'
-                        ? 'battle-hit-recoil-right'
-                        : enemyCombatPose.pose === 'defeat'
-                          ? 'battle-enemy-defeat'
-                          : ''
-                  }
+          {/* Admin On-Stage Virtual Walkable Bounds Tool Toggle */}
+          {isAdmin && !sceneCamera.isTransitioning && !showStageDialogueBox && !inBattleArena && (
+            <div
+              style={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? { top: `${Math.max(10, stageBackdropLayout.topFramePx + 8)}px` }
+                  : undefined
+              }
+              className="absolute top-3 right-3 sm:top-4 sm:right-5 z-[46] flex items-center gap-2"
+            >
+              {!boundsEditActive ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftBounds({ ...savedSceneWalkableBounds });
+                    setBoundsEditActive(true);
+                  }}
+                  title="Настроить виртуальные рамки передвижения для текущей сцены"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B0B0E]/88 hover:bg-[#132319] border border-[#22C55E]/50 text-[11px] font-semibold text-[#86EFAC] shadow-[0_4px_14px_rgba(0,0,0,0.75)] transition-colors cursor-pointer"
                 >
-                  <PixelEnemySprite
-                    spriteKey={stageEnemy.spriteKey}
-                    name={stageEnemy.name}
-                    className={`${
-                      stageEnemy.isBoss
-                        ? 'w-28 h-28 sm:w-40 sm:h-40'
-                        : 'w-24 h-24 sm:w-36 sm:h-36'
-                    } drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] ${
-                      enemyCombatPose.pose === 'idle' ? 'animate-pulse [animation-duration:2.4s]' : ''
-                    }`}
-                  />
+                  <Move className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Рамки ходьбы</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={saveWalkableBoundsMutation.isPending}
+                    onClick={() =>
+                      saveWalkableBoundsMutation.mutate({
+                        locationId: currentLocation.id,
+                        zoneId: displayedZone?.id ?? null,
+                        bounds: activeWalkableBounds,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-50 text-[#052E16] text-xs font-semibold shadow-lg cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saveWalkableBoundsMutation.isPending ? 'Сохранение…' : 'Сохранить'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBoundsEditActive(false);
+                      setDraftBounds(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B0B0E]/90 hover:bg-[#1A1B24] border border-white/15 text-xs text-[#D8D3C8] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Отмена</span>
+                  </button>
                 </div>
-              </div>
-            ) : (
-              <div
-                key={activeZone?.id ?? 'overview'}
-                className={`pointer-events-auto flex items-end ${
-                  stageNpcs.length >= 3 ? 'gap-1.5 sm:gap-3' : 'gap-2 sm:gap-4'
-                }`}
-              >
-                {stageNpcs.map((npc) => {
-                  const npcClass = resolveCharacterClass(world.getEquipmentByIds(npc.equippedIds));
-                  const isTalkingToNpc = stageDialogueNpc?.id === npc.id;
-                  const hasTurnIn = npcHasTurnInQuest(npc.id);
-                  const hasNewQuest = npcHasReadyQuest(npc.id);
-                  const npcSpriteSizeClass =
-                    stageNpcs.length >= 3
-                      ? 'w-20 h-20 sm:w-32 sm:h-32'
-                      : 'w-24 h-24 sm:w-36 sm:h-36';
-                  return (
-                    <button
-                      key={npc.id}
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setSelectedNpcId(npc.id);
-                        setActiveAmbientNpc(null);
-                        setSelectedTavernPatron(null);
-                        setStageCompletion(null);
-                        if (isTalkingToNpc && !stageQuestId) {
-                          setStageDialogueNpcId(null);
-                          return;
-                        }
-                        const playedAmanFirstVoice =
-                          npc.id === 'aman' ? playAmanGreetingVoiceSfx() : false;
-                        talkMutation.mutate(
-                          { npcId: npc.id, isAmbient: false },
-                          {
-                            onSuccess: () => {
-                              setStageDialogueNpcId(npc.id);
-                              setStageQuestId(null);
-                              if (!playedAmanFirstVoice) {
-                                playNpcDialogueOpenSfx(getNpcVoiceTone(npc.id));
-                              }
-                            },
-                          }
-                        );
-                      }}
-                      className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-60"
-                    >
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap transition-colors ${
-                          isTalkingToNpc
-                            ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_12px_rgba(251,191,36,0.35)]'
-                            : 'bg-[#0B0B0E]/88 border-[#D4A853]/55 text-[#F5E0A8] group-hover:border-[#D4A853]'
-                        }`}
-                      >
-                        <span>{npc.name}</span>
-                        {hasTurnIn ? (
-                          <span
-                            className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold"
-                            title="Активное задание готово к диалогу"
-                          >
-                            ?
-                          </span>
-                        ) : hasNewQuest ? (
-                          <span
-                            className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold"
-                            title="Есть доступное задание"
-                          >
-                            !
-                          </span>
-                        ) : null}
-                      </span>
-                      <PixelNpcSprite
-                        spriteKey={npc.spriteKey}
-                        name={npc.name}
-                        fallbackClassId={npcClass.id}
-                        fallbackGender={npc.gender}
-                        className={`${npcSpriteSizeClass} drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] transition-transform ${
-                          isTalkingToNpc ? '-translate-y-1 scale-[1.03]' : 'group-hover:-translate-y-1'
-                        }`}
-                      />
-                    </button>
-                  );
-                })}
-                {stageAmbientNpcs.map((amb) => {
-                  const isTalking = activeAmbientNpc?.id === amb.id;
-                  return (
-                    <button
-                      key={amb.id}
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setStageDialogueNpcId(null);
-                        setStageQuestId(null);
-                        setStageCompletion(null);
-                        setSelectedTavernPatron(null);
-                        if (activeAmbientNpc?.id === amb.id) {
-                          setActiveAmbientNpc(null);
-                          return;
-                        }
-                        talkMutation.mutate(
-                          { npcId: amb.id, isAmbient: true },
-                          {
-                            onSuccess: () => {
-                              playNpcDialogueOpenSfx('warm');
-                              setActiveAmbientNpc(amb);
-                            },
-                          }
-                        );
-                      }}
-                      className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-60"
-                    >
-                      <span
-                        className={`px-2 py-0.5 rounded bg-[#0B0B0E]/85 border text-[11px] whitespace-nowrap transition-colors ${
-                          isTalking
-                            ? 'border-[#D4A853] text-[#F5E0A8]'
-                            : 'border-white/25 text-[#E5E2DC] group-hover:border-[#D4A853]/70'
-                        }`}
-                      >
-                        {amb.name}
-                      </span>
-                      <PixelNpcSprite
-                        spriteKey={amb.spriteKey}
-                        name={amb.name}
-                        className="w-24 h-24 sm:w-36 sm:h-36 drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] transition-transform group-hover:-translate-y-1"
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
-          {/* Mobile Compact Combat Status & Next-Turn Progress Bar (visible below md where center column hides) */}
-          <div className="pointer-events-none md:hidden absolute top-2.5 inset-x-3 z-20 flex flex-col items-center gap-1">
-            {currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted && (
-              <div className="px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#FB923C]/45 text-[11px] text-[#FDBA74] flex items-center gap-1.5">
-                <Swords className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>
-                  {activeCombat
-                    ? `Бой · Тик ${activeCombat.round}/8`
-                    : `Автоматический бой · Побед: ${hero.battles_won}`}
-                </span>
+          {/* Admin Floating Walkable Bounds Numeric Controls Bar */}
+          {isAdmin && boundsEditActive && (
+            <div
+              style={
+                stageBackdropLayout.needsOrnamentalFrame
+                  ? { bottom: `${Math.max(10, stageBackdropLayout.bottomFramePx + 8)}px` }
+                  : undefined
+              }
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-[46] max-w-[95%] rounded-xl border border-[#22C55E]/45 bg-[#0B0B0E]/94 backdrop-blur-md px-3 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.85)]"
+            >
+              <WalkableBoundsControls
+                bounds={activeWalkableBounds}
+                defaultBounds={defaultSceneWalkableBounds}
+                onChange={(next) => setDraftBounds(next)}
+              />
+            </div>
+          )}
+
+          {/* Bounded 2.5D Artwork-Aligned Stage Layer (Hero, Party Companions, NPCs, Ambient NPCs, Enemy) */}
+          <div
+            style={
+              stageBackdropLayout.needsOrnamentalFrame
+                ? {
+                    top: `${stageBackdropLayout.artworkTopPx}px`,
+                    height: `${stageBackdropLayout.artworkHeightPx}px`,
+                  }
+                : undefined
+            }
+            className={`pointer-events-none absolute inset-x-0 ${
+              stageBackdropLayout.needsOrnamentalFrame ? '' : 'inset-y-0'
+            } z-20 transition-opacity duration-300 ${
+              sceneCamera.isTransitioning ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
+            {/* Click-to-Walk Floor Hit-Plane (clamped strictly to walkableBounds so background NPCs/hotspots stay clickable) */}
+            {!boundsEditActive && !showStageDialogueBox && !sceneCamera.isTransitioning && (
+              <div
+                aria-label="Передвинуть героя по дороге"
+                onClick={(e) => {
+                  const parent = e.currentTarget.parentElement;
+                  if (!parent) return;
+                  const rect = parent.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) return;
+                  const clickX = ((e.clientX - rect.left) / rect.width) * 100;
+                  const clickY = ((e.clientY - rect.top) / rect.height) * 100;
+                  setPendingStageAction(null);
+                  stageMovement.walkHeroTo(clickX, clickY);
+                }}
+                style={{
+                  left: `${activeWalkableBounds.minX}%`,
+                  top: `${activeWalkableBounds.minY}%`,
+                  width: `${Math.max(10, activeWalkableBounds.maxX - activeWalkableBounds.minX)}%`,
+                  height: `${Math.max(8, activeWalkableBounds.maxY - activeWalkableBounds.minY)}%`,
+                }}
+                className="pointer-events-auto absolute z-[1] cursor-pointer"
+              />
+            )}
+
+            {/* Corner Exits Inside Internal Sub-Zones (click or walk into bottom-left / bottom-right corners to return to overview) */}
+            {hasPanoramicZones &&
+              displayedZone &&
+              !sceneCamera.isTransitioning &&
+              !boundsEditActive &&
+              !showStageDialogueBox &&
+              interiorCornerExits.map((cornerExit) => {
+                const isTargetingThis =
+                  pendingStageAction?.type === 'exit_zone' &&
+                  Math.abs(pendingStageAction.targetX - cornerExit.walkTargetX) < 1;
+                const isLeft = cornerExit.corner === 'left';
+                return (
+                  <button
+                    key={`corner-exit-${cornerExit.corner}`}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startWalkToZoneExit(cornerExit.corner);
+                    }}
+                    style={{
+                      left: `${cornerExit.anchorX}%`,
+                      top: `${cornerExit.anchorY}%`,
+                      transform: isLeft ? 'translate(0%, -100%)' : 'translate(-100%, -100%)',
+                    }}
+                    title="Подойти в угол и вернуться на общую локацию"
+                    className={`pointer-events-auto absolute z-[30] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] sm:text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer disabled:opacity-50 shadow-[0_6px_16px_rgba(0,0,0,0.8)] ${
+                      isTargetingThis
+                        ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_14px_rgba(251,191,36,0.4)]'
+                        : 'bg-[#0B0B0E]/82 hover:bg-[#171411]/95 border-[#D4A853]/45 hover:border-[#D4A853] text-[#F5E0A8]'
+                    }`}
+                  >
+                    {isLeft ? (
+                      <>
+                        <CornerDownLeft className="w-3 h-3 text-[#D4A853] shrink-0" />
+                        <span>{isTargetingThis ? 'Выходит…' : 'К обзору'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{isTargetingThis ? 'Выходит…' : 'К обзору'}</span>
+                        <CornerDownRight className="w-3 h-3 text-[#D4A853] shrink-0" />
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+
+            {/* Road Edge Portals on Overview Panorama (walk or click edge to travel to connected locations) */}
+            {!displayedZone &&
+              !activeZone &&
+              !sceneCamera.isTransitioning &&
+              !boundsEditActive &&
+              !showStageDialogueBox &&
+              overviewLocationExits.map((exit) => {
+                const isTargetingThis =
+                  pendingStageAction?.type === 'travel_location' &&
+                  pendingStageAction.locationId === exit.location.id;
+                const isLeft = exit.side === 'left';
+                const isLocked = Boolean(exit.blockReason);
+                const translateY =
+                  exit.count > 1
+                    ? exit.idx === 0
+                      ? '-85%'
+                      : exit.idx === exit.count - 1
+                        ? '-15%'
+                        : '-50%'
+                    : '-50%';
+                return (
+                  <button
+                    key={`road-exit-${exit.location.id}`}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startWalkToLocationExit(exit);
+                    }}
+                    style={{
+                      left: `${exit.anchorX}%`,
+                      top: `${exit.anchorY}%`,
+                      transform: isLeft
+                        ? `translate(0%, ${translateY})`
+                        : `translate(-100%, ${translateY})`,
+                    }}
+                    title={
+                      exit.blockReason
+                        ? `${exit.location.name} (${exit.blockReason})`
+                        : `Подойти к краю дороги и перейти в «${exit.location.name}»`
+                    }
+                    className={`pointer-events-auto absolute z-[30] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] sm:text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer disabled:opacity-50 shadow-[0_6px_18px_rgba(0,0,0,0.85)] ${
+                      isTargetingThis
+                        ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_16px_rgba(251,191,36,0.45)]'
+                        : isLocked
+                          ? 'bg-[#121015]/82 border-white/20 text-[#9A968E] hover:border-white/35'
+                          : exit.location.type === 'hostile'
+                            ? 'bg-[#161010]/86 hover:bg-[#231512]/95 border-[#FB923C]/50 hover:border-[#FB923C] text-[#FED7AA]'
+                            : 'bg-[#0B0B0E]/86 hover:bg-[#171410]/95 border-[#D4A853]/50 hover:border-[#D4A853] text-[#F5E0A8]'
+                    }`}
+                  >
+                    {isLeft &&
+                      (isLocked ? (
+                        <Lock className="w-3 h-3 text-[#9A968E] shrink-0" />
+                      ) : (
+                        <ArrowLeft className="w-3 h-3 shrink-0" />
+                      ))}
+                    <span className="max-w-[120px] sm:max-w-[170px] truncate">
+                      {isTargetingThis ? `В путь: ${exit.location.name}…` : exit.location.name}
+                    </span>
+                    {exit.location.minLevel > 1 && (
+                      <span
+                        className={`font-mono text-[9px] px-1 rounded ${
+                          hero.level < exit.location.minLevel
+                            ? 'bg-[#EF4444]/20 text-[#FCA5A5]'
+                            : 'bg-white/10 text-[#C9C4BA]'
+                        }`}
+                      >
+                        Ур.{exit.location.minLevel}+
+                      </span>
+                    )}
+                    {!isLeft &&
+                      (isLocked ? (
+                        <Lock className="w-3 h-3 text-[#9A968E] shrink-0" />
+                      ) : (
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                      ))}
+                  </button>
+                );
+              })}
+
+            {/* Golden Destination Ripple Marker when Hero walks to clicked point */}
+            {stageMovement.walkTargetMarker && !boundsEditActive && (
+              <div
+                aria-hidden="true"
+                style={{
+                  left: `${stageMovement.walkTargetMarker.x}%`,
+                  top: `${stageMovement.walkTargetMarker.y}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+                className="pointer-events-none absolute z-[15] flex items-center justify-center"
+              >
+                <span className="w-8 h-3 rounded-full border-2 border-[#FBBF24]/85 bg-[#FBBF24]/20 animate-ping [animation-duration:0.85s]" />
+                <span className="absolute w-3.5 h-1.5 rounded-full bg-[#FDE68A]/90 shadow-[0_0_8px_rgba(251,191,36,0.9)]" />
               </div>
             )}
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#D4A853]/35">
-              <span className="text-[10px] font-medium text-[#E5E0D6]">Ход</span>
-              <div className="w-24 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className={`h-full transition-[width] duration-200 ${
-                    currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted
-                      ? 'bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#FDE047]'
-                      : 'bg-gradient-to-r from-[#D4A853] to-[#FDE68A]'
-                  }`}
-                  style={{ width: `${tickProgress}%` }}
+
+            {/* Live Admin Interactive Walkable Bounds Overlay */}
+            {isAdmin && boundsEditActive && (
+              <div className="pointer-events-auto absolute inset-0 z-[45]">
+                <WalkableBoundsOverlay
+                  bounds={activeWalkableBounds}
+                  onChange={(next) => setDraftBounds(next)}
                 />
               </div>
-            </div>
+            )}
+
+            {(() => {
+              const spanY = Math.max(1, activeWalkableBounds.maxY - activeWalkableBounds.minY);
+              const computeDepthScale = (y: number) => {
+                const ratio = Math.max(0, Math.min(1, (y - activeWalkableBounds.minY) / spanY));
+                return 0.88 + ratio * 0.14;
+              };
+              const isOverviewPanorama =
+                hasPanoramicZones && !activeZone && currentLocation.type !== 'hostile';
+              const heroSizeClass = isOverviewPanorama
+                ? 'w-16 h-16 sm:w-24 sm:h-24'
+                : 'w-24 h-24 sm:w-32 sm:h-32';
+              const companionSizeClass = isOverviewPanorama
+                ? 'w-14 h-14 sm:w-20 sm:h-20'
+                : 'w-20 h-20 sm:w-28 sm:h-28';
+              const npcSizeClass =
+                stageNpcs.length >= 3
+                  ? 'w-20 h-20 sm:w-28 sm:h-28'
+                  : 'w-24 h-24 sm:w-32 sm:h-32';
+
+              const heroDepthScale = computeDepthScale(stageMovement.heroPos.y);
+              const heroZ = 100 + Math.round(stageMovement.heroPos.y * 10);
+
+              const openNpcDialogue = (npc: (typeof world.npcs)[number]) => {
+                const isTalkingToNpc = stageDialogueNpc?.id === npc.id;
+                setSelectedNpcId(npc.id);
+                setActiveAmbientNpc(null);
+                setSelectedTavernPatron(null);
+                setStageCompletion(null);
+                if (isTalkingToNpc && !stageQuestId) {
+                  stopDialogueAudio();
+                  setStageDialogueNpcId(null);
+                  return;
+                }
+                talkMutation.mutate(
+                  { npcId: npc.id, isAmbient: false },
+                  {
+                    onSuccess: () => {
+                      setStageDialogueNpcId(npc.id);
+                      setStageQuestId(null);
+                      playNpcGreetingVoice(npc.id, npc.greetingAudioUrl);
+                    },
+                  }
+                );
+              };
+
+              return (
+                <>
+                  {/* PLAYER HERO */}
+                  <div
+                    style={{
+                      left: `${stageMovement.heroPos.x}%`,
+                      top: `${stageMovement.heroPos.y}%`,
+                      zIndex: heroZ,
+                      transform: `translate(-50%, -100%) scale(${heroDepthScale.toFixed(3)})`,
+                      transformOrigin: 'bottom center',
+                    }}
+                    className="pointer-events-none absolute flex flex-col items-center gap-1 select-none"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openOverlay('party');
+                      }}
+                      title="Открыть окно «Герой и спутники»"
+                      className="pointer-events-auto px-2 py-0.5 rounded bg-[#0B0B0E]/88 hover:bg-[#1A1610] border border-white/20 hover:border-[#D4A853]/70 text-[10px] sm:text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      <span>{heroDisplayName}</span>
+                    </button>
+                    {activeCombat && activeCombat.hero_effects.length > 0 && (
+                      <div className="flex flex-wrap justify-center gap-1 max-w-[180px]">
+                        {activeCombat.hero_effects.map((eff) => (
+                          <span
+                            key={eff.id}
+                            title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border whitespace-nowrap ${
+                              eff.type === 'buff'
+                                ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
+                                : 'bg-[#2B1216]/90 border-[#EF4444]/55 text-[#FCA5A5]'
+                            }`}
+                          >
+                            {eff.name} ({eff.remaining_ticks})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div
+                      ref={!inBattleArena ? heroPoseRef : undefined}
+                      className=""
+                    >
+                      <div
+                        className={`transition-transform duration-150 ${
+                          stageMovement.heroPos.facing === 'left' ? '-scale-x-100' : ''
+                        }`}
+                      >
+                        <PixelHeroSprite
+                          classId={hero.class_id}
+                          gender={hero.gender}
+                          className={`${heroSizeClass} drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] ${
+                            stageMovement.heroPos.isMoving
+                              ? 'animate-bounce [animation-duration:0.42s]'
+                              : 'animate-bounce [animation-duration:2.8s]'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="w-12 sm:w-16 h-2.5 rounded-full bg-black/55 blur-[2px] -mt-2.5"
+                    />
+                  </div>
+
+                  {/* ACTIVE PARTY COMPANIONS */}
+                  {companions.map((comp) => {
+                    const pos =
+                      stageMovement.companionPositions[comp.npc_id] ?? stageMovement.heroPos;
+                    const depthScale = computeDepthScale(pos.y);
+                    const zIndex = 100 + Math.round(pos.y * 10);
+                    const compNpcDef = world.npcMap[comp.npc_id];
+                    const compHpPct = Math.max(
+                      0,
+                      Math.min(100, Math.round((comp.hp / Math.max(1, comp.max_hp)) * 100))
+                    );
+                    const isDown = comp.hp <= 0;
+
+                    return (
+                      <div
+                        key={`stage-comp-${comp.npc_id}`}
+                        style={{
+                          left: `${pos.x}%`,
+                          top: `${pos.y}%`,
+                          zIndex,
+                          transform: `translate(-50%, -100%) scale(${depthScale.toFixed(3)})`,
+                          transformOrigin: 'bottom center',
+                        }}
+                        className="pointer-events-auto absolute flex flex-col items-center gap-0.5 select-none"
+                      >
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (compNpcDef) {
+                              openNpcDialogue(compNpcDef);
+                            } else {
+                              openOverlay('party');
+                            }
+                          }}
+                          title={`Спутник «${comp.name}» · Нажмите для разговора`}
+                          className="group flex flex-col items-center gap-0.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <div className="px-2 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#38BDF8]/55 group-hover:border-[#7DD3FC] text-[10px] font-medium text-[#E0F2FE] whitespace-nowrap flex items-center gap-1">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: comp.class_info.accentHex }}
+                            />
+                            <span>{comp.name}</span>
+                          </div>
+                          {/* Compact Companion HP Bar */}
+                          <div className="w-16 sm:w-20 h-1.5 rounded-full bg-black/75 border border-white/15 overflow-hidden">
+                            <div
+                              className={`h-full transition-[width] duration-300 ${
+                                isDown ? 'bg-[#6B7280]' : 'bg-[#22C55E]'
+                              }`}
+                              style={{ width: `${compHpPct}%` }}
+                            />
+                          </div>
+                          <div
+                            className={`transition-transform duration-150 ${
+                              pos.facing === 'left' ? '-scale-x-100' : ''
+                            } ${isDown ? 'opacity-55 grayscale-[55%]' : ''}`}
+                          >
+                            <PixelNpcSprite
+                              spriteKey={comp.sprite_key}
+                              name={comp.name}
+                              fallbackClassId={comp.class_id}
+                              fallbackGender={comp.gender}
+                              className={`${companionSizeClass} drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] ${
+                                pos.isMoving
+                                  ? 'animate-bounce [animation-duration:0.44s]'
+                                  : 'group-hover:-translate-y-0.5'
+                              }`}
+                            />
+                          </div>
+                          <div
+                            aria-hidden="true"
+                            className="w-10 sm:w-14 h-2 rounded-full bg-black/50 blur-[2px] -mt-2"
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {/* CLICKABLE OVERWORLD ENEMIES (PATROLLING GENERAL HOSTILE LOCATION — CLICK TO WALK UP & ENTER BATTLE ARENA) */}
+                  {currentLocation.type === 'hostile' &&
+                    !inBattleArena &&
+                    overworldEnemies.map(({ enemy, x, y }) => {
+                      const enemyDepthScale = computeDepthScale(y);
+                      const enemyZ = 100 + Math.round(y * 10);
+                      const isTargetingEnemy =
+                        pendingStageAction?.type === 'engage_enemy' &&
+                        pendingStageAction.enemyId === enemy.id;
+                      return (
+                        <button
+                          key={`overworld-enemy-${enemy.id}`}
+                          type="button"
+                          disabled={isBusy || arenaTransition !== 'idle'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startApproachToEnemy(enemy, x, y);
+                          }}
+                          style={{
+                            left: `${x}%`,
+                            top: `${y}%`,
+                            zIndex: enemyZ,
+                            transform: `translate(-50%, -100%) scale(${enemyDepthScale.toFixed(3)})`,
+                            transformOrigin: 'bottom center',
+                          }}
+                          title={`Нажмите, чтобы подойти и сразиться с «${enemy.name}» (Ур. ${enemy.level})`}
+                          className="pointer-events-auto group absolute flex flex-col items-center gap-1 select-none cursor-pointer disabled:opacity-60 focus-visible:outline-none"
+                        >
+                          <div
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border text-[10px] sm:text-[11px] font-medium whitespace-nowrap transition-all ${
+                              isTargetingEnemy
+                                ? 'bg-[#2B150E]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_14px_rgba(251,191,36,0.45)]'
+                                : 'bg-[#0B0B0E]/88 border-[#FB923C]/55 text-[#FDBA74] group-hover:border-[#FBBF24] group-hover:text-[#FEF08A]'
+                            }`}
+                          >
+                            <Swords className="w-3 h-3 text-[#FB923C] shrink-0" />
+                            <span>{enemy.name}</span>
+                            <span className="mx-0.5 text-white/25">·</span>
+                            <span className="font-mono tabular-nums">Ур. {enemy.level}</span>
+                            {isTargetingEnemy && (
+                              <span className="ml-1 text-[9px] text-[#FDE68A]">К бою…</span>
+                            )}
+                          </div>
+                          <div className="transition-transform duration-200 group-hover:-translate-y-1 group-hover:scale-[1.05]">
+                            <PixelEnemySprite
+                              spriteKey={enemy.spriteKey}
+                              name={enemy.name}
+                              className={`${
+                                enemy.isBoss
+                                  ? 'w-26 h-26 sm:w-34 sm:h-34'
+                                  : 'w-22 h-22 sm:w-30 sm:h-30'
+                              } drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] animate-pulse [animation-duration:2.6s]`}
+                            />
+                          </div>
+                          <div
+                            aria-hidden="true"
+                            className="w-14 sm:w-20 h-2.5 rounded-full bg-black/60 blur-[2px] -mt-2.5"
+                          />
+                        </button>
+                      );
+                    })}
+
+                  {/* STATIONED NPCs STROLLING INSIDE WALKABLE BOUNDS (PEACEFUL & HOSTILE OVERWORLD) */}
+                  {!inBattleArena &&
+                    stageNpcs.map((npc) => {
+                      const pos = stageMovement.npcPositions[npc.id];
+                      if (!pos) return null;
+                      const npcClass = resolveCharacterClass(
+                        world.getEquipmentByIds(npc.equippedIds)
+                      );
+                      const isTalkingToNpc = stageDialogueNpc?.id === npc.id;
+                      const hasTurnIn = npcHasTurnInQuest(npc.id);
+                      const hasNewQuest = npcHasReadyQuest(npc.id);
+                      const depthScale = computeDepthScale(pos.y);
+                      const zIndex = 100 + Math.round(pos.y * 10);
+
+                      return (
+                        <button
+                          key={npc.id}
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openNpcDialogue(npc);
+                          }}
+                          style={{
+                            left: `${pos.x}%`,
+                            top: `${pos.y}%`,
+                            zIndex,
+                            transform: `translate(-50%, -100%) scale(${depthScale.toFixed(3)})`,
+                            transformOrigin: 'bottom center',
+                          }}
+                          className="pointer-events-auto absolute flex flex-col items-center gap-0.5 group cursor-pointer disabled:opacity-60 select-none"
+                        >
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                              isTalkingToNpc
+                                ? 'bg-[#261E0F]/95 border-[#FBBF24] text-[#FDE68A] shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                                : 'bg-[#0B0B0E]/88 border-[#D4A853]/55 text-[#F5E0A8] group-hover:border-[#D4A853]'
+                            }`}
+                          >
+                            <span>{npc.name}</span>
+                            {hasTurnIn ? (
+                              <span
+                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold"
+                                title="Активное задание готово к диалогу"
+                              >
+                                ?
+                              </span>
+                            ) : hasNewQuest ? (
+                              <span
+                                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold"
+                                title="Есть доступное задание"
+                              >
+                                !
+                              </span>
+                            ) : null}
+                          </span>
+                          <div
+                            className={`transition-transform duration-150 ${
+                              pos.facing === 'left' ? '-scale-x-100' : ''
+                            }`}
+                          >
+                            <PixelNpcSprite
+                              spriteKey={npc.spriteKey}
+                              name={npc.name}
+                              fallbackClassId={npcClass.id}
+                              fallbackGender={npc.gender}
+                              className={`${npcSizeClass} drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] transition-transform ${
+                                pos.isMoving
+                                  ? 'animate-bounce [animation-duration:0.46s]'
+                                  : isTalkingToNpc
+                                    ? '-translate-y-1 scale-[1.03]'
+                                    : 'group-hover:-translate-y-1'
+                              }`}
+                            />
+                          </div>
+                          <div
+                            aria-hidden="true"
+                            className="w-12 sm:w-16 h-2.5 rounded-full bg-black/50 blur-[2px] -mt-2"
+                          />
+                        </button>
+                      );
+                    })}
+
+                  {/* AMBIENT NPCs STROLLING INSIDE WALKABLE BOUNDS */}
+                  {!inBattleArena &&
+                    stageAmbientNpcs.map((amb) => {
+                      const pos = stageMovement.npcPositions[`ambient:${amb.id}`];
+                      if (!pos) return null;
+                      const isTalking = activeAmbientNpc?.id === amb.id;
+                      const depthScale = computeDepthScale(pos.y);
+                      const zIndex = 100 + Math.round(pos.y * 10);
+
+                      return (
+                        <button
+                          key={amb.id}
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStageDialogueNpcId(null);
+                            setStageQuestId(null);
+                            setStageCompletion(null);
+                            setSelectedTavernPatron(null);
+                            if (activeAmbientNpc?.id === amb.id) {
+                              stopDialogueAudio();
+                              setActiveAmbientNpc(null);
+                              return;
+                            }
+                            talkMutation.mutate(
+                              { npcId: amb.id, isAmbient: true },
+                              {
+                                onSuccess: () => {
+                                  stopDialogueAudio();
+                                  playNpcDialogueOpenSfx('warm');
+                                  setActiveAmbientNpc(amb);
+                                },
+                              }
+                            );
+                          }}
+                          style={{
+                            left: `${pos.x}%`,
+                            top: `${pos.y}%`,
+                            zIndex,
+                            transform: `translate(-50%, -100%) scale(${depthScale.toFixed(3)})`,
+                            transformOrigin: 'bottom center',
+                          }}
+                          className="pointer-events-auto absolute flex flex-col items-center gap-0.5 group cursor-pointer disabled:opacity-60 select-none"
+                        >
+                          <span
+                            className={`px-2 py-0.5 rounded bg-[#0B0B0E]/85 border text-[10px] sm:text-[11px] whitespace-nowrap transition-colors ${
+                              isTalking
+                                ? 'border-[#D4A853] text-[#F5E0A8]'
+                                : 'border-white/25 text-[#E5E2DC] group-hover:border-[#D4A853]/70'
+                            }`}
+                          >
+                            {amb.name}
+                          </span>
+                          <div
+                            className={`transition-transform duration-150 ${
+                              pos.facing === 'left' ? '-scale-x-100' : ''
+                            }`}
+                          >
+                            <PixelNpcSprite
+                              spriteKey={amb.spriteKey}
+                              name={amb.name}
+                              className={`w-22 h-22 sm:w-30 sm:h-30 drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)] transition-transform ${
+                                pos.isMoving
+                                  ? 'animate-bounce [animation-duration:0.48s]'
+                                  : 'group-hover:-translate-y-1'
+                              }`}
+                            />
+                          </div>
+                          <div
+                            aria-hidden="true"
+                            className="w-12 sm:w-14 h-2 rounded-full bg-black/50 blur-[2px] -mt-2"
+                          />
+                        </button>
+                      );
+                    })}
+                </>
+              );
+            })()}
           </div>
+
+          {/* Mobile Compact Status & Next-Turn Progress Bar (visible below md when outside Battle Arena) */}
+          {!inBattleArena && (
+            <div className="pointer-events-none md:hidden absolute top-2.5 inset-x-3 z-20 flex flex-col items-center gap-1">
+              {currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted && (
+                <div className="px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#FB923C]/45 text-[11px] text-[#FED7AA] flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5 text-[#FB923C]" />
+                  <span>Нажмите на врага для боя</span>
+                </div>
+              )}
+              {currentLocation.type === 'peaceful' && (
+                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#D4A853]/35">
+                  <span className="text-[10px] font-medium text-[#E5E0D6]">Ход</span>
+                  <div className="w-24 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#D4A853] to-[#FDE68A]"
+                      style={{ width: `${tickProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* DEDICATED FLAT BATTLE ARENA LAYER (Top 15% HUD / Clean Flat 70% Middle Battleground / Bottom 15% Frame) */}
+          {inBattleArena && activeBattleArena && (
+            <div
+              aria-label={`Боевая арена: ${activeBattleArena.name}`}
+              className="absolute inset-0 z-[32] overflow-hidden bg-[#090A0E]"
+            >
+              {/* Full-Bleed Pixel-Art Flat Battle Arena Backdrop */}
+              <div
+                className={`absolute inset-0 ${
+                  arenaTransition === 'entered'
+                    ? 'arena-backdrop-enter'
+                    : arenaTransition === 'exiting'
+                      ? 'arena-backdrop-exit'
+                      : ''
+                }`}
+              >
+                <img
+                  src={activeBattleArena.backdropUrl}
+                  alt={activeBattleArena.name}
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  className="w-full h-full object-cover object-center select-none"
+                  style={{
+                    imageRendering: 'pixelated',
+                    filter: activeBattleArena.imageFilter,
+                  }}
+                />
+                {activeBattleArena.ambientOverlayCss && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{ background: activeBattleArena.ambientOverlayCss }}
+                  />
+                )}
+              </div>
+
+              {/* TOP 15% ARENA BAR: Exit Button, Arena Title & Combat Round / Next-Turn Progress */}
+              <div className="absolute top-0 inset-x-0 h-[15%] z-20 flex items-center justify-between gap-2 px-3 sm:px-5 bg-gradient-to-b from-[#090A0E]/82 via-[#090A0E]/45 to-transparent">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    disabled={isBusy || arenaTransition !== 'idle'}
+                    onClick={handleLeaveBattleArena}
+                    title="Выйти с боевой арены обратно на общую локацию (бой остановится)"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#0B0B0E]/90 hover:bg-[#1C1711] border border-[#D4A853]/55 hover:border-[#FBBF24] text-[11px] sm:text-xs font-semibold text-[#F5E0A8] shadow-[0_4px_14px_rgba(0,0,0,0.7)] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>Выйти с арены</span>
+                  </button>
+                  <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/78 border border-white/12 text-[11px] text-[#E5E2DC] truncate">
+                    <Swords className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+                    <span className="truncate font-medium">{activeBattleArena.name}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {hero.is_exhausted ? (
+                    <div className="px-2.5 py-1 rounded-lg bg-[#1F170E]/92 border border-[#F59E0B]/55 text-[11px] text-[#FDE68A] flex items-center gap-1.5">
+                      <BatteryCharging className="w-3.5 h-3.5 text-[#FBBF24]" />
+                      <span>Усталость 100%</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#FB923C]/45 text-[11px] text-[#FDBA74] font-mono tabular-nums">
+                        <span>
+                          {activeCombat
+                            ? `Раунд ${activeCombat.round}/8 · Побед: ${hero.battles_won}`
+                            : `Побед: ${hero.battles_won}`}
+                        </span>
+                      </div>
+                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#FB923C]/40">
+                        <span className="text-[10px] sm:text-[11px] font-medium text-[#E5E0D6] whitespace-nowrap">
+                          Ход
+                        </span>
+                        <div className="w-16 sm:w-28 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                          <div
+                            className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#FDE047]"
+                            style={{ width: `${tickProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* MIDDLE 70% FLAT CLEAN BATTLEGROUND: ONLY HERO PARTY (LEFT) & ENEMY (RIGHT) */}
+              <div className="absolute top-[15%] inset-x-0 h-[70%] z-10 pointer-events-none">
+                {/* LEFT FLANK: PLAYER HERO & COMPANIONS */}
+                <div
+                  className={`absolute inset-0 ${
+                    arenaTransition === 'entered'
+                      ? 'arena-party-enter'
+                      : arenaTransition === 'exiting'
+                        ? 'arena-party-exit'
+                        : ''
+                  }`}
+                >
+                  {/* Companions positioned cleanly behind/flanking the hero inside the middle 70% */}
+                  {companions.map((comp, idx) => {
+                    const slotMap =
+                      companions.length === 1
+                        ? [{ x: 18, y: 66 }]
+                        : companions.length === 2
+                          ? [
+                              { x: 19, y: 48 },
+                              { x: 19, y: 84 },
+                            ]
+                          : [
+                              { x: 18, y: 42 },
+                              { x: 13, y: 66 },
+                              { x: 20, y: 90 },
+                            ];
+                    const slot = slotMap[idx % slotMap.length];
+                    const compHpPct = Math.max(
+                      0,
+                      Math.min(100, Math.round((comp.hp / Math.max(1, comp.max_hp)) * 100))
+                    );
+                    const lastAction = activeCombat?.last_companion_actions?.find(
+                      (a) => a.npc_id === comp.npc_id
+                    );
+                    const isDown = comp.hp <= 0;
+                    return (
+                      <div
+                        key={`arena-comp-${comp.npc_id}`}
+                        style={{
+                          left: `${slot.x}%`,
+                          top: `${slot.y}%`,
+                          zIndex: 10 + Math.round(slot.y),
+                          transform: 'translate(-50%, -100%)',
+                        }}
+                        className="absolute flex flex-col items-center gap-0.5 select-none"
+                      >
+                        <div className="px-2 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#38BDF8]/55 text-[10px] font-medium text-[#E0F2FE] whitespace-nowrap flex items-center gap-1">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: comp.class_info.accentHex }}
+                          />
+                          <span>{comp.name}</span>
+                          {lastAction && lastAction.kind !== 'heal' && lastAction.amount > 0 && (
+                            <span className="font-mono text-[#FBBF24]">
+                              {lastAction.kind === 'crit' ? '★' : '⚔'}
+                              {lastAction.amount}
+                            </span>
+                          )}
+                          {lastAction && lastAction.kind === 'heal' && lastAction.amount > 0 && (
+                            <span className="font-mono text-[#4ADE80]">+{lastAction.amount}</span>
+                          )}
+                        </div>
+                        <div className="w-16 sm:w-20 h-1.5 rounded-full bg-black/75 border border-white/15 overflow-hidden">
+                          <div
+                            className={`h-full transition-[width] duration-300 ${
+                              isDown ? 'bg-[#6B7280]' : 'bg-[#22C55E]'
+                            }`}
+                            style={{ width: `${compHpPct}%` }}
+                          />
+                        </div>
+                        <div className={isDown ? 'opacity-55 grayscale-[55%]' : ''}>
+                          <PixelNpcSprite
+                            spriteKey={comp.sprite_key}
+                            name={comp.name}
+                            fallbackClassId={comp.class_id}
+                            fallbackGender={comp.gender}
+                            className="w-20 h-20 sm:w-26 sm:h-26 drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)]"
+                          />
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          className="w-12 sm:w-16 h-2 rounded-full bg-black/55 blur-[2px] -mt-2"
+                        />
+                      </div>
+                    );
+                  })}
+
+                  {/* Player Hero in Front Left Combat Position */}
+                  <div
+                    style={{
+                      left: '34%',
+                      top: '72%',
+                      zIndex: 82,
+                      transform: 'translate(-50%, -100%)',
+                    }}
+                    className="absolute flex flex-col items-center gap-1 select-none"
+                  >
+                    <div className="px-2.5 py-0.5 rounded bg-[#0B0B0E]/88 border border-white/25 text-[10px] sm:text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap">
+                      {heroDisplayName}
+                    </div>
+                    <div className="w-24 sm:w-32 h-1.5 rounded-full bg-black/75 border border-white/15 overflow-hidden">
+                      <div
+                        className="h-full bg-[#EF4444] transition-[width] duration-300"
+                        style={{ width: `${hpPercent}%` }}
+                      />
+                    </div>
+                    {activeCombat && activeCombat.hero_effects.length > 0 && (
+                      <div className="flex flex-wrap justify-center gap-1 max-w-[180px]">
+                        {activeCombat.hero_effects.map((eff) => (
+                          <span
+                            key={eff.id}
+                            title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border whitespace-nowrap ${
+                              eff.type === 'buff'
+                                ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
+                                : 'bg-[#2B1216]/90 border-[#EF4444]/55 text-[#FCA5A5]'
+                            }`}
+                          >
+                            {eff.name} ({eff.remaining_ticks})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div
+                      ref={heroPoseRef}
+                      className={
+                        heroCombatPose.pose === 'lunge'
+                          ? 'battle-hero-lunge'
+                          : heroCombatPose.pose === 'hit'
+                            ? 'battle-hit-recoil-left'
+                            : heroCombatPose.pose === 'dodge'
+                              ? 'battle-hero-dodge'
+                              : ''
+                      }
+                    >
+                      <PixelHeroSprite
+                        classId={hero.class_id}
+                        gender={hero.gender}
+                        className={`w-26 h-26 sm:w-34 sm:h-34 drop-shadow-[0_8px_14px_rgba(0,0,0,0.85)] ${
+                          heroCombatPose.pose === 'idle'
+                            ? 'animate-bounce [animation-duration:2.6s]'
+                            : ''
+                        }`}
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="w-16 sm:w-20 h-2.5 rounded-full bg-black/60 blur-[2px] -mt-2.5"
+                    />
+                  </div>
+                </div>
+
+                {/* RIGHT FLANK: ACTIVE ENEMY */}
+                {stageEnemy && (
+                  <div
+                    className={`absolute inset-0 ${
+                      arenaTransition === 'entered'
+                        ? 'arena-enemy-enter'
+                        : arenaTransition === 'exiting'
+                          ? 'arena-enemy-exit'
+                          : ''
+                    }`}
+                  >
+                    <div
+                      style={{
+                        left: '70%',
+                        top: '72%',
+                        zIndex: 82,
+                        transform: 'translate(-50%, -100%)',
+                      }}
+                      className="absolute flex flex-col items-center gap-1 select-none"
+                    >
+                      <div className="px-2.5 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#FB923C]/55 text-[10px] sm:text-[11px] font-medium text-[#FDBA74] whitespace-nowrap">
+                        {stageEnemy.name}
+                        <span className="mx-1 text-white/25">·</span>
+                        <span className="font-mono tabular-nums">Ур. {stageEnemy.level}</span>
+                      </div>
+                      {activeCombat && (
+                        <div className="w-28 sm:w-36 space-y-0.5 bg-[#0B0B0E]/85 px-2 py-0.5 rounded border border-white/10">
+                          <div className="flex items-center justify-between text-[9px] font-mono tabular-nums text-[#FDBA74]">
+                            <span>HP</span>
+                            <span>
+                              {activeCombat.enemy_hp}/{activeCombat.enemy_max_hp}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                            <div
+                              className="h-full bg-[#FB923C] transition-[width] duration-300"
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  Math.min(
+                                    100,
+                                    Math.round(
+                                      (activeCombat.enemy_hp /
+                                        Math.max(1, activeCombat.enemy_max_hp)) *
+                                        100
+                                    )
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {activeCombat && activeCombat.enemy_effects.length > 0 && (
+                        <div className="flex flex-wrap justify-center gap-1 max-w-[180px]">
+                          {activeCombat.enemy_effects.map((eff) => (
+                            <span
+                              key={eff.id}
+                              title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-medium border whitespace-nowrap ${
+                                eff.type === 'debuff'
+                                  ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
+                                  : 'bg-[#2B1216]/90 border-[#FB923C]/55 text-[#FDBA74]'
+                              }`}
+                            >
+                              {eff.name} ({eff.remaining_ticks})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div
+                        ref={enemyPoseRef}
+                        className={
+                          enemyCombatPose.pose === 'lunge'
+                            ? 'battle-enemy-lunge'
+                            : enemyCombatPose.pose === 'hit'
+                              ? 'battle-hit-recoil-right'
+                              : enemyCombatPose.pose === 'defeat'
+                                ? 'battle-enemy-defeat'
+                                : ''
+                        }
+                      >
+                        <PixelEnemySprite
+                          spriteKey={stageEnemy.spriteKey}
+                          name={stageEnemy.name}
+                          className={`${
+                            stageEnemy.isBoss
+                              ? 'w-30 h-30 sm:w-40 sm:h-40'
+                              : 'w-26 h-26 sm:w-34 sm:h-34'
+                          } drop-shadow-[0_8px_14px_rgba(0,0,0,0.85)] ${
+                            enemyCombatPose.pose === 'idle'
+                              ? 'animate-pulse [animation-duration:2.4s]'
+                              : ''
+                          }`}
+                        />
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="w-16 sm:w-22 h-2.5 rounded-full bg-black/60 blur-[2px] -mt-2.5"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Battle VFX & Floating Damage Layer (slashes, claws, jaws bite, thunder, fire) */}
           <BattleVfxOverlay
             events={battleVfxEvents}
             floatingTexts={floatingCombatTexts}
           />
+
+          {/* Arena Forward Entry / Reverse Exit Transition Curtain */}
+          {arenaTransition !== 'idle' && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 z-[48] overflow-hidden flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(32,20,12,0.92)_0%,rgba(8,9,14,0.98)_74%)] ${
+                arenaTransition === 'entering' || arenaTransition === 'exiting'
+                  ? 'arena-curtain-in'
+                  : 'arena-curtain-out'
+              }`}
+            >
+              {(arenaTransition === 'entering' || arenaTransition === 'exiting') && (
+                <>
+                  <div
+                    className={`absolute inset-y-0 w-44 bg-gradient-to-r from-transparent via-[#FBBF24]/35 to-transparent blur-md ${
+                      arenaTransition === 'entering'
+                        ? 'arena-slash-beam'
+                        : 'arena-slash-beam-reverse'
+                    }`}
+                  />
+                  <div className="relative z-10 inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#D4A853]/55 bg-[#0B0B0E]/90 text-xs sm:text-sm font-semibold text-[#FDE68A] shadow-[0_8px_28px_rgba(0,0,0,0.8)]">
+                    {arenaTransition === 'entering' ? (
+                      <>
+                        <Swords className="w-4 h-4 text-[#FB923C]" />
+                        <span>Переход на боевую арену…</span>
+                      </>
+                    ) : (
+                      <>
+                        <ArrowLeft className="w-4 h-4 text-[#D4A853]" />
+                        <span>Возврат на общую локацию…</span>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           </div>
         </div>
 
         {/* Bottom Vital Bars (HP + Fatigue + XP) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 px-4 sm:px-6 py-3.5 bg-[#121218] border-t border-white/[0.08]">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-1.5 px-3 sm:px-4 py-2 bg-[#121218] border-t border-white/[0.08]">
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between text-[11px] leading-tight">
               <span className="text-[#9A968E]">Здоровье (HP)</span>
               <span className="font-mono tabular-nums text-[#F5F3EE]">
                 {hero.hp} / {hero.max_hp}
               </span>
             </div>
-            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div
                 className="h-full bg-[#EF4444] transition-[width] duration-300"
                 style={{ width: `${hpPercent}%` }}
@@ -3041,64 +5015,77 @@ export function IdleRpgPage() {
             </div>
           </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1 text-[#9A968E]">
-                <Zap className="w-3.5 h-3.5 text-[#38BDF8]" />
-                <span>Усталость</span>
-              </span>
-              <span
-                className={`font-mono tabular-nums ${
-                  hero.is_exhausted
-                    ? 'text-[#FCA5A5] font-semibold'
-                    : fatiguePercent <= 35
-                      ? 'text-[#FBBF24]'
-                      : 'text-[#F5F3EE]'
-                }`}
-              >
-                {hero.fatigue} / {hero.max_fatigue}
-              </span>
-            </div>
-            <div className="relative h-2 rounded-full bg-white/10 overflow-hidden">
+          {(() => {
+            const idleFloorPct = Math.max(0, 100 - fatigueSettings.idle_recovery_cap_pct);
+            const idleFloorUnits = Math.floor((hero.max_fatigue * idleFloorPct) / 100);
+            const showIdleRecoveryNote =
+              fatigueSettings.idle_recovery_per_tick > 0 && fatigueSettings.idle_recovery_cap_pct > 0;
+            return (
               <div
-                className={`h-full transition-[width] duration-300 ${
-                  fatiguePercent <= 15
-                    ? 'bg-[#EF4444]'
-                    : fatiguePercent <= 35
-                      ? 'bg-[#F59E0B]'
-                      : 'bg-[#38BDF8]'
-                }`}
-                style={{ width: `${fatiguePercent}%` }}
-              />
-              {fatigueSettings.idle_recovery_per_tick > 0 &&
-                fatigueSettings.idle_recovery_cap_pct > 0 &&
-                fatigueSettings.idle_recovery_cap_pct < 100 && (
-                  <div
-                    title={`Порог передышки при простое: ${fatigueSettings.idle_recovery_cap_pct}%`}
-                    className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#4ADE80]/80"
-                    style={{ left: `${fatigueSettings.idle_recovery_cap_pct}%` }}
-                  />
-                )}
-            </div>
-            {fatigueSettings.idle_recovery_per_tick > 0 &&
-              fatigueSettings.idle_recovery_cap_pct > 0 && (
-                <div className="text-[10px] text-[#8E8A82] font-mono tabular-nums">
-                  Передышка в городе: +{fatigueSettings.idle_recovery_per_tick}/ход до{' '}
-                  {fatigueSettings.idle_recovery_cap_pct}% (
-                  {Math.floor((hero.max_fatigue * fatigueSettings.idle_recovery_cap_pct) / 100)}{' '}
-                  ед.)
+                className="space-y-0.5"
+                title={
+                  showIdleRecoveryNote
+                    ? `Простой в городе: −${fatigueSettings.idle_recovery_per_tick}/ход до ${idleFloorPct}% (${idleFloorUnits} ед.)`
+                    : undefined
+                }
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                  <span className="inline-flex items-center gap-1 min-w-0 text-[#9A968E]">
+                    <Zap className="w-3 h-3 text-[#38BDF8] shrink-0" />
+                    <span>Усталость</span>
+                    {showIdleRecoveryNote && (
+                      <span className="hidden lg:inline truncate text-[10px] text-[#7D7971] font-mono tabular-nums">
+                        · простой до {idleFloorPct}%
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums shrink-0 ${
+                      hero.is_exhausted
+                        ? 'text-[#FCA5A5] font-semibold'
+                        : fatiguePercent >= 65
+                          ? 'text-[#FBBF24]'
+                          : 'text-[#F5F3EE]'
+                    }`}
+                  >
+                    {hero.fatigue} / {hero.max_fatigue}
+                  </span>
                 </div>
-              )}
-          </div>
+                <div className="relative h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full transition-[width] duration-300 ${
+                      hero.is_sleeping
+                        ? 'bg-[#60A5FA]'
+                        : hero.is_exhausted || fatiguePercent >= 90
+                          ? 'bg-[#EF4444]'
+                          : fatiguePercent >= 65
+                            ? 'bg-[#F59E0B]'
+                            : 'bg-[#38BDF8]'
+                    }`}
+                    style={{ width: `${fatiguePercent}%` }}
+                  />
+                  {fatigueSettings.idle_recovery_per_tick > 0 &&
+                    fatigueSettings.idle_recovery_cap_pct > 0 &&
+                    fatigueSettings.idle_recovery_cap_pct < 100 && (
+                      <div
+                        title={`Нижний порог снятия усталости при простое: ${idleFloorPct}%`}
+                        className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#4ADE80]/80"
+                        style={{ left: `${idleFloorPct}%` }}
+                      />
+                    )}
+                </div>
+              </div>
+            );
+          })()}
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs">
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between text-[11px] leading-tight">
               <span className="text-[#9A968E]">Опыт (Ур. {hero.level})</span>
               <span className="font-mono tabular-nums text-[#F5F3EE]">
                 {hero.xp} / {hero.xp_to_next} XP
               </span>
             </div>
-            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div
                 className="h-full bg-[#D4A853] transition-[width] duration-300"
                 style={{ width: `${xpPercent}%` }}
@@ -3107,79 +5094,9 @@ export function IdleRpgPage() {
           </div>
         </div>
 
-        {/* Active Timed Fatigue Buffs Strip */}
-        {hero.active_fatigue_buffs.length > 0 && (
-          <div className="px-4 sm:px-6 py-2 bg-[#0F1722] border-t border-[#38BDF8]/25 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#7DD3FC]">
-              <Zap className="w-3.5 h-3.5 text-[#38BDF8]" />
-              <span>Активные баффы усталости:</span>
-            </span>
-            {hero.active_fatigue_buffs.map((buff) => {
-              const remMs = Math.max(0, buff.expires_at_ms - nowMs);
-              return (
-                <span
-                  key={buff.id}
-                  className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#E0F2FE]"
-                >
-                  <span>{buff.name}</span>
-                  <span className="text-[#38BDF8]">+{buff.max_fatigue_bonus} макс. уст.</span>
-                  <span className="text-[#94A3B8]">
-                    ({formatDurationMinutesShort(Math.ceil(remMs / 60_000))})
-                  </span>
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Active Talisman Buff Strip (shown while hero holds 1 or all 12 Ancient Zodiac Seals) */}
-        {heldTalismans.length > 0 && (
-          <div
-            className={`px-4 sm:px-6 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
-              allTwelveTalismansHeld
-                ? 'bg-gradient-to-r from-[#2A180D] via-[#261E0E] to-[#2A1214] border-[#FBBF24]/50'
-                : 'bg-[#191610] border-[#D4A853]/30'
-            }`}
-          >
-            {allTwelveTalismansHeld && combinedTalismanBonuses ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[#FDE047]">
-                  <Crown className="w-4 h-4 text-[#FBBF24]" />
-                  <span>ВСЕ 12 ПЕЧАТЕЙ ЗВЕРЕЙ АКТИВНЫ!</span>
-                </span>
-                <span className="font-mono text-[#F5E0A8]">
-                  {formatStatBadges(combinedTalismanBonuses).join(' · ')}
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {heldTalismans.map((tal) => (
-                  <div key={tal.id} className="inline-flex flex-wrap items-center gap-1.5">
-                    <Flame className="w-3.5 h-3.5 shrink-0" style={{ color: tal.accentHex }} />
-                    <span className="font-semibold" style={{ color: tal.accentHex }}>
-                      {tal.name}
-                    </span>
-                    <span className="text-[#9A968E]">({tal.powerName})</span>
-                    <span className="font-mono text-[#F5E0A8]">{tal.buffSummary}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => openOverlay('quests')}
-              className="text-[11px] text-[#E5BC6B] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {allTwelveTalismansHeld
-                ? 'Финальная битва с Шэнем →'
-                : 'Бафф активен до сдачи в Хранилище'}
-            </button>
-          </div>
-        )}
-
-        {/* Live Latest Combat Tick Strip in Hostile Zones */}
-        {currentLocation.type === 'hostile' && latestCombatLog && (
-          <div className="px-4 sm:px-6 py-2.5 bg-[#0D0E13] border-t border-white/[0.07] flex items-center justify-between gap-3 text-xs">
+        {/* Live Latest Combat Tick Strip strictly while fighting on the Battle Arena */}
+        {inBattleArena && latestCombatLog && (
+          <div className="px-3 sm:px-4 py-1.5 bg-[#0D0E13] border-t border-white/[0.07] flex items-center justify-between gap-3 text-xs">
             <p
               className={`min-w-0 truncate ${
                 latestCombatLog.kind === 'buff'
@@ -3214,7 +5131,7 @@ export function IdleRpgPage() {
             onMouseDown={() => focusOverlay('locations')}
             className="absolute inset-0 z-40 flex flex-col bg-[#0D0E14]/98 backdrop-blur-md overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-3 px-3.5 sm:px-5 py-2.5 bg-[#0B0C11] border-b border-white/[0.08] shrink-0">
+            <div className="flex items-center justify-between gap-3 px-3 sm:px-4 py-1.5 bg-[#0B0C11] border-b border-white/[0.08] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <MapIcon className="w-4 h-4 text-[#D4A853] shrink-0" />
                 <h3 className="font-display text-sm sm:text-base font-semibold text-[#F5F3EE] truncate">
@@ -3230,7 +5147,7 @@ export function IdleRpgPage() {
                   <button
                     type="button"
                     onClick={() => setLocationsView('map')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       locationsView === 'map'
                         ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                         : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
@@ -3242,7 +5159,7 @@ export function IdleRpgPage() {
                   <button
                     type="button"
                     onClick={() => setLocationsView('list')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       locationsView === 'list'
                         ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                         : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
@@ -3255,7 +5172,7 @@ export function IdleRpgPage() {
                 <button
                   type="button"
                   onClick={() => closeOverlay('locations')}
-                  className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
+                  className="p-1 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
                   aria-label="Закрыть карту мира"
                 >
                   <X className="w-4 h-4" />
@@ -3275,6 +5192,7 @@ export function IdleRpgPage() {
                     closeOverlay('locations');
                   }}
                   onRest={() => restMutation.mutate()}
+                  onWake={() => wakeMutation.mutate()}
                   onOpenNpcs={() => openOverlay('npcs')}
                   onOpenQuests={() => openOverlay('quests')}
                 />
@@ -3284,8 +5202,8 @@ export function IdleRpgPage() {
                 {currentLocation.type === 'peaceful' && !hero.is_sleeping && needsRest && (
                   <div className="rounded-xl border border-[#818CF8]/35 bg-[#121324] px-4 py-2.5 flex items-center justify-between gap-3">
                     <span className="text-xs text-[#C7D2FE]">
-                      Вы в мирном городе — можно лечь спать на {sleepDurationLabel}, чтобы
-                      полностью восстановить усталость и здоровье.
+                      Вы в мирном городе — можно лечь спать на {sleepDurationLabel}, чтобы снять
+                      усталость и восстановить здоровье (проснуться можно в любой момент).
                     </span>
                     <button
                       type="button"
@@ -3401,60 +5319,101 @@ export function IdleRpgPage() {
             )}
           </div>
         )}
-      </section>
 
-      {/* Game HUD Overlay Menu Bar (Opens Floating Panels Over the Main Game) */}
-      <div
-        role="toolbar"
-        aria-label="Игровые окна поверх сцены"
-        className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl border border-white/[0.1] bg-[#14141A]"
-      >
-        {(
-          [
-            ['locations', 'Карта мира', MapIcon, null],
-            ['npcs', 'NPC и лавка', Users, locationNpcs.length || null],
-            ['quests', 'Задания и журнал', ScrollText, state.active_quests.length || null],
-          ] as const
-        ).map(([id, label, Icon, count]) => {
-          const active = isOverlayOpen(id);
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => toggleOverlay(id)}
-              className={`flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                active
-                  ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                  : 'text-[#B5B0A6] hover:text-[#F5F3EE] hover:bg-white/[0.05]'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{label}</span>
-              {count ? (
-                <span
-                  className={`font-mono text-xs tabular-nums ${
-                    active ? 'text-[#0B0B0E]/80' : 'text-[#D4A853]'
-                  }`}
-                >
-                  ({count})
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-        {openOverlays.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setOpenOverlays([])}
-            title="Свернуть все открытые окна (Esc)"
-            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-xs text-[#9A968E] hover:text-[#F5F3EE] whitespace-nowrap shrink-0 cursor-pointer"
+        {/* HERO & COMPANIONS OVERLAY — FITTED STRICTLY INSIDE THE GAME SCREEN BOUNDARIES */}
+        {isOverlayOpen('party') && (
+          <div
+            role="dialog"
+            aria-label="Герой и спутники"
+            onMouseDown={() => focusOverlay('party')}
+            className="absolute inset-0 z-40 flex flex-col bg-[#0D0E14]/98 backdrop-blur-md overflow-hidden"
           >
-            <X className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Свернуть ({openOverlays.length})</span>
-          </button>
+            <HeroAndCompanionsPanel
+              world={world}
+              state={state}
+              currentLocationId={currentLocation.id}
+              isBusy={isBusy}
+              actionsBlockedByFatigue={actionsBlockedByFatigue}
+              nowMs={nowMs}
+              onClose={() => closeOverlay('party')}
+              onEquipHero={(instanceId) => equipMutation.mutate(instanceId)}
+              onUnequipHero={(slot) => unequipMutation.mutate(slot)}
+              onEquipCompanion={(npcId, instanceId) =>
+                equipCompanionMutation.mutate({ npcId, instanceId })
+              }
+              onUnequipCompanion={(npcId, slot) =>
+                unequipCompanionMutation.mutate({ npcId, slot })
+              }
+              onUseConsumable={(instanceId, targetNpcId) =>
+                useConsumableMutation.mutate({ instanceId, targetNpcId })
+              }
+              onSellItem={(instanceId) => sellMutation.mutate(instanceId)}
+              onRecruitCompanion={(npcId) => recruitCompanionMutation.mutate(npcId)}
+              onDismissCompanion={(npcId) => dismissCompanionMutation.mutate(npcId)}
+              onOpenChronicle={() => {
+                setSelectedQuestJournalId('__chronicle__');
+                setQuestsJournalTab('quests');
+                openOverlay('quests');
+              }}
+            />
+          </div>
         )}
-      </div>
+        </div>
+
+        {/* Game HUD Overlay Menu Bar (Attached Flush to Bottom of the Main Game Window) */}
+        <div
+          role="toolbar"
+          aria-label="Игровые окна поверх сцены"
+          className="relative z-10 flex flex-wrap items-center gap-1 px-2 sm:px-3 py-1 bg-[#14141A] border-t border-white/[0.08]"
+        >
+          {(
+            [
+              ['party', 'Герой и спутники', Shield, 1 + companions.length],
+              ['locations', 'Карта мира', MapIcon, null],
+              ['npcs', 'NPC и лавка', Users, locationNpcs.length || null],
+              ['quests', 'Задания и журнал', ScrollText, state.active_quests.length || null],
+            ] as const
+          ).map(([id, label, Icon, count]) => {
+            const active = isOverlayOpen(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleOverlay(id)}
+                className={`flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                    : 'text-[#B5B0A6] hover:text-[#F5F3EE] hover:bg-white/[0.05]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+                {count ? (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-[#0B0B0E]/80' : 'text-[#D4A853]'
+                    }`}
+                  >
+                    ({count})
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          {openOverlays.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOpenOverlays([])}
+              title="Свернуть все открытые окна (Esc)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-xs text-[#9A968E] hover:text-[#F5F3EE] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Свернуть ({openOverlays.length})</span>
+            </button>
+          )}
+        </div>
+      </section>
 
       {/* Latest Quest Completion Celebration Card */}
       {latestCompletion && (
@@ -3551,340 +5510,7 @@ export function IdleRpgPage() {
         </div>
       )}
 
-      {/* Below Game Screen: Character Card & Equipment / Inventory Side-by-Side */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN (6 cols): Character Card (Class, Backstory & Attributes) */}
-        <section className="lg:col-span-6 rounded-2xl border border-white/[0.09] bg-[#14141A] p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs text-[#9A968E]">
-                {heroDisplayName} · {RPG_GENDER_LABELS[hero.gender]} · Класс определяется
-                снаряжением
-              </p>
-              <h2
-                className="mt-0.5 font-display text-2xl font-semibold"
-                style={{ color: hero.class_info.accentHex }}
-              >
-                {hero.class_info.name}
-              </h2>
-              <p className="text-xs text-[#C7C2B8] mt-1">{hero.class_info.bonusSummary}</p>
-              <p className="text-xs text-[#9A968E] mt-1">
-                Предыстория:{' '}
-                <span className="text-[#E5BC6B] font-medium">{hero.backstory_info.name}</span>{' '}
-                <span className="text-[#8E8A82]">({hero.backstory_info.bonusSummary})</span>
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowClassGuide((v) => !v)}
-              className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-xs text-[#D4A853] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {showClassGuide ? 'Скрыть классы' : 'Все классы'}
-            </button>
-          </div>
 
-          {showClassGuide && (
-            <div className="rounded-xl border border-white/[0.08] bg-[#0F1016] p-3.5 space-y-2 text-xs">
-              {RPG_CLASS_LIST.map((cls) => (
-                <div
-                  key={cls.id}
-                  className={`flex flex-col gap-0.5 py-1.5 border-b border-white/[0.05] last:border-b-0 ${
-                    cls.id === hero.class_id ? 'text-[#F5F3EE]' : 'text-[#9A968E]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold" style={{ color: cls.accentHex }}>
-                      {cls.name} {cls.id === hero.class_id ? '(активен)' : ''}
-                    </span>
-                    <span className="text-[11px] text-[#B8B4AA]">{cls.requirementHint}</span>
-                  </div>
-                  <span className="text-[11px] text-[#7E7B74]">{cls.bonusSummary}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Combat & Skill-Check Attributes Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
-            {(
-              [
-                ['damage', hero.stats.damage, 'text-[#FB923C]'],
-                ['defense', hero.stats.defense, 'text-[#60A5FA]'],
-                ['critChance', `${hero.stats.critChance}%`, 'text-[#FBBF24]'],
-                ['maxHp', hero.stats.maxHp, 'text-[#F87171]'],
-                ['maxFatigue', hero.max_fatigue, 'text-[#38BDF8]'],
-                ['strength', hero.stats.strength, 'text-[#F5F3EE]'],
-                ['agility', hero.stats.agility, 'text-[#4ADE80]'],
-                ['intellect', hero.stats.intellect, 'text-[#C084FC]'],
-                ['charisma', hero.stats.charisma, 'text-[#E5BC6B]'],
-              ] as const
-            ).map(([key, val, colorCls]) => (
-              <div
-                key={key}
-                className="rounded-lg border border-white/[0.07] bg-[#0F1016] px-3 py-2"
-              >
-                <div className="text-[11px] text-[#8E8A82]">{RPG_STAT_LABELS[key]}</div>
-                <div className={`font-mono text-sm font-semibold tabular-nums mt-0.5 ${colorCls}`}>
-                  {val}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* RIGHT COLUMN (6 cols): Interactive Equipment Slots + Full Inventory Button & Zodiac Seals */}
-        <section className="lg:col-span-6 rounded-2xl border border-white/[0.09] bg-[#14141A] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2">
-              {inventoryTab === 'seals' ? (
-                <Flame className="w-4 h-4 text-[#D4A853]" />
-              ) : (
-                <Shield className="w-4 h-4 text-[#D4A853]" />
-              )}
-              <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-                Экипировка и инвентарь
-              </h2>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                role="tablist"
-                aria-label="Разделы экипировки"
-                className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-white/[0.1] bg-[#0F1016]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inventoryTab === 'equipment'}
-                  onClick={() => setInventoryTab('equipment')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    inventoryTab === 'equipment'
-                      ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                      : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                  }`}
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>Экипировка</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inventoryTab === 'seals'}
-                  onClick={() => setInventoryTab('seals')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    inventoryTab === 'seals'
-                      ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                      : heldTalismans.length > 0
-                        ? 'text-[#FDE68A] hover:text-[#F5F3EE]'
-                        : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5" />
-                  <span>Печати</span>
-                  <span
-                    className={`font-mono text-[11px] tabular-nums ${
-                      inventoryTab === 'seals'
-                        ? 'text-[#0B0B0E]/80'
-                        : heldTalismans.length > 0
-                          ? 'text-[#FBBF24]'
-                          : 'text-[#8E8A82]'
-                    }`}
-                  >
-                    ({heldTalismans.length})
-                  </span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setInventoryModalMode({ kind: 'all' })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Backpack className="w-3.5 h-3.5" />
-                <span>Инвентарь</span>
-                <span className="font-mono text-[11px] tabular-nums text-[#0B0B0E]/80">
-                  ({state.inventory.length}/48)
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {inventoryTab === 'seals' ? (
-            heldTalismans.length === 0 ? (
-              <div className="py-5 px-4 text-center border border-dashed border-white/10 rounded-xl space-y-2.5">
-                <p className="text-xs text-[#9A968E] leading-relaxed">
-                  Сейчас на герое нет надетых Печатей Зверей. Проходите главы «Хроники
-                  Двенадцати Печатей», чтобы находить печати и получать мощные баффы!
-                </p>
-                {vaultedTalismanIds.length > 0 && (
-                  <p className="text-[11px] font-mono text-[#86EFAC]">
-                    Сдано в Хранилище: {vaultedTalismanIds.length} / {RPG_TALISMAN_LIST.length}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedQuestJournalId('__chronicle__');
-                    setQuestsJournalTab('quests');
-                    openOverlay('quests');
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#1B1810] hover:bg-[#262115] text-xs font-medium text-[#E5BC6B] cursor-pointer"
-                >
-                  Открыть Хронику Печатей
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-                {allTwelveTalismansHeld && combinedTalismanBonuses && (
-                  <div className="rounded-xl border border-[#FBBF24]/50 bg-gradient-to-r from-[#2A180D] via-[#261E0E] to-[#2A1214] p-3 space-y-1">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#FDE047]">
-                      <Crown className="w-4 h-4 text-[#FBBF24] shrink-0" />
-                      <span>Резонанс всех 12 Печатей Зверей активен!</span>
-                    </div>
-                    <p className="text-[11px] font-mono text-[#F5E0A8] leading-relaxed">
-                      Суммарно: {formatStatBadges(combinedTalismanBonuses).join(' · ')}
-                    </p>
-                  </div>
-                )}
-
-                {heldTalismans.map((tal) => (
-                  <div
-                    key={tal.id}
-                    className="rounded-xl border border-[#D4A853]/40 bg-[#191610] p-3 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <div
-                          className="w-9 h-9 rounded-lg bg-[#0B0B0E]/90 border flex items-center justify-center shrink-0 mt-0.5"
-                          style={{ borderColor: `${tal.accentHex}88` }}
-                        >
-                          <Flame className="w-5 h-5" style={{ color: tal.accentHex }} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className="text-sm font-semibold leading-tight"
-                              style={{ color: tal.accentHex }}
-                            >
-                              {tal.name}
-                            </span>
-                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#D4A853]/18 text-[#F5E0A8]">
-                              Надета
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-[#B8B4AA] mt-0.5">
-                            {tal.powerName} · Печать #{tal.order} из 12
-                          </div>
-                          <div className="text-[11px] font-mono tabular-nums text-[#4ADE80] mt-1">
-                            {formatStatBadges(tal.stats).join(' · ')}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-[#9A968E] leading-relaxed">{tal.lore}</p>
-                  </div>
-                ))}
-
-                <div className="flex items-center justify-between text-[11px] text-[#8E8A82] pt-1 px-0.5">
-                  <span>Действуют до сдачи в Хранилище по сюжету</span>
-                  <span className="font-mono tabular-nums text-[#86EFAC]">
-                    В Хранилище: {vaultedTalismanIds.length}/12
-                  </span>
-                </div>
-              </div>
-            )
-          ) : (
-            <div className="space-y-2">
-              <p className="text-[11px] text-[#8E8A82]">
-                Нажмите на любую ячейку экипировки, чтобы сразу выбрать подходящий предмет из рюкзака
-              </p>
-              {EQUIPMENT_SLOT_ORDER.map((slot) => {
-                const equippedItem = equippedBySlot[slot];
-                const equippedTpl = equippedItem?.template ?? null;
-                const rarity = equippedTpl ? RPG_RARITY_META[equippedTpl.rarity] : null;
-                const matchingInBagCount = bagItems.filter(
-                  (i) => i.item_kind === 'equipment' && i.template?.slot === slot
-                ).length;
-
-                return (
-                  <div
-                    key={slot}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setInventoryModalMode({ kind: 'slot', slot })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setInventoryModalMode({ kind: 'slot', slot });
-                      }
-                    }}
-                    className={`group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] ${
-                      rarity
-                        ? `${rarity.borderClass} ${rarity.bgClass} hover:border-[#D4A853]`
-                        : 'border-white/[0.08] bg-[#0F1016] hover:border-[#D4A853]/65 hover:bg-[#141620]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/85 border border-white/10 group-hover:border-[#D4A853]/50 flex items-center justify-center shrink-0 transition-colors">
-                        {equippedTpl ? (
-                          <PixelEquipIcon iconKey={equippedTpl.iconKey} className="w-7 h-7" />
-                        ) : (
-                          <Shield className="w-4 h-4 text-white/25 group-hover:text-[#D4A853]/70 transition-colors" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#8E8A82]">
-                          <span>
-                            {EQUIPMENT_SLOT_LABELS[slot]}
-                            {rarity ? ` · ${rarity.label}` : ''}
-                          </span>
-                          {matchingInBagCount > 0 && (
-                            <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-[#D4A853]/18 text-[#F5E0A8] font-medium">
-                              +{matchingInBagCount} в рюкзаке
-                            </span>
-                          )}
-                        </div>
-                        {equippedTpl ? (
-                          <>
-                            <div className={`text-sm font-semibold truncate ${rarity!.textClass}`}>
-                              {equippedTpl.name}
-                            </div>
-                            <div className="text-[11px] text-[#B8B4AA] truncate">
-                              {formatStatBadges(equippedTpl.stats).join(' · ')}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="text-xs text-[#7D7971] group-hover:text-[#C7C2B8] transition-colors">
-                            {matchingInBagCount > 0
-                              ? 'Слот пуст — нажмите, чтобы надеть'
-                              : 'Слот пуст'}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {equippedTpl && (
-                        <button
-                          type="button"
-                          disabled={isBusy || actionsBlockedByFatigue}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            unequipMutation.mutate(slot);
-                          }}
-                          className="px-2.5 py-1 rounded-md border border-white/15 bg-black/35 hover:bg-black/60 disabled:opacity-40 text-xs text-[#C7C2B8] whitespace-nowrap cursor-pointer"
-                        >
-                          Снять
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
 
       {/* FLOATING RPG OVERLAY WINDOWS (OPEN OVER THE MAIN GAME) */}
 
@@ -3909,58 +5535,109 @@ export function IdleRpgPage() {
             }`}
           >
           {/* Window Header */}
-          <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-[#0B0C11] border-b border-white/[0.08] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 bg-[#0B0C11] border-b border-white/[0.08] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <Users className="w-4 h-4 text-[#D4A853] shrink-0" />
               <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
-                NPC и лавка · {currentLocation.name}
+                {npcCatalogScope === 'all'
+                  ? `Каталог NPC Элдории · ${world.npcs.length}`
+                  : `NPC и лавка · ${currentLocation.name}`}
               </h3>
             </div>
-            <button
-              type="button"
-              onClick={() => closeOverlay('npcs')}
-              className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-              aria-label="Закрыть NPC и лавку"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="inline-flex rounded-lg border border-white/10 bg-[#14141A] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNpcCatalogScope('location');
+                    setNpcShopOverlayOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    npcCatalogScope === 'location'
+                      ? 'bg-[#D4A853] text-[#0B0B0E]'
+                      : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                  }`}
+                >
+                  В локации ({locationNpcs.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNpcCatalogScope('all');
+                    setNpcShopOverlayOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    npcCatalogScope === 'all'
+                      ? 'bg-[#D4A853] text-[#0B0B0E]'
+                      : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                  }`}
+                >
+                  Все герои ({world.npcs.length})
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => closeOverlay('npcs')}
+                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
+                aria-label="Закрыть NPC и лавку"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          {locationNpcs.length === 0 ? (
+          {(() => {
+            const overlayNpcList = npcCatalogScope === 'all' ? world.npcs : locationNpcs;
+            const overlayActiveNpc =
+              overlayNpcList.length === 0
+                ? null
+                : (selectedNpcId && overlayNpcList.find((n) => n.id === selectedNpcId)) ||
+                  overlayNpcList[0];
+
+            return overlayNpcList.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-6">
               <div className="rounded-2xl border border-white/[0.08] bg-[#14141A] p-6 text-center space-y-3 max-w-md">
                 <p className="text-sm text-[#C7C2B8]">
                   В локации «{currentLocation.name}» нет мирных NPC — здесь идёт охота на
                   монстров.
                 </p>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    travelMutation.mutate('oakshield_citadel');
-                    setNpcShopOverlayOpen(false);
-                  }}
-                  className="px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                >
-                  Вернуться в Крепость Дубовый Щит
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      travelMutation.mutate('oakshield_citadel');
+                      setNpcShopOverlayOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold cursor-pointer"
+                  >
+                    Вернуться в Крепость Дубовый Щит
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNpcCatalogScope('all')}
+                    className="px-4 py-2 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-[#F5F3EE] text-xs font-medium cursor-pointer"
+                  >
+                    Весь каталог NPC ({world.npcs.length})
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
             <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
               {/* LEFT SIDEBAR: Vertical NPC List with Independent Scroll */}
               <aside
-                aria-label="Список персонажей локации"
+                aria-label="Список персонажей"
                 className="w-full sm:w-[235px] shrink-0 max-h-[168px] sm:max-h-none border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#0D0E14] flex flex-col overflow-hidden"
               >
                 <div className="px-3.5 py-2 border-b border-white/[0.06] text-[11px] font-medium text-[#8E8A82] flex items-center justify-between shrink-0">
-                  <span>Персонажи</span>
-                  <span className="font-mono tabular-nums">{locationNpcs.length}</span>
+                  <span>{npcCatalogScope === 'all' ? 'Все персонажи' : 'Персонажи'}</span>
+                  <span className="font-mono tabular-nums">{overlayNpcList.length}</span>
                 </div>
                 <div className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-1.5">
-                  {locationNpcs.map((npc) => {
+                  {overlayNpcList.map((npc) => {
                     const npcClass = resolveCharacterClass(world.getEquipmentByIds(npc.equippedIds));
-                    const isSel = activeNpc?.id === npc.id;
+                    const isSel = overlayActiveNpc?.id === npc.id;
                     const hasReady = npcHasReadyQuest(npc.id);
                     const hasTurnIn = npcHasTurnInQuest(npc.id);
                     const isNextStoryNpc = nextStoryQuestDef?.npcId === npc.id;
@@ -3975,7 +5652,11 @@ export function IdleRpgPage() {
                         type="button"
                         onClick={() => {
                           setNpcShopOverlayOpen(false);
-                          handleFocusNpc(npc.id, false);
+                          if (npc.locationId === currentLocation.id) {
+                            handleFocusNpc(npc.id, false);
+                          } else {
+                            setSelectedNpcId(npc.id);
+                          }
                         }}
                         className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
                           isSel
@@ -4041,12 +5722,17 @@ export function IdleRpgPage() {
 
               {/* RIGHT PANE: Dialogue Page (History + Quests + Shop Button) + In-Window Shop Overlay */}
               <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[#12131A]">
-                {activeNpc && (() => {
+                {overlayActiveNpc && (() => {
+                  const activeNpc = overlayActiveNpc;
+                  const isNpcInCurrentLocation = activeNpc.locationId === currentLocation.id;
+                  const npcLocationName =
+                    world.locationMap[activeNpc.locationId]?.name ?? activeNpc.locationId;
                   const npcEquip = world.getEquipmentByIds(activeNpc.equippedIds);
                   const npcClass = resolveCharacterClass(npcEquip);
                   const hasShop = Boolean(
-                    (activeNpc.shopItemIds && activeNpc.shopItemIds.length > 0) ||
-                      (activeNpc.shopConsumableIds && activeNpc.shopConsumableIds.length > 0)
+                    isNpcInCurrentLocation &&
+                      ((activeNpc.shopItemIds && activeNpc.shopItemIds.length > 0) ||
+                        (activeNpc.shopConsumableIds && activeNpc.shopConsumableIds.length > 0))
                   );
                   const npcQuests = world.quests.filter((q) => {
                     if (q.npcId !== activeNpc.id) return false;
@@ -4147,66 +5833,124 @@ export function IdleRpgPage() {
                                   {npcClass.name}
                                 </span>
                               </div>
-                              <p className="text-xs text-[#9A968E]">{activeNpc.roleTitle}</p>
-                              {npcEquip.length > 0 && (
-                                <p className="text-[11px] text-[#7D7971] truncate">
-                                  Снаряжение: {npcEquip.map((e) => e.name).join(' · ')}
+                                <p className="text-xs text-[#9A968E]">
+                                  {activeNpc.roleTitle}
+                                  {' · '}
+                                  <span className="text-[#CFCAC0]">{npcLocationName}</span>
+                                  {(() => {
+                                    const locObj = world.locationMap[activeNpc.locationId];
+                                    const zoneObj =
+                                      locObj?.zones?.find((z) => z.id === activeNpc.zoneId) ??
+                                      locObj?.zones?.find((z) => z.npcIds.includes(activeNpc.id));
+                                    return zoneObj ? ` (${zoneObj.name})` : '';
+                                  })()}
                                 </p>
+                                {(() => {
+                                  const placement = state.npc_placements?.[activeNpc.id];
+                                  if (!placement) return null;
+                                  const baseNpc = baseWorld.npcMap[activeNpc.id];
+                                  const homeName = baseNpc
+                                    ? baseWorld.locationMap[baseNpc.locationId]?.name ??
+                                      baseNpc.locationId
+                                    : '';
+                                  return (
+                                    <p className="text-[11px] text-[#E5BC6B]">
+                                      {placement.source === 'quest'
+                                        ? 'Перемещён по сюжету'
+                                        : 'Перемещён вручную'}
+                                      {homeName && baseNpc?.locationId !== activeNpc.locationId
+                                        ? ` · родная локация: ${homeName}`
+                                        : ''}
+                                    </p>
+                                  );
+                                })()}
+                                {npcEquip.length > 0 && (
+                                  <p className="text-[11px] text-[#7D7971] truncate">
+                                    Снаряжение: {npcEquip.map((e) => e.name).join(' · ')}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Current Greeting Speech Bubble */}
+                            <div className="rounded-r-lg border-l-2 border-[#D4A853]/65 bg-[#1B170F]/75 px-3.5 py-2.5 text-xs sm:text-sm text-[#EBE7DF] leading-relaxed">
+                              <span className="font-semibold text-[#E5BC6B]">{activeNpc.name}: </span>
+                              <span>«{activeNpc.greeting}»</span>
+                            </div>
+
+                            {/* Dialogue Page Action Strip */}
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {isNpcInCurrentLocation ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy || actionsBlockedByFatigue}
+                                  onClick={() => {
+                                    talkMutation.mutate(
+                                      { npcId: activeNpc.id, isAmbient: false },
+                                      {
+                                        onSuccess: () => {
+                                          playNpcGreetingVoice(
+                                            activeNpc.id,
+                                            activeNpc.greetingAudioUrl
+                                          );
+                                        },
+                                      }
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 text-xs font-medium text-[#F5F3EE] whitespace-nowrap cursor-pointer"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" />
+                                  <span>Поговорить</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const customAudio = activeNpc.greetingAudioUrl?.trim();
+                                    const playedCustomVoice =
+                                      activeNpc.id === 'aman'
+                                        ? playAmanGreetingVoiceSfx(false, customAudio || undefined)
+                                        : customAudio
+                                          ? playCustomAudioTrack(customAudio)
+                                          : false;
+                                    if (!playedCustomVoice) {
+                                      playNpcDialogueOpenSfx(getNpcVoiceTone(activeNpc.id));
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-xs font-medium text-[#F5F3EE] whitespace-nowrap cursor-pointer"
+                                >
+                                  <Volume2 className="w-3.5 h-3.5 text-[#D4A853]" />
+                                  <span>Послушать приветствие</span>
+                                </button>
+                              )}
+
+                              {hasShop && (
+                                <button
+                                  type="button"
+                                  onClick={() => setNpcShopOverlayOpen(true)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                >
+                                  <ShoppingBag className="w-3.5 h-3.5" />
+                                  <span>Открыть лавку</span>
+                                </button>
+                              )}
+
+                              {isNpcInCurrentLocation &&
+                                activeNpc.canRest &&
+                                !hero.is_sleeping &&
+                                needsRest && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => restMutation.mutate()}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] disabled:opacity-40 text-xs font-medium text-[#C7D2FE] whitespace-nowrap cursor-pointer"
+                                >
+                                  <Moon className="w-3.5 h-3.5" />
+                                  <span>Лечь спать ({sleepDurationLabel})</span>
+                                </button>
                               )}
                             </div>
                           </div>
-
-                          {/* Current Greeting Speech Bubble */}
-                          <div className="rounded-r-lg border-l-2 border-[#D4A853]/65 bg-[#1B170F]/75 px-3.5 py-2.5 text-xs sm:text-sm text-[#EBE7DF] leading-relaxed">
-                            <span className="font-semibold text-[#E5BC6B]">{activeNpc.name}: </span>
-                            <span>«{activeNpc.greeting}»</span>
-                          </div>
-
-                          {/* Dialogue Page Action Strip */}
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              disabled={isBusy || actionsBlockedByFatigue}
-                              onClick={() => {
-                                talkMutation.mutate(
-                                  { npcId: activeNpc.id, isAmbient: false },
-                                  {
-                                    onSuccess: () => {
-                                      playNpcDialogueOpenSfx(getNpcVoiceTone(activeNpc.id));
-                                    },
-                                  }
-                                );
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 text-xs font-medium text-[#F5F3EE] whitespace-nowrap cursor-pointer"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" />
-                              <span>Поговорить</span>
-                            </button>
-
-                            {hasShop && (
-                              <button
-                                type="button"
-                                onClick={() => setNpcShopOverlayOpen(true)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                <ShoppingBag className="w-3.5 h-3.5" />
-                                <span>Открыть лавку</span>
-                              </button>
-                            )}
-
-                            {activeNpc.canRest && !hero.is_sleeping && needsRest && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => restMutation.mutate()}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] disabled:opacity-40 text-xs font-medium text-[#C7D2FE] whitespace-nowrap cursor-pointer"
-                              >
-                                <Moon className="w-3.5 h-3.5" />
-                                <span>Лечь спать ({sleepDurationLabel})</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
 
                         {/* Conversation History (shown when there are past dialogues / quest exchanges) */}
                         {hasConversationHistory && (
@@ -4596,7 +6340,7 @@ export function IdleRpgPage() {
                             <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums shrink-0">
                               {fatigueSettings.trade_cost > 0 && (
                                 <span className="text-[#38BDF8]">
-                                  −{fatigueSettings.trade_cost} уст.
+                                  +{fatigueSettings.trade_cost} уст.
                                 </span>
                               )}
                               <span className="text-[#FBBF24] font-semibold">
@@ -4611,7 +6355,7 @@ export function IdleRpgPage() {
                               activeNpc.shopConsumableIds.length > 0 && (
                                 <div className="space-y-2.5">
                                   <p className="text-xs font-semibold text-[#7DD3FC]">
-                                    Провизия и эликсиры (восстановление и баффы усталости)
+                                    Провизия и эликсиры (снятие усталости и баффы бодрости)
                                   </p>
                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                     {activeNpc.shopConsumableIds.map((consId) => {
@@ -4647,7 +6391,7 @@ export function IdleRpgPage() {
                                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums mt-1">
                                                 {cons.restoreFatigue > 0 && (
                                                   <span className="text-[#38BDF8]">
-                                                    +{cons.restoreFatigue} уст.
+                                                    −{cons.restoreFatigue} уст.
                                                   </span>
                                                 )}
                                                 {cons.restoreHp && cons.restoreHp > 0 && (
@@ -4760,7 +6504,8 @@ export function IdleRpgPage() {
                 })()}
               </div>
             </div>
-          )}
+          );
+          })()}
           </div>
         </div>
       )}
@@ -5385,6 +7130,7 @@ export function IdleRpgPage() {
                             speaker: string;
                             speakerRole?: 'npc' | 'hero' | 'villain' | 'narrator';
                             text: string;
+                            audioUrl?: string;
                           }[];
                         }[] = [];
 
@@ -5875,7 +7621,7 @@ export function IdleRpgPage() {
                                           <span className="text-xs text-[#ABA69C]">
                                             Завершение задания:{' '}
                                             <span className="font-mono text-[#38BDF8]">
-                                              −{fatigueSettings.quest_cost} уст.
+                                              +{fatigueSettings.quest_cost} уст.
                                             </span>
                                           </span>
                                         )}
@@ -5999,16 +7745,33 @@ export function IdleRpgPage() {
                                             : ln.speakerRole === 'narrator'
                                               ? 'text-[#B5B0A6]'
                                               : 'text-[#FDE68A]';
+                                      const lineAudio = ln.audioUrl?.trim();
                                       return (
-                                        <p
+                                        <div
                                           key={`intro-${idx}`}
-                                          className="text-sm leading-[1.6] text-[#F3EFE6]"
+                                          className="flex flex-wrap items-start justify-between gap-2"
                                         >
-                                          <span className={`font-bold ${speakerColor}`}>
-                                            {speakerLabel}:{' '}
-                                          </span>
-                                          <span>«{ln.text}»</span>
-                                        </p>
+                                          <p className="text-sm leading-[1.6] text-[#F3EFE6] flex-1 min-w-0">
+                                            <span className={`font-bold ${speakerColor}`}>
+                                              {speakerLabel}:{' '}
+                                            </span>
+                                            <span>«{ln.text}»</span>
+                                          </p>
+                                          {lineAudio && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                playCustomAudioTrack(lineAudio, {
+                                                  forceUnmuted: true,
+                                                })
+                                              }
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D4A853]/40 bg-[#241A14] hover:bg-[#31231A] text-[10px] font-medium text-[#FDE68A] cursor-pointer shrink-0 mt-0.5"
+                                            >
+                                              <Volume2 className="w-3 h-3" />
+                                              <span>Озвучить</span>
+                                            </button>
+                                          )}
+                                        </div>
                                       );
                                     })}
                                   </div>
@@ -6041,16 +7804,33 @@ export function IdleRpgPage() {
                                                 : ln.speakerRole === 'narrator'
                                                   ? 'text-[#B5B0A6]'
                                                   : 'text-[#FDE68A]';
+                                          const lineAudio = ln.audioUrl?.trim();
                                           return (
-                                            <p
+                                            <div
                                               key={`${st.stageId}-hist-${idx}`}
-                                              className="text-sm leading-[1.6] text-[#F3EFE6]"
+                                              className="flex flex-wrap items-start justify-between gap-2"
                                             >
-                                              <span className={`font-bold ${speakerColor}`}>
-                                                {speakerLabel}:{' '}
-                                              </span>
-                                              <span>«{ln.text}»</span>
-                                            </p>
+                                              <p className="text-sm leading-[1.6] text-[#F3EFE6] flex-1 min-w-0">
+                                                <span className={`font-bold ${speakerColor}`}>
+                                                  {speakerLabel}:{' '}
+                                                </span>
+                                                <span>«{ln.text}»</span>
+                                              </p>
+                                              {lineAudio && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    playCustomAudioTrack(lineAudio, {
+                                                      forceUnmuted: true,
+                                                    })
+                                                  }
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D4A853]/40 bg-[#241A14] hover:bg-[#31231A] text-[10px] font-medium text-[#FDE68A] cursor-pointer shrink-0 mt-0.5"
+                                                >
+                                                  <Volume2 className="w-3 h-3" />
+                                                  <span>Озвучить</span>
+                                                </button>
+                                              )}
+                                            </div>
                                           );
                                         })}
                                       </div>
@@ -6302,7 +8082,7 @@ export function IdleRpgPage() {
                     </p>
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums mt-1.5">
                       {cons.restoreFatigue > 0 && (
-                        <span className="text-[#38BDF8]">+{cons.restoreFatigue} уст.</span>
+                        <span className="text-[#38BDF8]">−{cons.restoreFatigue} уст.</span>
                       )}
                       {cons.restoreHp && cons.restoreHp > 0 && (
                         <span className="text-[#4ADE80]">+{cons.restoreHp} HP</span>
@@ -6366,7 +8146,9 @@ export function IdleRpgPage() {
                     </span>
                     {isEquipped && (
                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#F5E0A8]">
-                        Надето
+                        {item.companion_npc_id
+                          ? `На спутнике: ${world.npcMap[item.companion_npc_id]?.name ?? item.companion_npc_id}`
+                          : 'Надето'}
                       </span>
                     )}
                   </div>
@@ -6447,10 +8229,19 @@ export function IdleRpgPage() {
                   <button
                     type="button"
                     disabled={isBusy || actionsBlockedByFatigue}
-                    onClick={() => unequipMutation.mutate(tpl.slot)}
+                    onClick={() => {
+                      if (item.companion_npc_id) {
+                        unequipCompanionMutation.mutate({
+                          npcId: item.companion_npc_id,
+                          slot: tpl.slot,
+                        });
+                      } else {
+                        unequipMutation.mutate(tpl.slot);
+                      }
+                    }}
                     className="px-3 py-1.5 rounded-md border border-white/15 bg-black/35 hover:bg-black/60 disabled:opacity-40 text-xs text-[#E5E2DC] whitespace-nowrap cursor-pointer"
                   >
-                    Снять
+                    {item.companion_npc_id ? 'Снять со спутника' : 'Снять'}
                   </button>
                 ) : (
                   <>
@@ -6985,7 +8776,7 @@ export function IdleRpgPage() {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
-              <AdminEldoriaStudioPanel world={world} />
+              <AdminEldoriaStudioPanel world={baseWorld} />
             </div>
           </div>
         </div>

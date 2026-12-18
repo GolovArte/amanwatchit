@@ -471,7 +471,7 @@ export function AdminEldoriaFatiguePanel() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
                 <BatteryCharging className="w-4 h-4" />
-                Частичное восстановление усталости при простое
+                Снятие усталости при простое
               </div>
               {(() => {
                 const baseVal = Number(draft.base_fatigue);
@@ -484,11 +484,12 @@ export function AdminEldoriaFatiguePanel() {
                   capPct >= 0 &&
                   capPct <= 100
                 ) {
-                  const previewUnits = Math.floor((baseVal * capPct) / 100);
+                  const floorPct = Math.max(0, 100 - capPct);
+                  const floorUnits = Math.floor((baseVal * floorPct) / 100);
                   return (
                     <span className="text-[11px] font-mono tabular-nums text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded px-2 py-0.5">
                       {perTick > 0 && capPct > 0
-                        ? `+${perTick}/ход · до ${previewUnits} из ${baseVal} ед. (${capPct}%)`
+                        ? `−${perTick}/ход · до ${floorUnits} из ${baseVal} ед. (${floorPct}%)`
                         : 'Отключено'}
                     </span>
                   );
@@ -497,9 +498,10 @@ export function AdminEldoriaFatiguePanel() {
               })()}
             </div>
             <p className="text-[11px] text-[#9A968E] leading-relaxed">
-              Когда персонаж стоит без дела в мирной локации (не сражается и не спит), каждый ход
-              он постепенно восстанавливает часть сил до заданного порога. Для полного
-              восстановления до 100% по-прежнему нужен сон или припасы.
+              Усталость копится от 0 до максимума. Когда персонаж стоит без дела в мирной локации
+              (не сражается и не спит), каждый ход его усталость снижается до нижнего порога.
+              Для полного сброса усталости до 0 нужен сон (можно проснуться в любой момент) или
+              припасы.
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
@@ -508,7 +510,7 @@ export function AdminEldoriaFatiguePanel() {
                   htmlFor="eldoria-idle-recovery-tick"
                   className="block text-xs font-medium text-[#F5F3EE]"
                 >
-                  Восстановление за ход простоя (0–100)
+                  Снятие усталости за ход простоя (0–100)
                 </label>
                 <div className="flex items-center gap-2.5">
                   <input
@@ -532,7 +534,7 @@ export function AdminEldoriaFatiguePanel() {
                   htmlFor="eldoria-idle-recovery-cap"
                   className="block text-xs font-medium text-[#F5F3EE]"
                 >
-                  Порог восстановления при простое (0–100%)
+                  Доля шкалы, снимаемая простоем (0–100%)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5">

@@ -189,6 +189,281 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
   },
 
   {
+    id: 'aman_erudition_quiz',
+    title: 'Кубок эрудиции от Aman',
+    summary:
+      'Маэстро Золотой Стойки Aman проверяет эрудицию гостей таверны. Ответьте на три вопроса — чем больше верных ответов, тем щедрее награда!',
+    npcId: 'aman',
+    locationId: 'oakshield_citadel',
+    minLevel: 1,
+    introDialogue: [
+      {
+        speaker: 'Aman',
+        speakerRole: 'npc',
+        text: 'Хочешь доказать, что в твоей голове не только ветер Пепельного Хребта? Три вопроса на эрудицию — и за каждый верный ответ твоя награда растёт!',
+        audioUrl: '/assets/audio/quests/aman_erudition_quiz/intro_01_aman.wav',
+      },
+    ],
+    initialStageId: 'quiz_q1',
+    stages: {
+      quiz_q1: {
+        id: 'quiz_q1',
+        title: 'Вопрос 1 из 3 · Загадка алхимической стойки',
+        narrative:
+          'Aman протирает хрустальный бокал и с лукавой улыбкой выкладывает на барную стойку три поблёскивающих образца.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Начнём с разминки, знаток: какой металл остаётся жидким при обычной комнатной температуре?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q1_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q1_mercury',
+            label: 'Ртуть',
+            description: 'Подвижный серебристый металл алхимиков',
+            successNextStageId: 'quiz_q2_1',
+            successNarrative:
+              '«В точку!» — восклицает Aman и салютует бокалом. — «Ртуть узнаёт каждый уважающий себя алхимик! Идём дальше.»',
+          },
+          {
+            id: 'q1_tin',
+            label: 'Олово',
+            description: 'Сплав для походных кружек и котлов',
+            successNextStageId: 'quiz_q2_0',
+            successNarrative:
+              'Aman улыбается и качает головой: «Увы, олово остаётся твёрдым, пока не попадёт в горн. Правильный ответ — ртуть! Попробуй отыграться на втором вопросе.»',
+          },
+          {
+            id: 'q1_tungsten',
+            label: 'Вольфрам',
+            description: 'Сверхтугоплавкий металл горных кузниц',
+            successNextStageId: 'quiz_q2_0',
+            successNarrative:
+              '«Вольфрам выдержит даже драконье пламя!» — смеётся Aman. — «Правильный ответ — ртуть. Переходим ко второму вопросу!»',
+          },
+        ],
+      },
+      quiz_q2_1: {
+        id: 'quiz_q2_1',
+        title: 'Вопрос 2 из 3 · Небесная сфера таверны',
+        narrative:
+          'Счёт 1 из 1! Aman ставит на стойку латунный астролябий с восемью миниатюрными планетами вокруг золотого солнца.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Второй вопрос, звёздный скиталец: какая планета Солнечной системы — самая большая по размеру?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q2_1_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q2_saturn',
+            label: 'Сатурн',
+            description: 'Окольцованный гигант с золотыми поясами',
+            successNextStageId: 'quiz_q3_1',
+            successNarrative:
+              '«Кольца у Сатурна и правда королевские, но по размерам он второй!» — подмигивает Aman. — «Правильный ответ — Юпитер. Впереди решающий вопрос!»',
+          },
+          {
+            id: 'q2_jupiter',
+            label: 'Юпитер',
+            description: 'Могучий газовый гигант с Большим Красным Пятном',
+            successNextStageId: 'quiz_q3_2',
+            successNarrative:
+              '«Великолепно! Два из двух!» — хлопает по стойке Aman. — «Юпитер действительно не знает равных. Готов к финальному вопросу?»',
+          },
+          {
+            id: 'q2_neptune',
+            label: 'Нептун',
+            description: 'Далёкий лазурный мир ледяных ветров',
+            successNextStageId: 'quiz_q3_1',
+            successNarrative:
+              '«Промах, путник — Нептун куда меньше!» — усмехается Aman. — «Самая большая планета — Юпитер. Но шанс на достойный приз ещё есть!»',
+          },
+        ],
+      },
+      quiz_q2_0: {
+        id: 'quiz_q2_0',
+        title: 'Вопрос 2 из 3 · Небесная сфера таверны',
+        narrative:
+          'Aman ставит на стойку латунный астролябий с восемью миниатюрными планетами вокруг золотого солнца.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Второй вопрос, чтобы отыграться: какая планета Солнечной системы — самая большая по размеру?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q2_0_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q2_saturn',
+            label: 'Сатурн',
+            description: 'Окольцованный гигант с золотыми поясами',
+            successNextStageId: 'quiz_q3_0',
+            successNarrative:
+              '«Кольца у Сатурна роскошные, но по величине он уступает Юпитеру!» — подбадривает Aman. — «Последний шанс блеснуть в финале!»',
+          },
+          {
+            id: 'q2_jupiter',
+            label: 'Юпитер',
+            description: 'Могучий газовый гигант с Большим Красным Пятном',
+            successNextStageId: 'quiz_q3_1',
+            successNarrative:
+              '«Вот это возвращение в игру!» — одобрительно кивает Aman. — «Юпитер действительно гигант. Остался последний вопрос!»',
+          },
+          {
+            id: 'q2_neptune',
+            label: 'Нептун',
+            description: 'Далёкий лазурный мир ледяных ветров',
+            successNextStageId: 'quiz_q3_0',
+            successNarrative:
+              '«Увы, Нептун далековат от звания великана — это Юпитер!» — улыбается Aman. — «Впереди последний вопрос, удачи!»',
+          },
+        ],
+      },
+      quiz_q3_2: {
+        id: 'quiz_q3_2',
+        title: 'Вопрос 3 из 3 · Финал за золотой стойкой',
+        narrative:
+          'Вы ответили правильно на оба вопроса! На стойке появляется древний атлас странствий и компас.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Финальный вопрос для претендента на идеальный счёт: как называется самая длинная горная цепь на суше Земного шара?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q3_2_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q3_himalayas',
+            label: 'Гималаи',
+            description: 'Обитель высочайших снежных вершин мира',
+            successNextStageId: null,
+            successNarrative:
+              '«Гималаи самые высокие, но по протяжённости лидируют Анды!» — улыбается Aman. — «И всё же 2 из 3 — блестящий результат, держи щедрую награду!»',
+            successRewardMultiplier: 1.2,
+          },
+          {
+            id: 'q3_andes',
+            label: 'Анды',
+            description: 'Великий хребет вдоль всего запада Южной Америки',
+            successNextStageId: null,
+            successNarrative:
+              '«Три из трёх!! Браво, маэстро эрудиции!» — Aman торжественно достаёт из-под стойки особый мешочек золота и поднимает бокал в твою честь!',
+            successRewardMultiplier: 1.5,
+          },
+          {
+            id: 'q3_alps',
+            label: 'Альпы',
+            description: 'Живописная горная гряда в сердце Европы',
+            successNextStageId: null,
+            successNarrative:
+              '«Альпы прекрасны, но королева длины — Анды!» — смеётся Aman. — «Два верных ответа из трёх — весьма достойно!»',
+            successRewardMultiplier: 1.2,
+          },
+        ],
+      },
+      quiz_q3_1: {
+        id: 'quiz_q3_1',
+        title: 'Вопрос 3 из 3 · Финал за золотой стойкой',
+        narrative:
+          'Сейчас у вас 1 верный ответ. На стойке появляется древний атлас странствий и компас.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Финальный вопрос: как называется самая длинная горная цепь на суше Земного шара?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q3_1_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q3_himalayas',
+            label: 'Гималаи',
+            description: 'Обитель высочайших снежных вершин мира',
+            successNextStageId: null,
+            successNarrative:
+              '«Гималаи самые высокие, а самые длинные — Анды!» — улыбается Aman. — «Один верный ответ у тебя уже был, держи заслуженную награду.»',
+            successRewardMultiplier: 0.9,
+          },
+          {
+            id: 'q3_andes',
+            label: 'Анды',
+            description: 'Великий хребет вдоль всего запада Южной Америки',
+            successNextStageId: null,
+            successNarrative:
+              '«Точно в цель! Анды тянутся через целый материк!» — хвалит Aman. — «Два из трёх — достойный счёт, вот твоя щедрая награда!»',
+            successRewardMultiplier: 1.2,
+          },
+          {
+            id: 'q3_alps',
+            label: 'Альпы',
+            description: 'Живописная горная гряда в сердце Европы',
+            successNextStageId: null,
+            successNarrative:
+              '«Альпы уступают Андам по длине, но за один верный ответ и приятную беседу награду ты всё равно заслужил!»',
+            successRewardMultiplier: 0.9,
+          },
+        ],
+      },
+      quiz_q3_0: {
+        id: 'quiz_q3_0',
+        title: 'Вопрос 3 из 3 · Финал за золотой стойкой',
+        narrative:
+          'На стойке появляется древний атлас странствий и компас — последний вопрос викторины!',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            speakerRole: 'npc',
+            text: 'Решающий вопрос: как называется самая длинная горная цепь на суше Земного шара?',
+            audioUrl: '/assets/audio/quests/aman_erudition_quiz/quiz_q3_0_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'q3_himalayas',
+            label: 'Гималаи',
+            description: 'Обитель высочайших снежных вершин мира',
+            successNextStageId: null,
+            successNarrative:
+              '«Гималаи берут высотой, а длиной — Анды!» — добродушно смеётся Aman. — «За смелость и беседу у стойки держи утешительную награду!»',
+            successRewardMultiplier: 0.7,
+          },
+          {
+            id: 'q3_andes',
+            label: 'Анды',
+            description: 'Великий хребет вдоль всего запада Южной Америки',
+            successNextStageId: null,
+            successNarrative:
+              '«Финальный аккорд звучит громче всех — Анды!» — подмигивает Aman. — «Один верный ответ у тебя в копилке, держи награду!»',
+            successRewardMultiplier: 0.9,
+          },
+          {
+            id: 'q3_alps',
+            label: 'Альпы',
+            description: 'Живописная горная гряда в сердце Европы',
+            successNextStageId: null,
+            successNarrative:
+              '«Правильный ответ — Анды, но задор важнее книг!» — улыбается Aman и насыпает горсть монет за хорошую компанию.',
+            successRewardMultiplier: 0.7,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 90,
+      gold: 55,
+      siteCoins: 4,
+    },
+  },
+
+  {
     id: 'torin_daily_forge_contract',
     title: 'Заказ кузнеца Торина',
     summary:

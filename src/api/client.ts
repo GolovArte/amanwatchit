@@ -13,7 +13,9 @@ import type {
   DenFrameStyle,
   DenPlayerSummaryDTO,
   DenRoomViewDTO,
+  DenSettingsDTO,
   DenStateDTO,
+  EldoriaAudioUploadResponseDTO,
   EquipmentSlot,
   IdleRpgEntityType,
   IdleRpgFatigueSettingsDTO,
@@ -1066,6 +1068,23 @@ export const api = {
     });
   },
 
+  expandDenWall(): Promise<DenStateDTO> {
+    return requestJson<DenStateDTO>('/den/wall/expand', {
+      method: 'POST',
+    });
+  },
+
+  getAdminDenSettings(): Promise<DenSettingsDTO> {
+    return requestJson<DenSettingsDTO>('/admin/den/settings');
+  },
+
+  updateAdminDenSettings(payload: { max_wall_segments: number }): Promise<DenSettingsDTO> {
+    return requestJson<DenSettingsDTO>('/admin/den/settings', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
   // === Pixel Fantasy Idle RPG («Хроники Элдории») ===
   getIdleRpgWorld(): Promise<IdleRpgWorldRegistryDTO> {
     return requestJson<IdleRpgWorldRegistryDTO>('/idle-rpg/world');
@@ -1138,6 +1157,12 @@ export const api = {
     });
   },
 
+  wakeIdleRpg(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/wake', {
+      method: 'POST',
+    });
+  },
+
   talkIdleRpgNpc(npc_id: string, is_ambient = false): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/talk', {
       method: 'POST',
@@ -1145,10 +1170,63 @@ export const api = {
     });
   },
 
-  useIdleRpgConsumable(instance_id: string): Promise<IdleRpgStateDTO> {
+  enterIdleRpgBattleArena(enemy_id?: string | null): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/combat/enter', {
+      method: 'POST',
+      body: enemy_id ? { enemy_id } : {},
+    });
+  },
+
+  leaveIdleRpgBattleArena(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/combat/leave', {
+      method: 'POST',
+    });
+  },
+
+  relocateIdleRpgNpc(payload: {
+    npc_id: string;
+    location_id: string | null;
+    zone_id?: string | null;
+    greeting?: string | null;
+  }): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/npcs/relocate', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  recruitIdleRpgCompanion(npc_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/party/recruit', {
+      method: 'POST',
+      body: { npc_id },
+    });
+  },
+
+  dismissIdleRpgCompanion(npc_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/party/dismiss', {
+      method: 'POST',
+      body: { npc_id },
+    });
+  },
+
+  equipIdleRpgCompanionItem(npc_id: string, instance_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/party/equip', {
+      method: 'POST',
+      body: { npc_id, instance_id },
+    });
+  },
+
+  unequipIdleRpgCompanionSlot(npc_id: string, slot: EquipmentSlot): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/party/unequip', {
+      method: 'POST',
+      body: { npc_id, slot },
+    });
+  },
+
+  useIdleRpgConsumable(instance_id: string, target_npc_id?: string | null): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/use-item', {
       method: 'POST',
-      body: { instance_id },
+      body: { instance_id, ...(target_npc_id ? { target_npc_id } : {}) },
     });
   },
 
@@ -1247,6 +1325,23 @@ export const api = {
       `/admin/idle-rpg/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`,
       {
         method: 'DELETE',
+      }
+    );
+  },
+
+  relocateAdminIdleRpgNpc(
+    npcId: string,
+    payload: {
+      location_id: string;
+      zone_id?: string | null;
+      greeting?: string | null;
+    }
+  ): Promise<{ world: IdleRpgWorldRegistryDTO; entity_id: string }> {
+    return requestJson<{ world: IdleRpgWorldRegistryDTO; entity_id: string }>(
+      `/admin/idle-rpg/npcs/${encodeURIComponent(npcId)}/relocate`,
+      {
+        method: 'POST',
+        body: payload,
       }
     );
   },
@@ -1369,5 +1464,47 @@ export const api = {
       method: 'POST',
       body: { url },
     });
+  },
+
+  async uploadIdleRpgAudio(file: File): Promise<EldoriaAudioUploadResponseDTO> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/admin/idle-rpg/audio`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Audio-Filename': encodeURIComponent(file.name || 'track'),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: file,
+        credentials: 'include',
+      });
+    } catch {
+      throw new ApiError(0, 'Не удалось загрузить аудиофайл. Проверьте соединение.');
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    let parsed: unknown = null;
+    if (contentType.includes('application/json')) {
+      try {
+        parsed = await response.json();
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        parsed &&
+        typeof parsed === 'object' &&
+        'detail' in parsed &&
+        typeof (parsed as { detail?: unknown }).detail === 'string'
+          ? (parsed as { detail: string }).detail
+          : `Ошибка загрузки аудио (HTTP ${response.status}).`;
+      throw new ApiError(response.status, detail);
+    }
+
+    return parsed as EldoriaAudioUploadResponseDTO;
   },
 };

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -8,11 +8,20 @@ import {
   Moon,
   RefreshCw,
   ShoppingBag,
+  UserMinus,
+  UserPlus,
+  Users,
   Volume2,
   X,
 } from 'lucide-react';
 import { resolveCharacterClass } from '../../idleRpg/classes';
-import { playAmanGreetingVoiceSfx } from '../../idleRpg/soundEffects';
+import { isNpcRecruitable } from '../../idleRpg/stageSpec';
+import {
+  playAmanGreetingVoiceSfx,
+  playCustomAudioSequence,
+  playCustomAudioTrack,
+  stopDialogueAudio,
+} from '../../idleRpg/soundEffects';
 import { getTalismanById } from '../../idleRpg/talismans';
 import {
   RPG_STAT_LABELS,
@@ -24,16 +33,12 @@ import {
   type QuestCheckOutcomeDTO,
   type QuestCompletionRewardDTO,
   type QuestDefinition,
+  type QuestDialogueLine,
   type QuestStatCheck,
   type RpgClassId,
   type RpgStatsBlock,
   type TavernPatronDTO,
 } from '../../types';
-import {
-  NPC_SPRITE_URLS,
-  PixelHeroSprite,
-  PixelNpcSprite,
-} from './PixelSprites';
 import type { EldoriaWorldView } from './useEldoriaWorld';
 
 export interface EvaluatedQuestProgress {
@@ -99,13 +104,12 @@ export interface EldoriaDialogueOverlayProps {
   onOpenQuestStage: (questId: string) => void;
   onAcceptQuest: (questId: string) => void;
   onChooseQuestOption: (questId: string, choiceId: string) => void;
+  onRecruitCompanion?: (npcId: string) => void;
+  onDismissCompanion?: (npcId: string) => void;
 }
 
 const AMAN_PRIMARY_GREETING =
   'Садись, добрый путник! Чего налить? Сегодня за стойкой сам Aman — налью такого янтарного нектара, что даже усталость после Пепельного Хребта растворится без следа.';
-
-// Temporarily disabled while featuring only AMAN_PRIMARY_GREETING
-const AMAN_TEMPORARILY_DISABLED = true;
 
 const AMAN_EXTRA_GREETINGS: readonly string[] = [
   AMAN_PRIMARY_GREETING,
@@ -114,44 +118,40 @@ const AMAN_EXTRA_GREETINGS: readonly string[] = [
   'Если кто-то в Элдории усомнится в твоей славе — отправь его ко мне за стойку. После пары тостов в твою честь даже стражники Цитадели начнут брать у тебя автографы!',
 ];
 
-function DialoguePortraitFrame({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="w-12 h-12 rounded-lg bg-gradient-to-b from-[#2A1424] to-[#140D18] border border-[#D4A853]/50 flex items-center justify-center shrink-0 overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
-      {children}
-    </div>
-  );
-}
-
-function NpcPortraitSprite({
-  npc,
-  world,
-}: {
-  npc: NpcDefinition;
-  world: EldoriaWorldView;
-}) {
-  const npcClass = resolveCharacterClass(world.getEquipmentByIds(npc.equippedIds));
-  const spriteUrl = NPC_SPRITE_URLS[npc.spriteKey];
-  if (npc.spriteKey === 'aman' && spriteUrl) {
-    return (
-      <img
-        src={spriteUrl}
-        alt={npc.name}
-        draggable={false}
-        referrerPolicy="no-referrer"
-        className="w-14 h-14 object-contain object-top select-none -mt-0.5"
-        style={{ imageRendering: 'pixelated' }}
-      />
-    );
+function resolveDialogueLineNpc(
+  line: QuestDialogueLine,
+  world: EldoriaWorldView
+): NpcDefinition | null {
+  if (line.npcId && world.npcMap[line.npcId]) {
+    return world.npcMap[line.npcId];
   }
-  return (
-    <PixelNpcSprite
-      spriteKey={npc.spriteKey}
-      name={npc.name}
-      fallbackClassId={npcClass.id}
-      fallbackGender={npc.gender}
-      className="w-11 h-11"
-    />
-  );
+  if (line.speakerRole === 'hero' || line.speakerRole === 'narrator') {
+    return null;
+  }
+  const baseSpeaker = line.speaker
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (baseSpeaker.length < 2) return null;
+
+  for (const npc of world.npcs) {
+    if (npc.name.toLowerCase() === baseSpeaker) return npc;
+  }
+  for (const npc of world.npcs) {
+    const npcNameLower = npc.name.toLowerCase();
+    if (baseSpeaker.includes(npcNameLower) || npcNameLower.includes(baseSpeaker)) {
+      return npc;
+    }
+  }
+  const firstToken = baseSpeaker.split(/\s+/)[0];
+  if (firstToken && firstToken.length >= 4) {
+    for (const npc of world.npcs) {
+      const tokens = npc.name.toLowerCase().split(/\s+/);
+      if (tokens.includes(firstToken)) return npc;
+    }
+  }
+  return null;
 }
 
 export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
@@ -159,7 +159,6 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   state,
   currentLocation,
   locationNpcs,
-  hasPanoramicZoneHeader,
   heroDisplayName,
   needsRest,
   sleepDurationLabel,
@@ -191,6 +190,8 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   onOpenQuestStage,
   onAcceptQuest,
   onChooseQuestOption,
+  onRecruitCompanion,
+  onDismissCompanion,
 }) => {
   const hero = state.hero;
   const fatigueSettings = state.fatigue_settings;
@@ -203,12 +204,13 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
 
   const amanGreetings = useMemo(() => {
     if (!stageDialogueNpc || stageDialogueNpc.id !== 'aman') return [];
-    if (AMAN_TEMPORARILY_DISABLED) {
-      return [AMAN_PRIMARY_GREETING];
-    }
     const seen = new Set<string>();
     const list: string[] = [];
-    for (const line of [stageDialogueNpc.greeting, ...AMAN_EXTRA_GREETINGS]) {
+    for (const line of [
+      AMAN_PRIMARY_GREETING,
+      stageDialogueNpc.greeting,
+      ...AMAN_EXTRA_GREETINGS,
+    ]) {
       const trimmed = line.trim();
       if (trimmed && !seen.has(trimmed)) {
         seen.add(trimmed);
@@ -226,61 +228,110 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
     !isModeA && !isModeB && !isModeC && !isModeD && selectedTavernPatron
   );
 
-  if (!isModeA && !isModeB && !isModeC && !isModeD && !isModeE) {
+  const modeBProg = useMemo(() => {
+    if (!isModeB || !stageActiveQuestEntry || !stageActiveQuestDef) return null;
+    return evaluateQuestProgress(stageActiveQuestDef, stageActiveQuestEntry);
+  }, [evaluateQuestProgress, isModeB, stageActiveQuestDef, stageActiveQuestEntry]);
+
+  const stageAudioUrls = useMemo(() => {
+    if (!modeBProg || modeBProg.hasPendingObjectives || !modeBProg.stage?.dialogue) {
+      return [];
+    }
+    return modeBProg.stage.dialogue
+      .map((l) => l.audioUrl?.trim() ?? '')
+      .filter(Boolean);
+  }, [modeBProg]);
+
+  const stageAudioUrlsRef = useRef<string[]>(stageAudioUrls);
+  stageAudioUrlsRef.current = stageAudioUrls;
+
+  const stagePlaybackKey =
+    isModeB && stageActiveQuestDef?.id && modeBProg?.stage?.id && stageAudioUrls.length > 0
+      ? `${stageActiveQuestDef.id}::${modeBProg.stage.id}::${stageAudioUrls.join('|')}`
+      : '';
+
+  const [playingStageLineIdx, setPlayingStageLineIdx] = useState<number | null>(null);
+  const [playingSingleAudioUrl, setPlayingSingleAudioUrl] = useState<string | null>(null);
+  const isAnyDialogueModeOpen = isModeA || isModeB || isModeC || isModeD || isModeE;
+  const wasAnyDialogueModeOpenRef = useRef<boolean>(isAnyDialogueModeOpen);
+
+  useEffect(() => {
+    setPlayingStageLineIdx(null);
+    setPlayingSingleAudioUrl(null);
+    if (!stagePlaybackKey || stageAudioUrlsRef.current.length === 0) {
+      return;
+    }
+    const started = playCustomAudioSequence(stageAudioUrlsRef.current, {
+      onTrackChange: (_url, idx) => {
+        setPlayingStageLineIdx(idx >= 0 ? idx : null);
+      },
+    });
+    if (!started) {
+      setPlayingStageLineIdx(null);
+    }
+    return () => {
+      stopDialogueAudio();
+      setPlayingStageLineIdx(null);
+    };
+  }, [stagePlaybackKey]);
+
+  useEffect(() => {
+    if (wasAnyDialogueModeOpenRef.current && !isAnyDialogueModeOpen) {
+      stopDialogueAudio();
+      setPlayingStageLineIdx(null);
+      setPlayingSingleAudioUrl(null);
+    }
+    wasAnyDialogueModeOpenRef.current = isAnyDialogueModeOpen;
+  }, [isAnyDialogueModeOpen]);
+
+  useEffect(() => {
+    return () => {
+      stopDialogueAudio();
+    };
+  }, []);
+
+  if (!isAnyDialogueModeOpen) {
     return null;
   }
 
   const isWideMode = isModeA || isModeB;
-  const positionClass = hasPanoramicZoneHeader
-    ? 'top-12 lg:top-4 max-h-[calc(100%-3.5rem)] lg:max-h-[calc(100%-2rem)]'
-    : 'top-3 sm:top-4 max-h-[calc(100%-1.5rem)] sm:max-h-[calc(100%-2rem)]';
-
-  const widthClass = isWideMode
-    ? 'w-[calc(100%-1.5rem)] sm:w-[min(580px,calc(100%-2.5rem))]'
-    : 'w-[calc(100%-1.5rem)] sm:w-[410px]';
+  const overlayWrapperClass =
+    'pointer-events-none absolute inset-0 z-[35] flex items-center justify-center p-2 sm:p-2.5';
+  const widthClass = isWideMode ? 'w-full max-w-[680px]' : 'w-full max-w-[540px]';
+  const dialogCardClass = `pointer-events-auto flex flex-col max-h-full rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${widthClass}`;
 
   // MODE A: Quest Completion Epilogue
   if (isModeA && stageCompletion) {
-    const completedDef = world.getQuestById(stageCompletion.quest_id);
-    const completionNpc = completedDef
-      ? world.npcMap[completedDef.npcId] ?? stageDialogueNpc
-      : stageDialogueNpc;
-
     return (
-      <div
-        role="dialog"
-        aria-label={`Завершение задания: ${stageCompletion.quest_title}`}
-        className={`absolute right-3 sm:right-5 z-30 flex flex-col rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${positionClass} ${widthClass}`}
-      >
-        <div className="flex items-start justify-between gap-2.5 px-4 pt-3.5 pb-2.5 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <DialoguePortraitFrame>
-              {completionNpc ? (
-                <NpcPortraitSprite npc={completionNpc} world={world} />
-              ) : (
-                <Flame className="w-6 h-6 text-[#4ADE80]" />
-              )}
-            </DialoguePortraitFrame>
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#4ADE80]">
+      <div className={overlayWrapperClass}>
+        <div
+          role="dialog"
+          aria-label={`Завершение задания: ${stageCompletion.quest_title}`}
+          className={dialogCardClass}
+        >
+          <div className="flex items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
+            <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#4ADE80] shrink-0">
                 Задание выполнено
-              </div>
+              </span>
+              <span aria-hidden="true" className="text-white/25 text-xs">
+                ·
+              </span>
               <h3 className="font-display text-sm sm:text-base font-semibold text-[#FDE68A] leading-snug truncate">
                 {stageCompletion.quest_title}
               </h3>
             </div>
+            <button
+              type="button"
+              onClick={onCloseAll}
+              className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
+              aria-label="Закрыть диалог"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCloseAll}
-            className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
-            aria-label="Закрыть диалог"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="px-4 py-3 overflow-y-auto overscroll-contain space-y-3 flex-1 min-h-0">
+          <div className="px-3.5 sm:px-4 py-3 overflow-y-auto overscroll-contain space-y-3 flex-1 min-h-0">
           <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
             {stageCompletion.outcome.narrative}
           </p>
@@ -383,13 +434,14 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
             </div>
           </div>
         </div>
+        </div>
       </div>
     );
   }
 
   // MODE B: Active Quest Dialogue & Skill-Check Choices
-  if (isModeB && stageActiveQuestEntry && stageActiveQuestDef) {
-    const prog = evaluateQuestProgress(stageActiveQuestDef, stageActiveQuestEntry);
+  if (isModeB && stageActiveQuestEntry && stageActiveQuestDef && modeBProg) {
+    const prog = modeBProg;
     const {
       stage,
       visitLoc,
@@ -414,60 +466,54 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
       : null;
 
     return (
-      <div
-        role="dialog"
-        aria-label={`Задание: ${stageActiveQuestDef.title}`}
-        className={`absolute right-3 sm:right-5 z-30 flex flex-col rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${positionClass} ${widthClass}`}
-      >
-        <div className="flex items-start justify-between gap-2.5 px-4 pt-3.5 pb-2.5 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            {questNpc && (
-              <DialoguePortraitFrame>
-                <NpcPortraitSprite npc={questNpc} world={world} />
-              </DialoguePortraitFrame>
-            )}
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#D4A853]">
-                <span className="font-semibold">{questNpc?.name ?? 'Наставник'}</span>
-                {stageActiveQuestDef.storylineStep && (
-                  <span className="text-[#ABA69C]">
-                    · Глава {stageActiveQuestDef.storylineStep}/25
-                  </span>
-                )}
-                {grantTal && (
-                  <span style={{ color: grantTal.accentHex }}>
-                    · {grantTal.name} ({grantTal.buffSummary})
-                  </span>
-                )}
-              </div>
+      <div className={overlayWrapperClass}>
+        <div
+          role="dialog"
+          aria-label={`Задание: ${stageActiveQuestDef.title}`}
+          className={dialogCardClass}
+        >
+          <div className="flex items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
+            <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
               <h3 className="font-display text-sm sm:text-base font-semibold text-[#FDE68A] leading-snug">
                 {stageActiveQuestDef.title}
               </h3>
+              <span className="text-[11px] font-semibold text-[#D4A853]">
+                · {questNpc?.name ?? 'Наставник'}
+              </span>
+              {stageActiveQuestDef.storylineStep && (
+                <span className="text-[11px] text-[#ABA69C]">
+                  · Глава {stageActiveQuestDef.storylineStep}/25
+                </span>
+              )}
+              {grantTal && (
+                <span className="text-[11px]" style={{ color: grantTal.accentHex }}>
+                  · {grantTal.name} ({grantTal.buffSummary})
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {stageDialogueNpc && (
+                <button
+                  type="button"
+                  onClick={onBackToNpc}
+                  className="px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[#D5CFC3] cursor-pointer whitespace-nowrap"
+                >
+                  ← К NPC
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onCloseAll}
+                className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
+                aria-label="Закрыть диалог"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {stageDialogueNpc && (
-              <button
-                type="button"
-                onClick={onBackToNpc}
-                className="px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[#D5CFC3] cursor-pointer whitespace-nowrap"
-              >
-                ← К NPC
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onCloseAll}
-              className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-              aria-label="Закрыть диалог"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="px-4 py-3 overflow-y-auto overscroll-contain space-y-3 flex-1 min-h-0">
+          <div className="px-3.5 sm:px-4 py-2.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
           {latestOutcome && (
             <div
               className={`rounded-xl border px-3 py-2 text-xs space-y-1 ${
@@ -616,52 +662,179 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
                 </p>
               </div>
 
-              {stage.dialogue && stage.dialogue.length > 0 && (
-                <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 space-y-2">
-                  {stage.dialogue.map((line, idx) => {
-                    const speakerLabel =
-                      line.speakerRole === 'hero' && line.speaker === 'Герой'
-                        ? heroDisplayName
-                        : line.speaker;
-                    const roleCard =
-                      line.speakerRole === 'hero'
-                        ? 'border-[#4ADE80]/30 bg-[#102119]'
-                        : line.speakerRole === 'villain'
-                          ? 'border-[#FB923C]/35 bg-[#231512]'
-                          : line.speakerRole === 'narrator'
-                            ? 'border-white/10 bg-[#181520]'
-                            : 'border-[#D4A853]/30 bg-[#1D1812]';
-                    const speakerColor =
-                      line.speakerRole === 'hero'
-                        ? 'text-[#6EE7B7]'
-                        : line.speakerRole === 'villain'
-                          ? 'text-[#FDBA74]'
-                          : line.speakerRole === 'narrator'
-                            ? 'text-[#ABA69C]'
-                            : 'text-[#FDE68A]';
+              {(() => {
+                const participantIds: string[] = [];
+                const seen = new Set<string>();
+                for (const id of stage.participantNpcIds ?? []) {
+                  if (world.npcMap[id] && !seen.has(id)) {
+                    seen.add(id);
+                    participantIds.push(id);
+                  }
+                }
+                for (const line of stage.dialogue ?? []) {
+                  const matched = resolveDialogueLineNpc(line, world);
+                  if (matched && !seen.has(matched.id)) {
+                    seen.add(matched.id);
+                    participantIds.push(matched.id);
+                  }
+                }
+                if (participantIds.length === 0) return null;
 
-                    return (
-                      <div
-                        key={`stage-${stage.id}-dlg-${idx}`}
-                        className={`rounded-lg border px-3 py-2 space-y-0.5 ${roleCard}`}
-                      >
-                        <div className={`text-[11px] font-bold tracking-wide ${speakerColor}`}>
-                          {speakerLabel}
-                        </div>
-                        <p
-                          className={`text-xs sm:text-[13px] leading-relaxed ${
-                            line.speakerRole === 'narrator'
-                              ? 'italic text-[#CFCAC0]'
-                              : 'text-[#F7F4EC]'
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/25 px-2.5 py-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#ABA69C] mr-1">
+                      <Users className="w-3 h-3 text-[#D4A853]" />
+                      Участники:
+                    </span>
+                    {participantIds.map((pid) => {
+                      const pNpc = world.npcMap[pid];
+                      if (!pNpc) return null;
+                      const isHere = pNpc.locationId === currentLocation.id;
+                      const pLocName =
+                        world.locationMap[pNpc.locationId]?.name ?? pNpc.locationId;
+                      return (
+                        <span
+                          key={pid}
+                          title={`${pNpc.name} · ${pLocName}`}
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] ${
+                            isHere
+                              ? 'border-[#D4A853]/45 bg-[#231B12] text-[#FDE68A]'
+                              : 'border-white/10 bg-white/[0.04] text-[#CFCAC0]'
                           }`}
                         >
-                          «{line.text}»
-                        </p>
+                          <span className="font-medium leading-none">{pNpc.name}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {stage.dialogue && stage.dialogue.length > 0 && (() => {
+                const isAnyStageAudioPlaying =
+                  playingStageLineIdx !== null || playingSingleAudioUrl !== null;
+                let voicedLineCounter = 0;
+
+                return (
+                  <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 space-y-2">
+                    {stageAudioUrls.length > 1 && (
+                      <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/[0.06]">
+                        <span className="text-[11px] text-[#CFCAC0]">
+                          Озвученный диалог ({stageAudioUrls.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isAnyStageAudioPlaying) {
+                              stopDialogueAudio();
+                              setPlayingStageLineIdx(null);
+                              setPlayingSingleAudioUrl(null);
+                            } else {
+                              setPlayingSingleAudioUrl(null);
+                              playCustomAudioSequence(stageAudioUrls, {
+                                forceUnmuted: true,
+                                onTrackChange: (_url, idx) => {
+                                  setPlayingStageLineIdx(idx >= 0 ? idx : null);
+                                },
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border border-[#D4A853]/45 bg-[#241A14] hover:bg-[#31231A] text-[10px] font-medium text-[#FDE68A] transition-colors cursor-pointer"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>
+                            {isAnyStageAudioPlaying ? 'Остановить' : 'Прослушать весь диалог'}
+                          </span>
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    )}
+                    {stage.dialogue.map((line, idx) => {
+                      const speakerLabel =
+                        line.speakerRole === 'hero' && line.speaker === 'Герой'
+                          ? heroDisplayName
+                          : line.speaker;
+                      const roleCard =
+                        line.speakerRole === 'hero'
+                          ? 'border-[#4ADE80]/30 bg-[#102119]'
+                          : line.speakerRole === 'villain'
+                            ? 'border-[#FB923C]/35 bg-[#231512]'
+                            : line.speakerRole === 'narrator'
+                              ? 'border-white/10 bg-[#181520]'
+                              : 'border-[#D4A853]/30 bg-[#1D1812]';
+                      const speakerColor =
+                        line.speakerRole === 'hero'
+                          ? 'text-[#6EE7B7]'
+                          : line.speakerRole === 'villain'
+                            ? 'text-[#FDBA74]'
+                            : line.speakerRole === 'narrator'
+                              ? 'text-[#ABA69C]'
+                              : 'text-[#FDE68A]';
+
+                      const lineAudioUrl = line.audioUrl?.trim();
+                      const voicedIdx = lineAudioUrl ? voicedLineCounter++ : -1;
+                      const isLinePlaying =
+                        Boolean(lineAudioUrl) &&
+                        ((playingStageLineIdx !== null && playingStageLineIdx === voicedIdx) ||
+                          playingSingleAudioUrl === lineAudioUrl);
+
+                      return (
+                        <div
+                          key={`stage-${stage.id}-dlg-${idx}`}
+                          className={`rounded-lg border px-3 py-1.5 transition-colors ${roleCard} ${
+                            isLinePlaying
+                              ? 'ring-1 ring-[#FBBF24]/70 border-[#FBBF24]/75'
+                              : ''
+                          }`}
+                        >
+                          <div className="min-w-0 w-full space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className={`text-[11px] font-bold tracking-wide ${speakerColor}`}>
+                                {speakerLabel}
+                              </div>
+                              {lineAudioUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isLinePlaying) {
+                                      stopDialogueAudio();
+                                      setPlayingStageLineIdx(null);
+                                      setPlayingSingleAudioUrl(null);
+                                    } else {
+                                      setPlayingStageLineIdx(null);
+                                      setPlayingSingleAudioUrl(lineAudioUrl);
+                                      playCustomAudioTrack(lineAudioUrl, {
+                                        forceUnmuted: true,
+                                        onEnded: () => setPlayingSingleAudioUrl(null),
+                                      });
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+                                    isLinePlaying
+                                      ? 'border-[#FBBF24] bg-[#3B2A1A] text-[#FEF08A]'
+                                      : 'border-[#D4A853]/40 bg-[#241A14] hover:bg-[#31231A] text-[#FDE68A]'
+                                  }`}
+                                >
+                                  <Volume2 className="w-3 h-3" />
+                                  <span>{isLinePlaying ? 'Пауза' : 'Озвучить'}</span>
+                                </button>
+                              )}
+                            </div>
+                            <p
+                              className={`text-xs sm:text-[13px] leading-snug ${
+                                line.speakerRole === 'narrator'
+                                  ? 'italic text-[#CFCAC0]'
+                                  : 'text-[#F7F4EC]'
+                              }`}
+                            >
+                              «{line.text}»
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {choiceLockedByPlace && (
                 <div className="rounded-xl border border-[#F59E0B]/45 bg-[#241B0E] px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#FDE68A]">
@@ -708,7 +881,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
                     <span className="text-[11px] text-[#ABA69C]">
                       Завершение:{' '}
                       <span className="font-mono text-[#38BDF8]">
-                        −{fatigueSettings.quest_cost} уст.
+                        +{fatigueSettings.quest_cost} уст.
                       </span>
                     </span>
                   )}
@@ -753,7 +926,9 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
                                 </span>
                               ) : (
                                 <span className="px-1.5 py-0.5 rounded bg-[#0E261A] border border-[#4ADE80]/35 text-[10px] font-semibold text-[#86EFAC] shrink-0">
-                                  Без риска
+                                  {stageActiveQuestDef.id === 'aman_erudition_quiz'
+                                    ? 'Ответ'
+                                    : 'Без риска'}
                                 </span>
                               )}
                             </div>
@@ -769,6 +944,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
               </div>
             </div>
           ) : null}
+          </div>
         </div>
       </div>
     );
@@ -907,48 +1083,49 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
     };
 
     return (
-      <div
-        role="dialog"
-        aria-label={`Диалог с ${stageDialogueNpc.name}`}
-        className={`absolute right-3 sm:right-5 z-30 flex flex-col rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${positionClass} ${widthClass}`}
-      >
-        <div className="flex items-start justify-between gap-2.5 px-4 pt-3.5 pb-2.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <DialoguePortraitFrame>
-              <NpcPortraitSprite npc={stageDialogueNpc} world={world} />
-            </DialoguePortraitFrame>
-            <div className="min-w-0">
-              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight truncate">
+      <div className={overlayWrapperClass}>
+        <div
+          role="dialog"
+          aria-label={`Диалог с ${stageDialogueNpc.name}`}
+          className={dialogCardClass}
+        >
+          <div className="flex items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
+            <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight">
                 {stageDialogueNpc.name}
               </div>
-              <div className="text-[11px] text-[#C7B69B] leading-snug mt-0.5">
+              <div className="text-[11px] text-[#C7B69B] leading-snug">
                 <span className="font-semibold" style={{ color: npcClass.accentHex }}>
                   {npcClass.name}
                 </span>
                 <span className="text-[#ABA69C]"> · {stageDialogueNpc.roleTitle}</span>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={onCloseAll}
+              className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
+              aria-label="Завершить диалог"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCloseAll}
-            className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
-            aria-label="Завершить диалог"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="px-4 pb-3.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
+          <div className="px-3.5 sm:px-4 py-2.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
           {stageDialogueNpc.id === 'aman' && amanGreetings.length > 0 ? (
-            <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+            <div className="space-y-2">
               <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
                 «{amanGreetings[amanGreetingIdx % amanGreetings.length]}»
               </p>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => playAmanGreetingVoiceSfx(true)}
+                  onClick={() =>
+                    playAmanGreetingVoiceSfx(
+                      true,
+                      stageDialogueNpc.greetingAudioUrl?.trim() || undefined
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4A853]/45 bg-[#241A14] hover:bg-[#31231A] text-[11px] font-medium text-[#FDE68A] transition-colors cursor-pointer"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
@@ -973,37 +1150,92 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
                 )}
               </div>
             </div>
+          ) : stageDialogueNpc.greetingAudioUrl?.trim() ? (
+            <div className="space-y-2">
+              <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
+                «{stageDialogueNpc.greeting}»
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  playCustomAudioTrack(stageDialogueNpc.greetingAudioUrl!.trim(), {
+                    forceUnmuted: true,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4A853]/45 bg-[#241A14] hover:bg-[#31231A] text-[11px] font-medium text-[#FDE68A] transition-colors cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>Озвучить</span>
+              </button>
+            </div>
           ) : (
-            <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed pt-2.5 border-t border-white/[0.08]">
+            <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
               «{stageDialogueNpc.greeting}»
             </p>
           )}
 
-          {(canOfferRest || hasShop) && (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {canOfferRest && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={onRest}
-                  className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] text-xs font-medium text-[#C7D2FE] transition-colors cursor-pointer"
-                >
-                  <Moon className="w-3.5 h-3.5 shrink-0" />
-                  <span>Лечь спать ({sleepDurationLabel})</span>
-                </button>
-              )}
-              {hasShop && (
-                <button
-                  type="button"
-                  onClick={() => onOpenNpcShop(stageDialogueNpc.id)}
-                  className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#241C0E] hover:bg-[#312512] text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                  <span>Лавка</span>
-                </button>
-              )}
-            </div>
-          )}
+          {(() => {
+            const canRecruit =
+              isNpcRecruitable(stageDialogueNpc) &&
+              Boolean(onRecruitCompanion && onDismissCompanion);
+            const isInParty = (state.companions ?? []).some(
+              (c) => c.npc_id === stageDialogueNpc.id
+            );
+            const partyFull = (state.companions ?? []).length >= (state.max_companions ?? 3);
+            if (!canOfferRest && !hasShop && !canRecruit) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {canOfferRest && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={onRest}
+                    className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] text-xs font-medium text-[#C7D2FE] transition-colors cursor-pointer"
+                  >
+                    <Moon className="w-3.5 h-3.5 shrink-0" />
+                    <span>Лечь спать ({sleepDurationLabel})</span>
+                  </button>
+                )}
+                {hasShop && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenNpcShop(stageDialogueNpc.id)}
+                    className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#241C0E] hover:bg-[#312512] text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                    <span>Лавка</span>
+                  </button>
+                )}
+                {canRecruit &&
+                  (isInParty ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onDismissCompanion?.(stageDialogueNpc.id)}
+                      className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[#281216] hover:bg-[#38181D] text-xs font-medium text-[#FCA5A5] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                      <span>В отряде · Отпустить</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy || partyFull}
+                      onClick={() => onRecruitCompanion?.(stageDialogueNpc.id)}
+                      title={
+                        partyFull
+                          ? `Отряд полон (макс. ${state.max_companions ?? 3})`
+                          : `Взять «${stageDialogueNpc.name}» в отряд`
+                      }
+                      className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#22C55E]/45 bg-[#0F2418] hover:bg-[#163322] text-xs font-medium text-[#86EFAC] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>{partyFull ? 'Отряд полон' : 'Взять в отряд'}</span>
+                    </button>
+                  ))}
+              </div>
+            );
+          })()}
 
           {stageDialogueQuests.length > 0 && (
             <div className="pt-2 border-t border-white/[0.08] space-y-2">
@@ -1043,6 +1275,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
     );
@@ -1056,65 +1289,58 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
         (n.shopConsumableIds && n.shopConsumableIds.length > 0)
     );
     return (
-      <div
-        role="dialog"
-        aria-label={`Реплика: ${activeAmbientNpc.name}`}
-        className={`absolute right-3 sm:right-5 z-30 flex flex-col rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${positionClass} ${widthClass}`}
-      >
-        <div className="flex items-start justify-between gap-2.5 px-4 pt-3.5 pb-2.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <DialoguePortraitFrame>
-              <PixelNpcSprite
-                spriteKey={activeAmbientNpc.spriteKey}
-                name={activeAmbientNpc.name}
-                className="w-11 h-11"
-              />
-            </DialoguePortraitFrame>
-            <div className="min-w-0">
-              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight truncate">
+      <div className={overlayWrapperClass}>
+        <div
+          role="dialog"
+          aria-label={`Реплика: ${activeAmbientNpc.name}`}
+          className={dialogCardClass}
+        >
+          <div className="flex items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
+            <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight">
                 {activeAmbientNpc.name}
               </div>
-              <div className="text-[11px] text-[#C7B69B] leading-snug mt-0.5">
-                {activeAmbientNpc.roleTitle}
+              <div className="text-[11px] text-[#C7B69B] leading-snug">
+                · {activeAmbientNpc.roleTitle}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={onCloseAll}
+              className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
+              aria-label="Закрыть реплику"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCloseAll}
-            className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
-            aria-label="Закрыть реплику"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="px-4 pb-3.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
-          <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed pt-2.5 border-t border-white/[0.08]">
-            «{activeAmbientNpc.line}»
-          </p>
+          <div className="px-3.5 sm:px-4 py-2.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
+            <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
+              «{activeAmbientNpc.line}»
+            </p>
 
-          {activeAmbientNpc.quickAction === 'rest' && !hero.is_sleeping && needsRest && (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={onRest}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] text-xs font-medium text-[#C7D2FE] transition-colors cursor-pointer"
-            >
-              <Moon className="w-3.5 h-3.5" />
-              <span>Лечь спать ({sleepDurationLabel}) · 100% уст. и HP</span>
-            </button>
-          )}
-          {activeAmbientNpc.quickAction === 'open_shop' && hasShopNpc && (
-            <button
-              type="button"
-              onClick={onOpenTownShop}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#241C0E] hover:bg-[#312512] text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer"
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>Открыть городскую лавку</span>
-            </button>
-          )}
+            {activeAmbientNpc.quickAction === 'rest' && !hero.is_sleeping && needsRest && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onRest}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] text-xs font-medium text-[#C7D2FE] transition-colors cursor-pointer"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                <span>Лечь спать ({sleepDurationLabel}) · снять усталость и HP</span>
+              </button>
+            )}
+            {activeAmbientNpc.quickAction === 'open_shop' && hasShopNpc && (
+              <button
+                type="button"
+                onClick={onOpenTownShop}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#241C0E] hover:bg-[#312512] text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Открыть городскую лавку</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1123,25 +1349,18 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   // MODE E: Visiting Player Hero at Tavern Table
   if (isModeE && selectedTavernPatron) {
     return (
-      <div
-        role="dialog"
-        aria-label={`Гость таверны: ${selectedTavernPatron.character_name}`}
-        className={`absolute right-3 sm:right-5 z-30 flex flex-col rounded-xl border border-[#D4A853]/75 bg-[#120D16]/95 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.9)] overflow-hidden ${positionClass} ${widthClass}`}
-      >
-        <div className="flex items-start justify-between gap-2.5 px-4 pt-3.5 pb-2.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <DialoguePortraitFrame>
-              <PixelHeroSprite
-                classId={selectedTavernPatron.class_id}
-                gender={selectedTavernPatron.gender}
-                className="w-10 h-10"
-              />
-            </DialoguePortraitFrame>
-            <div className="min-w-0">
-              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight truncate">
+      <div className={overlayWrapperClass}>
+        <div
+          role="dialog"
+          aria-label={`Гость таверны: ${selectedTavernPatron.character_name}`}
+          className={dialogCardClass}
+        >
+          <div className="flex items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#17101D]/85 shrink-0">
+            <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+              <div className="text-sm sm:text-base font-display font-semibold text-[#FDE68A] leading-tight">
                 {selectedTavernPatron.character_name}
               </div>
-              <div className="text-[11px] text-[#ABA69C] flex items-center gap-1.5 flex-wrap mt-0.5">
+              <div className="text-[11px] text-[#ABA69C] flex items-center gap-1.5 flex-wrap">
                 <span style={{ color: selectedTavernPatron.class_accent_hex }}>
                   {selectedTavernPatron.class_name}
                 </span>
@@ -1158,33 +1377,33 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
                 )}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={onCloseAll}
+              className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
+              aria-label="Закрыть карточку гостя"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCloseAll}
-            className="p-1 rounded-lg text-[#ABA69C] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer shrink-0"
-            aria-label="Закрыть карточку гостя"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="px-4 pb-3.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
-          <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed pt-2.5 border-t border-white/[0.08]">
-            «{selectedTavernPatron.toast_line}»
-          </p>
-          <div className="pt-2 border-t border-white/[0.06] text-[11px] text-[#ABA69C] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-            <span>Побед: {selectedTavernPatron.battles_won}</span>
-            <span aria-hidden="true">·</span>
-            <span>Заданий: {selectedTavernPatron.quests_completed_count}</span>
-            {selectedTavernPatron.equipped_weapon_name && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#D4A853]">
-                  {selectedTavernPatron.equipped_weapon_name}
-                </span>
-              </>
-            )}
+          <div className="px-3.5 sm:px-4 py-2.5 overflow-y-auto overscroll-contain space-y-2.5 flex-1 min-h-0">
+            <p className="text-xs sm:text-sm text-[#F5F2EA] leading-relaxed">
+              «{selectedTavernPatron.toast_line}»
+            </p>
+            <div className="pt-2 border-t border-white/[0.06] text-[11px] text-[#ABA69C] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+              <span>Побед: {selectedTavernPatron.battles_won}</span>
+              <span aria-hidden="true">·</span>
+              <span>Заданий: {selectedTavernPatron.quests_completed_count}</span>
+              {selectedTavernPatron.equipped_weapon_name && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#D4A853]">
+                    {selectedTavernPatron.equipped_weapon_name}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>

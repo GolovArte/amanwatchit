@@ -908,6 +908,175 @@
   will-change: transform, opacity;
 }
 
+/* Battle Arena Enter / Reverse Exit Transitions */
+@keyframes arena-curtain-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes arena-curtain-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes arena-slash-beam {
+  0% {
+    opacity: 0;
+    transform: translate3d(-65%, 0, 0) skewX(-24deg) scaleX(0.4);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(0%, 0, 0) skewX(-24deg) scaleX(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(65%, 0, 0) skewX(-24deg) scaleX(0.6);
+  }
+}
+
+@keyframes arena-slash-beam-reverse {
+  0% {
+    opacity: 0;
+    transform: translate3d(65%, 0, 0) skewX(-24deg) scaleX(0.5);
+  }
+  45% {
+    opacity: 0.9;
+    transform: translate3d(0%, 0, 0) skewX(-24deg) scaleX(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-65%, 0, 0) skewX(-24deg) scaleX(0.4);
+  }
+}
+
+@keyframes arena-backdrop-enter {
+  0% {
+    opacity: 0.4;
+    transform: scale(1.14);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes arena-backdrop-exit {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0.25;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes arena-party-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(-56px, 0, 0) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes arena-party-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-56px, 0, 0) scale(0.94);
+  }
+}
+
+@keyframes arena-enemy-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(56px, 0, 0) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes arena-enemy-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(56px, 0, 0) scale(0.94);
+  }
+}
+
+.arena-curtain-in {
+  animation: arena-curtain-in 290ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.arena-curtain-out {
+  animation: arena-curtain-out 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.arena-slash-beam {
+  animation: arena-slash-beam 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.arena-slash-beam-reverse {
+  animation: arena-slash-beam-reverse 310ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.arena-backdrop-enter {
+  animation: arena-backdrop-enter 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+.arena-backdrop-exit {
+  animation: arena-backdrop-exit 300ms ease-in forwards;
+  will-change: opacity, transform;
+}
+
+.arena-party-enter {
+  animation: arena-party-enter 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+.arena-party-exit {
+  animation: arena-party-exit 280ms ease-in forwards;
+  will-change: opacity, transform;
+}
+
+.arena-enemy-enter {
+  animation: arena-enemy-enter 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+.arena-enemy-exit {
+  animation: arena-enemy-exit 280ms ease-in forwards;
+  will-change: opacity, transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-carousel-rise-up,
   .animate-carousel-drop-down,
@@ -950,7 +1119,17 @@
   .vfx-arrow-streak,
   .vfx-parry-shield,
   .vfx-damage-vignette,
-  .vfx-float-damage {
+  .vfx-float-damage,
+  .arena-curtain-in,
+  .arena-curtain-out,
+  .arena-slash-beam,
+  .arena-slash-beam-reverse,
+  .arena-backdrop-enter,
+  .arena-backdrop-exit,
+  .arena-party-enter,
+  .arena-party-exit,
+  .arena-enemy-enter,
+  .arena-enemy-exit {
     animation: none !important;
   }
   .memory-card-inner {

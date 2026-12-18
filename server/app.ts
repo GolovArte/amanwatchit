@@ -107,7 +107,10 @@ import {
 } from './services/minigameService.ts';
 import {
   deleteOrResetEldoriaEntity,
+  getEldoriaAudioById,
   getEldoriaWorldRegistry,
+  relocateEldoriaNpcGlobal,
+  saveUploadedEldoriaAudio,
   upsertEldoriaEntity,
 } from './services/idleRpgRegistryService.ts';
 import {
@@ -149,21 +152,30 @@ import {
 } from './services/shopImageCacheService.ts';
 import {
   addDenWallPlacement,
+  expandDenWallSegment,
+  getDenSettings,
   getDenState,
   getPlayerDenState,
   listDenPlayers,
   removeDenWallPlacement,
+  updateDenSettings,
   updateDenWallPlacement,
 } from './services/denService.ts';
 import {
   acceptQuest,
   buyNpcShopItem,
   createIdleRpgCharacter,
+  dismissCompanion,
+  enterBattleArena,
+  equipCompanionItem,
   equipRpgItem,
   getIdleRpgFatigueSettings,
   getIdleRpgState,
   getTavernPatrons,
+  leaveBattleArena,
   listIdleRpgQuestRewardsForAdmin,
+  recruitCompanion,
+  relocateNpcForPlayer,
   resetIdleRpgQuestRewardsForAdmin,
   resolveQuestChoice,
   restAtPeacefulLocation,
@@ -171,10 +183,12 @@ import {
   talkToNpc,
   tickIdleRpg,
   travelToLocation,
+  unequipCompanionSlot,
   unequipRpgSlot,
   updateIdleRpgFatigueSettings,
   updateIdleRpgQuestRewardsForAdmin,
   useRpgConsumable,
+  wakeUpFromSleep,
 } from './services/idleRpgService.ts';
 import {
   clearShopAnnouncement,
@@ -1547,6 +1561,35 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.post('/den/wall/expand', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(expandDenWallSegment(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/den/settings', requireAdmin, (_req, res, next) => {
+    try {
+      res.json(getDenSettings(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/den/settings', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(
+        updateDenSettings(db, req.body ?? {}, {
+          id: req.currentUser!.id,
+          username: req.currentUser!.username,
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Site-wide marquee notifications (incoming trades + admin shop assortment announcements)
   router.get('/notifications', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
@@ -1702,6 +1745,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.post('/idle-rpg/wake', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(wakeUpFromSleep(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/idle-rpg/talk', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       res.json(talkToNpc(db, req.currentUser!.id, req.body?.npc_id, Boolean(req.body?.is_ambient)));
@@ -1710,9 +1761,80 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.post('/idle-rpg/combat/enter', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(enterBattleArena(db, req.currentUser!.id, req.body?.enemy_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/combat/leave', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(leaveBattleArena(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/npcs/relocate', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(
+        relocateNpcForPlayer(db, req.currentUser!.id, {
+          npc_id: req.body?.npc_id,
+          location_id: req.body?.location_id,
+          zone_id: req.body?.zone_id,
+          greeting: req.body?.greeting,
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/party/recruit', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(recruitCompanion(db, req.currentUser!.id, req.body?.npc_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/party/dismiss', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(dismissCompanion(db, req.currentUser!.id, req.body?.npc_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/party/equip', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(equipCompanionItem(db, req.currentUser!.id, req.body?.npc_id, req.body?.instance_id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/idle-rpg/party/unequip', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(unequipCompanionSlot(db, req.currentUser!.id, req.body?.npc_id, req.body?.slot));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/idle-rpg/use-item', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
-      res.json(useRpgConsumable(db, req.currentUser!.id, req.body?.instance_id));
+      res.json(
+        useRpgConsumable(
+          db,
+          req.currentUser!.id,
+          req.body?.instance_id,
+          Date.now(),
+          req.body?.target_npc_id
+        )
+      );
     } catch (err) {
       next(err);
     }
@@ -1845,6 +1967,85 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       }
     }
   );
+
+  router.post(
+    '/admin/idle-rpg/npcs/:npcId/relocate',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = relocateEldoriaNpcGlobal(
+          db,
+          req.params.npcId,
+          {
+            location_id: req.body?.location_id,
+            zone_id: req.body?.zone_id,
+            greeting: req.body?.greeting,
+          },
+          { id: req.currentUser!.id, username: req.currentUser!.username }
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/idle-rpg/audio',
+    requireAdmin,
+    express.raw({
+      type: [
+        'audio/wav',
+        'audio/wave',
+        'audio/x-wav',
+        'audio/mpeg',
+        'audio/mp3',
+        'audio/ogg',
+        'audio/webm',
+        'audio/mp4',
+        'audio/aac',
+        'audio/flac',
+        'audio/*',
+        'application/octet-stream',
+      ],
+      limit: '8mb',
+    }),
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const rawFilename =
+          typeof req.headers['x-audio-filename'] === 'string'
+            ? decodeURIComponent(req.headers['x-audio-filename'])
+            : '';
+        const saved = saveUploadedEldoriaAudio(
+          db,
+          { id: req.currentUser!.id, username: req.currentUser!.username },
+          buffer,
+          req.headers['content-type'],
+          rawFilename
+        );
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/idle-rpg/audio/:audioId', requireAuth, (req, res, next) => {
+    try {
+      const audioId = Array.isArray(req.params.audioId)
+        ? req.params.audioId[0]
+        : req.params.audioId;
+      const audio = getEldoriaAudioById(db, audioId ?? '');
+      res.setHeader('Content-Type', audio.content_type);
+      res.setHeader('Content-Length', String(audio.size_bytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+      res.send(audio.data);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // News Feed (admin & selected users can publish posts with attached raster images)
   router.get('/news/settings', requireAuth, (_req: AuthenticatedRequest, res, next) => {

@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Compass,
   GitBranch,
+  MapPin,
   MessageSquare,
   Plus,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
   Search,
   Swords,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type {
@@ -19,6 +21,7 @@ import type {
   QuestChoice,
   QuestDefinition,
   QuestDialogueLine,
+  QuestNpcMoveAction,
   QuestStage,
   RpgCheckStatKey,
   RpgClassId,
@@ -34,6 +37,7 @@ import {
   slugifyEntityId,
   SPEAKER_ROLE_OPTIONS,
 } from './eldoriaEditorConstants';
+import { EldoriaAudioField } from './EldoriaAudioField';
 
 interface EldoriaQuestEditorProps {
   world: EldoriaWorldView;
@@ -58,6 +62,8 @@ interface EditableQuestDraft {
   equipsAllTalismansOnAccept?: boolean;
   sealsAllTalismansOnComplete?: boolean;
   introDialogue: QuestDialogueLine[];
+  npcMovesOnAccept: QuestNpcMoveAction[];
+  npcMovesOnComplete: QuestNpcMoveAction[];
   requiredVisitLocationId: string;
   requiredTalkNpcId: string;
   requiredKills: number;
@@ -70,6 +76,8 @@ interface EditableQuestDraft {
     narrative: string;
     requiredLocationId: string;
     requiredNpcId: string;
+    participantNpcIds: string[];
+    npcMovesOnEnter: QuestNpcMoveAction[];
     dialogue: QuestDialogueLine[];
     choices: Array<{
       id: string;
@@ -82,10 +90,12 @@ interface EditableQuestDraft {
       successNextStageId: string;
       successNarrative: string;
       successRewardMultiplier: number;
+      npcMovesOnSuccess: QuestNpcMoveAction[];
       failureNextStageId: string;
       failureNarrative: string;
       failureHpDamage: number;
       failureRewardMultiplier: number;
+      npcMovesOnFailure: QuestNpcMoveAction[];
     }>;
   }>;
   rewards: {
@@ -97,6 +107,158 @@ interface EditableQuestDraft {
   };
 }
 
+function QuestNpcMovesEditor({
+  title,
+  hint,
+  moves,
+  world,
+  onChange,
+}: {
+  title: string;
+  hint?: string;
+  moves: QuestNpcMoveAction[];
+  world: EldoriaWorldView;
+  onChange: (next: QuestNpcMoveAction[]) => void;
+}) {
+  const addMove = () => {
+    const firstNpcId = world.npcs[0]?.id ?? '';
+    const firstLocId = world.locations[0]?.id ?? null;
+    if (!firstNpcId) return;
+    onChange([...moves, { npcId: firstNpcId, locationId: firstLocId }]);
+  };
+
+  return (
+    <div className="space-y-1.5 rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#E5BC6B]">
+            <MapPin className="w-3 h-3 shrink-0" />
+            <span>
+              {title} ({moves.length})
+            </span>
+          </div>
+          {hint && <p className="text-[10px] text-[#7A766E]">{hint}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={addMove}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.12] text-[11px] text-[#E5BC6B] hover:bg-white/[0.05] cursor-pointer whitespace-nowrap"
+        >
+          <Plus className="w-3 h-3" />
+          Переместить NPC
+        </button>
+      </div>
+
+      {moves.length > 0 && (
+        <div className="space-y-1.5">
+          {moves.map((mv, idx) => {
+            const targetLoc = mv.locationId ? world.locationMap[mv.locationId] : undefined;
+            const targetZones = targetLoc?.zones ?? [];
+            return (
+              <div
+                key={`mv-${idx}`}
+                className="rounded-md border border-white/[0.07] bg-[#14141A] p-2 space-y-1.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                  <select
+                    value={mv.npcId}
+                    onChange={(e) =>
+                      onChange(
+                        moves.map((item, i) =>
+                          i === idx ? { ...item, npcId: e.target.value } : item
+                        )
+                      )
+                    }
+                    className="sm:col-span-4 rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
+                  >
+                    {world.npcs.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={mv.locationId ?? ''}
+                    onChange={(e) => {
+                      const nextLocId = e.target.value ? e.target.value : null;
+                      const nextZones = nextLocId ? world.locationMap[nextLocId]?.zones ?? [] : [];
+                      onChange(
+                        moves.map((item, i) =>
+                          i === idx
+                            ? {
+                                ...item,
+                                locationId: nextLocId,
+                                zoneId: nextLocId ? nextZones[0]?.id ?? null : undefined,
+                              }
+                            : item
+                        )
+                      );
+                    }}
+                    className="sm:col-span-4 rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
+                  >
+                    <option value="">↩ Вернуть в родную локацию</option>
+                    {world.locations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        → {loc.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={mv.zoneId ?? ''}
+                    disabled={!mv.locationId || targetZones.length === 0}
+                    onChange={(e) =>
+                      onChange(
+                        moves.map((item, i) =>
+                          i === idx
+                            ? { ...item, zoneId: e.target.value ? e.target.value : null }
+                            : item
+                        )
+                      )
+                    }
+                    className="sm:col-span-3 rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE] disabled:opacity-45"
+                  >
+                    <option value="">Вся локация</option>
+                    {targetZones.map((z) => (
+                      <option key={z.id} value={z.id}>
+                        {z.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onChange(moves.filter((_, i) => i !== idx))}
+                    className="sm:col-span-1 justify-self-end p-1 text-red-400 hover:text-red-300 cursor-pointer"
+                    title="Удалить перемещение"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {mv.locationId && (
+                  <input
+                    type="text"
+                    value={mv.greeting ?? ''}
+                    onChange={(e) =>
+                      onChange(
+                        moves.map((item, i) =>
+                          i === idx
+                            ? { ...item, greeting: e.target.value || undefined }
+                            : item
+                        )
+                      )
+                    }
+                    placeholder="Временное приветствие на новом месте (опционально)..."
+                    className="w-full rounded bg-[#0B0B0E] border border-white/[0.08] px-2 py-1 text-[11px] text-[#D5D1C8]"
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function questToDraft(q: QuestDefinition): EditableQuestDraft {
   const stagesList = Object.values(q.stages).map((st) => ({
     id: st.id,
@@ -104,6 +266,8 @@ function questToDraft(q: QuestDefinition): EditableQuestDraft {
     narrative: st.narrative,
     requiredLocationId: st.requiredLocationId ?? '',
     requiredNpcId: st.requiredNpcId ?? '',
+    participantNpcIds: [...(st.participantNpcIds ?? [])],
+    npcMovesOnEnter: (st.npcMovesOnEnter ?? []).map((m) => ({ ...m })),
     dialogue: (st.dialogue ?? []).map((d) => ({ ...d })),
     choices: st.choices.map((ch) => ({
       id: ch.id,
@@ -116,10 +280,12 @@ function questToDraft(q: QuestDefinition): EditableQuestDraft {
       successNextStageId: ch.successNextStageId ?? '',
       successNarrative: ch.successNarrative,
       successRewardMultiplier: ch.successRewardMultiplier ?? 1,
+      npcMovesOnSuccess: (ch.npcMovesOnSuccess ?? []).map((m) => ({ ...m })),
       failureNextStageId: ch.failureNextStageId ?? '',
       failureNarrative: ch.failureNarrative ?? '',
       failureHpDamage: ch.failureHpDamage ?? 0,
       failureRewardMultiplier: ch.failureRewardMultiplier ?? 0.7,
+      npcMovesOnFailure: (ch.npcMovesOnFailure ?? []).map((m) => ({ ...m })),
     })),
   }));
 
@@ -139,6 +305,8 @@ function questToDraft(q: QuestDefinition): EditableQuestDraft {
     equipsAllTalismansOnAccept: q.equipsAllTalismansOnAccept,
     sealsAllTalismansOnComplete: q.sealsAllTalismansOnComplete,
     introDialogue: (q.introDialogue ?? []).map((d) => ({ ...d })),
+    npcMovesOnAccept: (q.npcMovesOnAccept ?? []).map((m) => ({ ...m })),
+    npcMovesOnComplete: (q.npcMovesOnComplete ?? []).map((m) => ({ ...m })),
     requiredVisitLocationId: q.requiredVisitLocationId ?? '',
     requiredTalkNpcId: q.requiredTalkNpcId ?? '',
     requiredKills: q.requiredKills ?? 0,
@@ -170,9 +338,12 @@ function createEmptyQuestDraft(defaultNpcId: string, defaultLocId: string): Edit
       {
         speaker: 'Наставник',
         speakerRole: 'npc',
+        npcId: defaultNpcId,
         text: 'У меня есть важное поручение для храброго героя.',
       },
     ],
+    npcMovesOnAccept: [],
+    npcMovesOnComplete: [],
     requiredVisitLocationId: '',
     requiredTalkNpcId: '',
     requiredKills: 0,
@@ -186,6 +357,8 @@ function createEmptyQuestDraft(defaultNpcId: string, defaultLocId: string): Edit
         narrative: 'Вы прибыли на место и оцениваете обстановку. Как вы поступите?',
         requiredLocationId: '',
         requiredNpcId: '',
+        participantNpcIds: [],
+        npcMovesOnEnter: [],
         dialogue: [
           {
             speaker: 'Герой',
@@ -205,10 +378,12 @@ function createEmptyQuestDraft(defaultNpcId: string, defaultLocId: string): Edit
             successNextStageId: '',
             successNarrative: 'Ваш план сработал безупречно! Поручение успешно выполнено.',
             successRewardMultiplier: 1,
+            npcMovesOnSuccess: [],
             failureNextStageId: '',
             failureNarrative: '',
             failureHpDamage: 0,
             failureRewardMultiplier: 0.7,
+            npcMovesOnFailure: [],
           },
         ],
       },
@@ -223,49 +398,87 @@ function createEmptyQuestDraft(defaultNpcId: string, defaultLocId: string): Edit
   };
 }
 
+function sanitizeDialogueDraftLines(lines: QuestDialogueLine[]): QuestDialogueLine[] {
+  return lines.map((line) => {
+    const cleanAudio = line.audioUrl?.trim();
+    const cleanNpcId = line.npcId?.trim();
+    return {
+      speaker: line.speaker,
+      ...(line.speakerRole ? { speakerRole: line.speakerRole } : {}),
+      ...(cleanNpcId ? { npcId: cleanNpcId } : {}),
+      text: line.text,
+      ...(cleanAudio ? { audioUrl: cleanAudio } : {}),
+    };
+  });
+}
+
+function sanitizeMovesDraft(moves: QuestNpcMoveAction[]): QuestNpcMoveAction[] {
+  return moves
+    .filter((m) => m.npcId.trim().length > 0)
+    .map((m) => ({
+      npcId: m.npcId.trim(),
+      locationId: m.locationId ? m.locationId.trim() : null,
+      ...(m.locationId && m.zoneId ? { zoneId: m.zoneId.trim() } : {}),
+      ...(m.greeting?.trim() ? { greeting: m.greeting.trim() } : {}),
+    }));
+}
+
 function draftToPayload(d: EditableQuestDraft): QuestDefinition {
   const stages: Record<string, QuestStage> = {};
   for (const st of d.stagesList) {
     const cleanStageId = st.id.trim().toLowerCase();
-    const choices: QuestChoice[] = st.choices.map((ch) => ({
-      id: ch.id.trim().toLowerCase(),
-      label: ch.label,
-      description: ch.description,
-      ...(ch.hasCheck
-        ? {
-            check: {
-              stat: ch.checkStat,
-              dc: ch.checkDc,
-              ...(ch.favoredClasses.length > 0 ? { favoredClasses: ch.favoredClasses } : {}),
-            },
-          }
-        : {}),
-      successNextStageId: ch.successNextStageId ? ch.successNextStageId : null,
-      successNarrative: ch.successNarrative,
-      ...(ch.successRewardMultiplier !== 1
-        ? { successRewardMultiplier: ch.successRewardMultiplier }
-        : {}),
-      ...(ch.hasCheck
-        ? {
-            failureNextStageId: ch.failureNextStageId ? ch.failureNextStageId : null,
-            failureNarrative: ch.failureNarrative || ch.successNarrative,
-            ...(ch.failureHpDamage > 0 ? { failureHpDamage: ch.failureHpDamage } : {}),
-            failureRewardMultiplier: ch.failureRewardMultiplier,
-          }
-        : {}),
-    }));
+    const choices: QuestChoice[] = st.choices.map((ch) => {
+      const cleanSuccessMoves = sanitizeMovesDraft(ch.npcMovesOnSuccess);
+      const cleanFailureMoves = sanitizeMovesDraft(ch.npcMovesOnFailure);
+      return {
+        id: ch.id.trim().toLowerCase(),
+        label: ch.label,
+        description: ch.description,
+        ...(ch.hasCheck
+          ? {
+              check: {
+                stat: ch.checkStat,
+                dc: ch.checkDc,
+                ...(ch.favoredClasses.length > 0 ? { favoredClasses: ch.favoredClasses } : {}),
+              },
+            }
+          : {}),
+        successNextStageId: ch.successNextStageId ? ch.successNextStageId : null,
+        successNarrative: ch.successNarrative,
+        ...(ch.successRewardMultiplier !== 1
+          ? { successRewardMultiplier: ch.successRewardMultiplier }
+          : {}),
+        ...(cleanSuccessMoves.length > 0 ? { npcMovesOnSuccess: cleanSuccessMoves } : {}),
+        ...(ch.hasCheck
+          ? {
+              failureNextStageId: ch.failureNextStageId ? ch.failureNextStageId : null,
+              failureNarrative: ch.failureNarrative || ch.successNarrative,
+              ...(ch.failureHpDamage > 0 ? { failureHpDamage: ch.failureHpDamage } : {}),
+              failureRewardMultiplier: ch.failureRewardMultiplier,
+              ...(cleanFailureMoves.length > 0 ? { npcMovesOnFailure: cleanFailureMoves } : {}),
+            }
+          : {}),
+      };
+    });
 
+    const cleanStageDialogue = sanitizeDialogueDraftLines(st.dialogue);
+    const cleanStageMoves = sanitizeMovesDraft(st.npcMovesOnEnter);
     stages[cleanStageId] = {
       id: cleanStageId,
       title: st.title,
       narrative: st.narrative,
       ...(st.requiredLocationId ? { requiredLocationId: st.requiredLocationId } : {}),
       ...(st.requiredNpcId ? { requiredNpcId: st.requiredNpcId } : {}),
-      ...(st.dialogue.length > 0 ? { dialogue: st.dialogue } : {}),
+      ...(st.participantNpcIds.length > 0 ? { participantNpcIds: st.participantNpcIds } : {}),
+      ...(cleanStageMoves.length > 0 ? { npcMovesOnEnter: cleanStageMoves } : {}),
+      ...(cleanStageDialogue.length > 0 ? { dialogue: cleanStageDialogue } : {}),
       choices,
     };
   }
 
+  const cleanIntroDialogue = sanitizeDialogueDraftLines(d.introDialogue);
+  const cleanAcceptMoves = sanitizeMovesDraft(d.npcMovesOnAccept);
+  const cleanCompleteMoves = sanitizeMovesDraft(d.npcMovesOnComplete);
   return {
     id: d.id.trim().toLowerCase(),
     title: d.title,
@@ -281,7 +494,9 @@ function draftToPayload(d: EditableQuestDraft): QuestDefinition {
     ...(d.submitsTalismanId ? { submitsTalismanId: d.submitsTalismanId } : {}),
     ...(d.equipsAllTalismansOnAccept ? { equipsAllTalismansOnAccept: true } : {}),
     ...(d.sealsAllTalismansOnComplete ? { sealsAllTalismansOnComplete: true } : {}),
-    ...(d.introDialogue.length > 0 ? { introDialogue: d.introDialogue } : {}),
+    ...(cleanIntroDialogue.length > 0 ? { introDialogue: cleanIntroDialogue } : {}),
+    ...(cleanAcceptMoves.length > 0 ? { npcMovesOnAccept: cleanAcceptMoves } : {}),
+    ...(cleanCompleteMoves.length > 0 ? { npcMovesOnComplete: cleanCompleteMoves } : {}),
     ...(d.requiredVisitLocationId ? { requiredVisitLocationId: d.requiredVisitLocationId } : {}),
     ...(d.requiredTalkNpcId ? { requiredTalkNpcId: d.requiredTalkNpcId } : {}),
     ...(d.requiredKills > 0 ? { requiredKills: d.requiredKills } : {}),
@@ -414,6 +629,8 @@ export function EldoriaQuestEditor({
           narrative: 'Опишите ситуацию на этом этапе квеста.',
           requiredLocationId: '',
           requiredNpcId: '',
+          participantNpcIds: [],
+          npcMovesOnEnter: [],
           dialogue: [],
           choices: [
             {
@@ -427,10 +644,12 @@ export function EldoriaQuestEditor({
               successNextStageId: '',
               successNarrative: 'Вы успешно справились с задачей.',
               successRewardMultiplier: 1,
+              npcMovesOnSuccess: [],
               failureNextStageId: '',
               failureNarrative: '',
               failureHpDamage: 0,
               failureRewardMultiplier: 0.7,
+              npcMovesOnFailure: [],
             },
           ],
         },
@@ -891,6 +1110,36 @@ export function EldoriaQuestEditor({
                         className="flex-1 min-w-[140px] rounded-md bg-[#14141A] border border-white/[0.1] px-2.5 py-1 text-xs text-[#F5F3EE]"
                       />
                       <select
+                        value={line.npcId ?? ''}
+                        onChange={(e) => {
+                          const pickedId = e.target.value;
+                          const pickedNpc = pickedId ? world.npcMap[pickedId] : undefined;
+                          setDraft((d) => ({
+                            ...d,
+                            introDialogue: d.introDialogue.map((l, i) =>
+                              i === idx
+                                ? {
+                                    ...l,
+                                    npcId: pickedId || undefined,
+                                    ...(pickedNpc && (!l.speaker.trim() || l.npcId)
+                                      ? { speaker: pickedNpc.name, speakerRole: 'npc' }
+                                      : {}),
+                                  }
+                                : l
+                            ),
+                          }));
+                        }}
+                        className="rounded-md bg-[#14141A] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
+                        title="Привязать реплику к NPC из каталога"
+                      >
+                        <option value="">NPC не привязан</option>
+                        {world.npcs.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
                         value={line.speakerRole ?? 'npc'}
                         onChange={(e) =>
                           setDraft((d) => ({
@@ -967,10 +1216,52 @@ export function EldoriaQuestEditor({
                       placeholder="Текст реплики..."
                       className="w-full rounded-md bg-[#14141A] border border-white/[0.1] px-2.5 py-1.5 text-xs text-[#F5F3EE]"
                     />
+                    <EldoriaAudioField
+                      compact
+                      value={line.audioUrl ?? ''}
+                      onChange={(nextUrl) =>
+                        setDraft((d) => ({
+                          ...d,
+                          introDialogue: d.introDialogue.map((l, i) =>
+                            i === idx ? { ...l, audioUrl: nextUrl } : l
+                          ),
+                        }))
+                      }
+                    />
                   </div>
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Quest-Level NPC Relocations */}
+          <div className={EDITOR_SECTION_CLASS}>
+            <div className="flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-[#D4A853]" />
+              <h4 className="text-xs font-semibold text-[#E5BC6B]">
+                Перемещение NPC по квесту (автоматически)
+              </h4>
+            </div>
+            <p className="text-[11px] text-[#9A968E]">
+              Персонажи автоматически сменят локацию у игрока при принятии или завершении задания,
+              чтобы встретиться с героем в нужной точке мира или вернуться домой.
+            </p>
+            <div className="space-y-2.5">
+              <QuestNpcMovesEditor
+                title="При принятии квеста"
+                hint="Срабатывает сразу после того, как герой берет задание."
+                moves={draft.npcMovesOnAccept}
+                world={world}
+                onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnAccept: next }))}
+              />
+              <QuestNpcMovesEditor
+                title="При завершении квеста"
+                hint="Срабатывает после финала задания (удобно вернуть NPC домой или перевести в следующую главу)."
+                moves={draft.npcMovesOnComplete}
+                world={world}
+                onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnComplete: next }))}
+              />
+            </div>
           </div>
 
           {/* Stages, Stage Dialogues, Branching Choices & Where to Choose */}
@@ -1140,6 +1431,54 @@ export function EldoriaQuestEditor({
                     />
                   </div>
 
+                  {/* Stage Participants & Stage-Enter NPC Moves */}
+                  <div className="space-y-2">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#C7C2B8] mb-1">
+                        <Users className="w-3 h-3 text-[#D4A853]" />
+                        <span>
+                          Участники сцены ({st.participantNpcIds.length} выбрано — отобразятся в
+                          диалоге)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 rounded-lg border border-white/[0.07] bg-[#14141A]">
+                        {world.npcs.map((n) => {
+                          const active = st.participantNpcIds.includes(n.id);
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() =>
+                                updateStage(sIdx, (cur) => ({
+                                  ...cur,
+                                  participantNpcIds: active
+                                    ? cur.participantNpcIds.filter((x) => x !== n.id)
+                                    : [...cur.participantNpcIds, n.id],
+                                }))
+                              }
+                              className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${
+                                active
+                                  ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#F5F3EE]'
+                                  : 'border-white/[0.08] bg-[#0B0B0E] text-[#9A968E] hover:text-[#F5F3EE]'
+                              }`}
+                            >
+                              {n.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <QuestNpcMovesEditor
+                      title="Перемещение NPC при входе в эту стадию"
+                      moves={st.npcMovesOnEnter}
+                      world={world}
+                      onChange={(next) =>
+                        updateStage(sIdx, (cur) => ({ ...cur, npcMovesOnEnter: next }))
+                      }
+                    />
+                  </div>
+
                   {/* Stage Dialogue Lines */}
                   <div className="space-y-2 pt-1">
                     <div className="flex items-center justify-between">
@@ -1187,6 +1526,36 @@ export function EldoriaQuestEditor({
                             placeholder="Говорящий"
                             className="flex-1 min-w-[120px] rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
                           />
+                          <select
+                            value={line.npcId ?? ''}
+                            onChange={(e) => {
+                              const pickedId = e.target.value;
+                              const pickedNpc = pickedId ? world.npcMap[pickedId] : undefined;
+                              updateStage(sIdx, (cur) => ({
+                                ...cur,
+                                dialogue: cur.dialogue.map((l, i) =>
+                                  i === dIdx
+                                    ? {
+                                        ...l,
+                                        npcId: pickedId || undefined,
+                                        ...(pickedNpc && (!l.speaker.trim() || l.npcId)
+                                          ? { speaker: pickedNpc.name, speakerRole: 'npc' }
+                                          : {}),
+                                      }
+                                    : l
+                                ),
+                              }));
+                            }}
+                            className="rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
+                            title="Привязать реплику к NPC"
+                          >
+                            <option value="">NPC не привязан</option>
+                            {world.npcs.map((n) => (
+                              <option key={n.id} value={n.id}>
+                                {n.name}
+                              </option>
+                            ))}
+                          </select>
                           <select
                             value={line.speakerRole ?? 'npc'}
                             onChange={(e) =>
@@ -1262,6 +1631,18 @@ export function EldoriaQuestEditor({
                           placeholder="Текст реплики..."
                           className="w-full rounded bg-[#0B0B0E] border border-white/[0.1] px-2 py-1 text-xs text-[#F5F3EE]"
                         />
+                        <EldoriaAudioField
+                          compact
+                          value={line.audioUrl ?? ''}
+                          onChange={(nextUrl) =>
+                            updateStage(sIdx, (cur) => ({
+                              ...cur,
+                              dialogue: cur.dialogue.map((l, i) =>
+                                i === dIdx ? { ...l, audioUrl: nextUrl } : l
+                              ),
+                            }))
+                          }
+                        />
                       </div>
                     ))}
                   </div>
@@ -1290,10 +1671,12 @@ export function EldoriaQuestEditor({
                                 successNextStageId: '',
                                 successNarrative: 'Выбор привёл к нужному результату.',
                                 successRewardMultiplier: 1,
+                                npcMovesOnSuccess: [],
                                 failureNextStageId: '',
                                 failureNarrative: '',
                                 failureHpDamage: 0,
                                 failureRewardMultiplier: 0.7,
+                                npcMovesOnFailure: [],
                               },
                             ],
                           }))
@@ -1440,6 +1823,15 @@ export function EldoriaQuestEditor({
                               required
                             />
                           </div>
+
+                          <QuestNpcMovesEditor
+                            title="Перемещение NPC при успехе выбора"
+                            moves={ch.npcMovesOnSuccess}
+                            world={world}
+                            onChange={(next) =>
+                              updateChoice((c) => ({ ...c, npcMovesOnSuccess: next }))
+                            }
+                          />
 
                           {/* Optional Stat Check & Failure Branch */}
                           <div className="pt-2 border-t border-white/[0.06] space-y-2">
@@ -1602,6 +1994,15 @@ export function EldoriaQuestEditor({
                                     className={EDITOR_INPUT_CLASS}
                                   />
                                 </div>
+
+                                <QuestNpcMovesEditor
+                                  title="Перемещение NPC при провале проверки"
+                                  moves={ch.npcMovesOnFailure}
+                                  world={world}
+                                  onChange={(next) =>
+                                    updateChoice((c) => ({ ...c, npcMovesOnFailure: next }))
+                                  }
+                                />
                               </div>
                             )}
                           </div>

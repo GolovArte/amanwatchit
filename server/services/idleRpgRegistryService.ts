@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
 import {
@@ -10,7 +11,13 @@ import {
   RPG_NPC_LIST,
 } from '../../src/idleRpg/world.ts';
 import { RPG_QUEST_LIST } from '../../src/idleRpg/quests.ts';
+import {
+  DEFAULT_INTERIOR_WALKABLE_BOUNDS,
+  DEFAULT_PANORAMA_WALKABLE_BOUNDS,
+  normalizeWalkableBounds,
+} from '../../src/idleRpg/stageSpec.ts';
 import type {
+  EldoriaAudioUploadResponseDTO,
   EnemyDefinition,
   EquipmentClassTag,
   EquipmentSlot,
@@ -25,6 +32,7 @@ import type {
   QuestChoice,
   QuestDefinition,
   QuestDialogueLine,
+  QuestNpcMoveAction,
   QuestStage,
   RpgCheckStatKey,
   RpgClassId,
@@ -34,6 +42,7 @@ import type {
   RpgRarity,
   RpgStatsBlock,
   RpgTalismanId,
+  RpgWalkableBounds,
 } from '../../src/types/idleRpg.ts';
 
 interface CustomEntityRow {
@@ -301,6 +310,32 @@ function assertSafeAssetUrl(raw: unknown, fallback: string): string {
   );
 }
 
+function assertSafeAudioUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length > 500) {
+    throw new AppError(400, 'Ссылка на аудиофайл слишком длинная.');
+  }
+  if (trimmed.includes('..')) {
+    throw new AppError(400, 'Недопустимый путь к аудиофайлу.');
+  }
+  if (trimmed.startsWith('/assets/') || trimmed.startsWith('/api/v1/idle-rpg/audio/')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall through
+  }
+  throw new AppError(
+    400,
+    'Аудиодорожка должна быть локальным путём /assets/..., /api/v1/idle-rpg/audio/... или ссылкой https://...'
+  );
+}
+
 function parseStatsBlock(raw: unknown): Partial<RpgStatsBlock> {
   if (!raw || typeof raw !== 'object') return {};
   const src = raw as Record<string, unknown>;
@@ -340,7 +375,52 @@ function sanitizeDialogueLines(raw: unknown, maxLines = 40): QuestDialogueLine[]
     const speakerRole = VALID_SPEAKER_ROLES.has(roleRaw)
       ? (roleRaw as QuestDialogueLine['speakerRole'])
       : 'npc';
-    result.push({ speaker, speakerRole, text });
+    const npcId =
+      typeof obj.npcId === 'string' && obj.npcId.trim()
+        ? assertEntityId(obj.npcId, 'dialogue.npcId')
+        : undefined;
+    const audioUrl = assertSafeAudioUrl(obj.audioUrl);
+    result.push({
+      speaker,
+      speakerRole,
+      ...(npcId ? { npcId } : {}),
+      text,
+      ...(audioUrl ? { audioUrl } : {}),
+    });
+  }
+  return result;
+}
+
+function sanitizeQuestNpcMoves(raw: unknown, maxMoves = 16): QuestNpcMoveAction[] {
+  if (!Array.isArray(raw)) return [];
+  const result: QuestNpcMoveAction[] = [];
+  const seenNpcIds = new Set<string>();
+  for (const item of raw.slice(0, maxMoves)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.npcId !== 'string' || !obj.npcId.trim()) continue;
+    const npcId = assertEntityId(obj.npcId, 'npcMove.npcId');
+    if (seenNpcIds.has(npcId)) continue;
+    seenNpcIds.add(npcId);
+    let locationId: string | null = null;
+    if (typeof obj.locationId === 'string' && obj.locationId.trim()) {
+      locationId = assertEntityId(obj.locationId, 'npcMove.locationId');
+    }
+    let zoneId: string | null | undefined = undefined;
+    if (locationId !== null) {
+      if (obj.zoneId === null) {
+        zoneId = null;
+      } else if (typeof obj.zoneId === 'string' && obj.zoneId.trim()) {
+        zoneId = assertEntityId(obj.zoneId, 'npcMove.zoneId');
+      }
+    }
+    const greeting = normalizeOptionalString(obj.greeting, 600);
+    result.push({
+      npcId,
+      locationId,
+      ...(zoneId !== undefined ? { zoneId } : {}),
+      ...(greeting ? { greeting } : {}),
+    });
   }
   return result;
 }
@@ -383,8 +463,8 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
   const backdropUrl = assertSafeAssetUrl(
     src.backdropUrl,
     type === 'peaceful'
-      ? '/assets/locations/oakshield_citadel.jpg'
-      : '/assets/locations/whispering_grove.jpg'
+      ? '/src/assets/images/oakshield_citadel_tall_1797585581328.jpg'
+      : '/src/assets/images/whispering_grove_tall_1797585584585.jpg'
   );
   const accentHex =
     typeof src.accentHex === 'string' && HEX_COLOR_REGEX.test(src.accentHex.trim())
@@ -452,6 +532,13 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
         typeof z.backdropUrl === 'string' && z.backdropUrl.trim().length > 0
           ? assertSafeAssetUrl(z.backdropUrl, '')
           : undefined;
+      const zoneWalkableBounds: RpgWalkableBounds | undefined =
+        z.walkableBounds && typeof z.walkableBounds === 'object'
+          ? normalizeWalkableBounds(
+              z.walkableBounds as Partial<RpgWalkableBounds>,
+              DEFAULT_INTERIOR_WALKABLE_BOUNDS
+            )
+          : undefined;
       zones.push({
         id: zid,
         name: zName,
@@ -460,6 +547,7 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
         focusY: assertBoundedFloat(z.focusY, 'focusY', 0, 100, 50),
         zoom: assertBoundedFloat(z.zoom, 'zoom', 1, 3, 1.8),
         ...(zoneBackdropUrl ? { backdropUrl: zoneBackdropUrl } : {}),
+        ...(zoneWalkableBounds ? { walkableBounds: zoneWalkableBounds } : {}),
         hotspot: {
           left: assertBoundedFloat(hs.left, 'hotspot.left', 0, 95, 20),
           top: assertBoundedFloat(hs.top, 'hotspot.top', 0, 95, 20),
@@ -476,6 +564,14 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
     if (zones.length === 0) zones = undefined;
   }
 
+  const walkableBounds: RpgWalkableBounds | undefined =
+    src.walkableBounds && typeof src.walkableBounds === 'object'
+      ? normalizeWalkableBounds(
+          src.walkableBounds as Partial<RpgWalkableBounds>,
+          DEFAULT_PANORAMA_WALKABLE_BOUNDS
+        )
+      : undefined;
+
   return {
     id,
     name,
@@ -488,6 +584,7 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
     recommendedLevel,
     minLevel,
     backdropUrl,
+    ...(walkableBounds ? { walkableBounds } : {}),
     accentHex,
     enemyIds,
     npcIds,
@@ -506,13 +603,35 @@ function validateNpcPayload(raw: unknown): NpcDefinition {
   const name = assertRequiredString(src.name, 'Имя NPC', 80);
   const roleTitle = assertRequiredString(src.roleTitle, 'Титул / роль', 100);
   const locationId = assertEntityId(src.locationId, 'locationId');
+  const zoneId =
+    typeof src.zoneId === 'string' && src.zoneId.trim()
+      ? assertEntityId(src.zoneId, 'zoneId')
+      : undefined;
   const spriteKey = assertRequiredString(src.spriteKey ?? 'npc_roland', 'Спрайт', 60);
   const greeting = assertRequiredString(src.greeting, 'Приветствие', 600);
+  const greetingAudioUrl = assertSafeAudioUrl(src.greetingAudioUrl);
   const gender = src.gender === 'female' ? 'female' : 'male';
   const equippedIds = normalizeStringIdArray(src.equippedIds, 12);
   const shopItemIds = normalizeStringIdArray(src.shopItemIds, 48);
   const shopConsumableIds = normalizeStringIdArray(src.shopConsumableIds, 24);
   const canRest = Boolean(src.canRest);
+  const recruitable = Boolean(src.recruitable);
+  let voiceProfile: NpcDefinition['voiceProfile'];
+  if (src.voiceProfile && typeof src.voiceProfile === 'object') {
+    const vp = src.voiceProfile as Record<string, unknown>;
+    const vpModel = typeof vp.model === 'string' ? vp.model.trim().slice(0, 80) : '';
+    const vpVoice = typeof vp.voice === 'string' ? vp.voice.trim().slice(0, 40) : '';
+    const vpLang = typeof vp.language === 'string' ? vp.language.trim().slice(0, 20) : 'ru-RU';
+    const vpStyle = typeof vp.style === 'string' ? vp.style.trim().slice(0, 240) : '';
+    if (vpModel && vpVoice) {
+      voiceProfile = {
+        model: vpModel,
+        voice: vpVoice,
+        language: vpLang || 'ru-RU',
+        style: vpStyle,
+      };
+    }
+  }
 
   return {
     id,
@@ -520,12 +639,16 @@ function validateNpcPayload(raw: unknown): NpcDefinition {
     roleTitle,
     gender,
     locationId,
+    ...(zoneId ? { zoneId } : {}),
     spriteKey,
     greeting,
+    ...(greetingAudioUrl ? { greetingAudioUrl } : {}),
+    ...(voiceProfile ? { voiceProfile } : {}),
     equippedIds,
     ...(shopItemIds.length > 0 ? { shopItemIds } : {}),
     ...(shopConsumableIds.length > 0 ? { shopConsumableIds } : {}),
     ...(canRest ? { canRest: true } : {}),
+    recruitable,
   };
 }
 
@@ -723,6 +846,8 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
   const sealsAllTalismansOnComplete = Boolean(src.sealsAllTalismansOnComplete);
 
   const introDialogue = sanitizeDialogueLines(src.introDialogue, 24);
+  const npcMovesOnAccept = sanitizeQuestNpcMoves(src.npcMovesOnAccept, 16);
+  const npcMovesOnComplete = sanitizeQuestNpcMoves(src.npcMovesOnComplete, 16);
 
   const requiredVisitLocationId =
     typeof src.requiredVisitLocationId === 'string' && src.requiredVisitLocationId.trim()
@@ -783,6 +908,8 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
       typeof st.requiredNpcId === 'string' && st.requiredNpcId.trim()
         ? assertEntityId(st.requiredNpcId, 'stage.requiredNpcId')
         : undefined;
+    const participantNpcIds = normalizeStringIdArray(st.participantNpcIds, 16);
+    const npcMovesOnEnter = sanitizeQuestNpcMoves(st.npcMovesOnEnter, 16);
     const stageDialogue = sanitizeDialogueLines(st.dialogue, 30);
 
     if (!Array.isArray(st.choices) || st.choices.length === 0 || st.choices.length > 8) {
@@ -892,6 +1019,9 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
             )
           : undefined;
 
+      const npcMovesOnSuccess = sanitizeQuestNpcMoves(ch.npcMovesOnSuccess, 16);
+      const npcMovesOnFailure = sanitizeQuestNpcMoves(ch.npcMovesOnFailure, 16);
+
       choices.push({
         id: choiceId,
         label,
@@ -900,10 +1030,12 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
         successNextStageId,
         successNarrative,
         ...(successRewardMultiplier !== undefined ? { successRewardMultiplier } : {}),
+        ...(npcMovesOnSuccess.length > 0 ? { npcMovesOnSuccess } : {}),
         ...(failureNextStageId !== undefined ? { failureNextStageId } : {}),
         ...(failureNarrative ? { failureNarrative } : {}),
         ...(failureHpDamage !== undefined ? { failureHpDamage } : {}),
         ...(failureRewardMultiplier !== undefined ? { failureRewardMultiplier } : {}),
+        ...(npcMovesOnFailure.length > 0 ? { npcMovesOnFailure } : {}),
       });
     }
 
@@ -913,6 +1045,8 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
       narrative: stageNarrative,
       ...(stageReqLoc ? { requiredLocationId: stageReqLoc } : {}),
       ...(stageReqNpc ? { requiredNpcId: stageReqNpc } : {}),
+      ...(participantNpcIds.length > 0 ? { participantNpcIds } : {}),
+      ...(npcMovesOnEnter.length > 0 ? { npcMovesOnEnter } : {}),
       ...(stageDialogue.length > 0 ? { dialogue: stageDialogue } : {}),
       choices,
     };
@@ -955,6 +1089,8 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
     ...(equipsAllTalismansOnAccept ? { equipsAllTalismansOnAccept: true } : {}),
     ...(sealsAllTalismansOnComplete ? { sealsAllTalismansOnComplete: true } : {}),
     ...(introDialogue.length > 0 ? { introDialogue } : {}),
+    ...(npcMovesOnAccept.length > 0 ? { npcMovesOnAccept } : {}),
+    ...(npcMovesOnComplete.length > 0 ? { npcMovesOnComplete } : {}),
     ...(requiredVisitLocationId ? { requiredVisitLocationId } : {}),
     ...(requiredTalkNpcId ? { requiredTalkNpcId } : {}),
     ...(requiredKills > 0 ? { requiredKills } : {}),
@@ -1046,12 +1182,20 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
   const consMerged = mergeListWithOverrides(RPG_CONSUMABLE_LIST, byType.consumable);
   const questMerged = mergeListWithOverrides(RPG_QUEST_LIST, byType.quest);
 
-  // Auto-sync NPC -> Location membership so adding/moving an NPC immediately reflects in its location
+  // Auto-sync NPC -> Location & Zone membership so moving an NPC removes them from old locations/zones and places them into the new one
   const locations = locMerged.list.map((loc) => ({
     ...loc,
     npcIds: [...loc.npcIds],
     enemyIds: [...loc.enemyIds],
     connectedLocationIds: [...loc.connectedLocationIds],
+    ...(loc.zones
+      ? {
+          zones: loc.zones.map((z) => ({
+            ...z,
+            npcIds: [...z.npcIds],
+          })),
+        }
+      : {}),
   }));
   const locationMap: Record<string, LocationDefinition> = {};
   for (const loc of locations) {
@@ -1059,9 +1203,39 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
   }
 
   for (const npc of npcMerged.list) {
-    const loc = locationMap[npc.locationId];
-    if (loc && !loc.npcIds.includes(npc.id)) {
-      (loc.npcIds as string[]).push(npc.id);
+    for (const loc of locations) {
+      if (loc.id !== npc.locationId) {
+        const idx = (loc.npcIds as string[]).indexOf(npc.id);
+        if (idx !== -1) (loc.npcIds as string[]).splice(idx, 1);
+        if (loc.zones) {
+          for (const z of loc.zones) {
+            const zIdx = (z.npcIds as string[]).indexOf(npc.id);
+            if (zIdx !== -1) (z.npcIds as string[]).splice(zIdx, 1);
+          }
+        }
+      }
+    }
+
+    const targetLoc = locationMap[npc.locationId];
+    if (targetLoc) {
+      if (!targetLoc.npcIds.includes(npc.id)) {
+        (targetLoc.npcIds as string[]).push(npc.id);
+      }
+      if (targetLoc.zones && targetLoc.zones.length > 0) {
+        if (npc.zoneId && targetLoc.zones.some((z) => z.id === npc.zoneId)) {
+          for (const z of targetLoc.zones) {
+            const zList = z.npcIds as string[];
+            const existingIdx = zList.indexOf(npc.id);
+            if (z.id === npc.zoneId) {
+              if (existingIdx === -1) zList.push(npc.id);
+            } else if (existingIdx !== -1) {
+              zList.splice(existingIdx, 1);
+            }
+          }
+        } else if (!targetLoc.zones.some((z) => z.npcIds.includes(npc.id))) {
+          (targetLoc.zones[0].npcIds as string[]).push(npc.id);
+        }
+      }
     }
   }
 
@@ -1191,6 +1365,51 @@ export function upsertEldoriaEntity(
   };
 }
 
+export function relocateEldoriaNpcGlobal(
+  db: AppDatabase,
+  rawNpcId: unknown,
+  payload: {
+    location_id?: unknown;
+    zone_id?: unknown;
+    greeting?: unknown;
+  },
+  actor: { id: number; username: string }
+): { world: IdleRpgWorldRegistryDTO; entity_id: string } {
+  const npcId = assertEntityId(rawNpcId, 'npcId');
+  const world = getEldoriaWorldRegistry(db);
+  const npc = world.npcMap[npcId];
+  if (!npc) {
+    throw new AppError(404, 'Персонаж NPC не найден в каталоге.');
+  }
+
+  const locationId = assertEntityId(payload.location_id, 'location_id');
+  const targetLoc = world.getLocationByIdStrict(locationId);
+  if (!targetLoc) {
+    throw new AppError(404, 'Указанная локация не найдена.');
+  }
+
+  let zoneId: string | undefined = undefined;
+  if (typeof payload.zone_id === 'string' && payload.zone_id.trim()) {
+    const cleanZoneId = assertEntityId(payload.zone_id, 'zone_id');
+    if (targetLoc.zones && targetLoc.zones.length > 0) {
+      if (!targetLoc.zones.some((z) => z.id === cleanZoneId)) {
+        throw new AppError(400, 'Выбранная зона не принадлежит целевой локации.');
+      }
+      zoneId = cleanZoneId;
+    }
+  }
+
+  const greetingOverride = normalizeOptionalString(payload.greeting, 600);
+  const updatedNpc: NpcDefinition = {
+    ...npc,
+    locationId,
+    ...(zoneId ? { zoneId } : { zoneId: undefined }),
+    ...(greetingOverride ? { greeting: greetingOverride } : {}),
+  };
+
+  return upsertEldoriaEntity(db, 'npc', updatedNpc, actor);
+}
+
 export function deleteOrResetEldoriaEntity(
   db: AppDatabase,
   rawType: unknown,
@@ -1247,3 +1466,112 @@ export function deleteOrResetEldoriaEntity(
     world: getEldoriaWorldRegistry(db).toDto(),
   };
 }
+
+const MAX_ELDORIA_AUDIO_BYTES = 8 * 1024 * 1024;
+
+function detectAudioContentType(buf: Buffer, headerMime?: string): string | null {
+  if (buf.length < 12) return null;
+  // WAV: "RIFF....WAVE"
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return 'audio/wav';
+  }
+  // OGG: "OggS"
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+  // FLAC: "fLaC"
+  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') {
+    return 'audio/flac';
+  }
+  // WebM / Matroska: 0x1A 0x45 0xDF 0xA3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return 'audio/webm';
+  }
+  // MP3: "ID3" or MPEG frame sync 0xFF 0xE0
+  if (
+    buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
+  ) {
+    return 'audio/mpeg';
+  }
+  // MP4 / M4A: "ftyp" at byte 4
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'audio/mp4';
+  }
+  // Fallback if declared MIME is an explicit safe audio type
+  const cleanMime = (headerMime ?? '').split(';')[0].trim().toLowerCase();
+  if (
+    cleanMime === 'audio/wav' ||
+    cleanMime === 'audio/wave' ||
+    cleanMime === 'audio/x-wav' ||
+    cleanMime === 'audio/mpeg' ||
+    cleanMime === 'audio/mp3' ||
+    cleanMime === 'audio/ogg' ||
+    cleanMime === 'audio/webm' ||
+    cleanMime === 'audio/mp4' ||
+    cleanMime === 'audio/aac' ||
+    cleanMime === 'audio/flac'
+  ) {
+    return cleanMime;
+  }
+  return null;
+}
+
+export function saveUploadedEldoriaAudio(
+  db: AppDatabase,
+  actor: { id: number; username: string },
+  buffer: Buffer,
+  contentTypeHint?: string,
+  originalName?: string
+): EldoriaAudioUploadResponseDTO {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new AppError(400, 'Файл аудио пуст.');
+  }
+  if (buffer.length > MAX_ELDORIA_AUDIO_BYTES) {
+    throw new AppError(400, 'Размер аудиофайла не должен превышать 8 МБ.');
+  }
+  const contentType = detectAudioContentType(buffer, contentTypeHint);
+  if (!contentType) {
+    throw new AppError(
+      400,
+      'Поддерживаются только аудиофайлы WAV, MP3, OGG, WEBM, M4A или FLAC.'
+    );
+  }
+  const audioId = `aud_${crypto.randomUUID().replace(/-/g, '')}`;
+  const cleanName = typeof originalName === 'string' ? originalName.trim().slice(0, 140) : '';
+
+  db.prepare(
+    `INSERT INTO idle_rpg_audio (id, uploaded_by_user_id, content_type, original_name, data, size_bytes)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(audioId, actor.id, contentType, cleanName, buffer, buffer.length);
+
+  return {
+    id: audioId,
+    url: `/api/v1/idle-rpg/audio/${audioId}`,
+    content_type: contentType,
+    size_bytes: buffer.length,
+  };
+}
+
+export function getEldoriaAudioById(
+  db: AppDatabase,
+  audioId: string
+): { id: string; content_type: string; data: Buffer; size_bytes: number } {
+  const cleanId = audioId.trim();
+  if (!/^aud_[a-f0-9]{16,64}$/i.test(cleanId)) {
+    throw new AppError(404, 'Аудиозапись не найдена.');
+  }
+  const row = db
+    .prepare('SELECT id, content_type, data, size_bytes FROM idle_rpg_audio WHERE id = ?')
+    .get(cleanId) as
+    | { id: string; content_type: string; data: Buffer; size_bytes: number }
+    | undefined;
+  if (!row) {
+    throw new AppError(404, 'Аудиозапись не найдена.');
+  }
+  return row;
+}
+

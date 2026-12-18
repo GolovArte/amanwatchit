@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowUpFromLine,
   ArrowUpToLine,
   Check,
   ChevronLeft,
@@ -33,12 +34,19 @@ import { resolveShopItemIconUrl } from '../shop/shopItemIcons';
 import { PixelHeroSprite } from '../idleRpg/PixelSprites';
 import { useEldoriaPortal } from '../idleRpg/EldoriaPortalTransition';
 import { ProfilePage } from '../profile/ProfilePage';
-import { DenArmchairForeground, DenFireplaceWallBackdrop } from './DenRoomScene';
+import {
+  DEN_BASE_HEIGHT_PX,
+  DEN_BASE_WIDTH_PX,
+  DEN_FIREBOX_CENTER_FROM_BOTTOM_PX,
+  DEN_WALL_BOTTOM_OFFSET_PX,
+  DEN_WALL_TOP_OFFSET_PX,
+  DenArmchairForeground,
+  DenFireplaceWallBackdrop,
+  getDenTotalHeightPx,
+} from './DenRoomScene';
 
 const MIN_X_PERCENT = 2;
 const MAX_X_PERCENT = 98;
-const MIN_Y_PERCENT = 5;
-const MAX_Y_PERCENT = 95;
 const MIN_WIDTH_PERCENT = 8;
 const MAX_WIDTH_PERCENT = 55;
 
@@ -89,12 +97,14 @@ function WallArtworkImage({
   iconUrl,
   alt,
   className = 'block w-full h-auto select-none pointer-events-none',
+  style,
   onAspectRatio,
 }: {
   iconKey: string;
   iconUrl: string | null;
   alt: string;
   className?: string;
+  style?: React.CSSProperties;
   onAspectRatio?: (ratio: number) => void;
 }) {
   const src = resolveShopItemIconUrl(iconKey, iconUrl);
@@ -134,6 +144,7 @@ function WallArtworkImage({
       src={src}
       alt={alt}
       draggable={false}
+      style={style}
       onLoad={(e) => {
         if (onAspectRatio) {
           const { naturalWidth, naturalHeight } = e.currentTarget;
@@ -245,6 +256,30 @@ export function DenPage() {
   const placements = activeDenQuery.data?.placements ?? [];
   const availableItems = isViewingOwnDen ? (ownDenQuery.data?.available_items ?? []) : [];
   const denHero = activeDenQuery.data?.rpg_hero ?? null;
+  const wallSegments = Math.max(1, activeDenQuery.data?.wall_segments ?? 1);
+  const maxWallSegments = Math.max(1, activeDenQuery.data?.max_wall_segments ?? 4);
+
+  const totalHeightPx = getDenTotalHeightPx(wallSegments);
+  const baseRoomHeightPct = (DEN_BASE_HEIGHT_PX / totalHeightPx) * 100;
+  const hearthOriginYPct =
+    ((totalHeightPx - DEN_FIREBOX_CENTER_FROM_BOTTOM_PX) / totalHeightPx) * 100;
+  const wallTopPct = (DEN_WALL_TOP_OFFSET_PX / totalHeightPx) * 100;
+  const wallBottomPct = (DEN_WALL_BOTTOM_OFFSET_PX / totalHeightPx) * 100;
+  const minYPercent = Math.max(0.5, roundTwo(5 / wallSegments));
+  const maxYPercent = roundTwo(100 - minYPercent);
+
+  const hasPaintingOnTopSegment = useMemo(() => {
+    if (placements.length === 0) return false;
+    if (wallSegments <= 1) return true;
+    const topSegmentThreshold = 100 / wallSegments + 0.5;
+    return placements.some((p) => p.y_percent <= topSegmentThreshold);
+  }, [placements, wallSegments]);
+
+  const canExpandWall =
+    isViewingOwnDen &&
+    isEditingWall &&
+    wallSegments < maxWallSegments &&
+    hasPaintingOnTopSegment;
 
   const handleStartAdventure = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -254,7 +289,7 @@ export function DenPage() {
       const rect = stageEl.getBoundingClientRect();
       startEldoriaPortal({
         xPx: rect.left + rect.width * 0.5,
-        yPx: rect.top + rect.height * 0.7634,
+        yPx: rect.top + rect.height * (hearthOriginYPct / 100),
       });
     } else {
       startEldoriaPortal();
@@ -381,6 +416,21 @@ export function DenPage() {
     },
   });
 
+  const expandWallMutation = useMutation({
+    mutationFn: api.expandDenWall,
+    onSuccess: (nextState) => {
+      queryClient.setQueryData(['den-state'], nextState);
+      queryClient.invalidateQueries({ queryKey: ['den-players'] });
+      notify(
+        `Стена надстроена вверх! Сегментов: ${nextState.wall_segments} из ${nextState.max_wall_segments}.`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить сегмент стены.', 'error');
+    },
+  });
+
   const handleHangItem = (item: DenWallAvailableItemDTO) => {
     setAddingItemId(item.item_id);
     addMutation.mutate({ item_id: item.item_id, frame_style: 'gold' });
@@ -434,7 +484,7 @@ export function DenPage() {
     const pointerYPercent = ((e.clientY - rect.top) / rect.height) * 100;
 
     const nextX = roundTwo(clamp(pointerXPercent + dragState.offsetXPercent, MIN_X_PERCENT, MAX_X_PERCENT));
-    const nextY = roundTwo(clamp(pointerYPercent + dragState.offsetYPercent, MIN_Y_PERCENT, MAX_Y_PERCENT));
+    const nextY = roundTwo(clamp(pointerYPercent + dragState.offsetYPercent, minYPercent, maxYPercent));
 
     const moved =
       dragState.hasMoved ||
@@ -619,7 +669,8 @@ export function DenPage() {
       <section className="space-y-3">
         <div
           ref={stageRef}
-          className="relative w-full aspect-video rounded-2xl border border-[#D4A853]/20 bg-[#140E0B] overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+          style={{ aspectRatio: `${DEN_BASE_WIDTH_PX} / ${totalHeightPx}` }}
+          className="relative w-full rounded-2xl border border-[#D4A853]/20 bg-[#140E0B] overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
           onClick={() => {
             if (isEditingWall) {
               setSelectedPlacementId(null);
@@ -630,7 +681,7 @@ export function DenPage() {
           <div
             className="absolute inset-0 will-change-transform"
             style={{
-              transformOrigin: '50% 76.34%',
+              transformOrigin: `50% ${hearthOriginYPct.toFixed(4)}%`,
               transform: isZoomedInHearth ? 'scale(5.4)' : 'scale(1)',
               filter: isZoomedInHearth ? 'brightness(1.55) saturate(1.3)' : 'none',
               transition: isDiving
@@ -640,34 +691,56 @@ export function DenPage() {
                   : 'none',
             }}
           >
-            {/* Layer 1: Castle Hall Fireplace & Stone Wall Scene */}
-            <DenFireplaceWallBackdrop />
+            {/* Layer 1: Castle Hall Fireplace & Expandable Seamless Stone Wall Scene */}
+            <DenFireplaceWallBackdrop wallSegments={wallSegments} />
 
-            {/* Intensifying hearth blaze inside firebox during camera dive / pull-out */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute z-[15] transition-opacity duration-700"
-              style={{
-                left: '41.94%',
-                top: '64.56%',
-                width: '16.13%',
-                height: '23.56%',
-                opacity: isZoomedInHearth ? 1 : 0,
-                background:
-                  'radial-gradient(ellipse at 50% 62%, rgba(255,252,224,0.98) 0%, rgba(255,190,64,0.9) 42%, rgba(249,102,20,0.68) 76%, transparent 100%)',
-                mixBlendMode: 'screen',
-              }}
-            />
-
-            {/* Layer 2: Expanded Interactive Gallery Wall Area spanning the castle stone wall */}
+            {/* Layer 2: Expanded Interactive Gallery Wall Area spanning all stone wall segments */}
           <div
             ref={wallRef}
-            className={`absolute top-[13.5%] bottom-[46.5%] left-[5%] right-[5%] z-10 [container-type:size] transition-colors ${
+            style={{
+              top: `${wallTopPct}%`,
+              bottom: `${wallBottomPct}%`,
+            }}
+            className={`absolute left-[5%] right-[5%] z-10 [container-type:size] transition-colors ${
               isViewingOwnDen && isEditingWall
                 ? 'rounded-lg border border-dashed border-[#D4A853]/45 bg-[#D4A853]/[0.03]'
                 : ''
             }`}
           >
+            {/* Faint editing guidelines between segments (hidden in view mode so wall stays 100% seamless) */}
+            {isViewingOwnDen &&
+              isEditingWall &&
+              wallSegments > 1 &&
+              Array.from({ length: wallSegments - 1 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  style={{ top: `${((idx + 1) / wallSegments) * 100}%` }}
+                  className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[#D4A853]/20"
+                />
+              ))}
+
+            {/* Floating "Add Wall Segment" action at top of wall while editing (unlocked once top segment has a painting) */}
+            {canExpandWall && (
+              <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[70] pointer-events-auto">
+                <button
+                  type="button"
+                  disabled={expandWallMutation.isPending}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    expandWallMutation.mutate();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#D4A853]/70 bg-[#14100C]/90 hover:bg-[#231B12] text-[#F7DC94] hover:text-[#FFF3CF] text-xs font-semibold shadow-[0_8px_24px_rgba(0,0,0,0.75)] backdrop-blur-sm transition-all whitespace-nowrap cursor-pointer disabled:opacity-55"
+                >
+                  <ArrowUpFromLine className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                  <span>
+                    {expandWallMutation.isPending
+                      ? 'Надстраиваем стену...'
+                      : `Добавить сегмент стены (${wallSegments}/${maxWallSegments})`}
+                  </span>
+                </button>
+              </div>
+            )}
             {activeDenQuery.isLoading ? (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <div className="rounded-xl bg-[#120D0A]/75 backdrop-blur-sm border border-[#D4A853]/20 px-4 py-2.5 text-xs text-[#F5F3EE]/90 shadow-lg">
@@ -739,14 +812,16 @@ export function DenPage() {
                 const DEFAULT_WIDTH_PCT = 22;
                 const BASE_WALL_HEIGHT_FACTOR = 0.94;
                 const MAX_OVERSIZE_HEIGHT_FACTOR = 1.28;
+                // Keep artwork sizing anchored to a single wall segment height so adding segments never enlarges paintings
+                const singleSegmentHeightPx = wallSize.height / wallSegments;
 
                 const maxFitImgHeightPx = Math.max(
                   20,
-                  wallSize.height * BASE_WALL_HEIGHT_FACTOR - framePadVerticalPx
+                  singleSegmentHeightPx * BASE_WALL_HEIGHT_FACTOR - framePadVerticalPx
                 );
                 const maxOversizeImgHeightPx = Math.max(
                   24,
-                  wallSize.height * MAX_OVERSIZE_HEIGHT_FACTOR - framePadVerticalPx
+                  singleSegmentHeightPx * MAX_OVERSIZE_HEIGHT_FACTOR - framePadVerticalPx
                 );
 
                 const fitTotalWidthPx = maxFitImgHeightPx * ratio + framePadHorizontalPx;
@@ -756,8 +831,8 @@ export function DenPage() {
 
                 let finalTotalWidthPx: number;
                 if (fitTotalWidthPx < defaultTotalWidthPx) {
-                  // Tall artwork: auto-fit cleanly inside the wall at default (22%), shrink smoothly below 22%,
-                  // and allow controlled enlargement beyond the wall zone up to 128% height as slider moves 22% -> 55%.
+                  // Tall artwork: auto-fit cleanly inside one segment height at default (22%), shrink smoothly below 22%,
+                  // and allow controlled enlargement up to 128% segment height as slider moves 22% -> 55%.
                   if (widthPct <= DEFAULT_WIDTH_PCT) {
                     const downT = clamp(
                       (widthPct - MIN_WIDTH_PERCENT) / (DEFAULT_WIDTH_PCT - MIN_WIDTH_PERCENT),
@@ -779,7 +854,7 @@ export function DenPage() {
                       fitTotalWidthPx + upT * (oversizeTotalWidthPx - fitTotalWidthPx);
                   }
                 } else {
-                  // Normal / wide artwork: respect slider width directly, capping height gently at 128% of wall height
+                  // Normal / wide artwork: respect slider width directly, capping height gently at 128% of a segment height
                   finalTotalWidthPx = Math.min(desiredTotalWidthPx, oversizeTotalWidthPx);
                 }
 
@@ -788,18 +863,19 @@ export function DenPage() {
 
                 fittedWidthCss = `${roundTwo((finalTotalWidthPx / wallSize.width) * 100)}%`;
 
-                // Keep artworks inside the wall bounds when they fit; allow slight controlled overhang when enlarged past wall height
+                // Keep artworks inside the unified wall bounds; allow slight controlled overhang only on 1-segment oversized art
                 const halfWidthPct = (finalTotalWidthPx / 2 / wallSize.width) * 100;
                 const halfHeightPct = (finalTotalHeightPx / 2 / wallSize.height) * 100;
                 const minX = Math.min(50, halfWidthPct + 0.5);
                 const maxX = Math.max(50, 100 - halfWidthPct - 0.5);
+                const edgePadPct = 1 / wallSegments;
                 let minY: number;
                 let maxY: number;
-                if (halfHeightPct <= 49) {
-                  minY = halfHeightPct + 1;
-                  maxY = 100 - halfHeightPct - 1;
+                if (halfHeightPct <= 50 - edgePadPct) {
+                  minY = halfHeightPct + edgePadPct;
+                  maxY = 100 - halfHeightPct - edgePadPct;
                 } else {
-                  const overflowPct = halfHeightPct - 49;
+                  const overflowPct = halfHeightPct - (50 - edgePadPct);
                   minY = Math.min(50, halfHeightPct - Math.min(10, overflowPct * 0.7));
                   maxY = Math.max(50, 100 - halfHeightPct + Math.min(28, overflowPct * 1.9));
                 }
@@ -866,7 +942,8 @@ export function DenPage() {
                         iconKey={placement.icon_key}
                         iconUrl={placement.icon_url}
                         alt={placement.item_name}
-                        className="block w-full h-auto max-h-[calc(128cqh-20px)] object-contain select-none pointer-events-none"
+                        style={{ maxHeight: `calc(${roundTwo(128 / wallSegments)}cqh - 20px)` }}
+                        className="block w-full h-auto object-contain select-none pointer-events-none"
                         onAspectRatio={(nextRatio) => {
                           setAspectRatioByArtKey((prev) =>
                             prev[artKey] && Math.abs(prev[artKey] - nextRatio) < 0.001
@@ -889,69 +966,118 @@ export function DenPage() {
             })}
           </div>
 
-            {/* Layer 3: Cozy Armchair in foreground facing the hearth */}
-            <div className="absolute inset-0 z-20 pointer-events-none">
-              <DenArmchairForeground />
-            </div>
-
-            {/* Layer 4: Player's Created RPG Hero standing in the bottom-right corner of the Den */}
-            {denHero && (
+            {/* Lower-room foreground layers pinned to the base 16:9 hearth coordinate box */}
+            <div
+              className="absolute inset-x-0 bottom-0 z-20 pointer-events-none"
+              style={{ height: `${baseRoomHeightPct}%` }}
+            >
+              {/* Intensifying hearth blaze inside firebox during camera dive / pull-out */}
               <div
-                className={`group absolute bottom-[1.5%] right-[3.5%] sm:right-[4.5%] w-[16%] sm:w-[15%] z-20 select-none ${
-                  isEditingWall ? 'pointer-events-none opacity-80' : 'pointer-events-auto'
-                }`}
-              >
-                {/* Ground contact shadow under boots */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -bottom-[2%] left-[12%] right-[12%] h-[11%] rounded-full bg-black/70 blur-[7px]"
-                />
-                {/* Warm hearth rim-light reflected from the fireplace on the left */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-[12%] rounded-full bg-amber-500/15 blur-xl opacity-70"
-                />
-                <PixelHeroSprite
-                  classId={denHero.class_id}
-                  gender={denHero.gender}
-                  className="relative w-full h-auto block -scale-x-100 drop-shadow-[0_12px_18px_rgba(0,0,0,0.82)] transition-transform duration-300 group-hover:-translate-y-0.5"
-                />
-                {!isEditingWall && (
-                  <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 px-2.5 py-1 rounded-md bg-[#0B0B0E]/92 border border-[#D4A853]/30 text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap shadow-xl">
-                    <span className="text-[#F5F3EE] font-semibold">{denHero.character_name}</span>
-                    <span className="text-[#9A968E]">
-                      {' '}
-                      · {denHero.class_name} · Ур. {denHero.level}
-                    </span>
-                  </div>
-                )}
+                aria-hidden="true"
+                className="pointer-events-none absolute z-[15] transition-opacity duration-700"
+                style={{
+                  left: '41.94%',
+                  top: '64.56%',
+                  width: '16.13%',
+                  height: '23.56%',
+                  opacity: isZoomedInHearth ? 1 : 0,
+                  background:
+                    'radial-gradient(ellipse at 50% 62%, rgba(255,252,224,0.98) 0%, rgba(255,190,64,0.9) 42%, rgba(249,102,20,0.68) 76%, transparent 100%)',
+                  mixBlendMode: 'screen',
+                }}
+              />
+
+              {/* Layer 3: Cozy Armchair in foreground facing the hearth */}
+              <div className="absolute inset-0 z-20 pointer-events-none">
+                <DenArmchairForeground />
               </div>
-            )}
 
-            {/* Layer 5: Entrance to Eldoria right under the fireplace hearth */}
-            {!isEditingWall && (
-              <div
-                className={`absolute bottom-[2.2%] sm:bottom-[3%] left-1/2 -translate-x-1/2 z-30 transition-opacity duration-200 ${
-                  isPortalCameraActive ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={isTransitioning}
-                  onClick={handleStartAdventure}
-                  className="group inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-2 rounded-lg border border-[#F59E0B]/65 bg-gradient-to-b from-[#2A1307]/92 via-[#1D0C05]/95 to-[#120703]/95 text-[#FFE8B0] hover:text-[#FFF8E2] hover:border-[#FBBF24] hover:from-[#431B08]/95 hover:to-[#1F0C04]/95 shadow-[0_6px_22px_rgba(0,0,0,0.78),0_0_20px_rgba(249,115,22,0.34)] hover:shadow-[0_8px_26px_rgba(0,0,0,0.85),0_0_28px_rgba(251,146,60,0.62)] text-[11px] sm:text-sm font-semibold tracking-wide transition-all duration-200 whitespace-nowrap cursor-pointer disabled:opacity-60"
+              {/* Layer 4: Player's Created RPG Hero standing in the bottom-right corner of the Den */}
+              {denHero && (
+                <div
+                  className={`group absolute bottom-[1.5%] right-[3.5%] sm:right-[4.5%] w-[16%] sm:w-[15%] z-20 select-none ${
+                    isEditingWall ? 'pointer-events-none opacity-80' : 'pointer-events-auto'
+                  }`}
                 >
-                  <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FB923C] group-hover:text-[#FDE047] transition-colors shrink-0" />
-                  <span>Начать приключение</span>
-                </button>
-              </div>
-            )}
+                  {/* Ground contact shadow under boots */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-[2%] left-[12%] right-[12%] h-[11%] rounded-full bg-black/70 blur-[7px]"
+                  />
+                  {/* Warm hearth rim-light reflected from the fireplace on the left */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-[12%] rounded-full bg-amber-500/15 blur-xl opacity-70"
+                  />
+                  <PixelHeroSprite
+                    classId={denHero.class_id}
+                    gender={denHero.gender}
+                    className="relative w-full h-auto block -scale-x-100 drop-shadow-[0_12px_18px_rgba(0,0,0,0.82)] transition-transform duration-300 group-hover:-translate-y-0.5"
+                  />
+                  {!isEditingWall && (
+                    <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 px-2.5 py-1 rounded-md bg-[#0B0B0E]/92 border border-[#D4A853]/30 text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap shadow-xl">
+                      <span className="text-[#F5F3EE] font-semibold">{denHero.character_name}</span>
+                      <span className="text-[#9A968E]">
+                        {' '}
+                        · {denHero.class_name} · Ур. {denHero.level}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Layer 5: Entrance to Eldoria right under the fireplace hearth */}
+              {!isEditingWall && (
+                <div
+                  className={`absolute bottom-[2.2%] sm:bottom-[3%] left-1/2 -translate-x-1/2 z-30 transition-opacity duration-200 ${
+                    isPortalCameraActive ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={isTransitioning}
+                    onClick={handleStartAdventure}
+                    className="group inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-2 rounded-lg border border-[#F59E0B]/65 bg-gradient-to-b from-[#2A1307]/92 via-[#1D0C05]/95 to-[#120703]/95 text-[#FFE8B0] hover:text-[#FFF8E2] hover:border-[#FBBF24] hover:from-[#431B08]/95 hover:to-[#1F0C04]/95 shadow-[0_6px_22px_rgba(0,0,0,0.78),0_0_20px_rgba(249,115,22,0.34)] hover:shadow-[0_8px_26px_rgba(0,0,0,0.85),0_0_28px_rgba(251,146,60,0.62)] text-[11px] sm:text-sm font-semibold tracking-wide transition-all duration-200 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FB923C] group-hover:text-[#FDE047] transition-colors shrink-0" />
+                    <span>Начать приключение</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Selected Picture Edit Toolbar (appears cleanly underneath the stage while editing own wall) */}
         {isViewingOwnDen && isEditingWall && (
-          <div className="rounded-xl border border-[#D4A853]/25 bg-[#141419]/85 backdrop-blur-md px-4 py-3.5">
+          <div className="rounded-xl border border-[#D4A853]/25 bg-[#141419]/85 backdrop-blur-md px-4 py-3.5 space-y-3">
+            {/* Wall Height / Segment Extension Status & Action */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08]">
+              <div className="flex items-center gap-2 text-xs text-[#9A968E]">
+                <span className="font-mono tabular-nums text-[#D4A853] font-semibold">
+                  Сегментов стены: {wallSegments} / {maxWallSegments}
+                </span>
+                {wallSegments < maxWallSegments && !hasPaintingOnTopSegment && (
+                  <span className="text-[#9A968E]">
+                    — повесьте картину на верхний сегмент, чтобы надстроить стену вверх
+                  </span>
+                )}
+              </div>
+
+              {canExpandWall && (
+                <button
+                  type="button"
+                  disabled={expandWallMutation.isPending}
+                  onClick={() => expandWallMutation.mutate()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+                >
+                  <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {expandWallMutation.isPending ? 'Надстраиваем...' : 'Добавить сегмент стены'}
+                  </span>
+                </button>
+              )}
+            </div>
             {selectedPlacement ? (
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="min-w-0">

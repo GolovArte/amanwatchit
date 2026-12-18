@@ -10,8 +10,30 @@ import { backfillAllWatchedReviewRewards } from './server/services/watchedReward
 import { RealtimeHub } from './server/services/realtimeHub.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
+function resolvePort(): number {
+  const portIdx = process.argv.findIndex((arg) => arg === '--port' || arg === '-p');
+  if (portIdx !== -1 && process.argv[portIdx + 1]) {
+    const parsed = Number(process.argv[portIdx + 1]);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
+      return parsed;
+    }
+  }
+  const portEq = process.argv.find((arg) => arg.startsWith('--port='));
+  if (portEq) {
+    const parsed = Number(portEq.slice('--port='.length));
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
+      return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) {
+    return envPort;
+  }
+  return 3000;
+}
+
 async function startServer() {
-  const port = Number(process.env.PORT ?? 3000);
+  const port = resolvePort();
   const db = createDatabase();
 
   // Seed or sync admin if ADMIN_USERNAME & ADMIN_PASSWORD are provided via env
@@ -32,6 +54,7 @@ async function startServer() {
   const app = createApiApp(db, { realtimeHub });
 
   const isProd = process.env.NODE_ENV === 'production';
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
 
   if (!isProd) {
     // Cache raw static artwork in dev so browser reloads don't burst-fetch dozens of PNG/JPG files
@@ -65,11 +88,15 @@ async function startServer() {
       });
     }
 
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    viteServer = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ...(disableHmr ? { hmr: false, ws: false } : {}),
+      },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -109,22 +136,29 @@ async function startServer() {
     shuttingDown = true;
     console.log(`Получен сигнал ${signal}, завершаем работу сервера...`);
     realtimeHub.closeAll();
-    server.close(() => {
-      try {
-        db.close();
-      } catch {
-        // ignore already closed database
-      }
-      process.exit(0);
-    });
-    setTimeout(() => {
+    const forceTimer = setTimeout(() => {
       try {
         db.close();
       } catch {
         // ignore
       }
       process.exit(0);
-    }, 3000).unref();
+    }, 1500);
+    forceTimer.unref();
+
+    server.close(() => {
+      Promise.resolve(viteServer?.close())
+        .catch(() => {})
+        .finally(() => {
+          try {
+            db.close();
+          } catch {
+            // ignore already closed database
+          }
+          process.exit(0);
+        });
+    });
+    server.closeAllConnections?.();
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));

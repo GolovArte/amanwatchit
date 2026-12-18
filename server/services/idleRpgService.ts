@@ -28,6 +28,11 @@ import {
   type EldoriaWorldRegistry,
 } from './idleRpgRegistryService.ts';
 import {
+  isNpcRecruitable,
+  MAX_PARTY_COMPANIONS,
+} from '../../src/idleRpg/stageSpec.ts';
+import { resolveStickyBattleArena } from '../../src/idleRpg/battleArenas.ts';
+import {
   EQUIPMENT_SLOT_ORDER,
   type ActiveQuestProgressDTO,
   type AdminRpgQuestRewardDTO,
@@ -39,15 +44,20 @@ import {
   type IdleRpgFatigueSettingsDTO,
   type IdleRpgStateDTO,
   type IdleSummaryReportDTO,
+  type NpcPlacementDTO,
   type QuestCheckOutcomeDTO,
   type QuestCompletionRewardDTO,
   type QuestDefinition,
   type QuestEffectiveSiteRewardDTO,
+  type QuestNpcMoveAction,
   type RpgActiveCombatDTO,
   type RpgActiveFatigueBuffDTO,
   type RpgBackstoryId,
   type RpgClassId,
   type RpgCombatEffectDTO,
+  type RpgCompanionCombatActionDTO,
+  type RpgCompanionDTO,
+  type RpgCompanionEquippedSlotDTO,
   type RpgConsumableTemplate,
   type RpgHeroGender,
   type RpgInventoryItemDTO,
@@ -289,22 +299,49 @@ function requireNotSleeping(hero: HeroRow, nowMs: number): void {
     const remMs = (hero.sleep_ends_at_ms ?? nowMs) - nowMs;
     throw new AppError(
       400,
-      `Герой сейчас спит в городе. До пробуждения осталось ${formatDurationRu(remMs)}.`
+      `Герой сейчас спит в городе. До пробуждения осталось ${formatDurationRu(remMs)} (можно проснуться досрочно).`
     );
   }
 }
 
-function requireNotExhausted(currentFatigue: number): void {
-  if (currentFatigue <= 0) {
+function requireNotExhausted(currentFatigue: number, maxFatigue: number): void {
+  if (currentFatigue >= maxFatigue) {
     throw new AppError(
       400,
-      'Усталость героя закончилась! Отправляйтесь в мирный город, чтобы лечь спать, или используйте предмет/эликсир бодрости.'
+      'Шкала усталости заполнена! Отправляйтесь в мирный город, чтобы лечь спать или передохнуть, либо используйте предмет бодрости.'
     );
   }
 }
 
-function spendFatigue(currentFatigue: number, cost: number): number {
-  return Math.max(0, currentFatigue - Math.max(0, cost));
+function addFatigue(currentFatigue: number, cost: number, maxFatigue: number): number {
+  return Math.min(maxFatigue, Math.max(0, currentFatigue) + Math.max(0, cost));
+}
+
+function computeSleepSnapshot(
+  hero: HeroRow,
+  maxHp: number,
+  maxFatigue: number,
+  nowMs: number
+): {
+  progress: number;
+  startFatigue: number;
+  startHp: number;
+  liveFatigue: number;
+  fatigueShed: number;
+  liveHp: number;
+  hpRestored: number;
+} {
+  const endMs = hero.sleep_ends_at_ms ?? nowMs;
+  const startMs = hero.sleep_started_at_ms ?? Math.min(nowMs, endMs - 1000);
+  const totalMs = Math.max(1000, endMs - startMs);
+  const progress = clampNumber((nowMs - startMs) / totalMs, 0, 1);
+  const startFatigue = clampNumber(hero.sleep_start_fatigue ?? hero.fatigue ?? 0, 0, maxFatigue);
+  const startHp = clampNumber(hero.sleep_start_hp ?? hero.hp, 0, maxHp);
+  const fatigueShed = Math.round(startFatigue * progress);
+  const liveFatigue = Math.max(0, startFatigue - fatigueShed);
+  const hpRestored = Math.round(Math.max(0, maxHp - startHp) * progress);
+  const liveHp = Math.min(maxHp, startHp + hpRestored);
+  return { progress, startFatigue, startHp, liveFatigue, fatigueShed, liveHp, hpRestored };
 }
 
 interface QuestRewardOverrideRow {
@@ -412,11 +449,15 @@ interface HeroRow {
   last_tick_at_ms: number;
   log_json: string;
   active_combat_json: string | null;
+  in_battle_arena?: number | null;
+  location_arena_id?: string | null;
   held_talismans_json: string;
   vaulted_talismans_json: string;
   fatigue: number | null;
   sleep_started_at_ms: number | null;
   sleep_ends_at_ms: number | null;
+  sleep_start_fatigue: number | null;
+  sleep_start_hp: number | null;
   fatigue_buffs_json: string;
   created_at: string;
   updated_at: string;
@@ -451,7 +492,17 @@ interface InventoryRow {
   user_id: number;
   template_id: string;
   equipped_slot: string | null;
+  companion_npc_id: string | null;
   acquired_at: string;
+}
+
+interface CompanionRow {
+  user_id: number;
+  npc_id: string;
+  slot_index: number;
+  hp: number;
+  recruited_at: string;
+  updated_at: string;
 }
 
 interface QuestRow {
@@ -591,10 +642,10 @@ function listRawInventory(
   const reg = world ?? getEldoriaWorldRegistry(db);
   const rows = db
     .prepare(
-      `SELECT instance_id, user_id, template_id, equipped_slot, acquired_at
+      `SELECT instance_id, user_id, template_id, equipped_slot, companion_npc_id, acquired_at
        FROM idle_rpg_inventory
        WHERE user_id = ?
-       ORDER BY equipped_slot IS NULL ASC, acquired_at DESC`
+       ORDER BY equipped_slot IS NULL ASC, companion_npc_id IS NOT NULL ASC, acquired_at DESC`
     )
     .all(userId) as InventoryRow[];
 
@@ -607,6 +658,7 @@ function listRawInventory(
         template_id: row.template_id,
         item_kind: 'equipment',
         equipped_slot: (row.equipped_slot as EquipmentSlot | null) ?? null,
+        companion_npc_id: row.companion_npc_id ?? null,
         acquired_at: row.acquired_at,
         template,
         consumable: null,
@@ -620,6 +672,7 @@ function listRawInventory(
         template_id: row.template_id,
         item_kind: 'consumable',
         equipped_slot: null,
+        companion_npc_id: null,
         acquired_at: row.acquired_at,
         template: null,
         consumable,
@@ -631,8 +684,105 @@ function listRawInventory(
 
 function getEquippedTemplates(inventory: readonly RpgInventoryItemDTO[]): EquipmentTemplate[] {
   return inventory
-    .filter((i): i is RpgInventoryItemDTO & { template: EquipmentTemplate } => i.equipped_slot !== null && i.template !== null)
+    .filter(
+      (i): i is RpgInventoryItemDTO & { template: EquipmentTemplate } =>
+        i.equipped_slot !== null && i.companion_npc_id === null && i.template !== null
+    )
     .map((i) => i.template);
+}
+
+function buildCompanionList(
+  db: AppDatabase,
+  userId: number,
+  heroLevel: number,
+  inventory: readonly RpgInventoryItemDTO[],
+  world: EldoriaWorldRegistry,
+  baseFatigue: number
+): RpgCompanionDTO[] {
+  const rows = db
+    .prepare(
+      `SELECT user_id, npc_id, slot_index, hp, recruited_at, updated_at
+       FROM idle_rpg_companions
+       WHERE user_id = ?
+       ORDER BY slot_index ASC, recruited_at ASC`
+    )
+    .all(userId) as CompanionRow[];
+
+  const companions: RpgCompanionDTO[] = [];
+  for (const row of rows) {
+    const npc = world.npcMap[row.npc_id];
+    if (!npc) continue;
+
+    // Resolve each equipment slot: player-assigned item overrides NPC's default gear
+    const defaultBySlot: Partial<Record<EquipmentSlot, EquipmentTemplate>> = {};
+    for (const eqId of npc.equippedIds) {
+      const tpl = world.getEquipmentById(eqId);
+      if (tpl && !defaultBySlot[tpl.slot]) {
+        defaultBySlot[tpl.slot] = tpl;
+      }
+    }
+
+    const equippedRecord = {} as Record<EquipmentSlot, RpgCompanionEquippedSlotDTO>;
+    const effectiveTemplates: EquipmentTemplate[] = [];
+
+    for (const slot of EQUIPMENT_SLOT_ORDER) {
+      const playerItem = inventory.find(
+        (item) =>
+          item.companion_npc_id === npc.id &&
+          item.equipped_slot === slot &&
+          item.template !== null
+      );
+      if (playerItem && playerItem.template) {
+        equippedRecord[slot] = {
+          slot,
+          template: playerItem.template,
+          instance_id: playerItem.instance_id,
+          is_default: false,
+        };
+        effectiveTemplates.push(playerItem.template);
+      } else {
+        const defTpl = defaultBySlot[slot] ?? null;
+        equippedRecord[slot] = {
+          slot,
+          template: defTpl,
+          instance_id: null,
+          is_default: Boolean(defTpl),
+        };
+        if (defTpl) {
+          effectiveTemplates.push(defTpl);
+        }
+      }
+    }
+
+    const rawComputed = computeHeroStats(heroLevel, effectiveTemplates, null, [], baseFatigue, 0);
+    const scaledStats = {
+      ...rawComputed.stats,
+      maxHp: Math.max(40, Math.round(rawComputed.stats.maxHp * 0.85)),
+      damage: Math.max(4, Math.round(rawComputed.stats.damage * 0.78)),
+      defense: Math.max(1, Math.round(rawComputed.stats.defense * 0.85)),
+    };
+    const clampedHp = clampNumber(row.hp, 0, scaledStats.maxHp);
+
+    companions.push({
+      npc_id: npc.id,
+      slot_index: row.slot_index,
+      name: npc.name,
+      role_title: npc.roleTitle,
+      sprite_key: npc.spriteKey,
+      gender: npc.gender === 'female' ? 'female' : 'male',
+      level: heroLevel,
+      hp: clampedHp,
+      max_hp: scaledStats.maxHp,
+      is_knocked_out: clampedHp <= 0,
+      class_id: rawComputed.classInfo.id,
+      class_info: rawComputed.classInfo,
+      stats: scaledStats,
+      equipped: equippedRecord,
+      recruited_at: row.recruited_at,
+    });
+  }
+
+  return companions;
 }
 
 function addRpgItemToInventory(
@@ -709,7 +859,7 @@ function resolveHeroFatigueState(
   );
   const currentFatigue =
     hero.fatigue === null || hero.fatigue === undefined
-      ? stats.maxFatigue
+      ? 0
       : clampNumber(hero.fatigue, 0, stats.maxFatigue);
   return { classInfo, stats, activeBuffs, buffBonus, currentFatigue };
 }
@@ -723,7 +873,6 @@ function ensureHeroExists(db: AppDatabase, userId: number, nowMs: number): HeroR
     return existing;
   }
 
-  const settings = getIdleRpgFatigueSettings(db);
   const initialLogs = appendLog(
     [],
     'system',
@@ -734,8 +883,8 @@ function ensureHeroExists(db: AppDatabase, userId: number, nowMs: number): HeroR
     `INSERT INTO idle_rpg_heroes (
        user_id, level, xp, hp, gold, location_id,
        battles_won, quests_completed_count, last_tick_at_ms, log_json, fatigue
-     ) VALUES (?, 1, 0, 115, 45, 'oakshield_citadel', 0, 0, ?, ?, ?)`
-  ).run(userId, nowMs, JSON.stringify(initialLogs), settings.base_fatigue + 15);
+     ) VALUES (?, 1, 0, 115, 45, 'oakshield_citadel', 0, 0, ?, ?, 0)`
+  ).run(userId, nowMs, JSON.stringify(initialLogs));
 
   // Grant starter kit: equipped iron sword + traveler's tunic, plus unequipped axe & oak staff in bag so player can immediately experiment with classes!
   addRpgItemToInventory(db, userId, 'rusty_shortsword', 'weapon');
@@ -835,6 +984,18 @@ function createCombatEncounter(enemy: EnemyDefinition): RpgActiveCombatDTO {
   };
 }
 
+interface CompanionCombatActor {
+  npc_id: string;
+  name: string;
+  class_id: RpgClassId;
+  hp: number;
+  max_hp: number;
+  damage: number;
+  defense: number;
+  critChance: number;
+  intellect: number;
+}
+
 interface CombatTickResolution {
   outcome: 'ongoing' | 'victory' | 'defeat';
   nextHeroHp: number;
@@ -848,7 +1009,7 @@ interface CombatTickResolution {
 /**
  * Resolves a single combat tick (1 round of a 2–8 tick multi-round encounter).
  * Applies existing buffs/debuffs, rolls luck/crits/evasions/glancing blows,
- * triggers new buffs & debuffs based on successes/failures, and formats a detailed battle log line.
+ * resolves active party companion strikes/heals, and formats a detailed battle log line.
  */
 function resolveCombatTick(
   combat: RpgActiveCombatDTO,
@@ -865,7 +1026,8 @@ function resolveCombatTick(
   },
   heroHp: number,
   lifestealPct: number,
-  regenPerTick: number
+  regenPerTick: number,
+  partyCompanions: CompanionCombatActor[] = []
 ): CombatTickResolution {
   const round = combat.round + 1;
   let hHp = heroHp;
@@ -1048,6 +1210,43 @@ function resolveCombatTick(
 
   eHp -= heroDealt;
 
+  // 2b. Active party companions strike or support alongside the hero
+  const companionActions: RpgCompanionCombatActionDTO[] = [];
+  for (const comp of partyCompanions) {
+    if (comp.hp <= 0) continue;
+    const isHealerClass = comp.class_id === 'paladin' || comp.class_id === 'mage';
+    if (isHealerClass && hHp < heroStats.maxHp * 0.78 && randomIntInclusive(1, 100) <= 40) {
+      const healAmt = Math.max(5, Math.round(heroStats.maxHp * 0.1 + comp.intellect * 0.45));
+      const before = hHp;
+      hHp = Math.min(heroStats.maxHp, hHp + healAmt);
+      const gained = hHp - before;
+      if (gained > 0) {
+        healedHp += gained;
+        triggeredPositive = true;
+        companionActions.push({ npc_id: comp.npc_id, name: comp.name, kind: 'heal', amount: gained });
+        notes.push(`${comp.name} +${gained} HP`);
+        continue;
+      }
+    }
+    if (eHp > 0) {
+      const compLuck = randomIntInclusive(85, 115) / 100;
+      const baseCompDmg = Math.max(
+        2,
+        (comp.damage - enemy.defense * enemyDefMult * 0.42) * 0.58
+      );
+      const compCrit = randomIntInclusive(1, 100) <= clampNumber(comp.critChance, 5, 50);
+      const dealt = Math.max(2, Math.round(baseCompDmg * compLuck * (compCrit ? 1.5 : 1)));
+      eHp -= dealt;
+      companionActions.push({
+        npc_id: comp.npc_id,
+        name: comp.name,
+        kind: compCrit ? 'crit' : 'attack',
+        amount: dealt,
+      });
+      notes.push(`${comp.name}: ${dealt}${compCrit ? ' КРИТ' : ''}`);
+    }
+  }
+
   // Guarantee minimum 2 ticks per battle (enemy clings on at round 1)
   let clungOnFirstTick = false;
   if (round < IDLE_RPG_MIN_BATTLE_TICKS && eHp <= 0) {
@@ -1083,6 +1282,7 @@ function resolveCombatTick(
     round,
     hero_effects: nextHeroEffects,
     enemy_effects: nextEnemyEffects,
+    last_companion_actions: companionActions,
   };
 
   const prefix = `[Тик ${round} · ${enemy.name}]`;
@@ -1151,56 +1351,76 @@ function resolveCombatTick(
     if (isEnemyCrit) {
       incoming = Math.max(3, Math.round(incoming * 1.45));
     }
-    if (decisiveEnd) {
-      // On tick 8 if hero lost the HP comparison, enemy finishes the standoff
-      incoming = Math.max(incoming, hHp);
-    }
 
-    hHp = Math.max(0, hHp - incoming);
-
-    if (isEnemyCrit && hHp > 0) {
-      const debuffRoll = randomIntInclusive(1, 100);
-      if (debuffRoll <= 40) {
-        const bleedDmg = Math.max(3, Math.round(enemy.damage * 0.35));
-        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
-          id: 'hero_bleed',
-          name: 'Рассечение',
-          type: 'debuff',
-          target: 'hero',
-          description: `−${bleedDmg} HP/тик`,
-          remaining_ticks: 2,
-          dot_damage: bleedDmg,
-        });
-        triggeredNegative = true;
-        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Рассечение»)`;
-      } else if (debuffRoll <= 75) {
-        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
-          id: 'hero_daze',
-          name: 'Оглушение',
-          type: 'debuff',
-          target: 'hero',
-          description: '−22% защ, −10% крит',
-          remaining_ticks: 2,
-          defense_pct: -22,
-          crit_flat: -10,
-        });
-        triggeredNegative = true;
-        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Оглушение»)`;
-      } else {
-        nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
-          id: 'hero_weakness',
-          name: 'Слабость',
-          type: 'debuff',
-          target: 'hero',
-          description: '−20% урона',
-          remaining_ticks: 2,
-          damage_pct: -20,
-        });
-        triggeredNegative = true;
-        enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Слабость»)`;
-      }
+    // If active living companions are present, they can intercept ~35% of enemy strikes
+    const livingCompanions = partyCompanions.filter((c) => c.hp > 0);
+    if (!decisiveEnd && livingCompanions.length > 0 && randomIntInclusive(1, 100) <= 35) {
+      const targetComp = livingCompanions[randomIntInclusive(0, livingCompanions.length - 1)];
+      const compIncoming = Math.max(
+        2,
+        Math.round(
+          Math.max(2, (enemy.damage * enemyDmgMult - targetComp.defense * 0.48) * 0.55) *
+            enemyLuckRoll *
+            (isEnemyCrit ? 1.35 : 1)
+        )
+      );
+      targetComp.hp = Math.max(0, targetComp.hp - compIncoming);
+      enemyActionDesc =
+        targetComp.hp <= 0
+          ? `${enemy.name} выбил из строя спутника «${targetComp.name}» (−${compIncoming} HP)`
+          : `${targetComp.name} прикрыл героя и принял ${compIncoming} урона`;
     } else {
-      enemyActionDesc = `${enemy.name} ответил на ${incoming} урона`;
+      if (decisiveEnd) {
+        // On tick 8 if hero lost the HP comparison, enemy finishes the standoff
+        incoming = Math.max(incoming, hHp);
+      }
+
+      hHp = Math.max(0, hHp - incoming);
+
+      if (isEnemyCrit && hHp > 0) {
+        const debuffRoll = randomIntInclusive(1, 100);
+        if (debuffRoll <= 40) {
+          const bleedDmg = Math.max(3, Math.round(enemy.damage * 0.35));
+          nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+            id: 'hero_bleed',
+            name: 'Рассечение',
+            type: 'debuff',
+            target: 'hero',
+            description: `−${bleedDmg} HP/тик`,
+            remaining_ticks: 2,
+            dot_damage: bleedDmg,
+          });
+          triggeredNegative = true;
+          enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Рассечение»)`;
+        } else if (debuffRoll <= 75) {
+          nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+            id: 'hero_daze',
+            name: 'Оглушение',
+            type: 'debuff',
+            target: 'hero',
+            description: '−22% защ, −10% крит',
+            remaining_ticks: 2,
+            defense_pct: -22,
+            crit_flat: -10,
+          });
+          triggeredNegative = true;
+          enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Оглушение»)`;
+        } else {
+          nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
+            id: 'hero_weakness',
+            name: 'Слабость',
+            type: 'debuff',
+            target: 'hero',
+            description: '−20% урона',
+            remaining_ticks: 2,
+            damage_pct: -20,
+          });
+          triggeredNegative = true;
+          enemyActionDesc = `${enemy.name} ответил сильным ударом на ${incoming} урона (дебафф «Слабость»)`;
+        }
+      } else {
+        enemyActionDesc = `${enemy.name} ответил на ${incoming} урона`;
+      }
     }
   }
 
@@ -1274,17 +1494,31 @@ function settleIdleTicksInTx(
       const wokenLogs = appendLog(
         parseLog(hero.log_json),
         'system',
-        `Герой выспался в городе! Усталость (${computed.stats.maxFatigue}/${computed.stats.maxFatigue}) и здоровье (${computed.stats.maxHp}/${computed.stats.maxHp} HP) полностью восстановлены.`
+        `Герой выспался в городе! Усталость полностью снята (0/${computed.stats.maxFatigue}), здоровье (${computed.stats.maxHp}/${computed.stats.maxHp} HP) восстановлено.`
       );
+      const sleepWorld = getEldoriaWorldRegistry(db);
+      const sleepCompanions = buildCompanionList(
+        db,
+        hero.user_id,
+        hero.level,
+        inventory,
+        sleepWorld,
+        settings.base_fatigue
+      );
+      for (const comp of sleepCompanions) {
+        db.prepare(
+          `UPDATE idle_rpg_companions SET hp = ?, updated_at = datetime('now') WHERE user_id = ? AND npc_id = ?`
+        ).run(comp.max_hp, hero.user_id, comp.npc_id);
+      }
       db.prepare(
         `UPDATE idle_rpg_heroes
-         SET hp = ?, fatigue = ?, sleep_started_at_ms = NULL, sleep_ends_at_ms = NULL,
+         SET hp = ?, fatigue = 0, sleep_started_at_ms = NULL, sleep_ends_at_ms = NULL,
+             sleep_start_fatigue = NULL, sleep_start_hp = NULL,
              fatigue_buffs_json = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
              updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
         computed.stats.maxHp,
-        computed.stats.maxFatigue,
         serializeFatigueBuffs(activeBuffs),
         nowMs,
         JSON.stringify(wokenLogs),
@@ -1303,7 +1537,7 @@ function settleIdleTicksInTx(
           xp_gained: 0,
           gold_gained: 0,
           items_found: [],
-          healed_hp: Math.max(0, computed.stats.maxHp - hero.hp),
+          healed_hp: Math.max(0, computed.stats.maxHp - (hero.sleep_start_hp ?? hero.hp)),
           retreated_to_town: false,
           woke_up_from_sleep: true,
         },
@@ -1325,10 +1559,10 @@ function settleIdleTicksInTx(
     return { hero, report: null };
   }
 
-  // Ensure legacy heroes without a fatigue value get initialized cleanly
+  // Ensure legacy heroes without a fatigue value get initialized cleanly to 0 (rested)
   let fatigue =
     hero.fatigue === null || hero.fatigue === undefined
-      ? computed.stats.maxFatigue
+      ? 0
       : clampNumber(hero.fatigue, 0, computed.stats.maxFatigue);
 
   const elapsedMs = Math.max(0, nowMs - hero.last_tick_at_ms);
@@ -1359,7 +1593,29 @@ function settleIdleTicksInTx(
   let battlesWonTotal = hero.battles_won;
   let locationId = location.id;
   let logs = parseLog(hero.log_json);
-  let activeCombat = parseActiveCombat(hero.active_combat_json, world);
+  let inBattleArena = location.type === 'hostile' && Boolean(hero.in_battle_arena);
+  let locationArenaId = hero.location_arena_id ?? null;
+  let activeCombat = inBattleArena ? parseActiveCombat(hero.active_combat_json, world) : null;
+
+  const partyDtos = buildCompanionList(
+    db,
+    hero.user_id,
+    level,
+    inventory,
+    world,
+    settings.base_fatigue
+  );
+  const partyActors: CompanionCombatActor[] = partyDtos.map((c) => ({
+    npc_id: c.npc_id,
+    name: c.name,
+    class_id: c.class_id,
+    hp: c.hp,
+    max_hp: c.max_hp,
+    damage: c.stats.damage,
+    defense: c.stats.defense,
+    critChance: c.stats.critChance,
+    intellect: c.stats.intellect,
+  }));
 
   const heroDisplayName = hero.character_name || computed.classInfo.name;
 
@@ -1383,48 +1639,55 @@ function settleIdleTicksInTx(
   const questKillIncrements = new Map<string, number>();
 
   const applyIdleFatigueRecovery = (idleTicks: number): number => {
-    const recoveryCap = Math.floor(
-      (computed.stats.maxFatigue * settings.idle_recovery_cap_pct) / 100
+    const idleFloor = Math.floor(
+      (computed.stats.maxFatigue * Math.max(0, 100 - settings.idle_recovery_cap_pct)) / 100
     );
     if (
       idleTicks <= 0 ||
       settings.idle_recovery_per_tick <= 0 ||
-      recoveryCap <= 0 ||
-      fatigue >= recoveryCap
+      settings.idle_recovery_cap_pct <= 0 ||
+      fatigue <= idleFloor
     ) {
       return 0;
     }
     const beforeFatigue = fatigue;
-    fatigue = Math.min(recoveryCap, fatigue + settings.idle_recovery_per_tick * idleTicks);
-    return Math.max(0, fatigue - beforeFatigue);
+    fatigue = Math.max(idleFloor, fatigue - settings.idle_recovery_per_tick * idleTicks);
+    return Math.max(0, beforeFatigue - fatigue);
   };
 
   if (location.type === 'peaceful') {
+    inBattleArena = false;
     activeCombat = null;
     const fatigueRecoveredIdle = applyIdleFatigueRecovery(ticksToRun);
-    if (fatigue > 0) {
+    if (fatigue < computed.stats.maxFatigue) {
       const goldPerTick = location.peacefulGoldPerTick ?? 4;
       const healPerTick = location.peacefulHealPerTick ?? 18;
       const totalGold = goldPerTick * ticksToRun;
       const beforeHp = hp;
       hp = Math.min(computed.stats.maxHp, hp + healPerTick * ticksToRun);
       healedHp = Math.max(0, hp - beforeHp);
+      for (const comp of partyActors) {
+        comp.hp = Math.min(comp.max_hp, comp.hp + healPerTick * ticksToRun);
+      }
       gold += totalGold;
       goldGained = totalGold;
       if (ticksToRun >= 3) {
         logs = appendLog(
           logs,
           'travel',
-          `Дозор в «${location.name}»: получено +${totalGold} з.${healedHp > 0 ? `, восстановлено +${healedHp} HP` : ''}${fatigueRecoveredIdle > 0 ? `, передышка +${fatigueRecoveredIdle} уст.` : ''}.`
+          `Дозор в «${location.name}»: получено +${totalGold} з.${healedHp > 0 ? `, восстановлено +${healedHp} HP` : ''}${fatigueRecoveredIdle > 0 ? `, передышка −${fatigueRecoveredIdle} уст.` : ''}.`
         );
       }
     } else if (fatigueRecoveredIdle > 0 && ticksToRun >= 3) {
       logs = appendLog(
         logs,
         'buff',
-        `Передышка в «${location.name}»: восстановлено +${fatigueRecoveredIdle} уст. (порог ${settings.idle_recovery_cap_pct}%).`
+        `Передышка в «${location.name}»: снято −${fatigueRecoveredIdle} уст. (нижний порог простоя ${Math.max(0, 100 - settings.idle_recovery_cap_pct)}%).`
       );
     }
+  } else if (!inBattleArena) {
+    // Standing on the general hostile location outside a battle arena: combat does NOT run automatically.
+    activeCombat = null;
   } else {
     const enemies = location.enemyIds
       .map((id) => world.enemyMap[id])
@@ -1436,6 +1699,8 @@ function settleIdleTicksInTx(
     }
 
     if (enemies.length === 0) {
+      inBattleArena = false;
+      activeCombat = null;
       applyIdleFatigueRecovery(ticksToRun);
     }
 
@@ -1446,10 +1711,10 @@ function settleIdleTicksInTx(
       if (enemies.length === 0) break;
 
       if (!activeCombat) {
-        if (fatigue <= 0) {
+        if (fatigue >= computed.stats.maxFatigue) {
           exhaustedInCombat = true;
           const exhaustedNotice =
-            'Усталость закончилась — герой больше не может сражаться. Отправляйтесь в мирный город, чтобы лечь спать.';
+            'Шкала усталости заполнена — герой больше не может сражаться. Покиньте арену и отправляйтесь в мирный город для отдыха.';
           if (logs[0]?.text !== exhaustedNotice) {
             logs = appendLog(logs, 'debuff', exhaustedNotice);
           }
@@ -1457,7 +1722,7 @@ function settleIdleTicksInTx(
         }
         const nextEnemy = pickLocationEnemy(enemies);
         activeCombat = createCombatEncounter(nextEnemy);
-        fatigue = spendFatigue(fatigue, settings.battle_cost);
+        fatigue = addFatigue(fatigue, settings.battle_cost, computed.stats.maxFatigue);
       }
 
       const enemy = world.enemyMap[activeCombat.enemy_id];
@@ -1474,12 +1739,13 @@ function settleIdleTicksInTx(
         computed.stats,
         hp,
         computed.classInfo.bonuses.lifestealPct ?? 0,
-        computed.classInfo.bonuses.regenPerTick ?? 0
+        computed.classInfo.bonuses.regenPerTick ?? 0,
+        partyActors
       );
 
       healedHp += tickResult.healedHp;
       if (tickResult.fatigueRestored > 0) {
-        fatigue = Math.min(computed.stats.maxFatigue, fatigue + tickResult.fatigueRestored);
+        fatigue = Math.max(0, fatigue - tickResult.fatigueRestored);
       }
       const shouldLogDetail = t >= detailedLogStartIndex;
 
@@ -1508,7 +1774,7 @@ function settleIdleTicksInTx(
             logs,
             'combat',
             `Победа над «${enemy.name}» за ${formatTickCountRu(ticksTaken)}! +${enemy.xpReward} XP, +${g} з.${
-              settings.battle_cost > 0 ? ` (−${settings.battle_cost} уст. за бой)` : ''
+              settings.battle_cost > 0 ? ` (+${settings.battle_cost} уст. за бой)` : ''
             }`
           );
         }
@@ -1544,6 +1810,9 @@ function settleIdleTicksInTx(
             buffBonus
           );
           hp = computed.stats.maxHp;
+          for (const comp of partyActors) {
+            comp.hp = comp.max_hp;
+          }
           logs = appendLog(logs, 'level', `Уровень повышен! Теперь вы ${level}-го уровня.`);
         }
 
@@ -1562,17 +1831,28 @@ function settleIdleTicksInTx(
           }
         }
 
-        // Camp recovery between encounters so heroes sustain multi-tick fights cleanly
+        // Camp recovery between encounters so heroes and companions sustain multi-tick fights cleanly
         const postFightHeal = Math.max(6, Math.round(computed.stats.maxHp * 0.2));
         const beforePostHeal = hp;
         hp = Math.min(computed.stats.maxHp, hp + postFightHeal);
         healedHp += Math.max(0, hp - beforePostHeal);
+        for (const comp of partyActors) {
+          const compHeal = Math.max(6, Math.round(comp.max_hp * 0.25));
+          comp.hp = comp.hp <= 0
+            ? Math.max(10, Math.round(comp.max_hp * 0.3))
+            : Math.min(comp.max_hp, comp.hp + compHeal);
+        }
       } else {
         battlesLost += 1;
         retreatedToTown = true;
+        inBattleArena = false;
+        locationArenaId = null;
         activeCombat = null;
         locationId = 'oakshield_citadel';
         hp = Math.max(15, Math.round(computed.stats.maxHp * 0.55));
+        for (const comp of partyActors) {
+          comp.hp = Math.max(12, Math.round(comp.max_hp * 0.6));
+        }
         logs = appendLog(
           logs,
           'debuff',
@@ -1593,6 +1873,14 @@ function settleIdleTicksInTx(
     }
   }
 
+  for (const comp of partyActors) {
+    db.prepare(
+      `UPDATE idle_rpg_companions
+       SET hp = ?, updated_at = datetime('now')
+       WHERE user_id = ? AND npc_id = ?`
+    ).run(Math.max(0, Math.min(comp.max_hp, Math.round(comp.hp))), hero.user_id, comp.npc_id);
+  }
+
   for (const [questId, inc] of questKillIncrements.entries()) {
     db.prepare(
       `UPDATE idle_rpg_quests
@@ -1611,6 +1899,7 @@ function settleIdleTicksInTx(
     `UPDATE idle_rpg_heroes
      SET level = ?, xp = ?, hp = ?, fatigue = ?, fatigue_buffs_json = ?, gold = ?, location_id = ?,
          battles_won = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = ?,
+         in_battle_arena = ?, location_arena_id = ?,
          updated_at = datetime('now')
      WHERE user_id = ?`
   ).run(
@@ -1625,6 +1914,8 @@ function settleIdleTicksInTx(
     nextLastTickMs,
     JSON.stringify(logs),
     activeCombat ? JSON.stringify(activeCombat) : null,
+    inBattleArena ? 1 : 0,
+    locationArenaId,
     hero.user_id
   );
 
@@ -1648,6 +1939,133 @@ function settleIdleTicksInTx(
   return { hero: updatedHero, report };
 }
 
+interface NpcPlacementRow {
+  user_id: number;
+  npc_id: string;
+  location_id: string;
+  zone_id: string | null;
+  greeting_override: string | null;
+  source: 'manual' | 'quest';
+  source_quest_id: string | null;
+  updated_at: string;
+}
+
+function getUserNpcPlacements(
+  db: AppDatabase,
+  userId: number
+): Record<string, NpcPlacementDTO> {
+  const rows = db
+    .prepare(
+      `SELECT npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+       FROM idle_rpg_npc_placements
+       WHERE user_id = ?`
+    )
+    .all(userId) as NpcPlacementRow[];
+
+  const map: Record<string, NpcPlacementDTO> = {};
+  for (const row of rows) {
+    map[row.npc_id] = {
+      npc_id: row.npc_id,
+      location_id: row.location_id,
+      zone_id: row.zone_id ?? null,
+      greeting_override: row.greeting_override ?? null,
+      source: row.source === 'quest' ? 'quest' : 'manual',
+      source_quest_id: row.source_quest_id ?? null,
+      updated_at: row.updated_at,
+    };
+  }
+  return map;
+}
+
+function resolveEffectiveNpcLocation(
+  world: EldoriaWorldRegistry,
+  placements: Record<string, NpcPlacementDTO>,
+  npcId: string
+): { locationId: string; zoneId: string | null } | null {
+  const npc = world.npcMap[npcId];
+  if (!npc) return null;
+  const placement = placements[npcId];
+  if (placement && world.getLocationByIdStrict(placement.location_id)) {
+    return {
+      locationId: placement.location_id,
+      zoneId: placement.zone_id ?? null,
+    };
+  }
+  return {
+    locationId: npc.locationId,
+    zoneId: npc.zoneId ?? null,
+  };
+}
+
+function applyQuestNpcMovesInTx(
+  db: AppDatabase,
+  userId: number,
+  world: EldoriaWorldRegistry,
+  moves: readonly QuestNpcMoveAction[] | undefined,
+  questId: string,
+  logs: RpgLogEntryDTO[]
+): RpgLogEntryDTO[] {
+  if (!moves || moves.length === 0) return logs;
+  let nextLogs = logs;
+
+  for (const move of moves) {
+    const npc = world.npcMap[move.npcId];
+    if (!npc) continue;
+
+    if (move.locationId === null) {
+      const deleted = db
+        .prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?')
+        .run(userId, npc.id);
+      if (deleted.changes > 0) {
+        const homeLocName = world.getLocationByIdStrict(npc.locationId)?.name ?? npc.locationId;
+        nextLogs = appendLog(
+          nextLogs,
+          'travel',
+          `«${npc.name}» вернулся в локацию «${homeLocName}».`
+        );
+      }
+      continue;
+    }
+
+    const destLoc = world.getLocationByIdStrict(move.locationId);
+    if (!destLoc) continue;
+
+    let resolvedZoneId: string | null = null;
+    let zoneLabel = '';
+    if (move.zoneId && destLoc.zones?.some((z) => z.id === move.zoneId)) {
+      resolvedZoneId = move.zoneId;
+      const zObj = destLoc.zones.find((z) => z.id === move.zoneId);
+      if (zObj) zoneLabel = ` (${zObj.name})`;
+    }
+
+    const greetingOverride =
+      typeof move.greeting === 'string' && move.greeting.trim()
+        ? move.greeting.trim().slice(0, 600)
+        : null;
+
+    db.prepare(
+      `INSERT INTO idle_rpg_npc_placements (
+         user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 'quest', ?, datetime('now'))
+       ON CONFLICT(user_id, npc_id) DO UPDATE SET
+         location_id = excluded.location_id,
+         zone_id = excluded.zone_id,
+         greeting_override = excluded.greeting_override,
+         source = 'quest',
+         source_quest_id = excluded.source_quest_id,
+         updated_at = datetime('now')`
+    ).run(userId, npc.id, destLoc.id, resolvedZoneId, greetingOverride, questId);
+
+    nextLogs = appendLog(
+      nextLogs,
+      'travel',
+      `«${npc.name}» отправился в локацию «${destLoc.name}»${zoneLabel}.`
+    );
+  }
+
+  return nextLogs;
+}
+
 function buildStateDto(
   db: AppDatabase,
   hero: HeroRow,
@@ -1657,6 +2075,7 @@ function buildStateDto(
   const world = getEldoriaWorldRegistry(db);
   const settings = getIdleRpgFatigueSettings(db);
   const inventory = listRawInventory(db, hero.user_id, world);
+  const npcPlacements = getUserNpcPlacements(db, hero.user_id);
   const normalizedGender: RpgHeroGender = hero.gender === 'female' ? 'female' : 'male';
   const backstory = resolveBackstoryForGender(hero.backstory_id, normalizedGender);
   const heldTalismanIds = parseTalismanIds(hero.held_talismans_json);
@@ -1669,6 +2088,11 @@ function buildStateDto(
   );
   const sleeping = isHeroSleeping(hero, nowMs);
   const sleepRemainingMs = sleeping ? Math.max(0, (hero.sleep_ends_at_ms ?? nowMs) - nowMs) : 0;
+  const sleepSnap = sleeping
+    ? computeSleepSnapshot(hero, stats.maxHp, stats.maxFatigue, nowMs)
+    : null;
+  const displayedHp = sleepSnap ? sleepSnap.liveHp : Math.min(hero.hp, stats.maxHp);
+  const displayedFatigue = sleepSnap ? sleepSnap.liveFatigue : currentFatigue;
   const todayKey = getTodayDateKey();
 
   const questRows = db
@@ -1713,6 +2137,10 @@ function buildStateDto(
     }
   }
 
+  const currentLocDef = world.getLocationById(hero.location_id);
+  const inBattleArena =
+    currentLocDef.type === 'hostile' && Boolean(hero.in_battle_arena) && !sleeping;
+
   return {
     hero: {
       character_created: Boolean(hero.character_created),
@@ -1723,11 +2151,11 @@ function buildStateDto(
       level: hero.level,
       xp: hero.xp,
       xp_to_next: getXpRequiredForNextLevel(hero.level),
-      hp: Math.min(hero.hp, stats.maxHp),
+      hp: displayedHp,
       max_hp: stats.maxHp,
-      fatigue: currentFatigue,
+      fatigue: displayedFatigue,
       max_fatigue: stats.maxFatigue,
-      is_exhausted: !sleeping && currentFatigue <= 0,
+      is_exhausted: !sleeping && currentFatigue >= stats.maxFatigue,
       is_sleeping: sleeping,
       sleep_started_at_ms: sleeping ? hero.sleep_started_at_ms : null,
       sleep_ends_at_ms: sleeping ? hero.sleep_ends_at_ms : null,
@@ -1735,6 +2163,8 @@ function buildStateDto(
       active_fatigue_buffs: activeBuffs,
       gold: hero.gold,
       location_id: hero.location_id,
+      in_battle_arena: inBattleArena,
+      location_arena_id: hero.location_arena_id ?? null,
       class_id: classInfo.id,
       class_info: classInfo,
       stats,
@@ -1746,13 +2176,23 @@ function buildStateDto(
       held_talisman_ids: heldTalismanIds,
       vaulted_talisman_ids: vaultedTalismanIds,
     },
+    companions: buildCompanionList(
+      db,
+      hero.user_id,
+      hero.level,
+      inventory,
+      world,
+      settings.base_fatigue
+    ),
+    max_companions: MAX_PARTY_COMPANIONS,
     fatigue_settings: settings,
-    active_combat: parseActiveCombat(hero.active_combat_json, world),
+    active_combat: inBattleArena ? parseActiveCombat(hero.active_combat_json, world) : null,
     inventory,
     active_quests: activeQuests,
     completed_quest_ids: completedQuestIds,
     daily_completed_quest_ids: dailyCompletedQuestIds,
     quest_rewards: buildAllQuestEffectiveSiteRewards(db, world),
+    npc_placements: npcPlacements,
     recent_log: parseLog(hero.log_json),
     idle_report: idleReport,
     server_time_ms: nowMs,
@@ -1875,7 +2315,7 @@ export function createIdleRpgCharacter(
            backstory_id = ?,
            character_created = 1,
            hp = ?,
-           fatigue = ?,
+           fatigue = 0,
            gold = ?,
            last_tick_at_ms = ?,
            log_json = ?,
@@ -1886,7 +2326,6 @@ export function createIdleRpgCharacter(
       gender,
       backstory.id,
       stats.maxHp,
-      stats.maxFatigue,
       nextGold,
       nowMs,
       JSON.stringify(welcomeLogs),
@@ -1933,12 +2372,12 @@ export function travelToLocation(
 
     const settings = getIdleRpgFatigueSettings(db);
     const inventory = listRawInventory(db, userId, world);
-    const { currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    const { currentFatigue, stats } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
 
-    if (currentFatigue <= 0 && loc.type !== 'peaceful') {
+    if (currentFatigue >= stats.maxFatigue && loc.type !== 'peaceful') {
       throw new AppError(
         400,
-        'Усталость героя закончилась! Сейчас вы можете отправиться только в мирный город, чтобы лечь спать.'
+        'Шкала усталости заполнена! Сейчас вы можете отправиться только в мирный город, чтобы лечь спать или передохнуть.'
       );
     }
 
@@ -1967,20 +2406,127 @@ export function travelToLocation(
       }
     }
 
+    const changedLocation = loc.id !== hero.location_id;
     const logs = appendLog(
       parseLog(hero.log_json),
       'travel',
       loc.type === 'peaceful'
         ? `Переход в мирную локацию «${loc.name}».`
-        : `Вы отправились в поход: «${loc.name}». Автобой активирован!`
+        : `Вы прибыли в опасную локацию «${loc.name}». Нажмите на врага, чтобы вступить в бой.`
     );
 
     db.prepare(
       `UPDATE idle_rpg_heroes
        SET location_id = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
+           in_battle_arena = 0,
+           location_arena_id = CASE WHEN ? = 1 THEN NULL ELSE location_arena_id END,
            updated_at = datetime('now')
        WHERE user_id = ?`
-    ).run(loc.id, nowMs, JSON.stringify(logs), userId);
+    ).run(loc.id, nowMs, JSON.stringify(logs), changedLocation ? 1 : 0, userId);
+
+    const updated = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updated, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function enterBattleArena(
+  db: AppDatabase,
+  userId: number,
+  enemyId?: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const world = getEldoriaWorldRegistry(db);
+    const loc = world.getLocationById(hero.location_id);
+    if (loc.type !== 'hostile') {
+      throw new AppError(400, 'В мирной локации нельзя начать бой.');
+    }
+
+    const enemies = loc.enemyIds
+      .map((id) => world.enemyMap[id])
+      .filter((e): e is EnemyDefinition => Boolean(e));
+    if (enemies.length === 0) {
+      throw new AppError(400, 'В этой локации нет врагов для сражения.');
+    }
+
+    const settings = getIdleRpgFatigueSettings(db);
+    const inventory = listRawInventory(db, userId, world);
+    const { currentFatigue, stats } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    requireNotExhausted(currentFatigue, stats.maxFatigue);
+
+    const requestedEnemyId = typeof enemyId === 'string' ? enemyId.trim() : '';
+    const chosenEnemy =
+      (requestedEnemyId && enemies.find((e) => e.id === requestedEnemyId)) ||
+      pickLocationEnemy(enemies);
+
+    const arena = resolveStickyBattleArena(loc, hero.location_arena_id);
+    const nextCombat = createCombatEncounter(chosenEnemy);
+    const nextFatigue = addFatigue(currentFatigue, settings.battle_cost, stats.maxFatigue);
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'combat',
+      `Отряд вышел на боевую арену «${arena.name}» против «${chosenEnemy.name}»!`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET fatigue = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = ?,
+           in_battle_arena = 1, location_arena_id = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(
+      nextFatigue,
+      nowMs,
+      JSON.stringify(logs),
+      JSON.stringify(nextCombat),
+      arena.id,
+      userId
+    );
+
+    const updated = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updated, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function leaveBattleArena(
+  db: AppDatabase,
+  userId: number,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const world = getEldoriaWorldRegistry(db);
+    const loc = world.getLocationById(hero.location_id);
+
+    const logs = hero.in_battle_arena
+      ? appendLog(
+          parseLog(hero.log_json),
+          'travel',
+          `Отряд покинул боевую арену и вернулся в локацию «${loc.name}». Бой остановлен.`
+        )
+      : parseLog(hero.log_json);
+
+    // Keep location_arena_id intact so re-entering combat in the same location loads the exact same arena.
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
+           in_battle_arena = 0, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(nowMs, JSON.stringify(logs), userId);
 
     const updated = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -2009,7 +2555,7 @@ export function equipRpgItem(
     const settings = getIdleRpgFatigueSettings(db);
     const beforeInv = listRawInventory(db, userId);
     const beforeState = resolveHeroFatigueState(hero, beforeInv, settings, nowMs);
-    requireNotExhausted(beforeState.currentFatigue);
+    requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
 
     const itemRow = db
       .prepare('SELECT * FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?')
@@ -2032,35 +2578,32 @@ export function equipRpgItem(
       );
     }
 
-    // Unequip previous item in the same slot
+    // Unequip previous hero item in the same slot (leave companion gear untouched)
     db.prepare(
       `UPDATE idle_rpg_inventory
-       SET equipped_slot = NULL
-       WHERE user_id = ? AND equipped_slot = ?`
+       SET equipped_slot = NULL, companion_npc_id = NULL
+       WHERE user_id = ? AND equipped_slot = ? AND companion_npc_id IS NULL`
     ).run(userId, template.slot);
 
-    // Equip new item
+    // Equip new item onto the Hero (clear companion_npc_id if it was worn by a companion)
     db.prepare(
       `UPDATE idle_rpg_inventory
-       SET equipped_slot = ?
+       SET equipped_slot = ?, companion_npc_id = NULL
        WHERE instance_id = ? AND user_id = ?`
     ).run(template.slot, itemRow.instance_id, userId);
 
-    // Clamp HP & adjust fatigue if maxFatigue increased/decreased
+    // Clamp HP & fatigue to new max values
     const updatedInv = listRawInventory(db, userId);
     const afterState = resolveHeroFatigueState(hero, updatedInv, settings, nowMs);
     const nextHp = Math.min(hero.hp, afterState.stats.maxHp);
     const fatigueDelta = afterState.stats.maxFatigue - beforeState.stats.maxFatigue;
-    const nextFatigue =
-      fatigueDelta > 0
-        ? Math.min(afterState.stats.maxFatigue, beforeState.currentFatigue + fatigueDelta)
-        : Math.min(beforeState.currentFatigue, afterState.stats.maxFatigue);
+    const nextFatigue = Math.min(beforeState.currentFatigue, afterState.stats.maxFatigue);
 
     const logs = appendLog(
       parseLog(hero.log_json),
       'system',
       `Экипировано «${template.name}». Текущий класс: ${afterState.classInfo.name}.${
-        fatigueDelta > 0 ? ` (+${fatigueDelta} к усталости)` : ''
+        fatigueDelta > 0 ? ` (+${fatigueDelta} к запасу бодрости)` : ''
       }`
     );
 
@@ -2097,12 +2640,12 @@ export function unequipRpgSlot(
     const settings = getIdleRpgFatigueSettings(db);
     const beforeInv = listRawInventory(db, userId);
     const beforeState = resolveHeroFatigueState(hero, beforeInv, settings, nowMs);
-    requireNotExhausted(beforeState.currentFatigue);
+    requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
 
     db.prepare(
       `UPDATE idle_rpg_inventory
-       SET equipped_slot = NULL
-       WHERE user_id = ? AND equipped_slot = ?`
+       SET equipped_slot = NULL, companion_npc_id = NULL
+       WHERE user_id = ? AND equipped_slot = ? AND companion_npc_id IS NULL`
     ).run(userId, slot);
 
     const updatedInv = listRawInventory(db, userId);
@@ -2123,11 +2666,329 @@ export function unequipRpgSlot(
   return tx.immediate();
 }
 
+export function recruitCompanion(
+  db: AppDatabase,
+  userId: number,
+  npcId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof npcId !== 'string' || !npcId.trim()) {
+    throw new AppError(400, 'Укажите спутника для приглашения в отряд.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const world = getEldoriaWorldRegistry(db);
+    const npc = world.npcMap[npcId.trim()];
+    if (!npc) {
+      throw new AppError(404, 'Персонаж не найден в Элдории.');
+    }
+    if (!isNpcRecruitable(npc)) {
+      throw new AppError(400, `«${npc.name}» не может присоединиться к отряду героя.`);
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT user_id, npc_id, slot_index, hp, recruited_at, updated_at
+         FROM idle_rpg_companions
+         WHERE user_id = ?
+         ORDER BY slot_index ASC`
+      )
+      .all(userId) as CompanionRow[];
+
+    if (existing.some((c) => c.npc_id === npc.id)) {
+      throw new AppError(400, `«${npc.name}» уже путешествует в вашем отряде.`);
+    }
+    if (existing.length >= MAX_PARTY_COMPANIONS) {
+      throw new AppError(
+        400,
+        `В отряде уже максимум спутников (${MAX_PARTY_COMPANIONS}). Сначала отпустите кого-то из отряда.`
+      );
+    }
+
+    const usedSlots = new Set(existing.map((c) => c.slot_index));
+    let freeSlot = 0;
+    while (usedSlots.has(freeSlot) && freeSlot < MAX_PARTY_COMPANIONS) {
+      freeSlot += 1;
+    }
+
+    const settings = getIdleRpgFatigueSettings(db);
+    const defaultTemplates = npc.equippedIds
+      .map((id) => world.getEquipmentById(id))
+      .filter((t): t is EquipmentTemplate => Boolean(t));
+    const rawComputed = computeHeroStats(hero.level, defaultTemplates, null, [], settings.base_fatigue, 0);
+    const initialMaxHp = Math.max(40, Math.round(rawComputed.stats.maxHp * 0.85));
+
+    db.prepare(
+      `INSERT INTO idle_rpg_companions (user_id, npc_id, slot_index, hp)
+       VALUES (?, ?, ?, ?)`
+    ).run(userId, npc.id, freeSlot, initialMaxHp);
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'buff',
+      `«${npc.name}» присоединился к отряду героя! Теперь он путешествует и сражается рядом с вами.`
+    );
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function dismissCompanion(
+  db: AppDatabase,
+  userId: number,
+  npcId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof npcId !== 'string' || !npcId.trim()) {
+    throw new AppError(400, 'Укажите спутника для исключения из отряда.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const cleanNpcId = npcId.trim();
+    const row = db
+      .prepare('SELECT * FROM idle_rpg_companions WHERE user_id = ? AND npc_id = ?')
+      .get(userId, cleanNpcId) as CompanionRow | undefined;
+
+    if (!row) {
+      throw new AppError(404, 'Этот спутник сейчас не состоит в вашем отряде.');
+    }
+
+    const world = getEldoriaWorldRegistry(db);
+    const npcName = world.npcMap[cleanNpcId]?.name ?? cleanNpcId;
+
+    // Return any player-owned items equipped on this companion back to the shared bag
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = NULL, companion_npc_id = NULL
+       WHERE user_id = ? AND companion_npc_id = ?`
+    ).run(userId, cleanNpcId);
+
+    db.prepare('DELETE FROM idle_rpg_companions WHERE user_id = ? AND npc_id = ?').run(
+      userId,
+      cleanNpcId
+    );
+
+    // Re-pack remaining slot_index values neatly 0..N-1
+    const remaining = db
+      .prepare(
+        `SELECT npc_id FROM idle_rpg_companions WHERE user_id = ? ORDER BY slot_index ASC, recruited_at ASC`
+      )
+      .all(userId) as Array<{ npc_id: string }>;
+    remaining.forEach((rem, idx) => {
+      db.prepare('UPDATE idle_rpg_companions SET slot_index = ? WHERE user_id = ? AND npc_id = ?').run(
+        idx,
+        userId,
+        rem.npc_id
+      );
+    });
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'system',
+      `«${npcName}» покинул отряд героя (выданная экипировка возвращена в рюкзак).`
+    );
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function equipCompanionItem(
+  db: AppDatabase,
+  userId: number,
+  npcId: unknown,
+  instanceId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof npcId !== 'string' || !npcId.trim()) {
+    throw new AppError(400, 'Укажите спутника для экипировки.');
+  }
+  if (typeof instanceId !== 'string' || !instanceId.trim()) {
+    throw new AppError(400, 'Укажите предмет для экипировки.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const cleanNpcId = npcId.trim();
+    const compRow = db
+      .prepare('SELECT * FROM idle_rpg_companions WHERE user_id = ? AND npc_id = ?')
+      .get(userId, cleanNpcId) as CompanionRow | undefined;
+    if (!compRow) {
+      throw new AppError(404, 'Спутник не найден в вашем отряде.');
+    }
+
+    const itemRow = db
+      .prepare('SELECT * FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?')
+      .get(instanceId.trim(), userId) as InventoryRow | undefined;
+    if (!itemRow) {
+      throw new AppError(404, 'Предмет не найден в вашем игровом инвентаре.');
+    }
+
+    const world = getEldoriaWorldRegistry(db);
+    const template = world.getEquipmentById(itemRow.template_id);
+    if (!template) {
+      throw new AppError(400, 'Этот предмет нельзя надеть на спутника.');
+    }
+    if (hero.level < template.levelReq) {
+      throw new AppError(
+        400,
+        `Для экипировки «${template.name}» нужен ${template.levelReq}-й уровень отряда.`
+      );
+    }
+
+    // Unequip any previous player item in this slot on this companion
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = NULL, companion_npc_id = NULL
+       WHERE user_id = ? AND companion_npc_id = ? AND equipped_slot = ?`
+    ).run(userId, cleanNpcId, template.slot);
+
+    // Equip item onto companion (if it was worn by hero or another companion, cleanly reassigns)
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = ?, companion_npc_id = ?
+       WHERE instance_id = ? AND user_id = ?`
+    ).run(template.slot, cleanNpcId, itemRow.instance_id, userId);
+
+    const settings = getIdleRpgFatigueSettings(db);
+    const updatedInv = listRawInventory(db, userId, world);
+    const afterHeroState = resolveHeroFatigueState(hero, updatedInv, settings, nowMs);
+    const companions = buildCompanionList(
+      db,
+      userId,
+      hero.level,
+      updatedInv,
+      world,
+      settings.base_fatigue
+    );
+    const updatedComp = companions.find((c) => c.npc_id === cleanNpcId);
+    if (updatedComp) {
+      db.prepare(
+        `UPDATE idle_rpg_companions SET hp = ?, updated_at = datetime('now') WHERE user_id = ? AND npc_id = ?`
+      ).run(Math.min(compRow.hp, updatedComp.max_hp), userId, cleanNpcId);
+    }
+
+    const compName = world.npcMap[cleanNpcId]?.name ?? cleanNpcId;
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'system',
+      `Спутнику «${compName}» выдано «${template.name}»${
+        updatedComp ? ` (класс: ${updatedComp.class_info.name})` : ''
+      }.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET hp = ?, fatigue = ?, log_json = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(
+      Math.min(hero.hp, afterHeroState.stats.maxHp),
+      Math.min(afterHeroState.currentFatigue, afterHeroState.stats.maxFatigue),
+      JSON.stringify(logs),
+      userId
+    );
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function unequipCompanionSlot(
+  db: AppDatabase,
+  userId: number,
+  npcId: unknown,
+  slot: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof npcId !== 'string' || !npcId.trim()) {
+    throw new AppError(400, 'Укажите спутника.');
+  }
+  if (typeof slot !== 'string' || !EQUIPMENT_SLOT_ORDER.includes(slot as EquipmentSlot)) {
+    throw new AppError(400, 'Некорректный слот снаряжения.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const cleanNpcId = npcId.trim();
+    const compRow = db
+      .prepare('SELECT * FROM idle_rpg_companions WHERE user_id = ? AND npc_id = ?')
+      .get(userId, cleanNpcId) as CompanionRow | undefined;
+    if (!compRow) {
+      throw new AppError(404, 'Спутник не найден в вашем отряде.');
+    }
+
+    db.prepare(
+      `UPDATE idle_rpg_inventory
+       SET equipped_slot = NULL, companion_npc_id = NULL
+       WHERE user_id = ? AND companion_npc_id = ? AND equipped_slot = ?`
+    ).run(userId, cleanNpcId, slot);
+
+    const world = getEldoriaWorldRegistry(db);
+    const settings = getIdleRpgFatigueSettings(db);
+    const updatedInv = listRawInventory(db, userId, world);
+    const companions = buildCompanionList(
+      db,
+      userId,
+      hero.level,
+      updatedInv,
+      world,
+      settings.base_fatigue
+    );
+    const updatedComp = companions.find((c) => c.npc_id === cleanNpcId);
+    if (updatedComp) {
+      db.prepare(
+        `UPDATE idle_rpg_companions SET hp = ?, updated_at = datetime('now') WHERE user_id = ? AND npc_id = ?`
+      ).run(Math.min(compRow.hp, updatedComp.max_hp), userId, cleanNpcId);
+    }
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
 export function useRpgConsumable(
   db: AppDatabase,
   userId: number,
   instanceId: unknown,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  targetNpcId?: unknown
 ): IdleRpgStateDTO {
   if (typeof instanceId !== 'string' || !instanceId.trim()) {
     throw new AppError(400, 'Укажите предмет для использования.');
@@ -2200,19 +3061,48 @@ export function useRpgConsumable(
       nextBuffBonus
     );
 
-    const nextFatigue = Math.min(
-      afterStats.maxFatigue,
-      beforeState.currentFatigue + consumable.restoreFatigue
-    );
-    const gainedFatigue = Math.max(0, nextFatigue - beforeState.currentFatigue);
-    const nextHp = consumable.restoreHp
-      ? Math.min(afterStats.maxHp, hero.hp + consumable.restoreHp)
-      : Math.min(hero.hp, afterStats.maxHp);
-    const gainedHp = Math.max(0, nextHp - hero.hp);
+    const clampedBeforeFatigue = Math.min(beforeState.currentFatigue, afterStats.maxFatigue);
+    const nextFatigue = Math.max(0, clampedBeforeFatigue - consumable.restoreFatigue);
+    const reducedFatigue = Math.max(0, clampedBeforeFatigue - nextFatigue);
+    const cleanTargetNpcId =
+      typeof targetNpcId === 'string' && targetNpcId.trim() ? targetNpcId.trim() : null;
+
+    let nextHp = Math.min(hero.hp, afterStats.maxHp);
+    let gainedHp = 0;
+    let healedTargetLabel: string | null = null;
+
+    if (cleanTargetNpcId) {
+      const companions = buildCompanionList(
+        db,
+        userId,
+        hero.level,
+        updatedInv,
+        world,
+        settings.base_fatigue
+      );
+      const targetComp = companions.find((c) => c.npc_id === cleanTargetNpcId);
+      if (targetComp && consumable.restoreHp) {
+        const compNextHp = Math.min(targetComp.max_hp, targetComp.hp + consumable.restoreHp);
+        gainedHp = Math.max(0, compNextHp - targetComp.hp);
+        healedTargetLabel = targetComp.name;
+        db.prepare(
+          `UPDATE idle_rpg_companions SET hp = ?, updated_at = datetime('now') WHERE user_id = ? AND npc_id = ?`
+        ).run(compNextHp, userId, cleanTargetNpcId);
+      }
+    } else {
+      nextHp = consumable.restoreHp
+        ? Math.min(afterStats.maxHp, hero.hp + consumable.restoreHp)
+        : Math.min(hero.hp, afterStats.maxHp);
+      gainedHp = Math.max(0, nextHp - hero.hp);
+    }
 
     const effectParts: string[] = [];
-    if (gainedFatigue > 0) effectParts.push(`+${gainedFatigue} уст.`);
-    if (gainedHp > 0) effectParts.push(`+${gainedHp} HP`);
+    if (reducedFatigue > 0) effectParts.push(`−${reducedFatigue} уст.`);
+    if (gainedHp > 0) {
+      effectParts.push(
+        healedTargetLabel ? `+${gainedHp} HP (${healedTargetLabel})` : `+${gainedHp} HP`
+      );
+    }
     if (consumable.buffName && consumable.buffMaxFatigue && consumable.buffDurationMinutes) {
       effectParts.push(
         `бафф «${consumable.buffName}» (+${consumable.buffMaxFatigue} макс. уст. на ${formatDurationRu(
@@ -2261,8 +3151,8 @@ export function talkToNpc(
 
     const settings = getIdleRpgFatigueSettings(db);
     const inventory = listRawInventory(db, userId);
-    const { currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
-    requireNotExhausted(currentFatigue);
+    const { currentFatigue, stats } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    requireNotExhausted(currentFatigue, stats.maxFatigue);
 
     const world = getEldoriaWorldRegistry(db);
     const loc = world.getLocationByIdStrict(hero.location_id);
@@ -2270,6 +3160,7 @@ export function talkToNpc(
       throw new AppError(404, 'Текущая локация не найдена.');
     }
 
+    const placements = getUserNpcPlacements(db, userId);
     let speakerName: string | null = null;
     if (isAmbient) {
       for (const zone of loc.zones ?? []) {
@@ -2281,7 +3172,8 @@ export function talkToNpc(
       }
     } else {
       const npc = world.npcMap[cleanNpcId];
-      if (npc && npc.locationId === hero.location_id) {
+      const effectiveLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId);
+      if (npc && effectiveLoc && effectiveLoc.locationId === hero.location_id) {
         speakerName = npc.name;
       }
     }
@@ -2310,11 +3202,11 @@ export function talkToNpc(
       }
     }
 
-    const nextFatigue = spendFatigue(currentFatigue, settings.dialogue_cost);
+    const nextFatigue = addFatigue(currentFatigue, settings.dialogue_cost, stats.maxFatigue);
     const logs = appendLog(
       parseLog(hero.log_json),
       'system',
-      `Разговор с «${speakerName}»${settings.dialogue_cost > 0 ? ` (−${settings.dialogue_cost} уст.)` : ''}.`
+      `Разговор с «${speakerName}»${settings.dialogue_cost > 0 ? ` (+${settings.dialogue_cost} уст.)` : ''}.`
     );
 
     db.prepare(
@@ -2322,6 +3214,125 @@ export function talkToNpc(
        SET fatigue = ?, log_json = ?, updated_at = datetime('now')
        WHERE user_id = ?`
     ).run(nextFatigue, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function relocateNpcForPlayer(
+  db: AppDatabase,
+  userId: number,
+  payload: {
+    npc_id?: unknown;
+    location_id?: unknown;
+    zone_id?: unknown;
+    greeting?: unknown;
+  },
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof payload.npc_id !== 'string' || !payload.npc_id.trim()) {
+    throw new AppError(400, 'Укажите персонажа для перемещения.');
+  }
+  const cleanNpcId = payload.npc_id.trim();
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    const world = getEldoriaWorldRegistry(db);
+    const npc = world.npcMap[cleanNpcId];
+    if (!npc) {
+      throw new AppError(404, 'Персонаж NPC не найден.');
+    }
+
+    const rawLoc = payload.location_id;
+    const isResetHome =
+      rawLoc === null ||
+      rawLoc === undefined ||
+      (typeof rawLoc === 'string' && rawLoc.trim() === '');
+
+    let logs = parseLog(hero.log_json);
+
+    if (isResetHome) {
+      db.prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?').run(
+        userId,
+        npc.id
+      );
+      const homeLocName = world.getLocationByIdStrict(npc.locationId)?.name ?? npc.locationId;
+      logs = appendLog(
+        logs,
+        'travel',
+        `«${npc.name}» вернулся в родную локацию «${homeLocName}».`
+      );
+    } else {
+      if (typeof rawLoc !== 'string') {
+        throw new AppError(400, 'Укажите корректную целевую локацию.');
+      }
+      const cleanLocId = rawLoc.trim();
+      const destLoc = world.getLocationByIdStrict(cleanLocId);
+      if (!destLoc) {
+        throw new AppError(404, 'Указанная локация не найдена.');
+      }
+
+      let resolvedZoneId: string | null = null;
+      let zoneLabel = '';
+      if (typeof payload.zone_id === 'string' && payload.zone_id.trim()) {
+        const cleanZoneId = payload.zone_id.trim();
+        if (destLoc.zones && destLoc.zones.length > 0) {
+          const zObj = destLoc.zones.find((z) => z.id === cleanZoneId);
+          if (!zObj) {
+            throw new AppError(400, 'Выбранная зона не принадлежит целевой локации.');
+          }
+          resolvedZoneId = zObj.id;
+          zoneLabel = ` (${zObj.name})`;
+        }
+      }
+
+      const greetingOverride =
+        typeof payload.greeting === 'string' && payload.greeting.trim()
+          ? payload.greeting.trim().slice(0, 600)
+          : null;
+
+      // If moved back to native location & native zone with no custom greeting, clean up override row
+      const nativeZone = npc.zoneId ?? null;
+      if (
+        destLoc.id === npc.locationId &&
+        (resolvedZoneId === nativeZone || (!resolvedZoneId && !nativeZone)) &&
+        !greetingOverride
+      ) {
+        db.prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?').run(
+          userId,
+          npc.id
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO idle_rpg_npc_placements (
+             user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'manual', NULL, datetime('now'))
+           ON CONFLICT(user_id, npc_id) DO UPDATE SET
+             location_id = excluded.location_id,
+             zone_id = excluded.zone_id,
+             greeting_override = excluded.greeting_override,
+             source = 'manual',
+             source_quest_id = NULL,
+             updated_at = datetime('now')`
+        ).run(userId, npc.id, destLoc.id, resolvedZoneId, greetingOverride);
+      }
+
+      logs = appendLog(
+        logs,
+        'travel',
+        `«${npc.name}» перемещён в локацию «${destLoc.name}»${zoneLabel}.`
+      );
+    }
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(JSON.stringify(logs), userId);
 
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -2349,8 +3360,8 @@ export function sellRpgItem(
 
     const settings = getIdleRpgFatigueSettings(db);
     const inventory = listRawInventory(db, userId);
-    const { currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
-    requireNotExhausted(currentFatigue);
+    const { currentFatigue, stats } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    requireNotExhausted(currentFatigue, stats.maxFatigue);
 
     const itemRow = db
       .prepare('SELECT * FROM idle_rpg_inventory WHERE instance_id = ? AND user_id = ?')
@@ -2377,11 +3388,11 @@ export function sellRpgItem(
       userId
     );
 
-    const nextFatigue = spendFatigue(currentFatigue, settings.trade_cost);
+    const nextFatigue = addFatigue(currentFatigue, settings.trade_cost, stats.maxFatigue);
     const logs = appendLog(
       parseLog(hero.log_json),
       'loot',
-      `Продано «${itemName}» за +${sellGold} з.${settings.trade_cost > 0 ? ` (−${settings.trade_cost} уст.)` : ''}`
+      `Продано «${itemName}» за +${sellGold} з.${settings.trade_cost > 0 ? ` (+${settings.trade_cost} уст.)` : ''}`
     );
 
     db.prepare(
@@ -2439,10 +3450,12 @@ export function buyNpcShopItem(
 
     const settings = getIdleRpgFatigueSettings(db);
     const inventory = listRawInventory(db, userId);
-    const { currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
-    requireNotExhausted(currentFatigue);
+    const { currentFatigue, stats } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    requireNotExhausted(currentFatigue, stats.maxFatigue);
 
-    if (hero.location_id !== npc.locationId) {
+    const placements = getUserNpcPlacements(db, userId);
+    const effectiveNpcLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId);
+    if (!effectiveNpcLoc || hero.location_id !== effectiveNpcLoc.locationId) {
       throw new AppError(400, 'Перейдите в локацию торговца, чтобы совершить покупку.');
     }
     if (hero.gold < buyGold) {
@@ -2464,12 +3477,12 @@ export function buyNpcShopItem(
       addRpgConsumableToInventory(db, userId, consumableTpl.id);
     }
 
-    const nextFatigue = spendFatigue(currentFatigue, settings.trade_cost);
+    const nextFatigue = addFatigue(currentFatigue, settings.trade_cost, stats.maxFatigue);
     const logs = appendLog(
       parseLog(hero.log_json),
       'loot',
       `Куплено у «${npc.name}»: ${itemName} за ${buyGold} з.${
-        settings.trade_cost > 0 ? ` (−${settings.trade_cost} уст.)` : ''
+        settings.trade_cost > 0 ? ` (+${settings.trade_cost} уст.)` : ''
       }`
     );
 
@@ -2508,25 +3521,94 @@ export function restAtPeacefulLocation(
     const inventory = listRawInventory(db, userId);
     const { stats, currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
 
-    if (currentFatigue >= stats.maxFatigue && hero.hp >= stats.maxHp) {
-      throw new AppError(400, 'Герой полон сил и здоровья — сон сейчас не требуется.');
+    if (currentFatigue <= 0 && hero.hp >= stats.maxHp) {
+      throw new AppError(400, 'Герой полностью отдохнул и здоров — сон сейчас не требуется.');
     }
 
     const sleepDurationMs = settings.sleep_duration_minutes * 60_000;
     const sleepEndsAtMs = nowMs + sleepDurationMs;
+    const startHp = Math.min(hero.hp, stats.maxHp);
 
     const logs = appendLog(
       parseLog(hero.log_json),
       'system',
-      `Герой лёг спать в «${loc.name}» на ${formatDurationRu(sleepDurationMs)}. После пробуждения усталость и здоровье полностью восстановятся.`
+      `Герой лёг спать в «${loc.name}» на ${formatDurationRu(sleepDurationMs)}. Усталость будет постепенно сниматься во сне — проснуться можно в любой момент.`
     );
 
     db.prepare(
       `UPDATE idle_rpg_heroes
-       SET sleep_started_at_ms = ?, sleep_ends_at_ms = ?, active_combat_json = NULL,
-           last_tick_at_ms = ?, log_json = ?, updated_at = datetime('now')
+       SET sleep_started_at_ms = ?, sleep_ends_at_ms = ?, sleep_start_fatigue = ?, sleep_start_hp = ?,
+           active_combat_json = NULL, in_battle_arena = 0, last_tick_at_ms = ?, log_json = ?, updated_at = datetime('now')
        WHERE user_id = ?`
-    ).run(nowMs, sleepEndsAtMs, nowMs, JSON.stringify(logs), userId);
+    ).run(nowMs, sleepEndsAtMs, currentFatigue, startHp, nowMs, JSON.stringify(logs), userId);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function wakeUpFromSleep(
+  db: AppDatabase,
+  userId: number,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero, report } = settleIdleTicksInTx(db, initial, nowMs);
+    if (!isHeroSleeping(hero, nowMs)) {
+      return buildStateDto(db, hero, nowMs, report);
+    }
+
+    const world = getEldoriaWorldRegistry(db);
+    const settings = getIdleRpgFatigueSettings(db);
+    const inventory = listRawInventory(db, userId, world);
+    const { stats, activeBuffs } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
+    const snap = computeSleepSnapshot(hero, stats.maxHp, stats.maxFatigue, nowMs);
+
+    const companions = buildCompanionList(
+      db,
+      userId,
+      hero.level,
+      inventory,
+      world,
+      settings.base_fatigue
+    );
+    for (const comp of companions) {
+      const compHeal = Math.round(Math.max(0, comp.max_hp - comp.hp) * snap.progress);
+      if (compHeal > 0) {
+        db.prepare(
+          `UPDATE idle_rpg_companions SET hp = ?, updated_at = datetime('now') WHERE user_id = ? AND npc_id = ?`
+        ).run(Math.min(comp.max_hp, comp.hp + compHeal), userId, comp.npc_id);
+      }
+    }
+
+    const logs = appendLog(
+      parseLog(hero.log_json),
+      'system',
+      `Герой проснулся досрочно! За время сна снято −${snap.fatigueShed} уст. (текущая усталость: ${snap.liveFatigue}/${stats.maxFatigue})${
+        snap.hpRestored > 0 ? `, восстановлено +${snap.hpRestored} HP` : ''
+      }.`
+    );
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET hp = ?, fatigue = ?, sleep_started_at_ms = NULL, sleep_ends_at_ms = NULL,
+           sleep_start_fatigue = NULL, sleep_start_hp = NULL,
+           fatigue_buffs_json = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(
+      snap.liveHp,
+      snap.liveFatigue,
+      serializeFatigueBuffs(activeBuffs),
+      nowMs,
+      JSON.stringify(logs),
+      userId
+    );
 
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -2560,9 +3642,15 @@ export function acceptQuest(
     const settings = getIdleRpgFatigueSettings(db);
     const inventory = listRawInventory(db, userId, world);
     const beforeState = resolveHeroFatigueState(hero, inventory, settings, nowMs);
-    requireNotExhausted(beforeState.currentFatigue);
+    requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
 
-    if (hero.location_id !== quest.locationId) {
+    const placements = getUserNpcPlacements(db, userId);
+    const giverEffectiveLoc = resolveEffectiveNpcLocation(world, placements, quest.npcId);
+    const allowedLocationIds = new Set<string>([quest.locationId]);
+    if (giverEffectiveLoc) {
+      allowedLocationIds.add(giverEffectiveLoc.locationId);
+    }
+    if (!allowedLocationIds.has(hero.location_id)) {
       throw new AppError(400, 'Чтобы взять это задание, перейдите в локацию NPC.');
     }
     if (hero.level < quest.minLevel) {
@@ -2634,6 +3722,12 @@ export function acceptQuest(
       `Принято задание: «${quest.title}».`
     );
 
+    logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnAccept, quest.id, logs);
+    const initialStage = quest.stages[quest.initialStageId];
+    if (initialStage?.npcMovesOnEnter?.length) {
+      logs = applyQuestNpcMovesInTx(db, userId, world, initialStage.npcMovesOnEnter, quest.id, logs);
+    }
+
     if (quest.equipsAllTalismansOnAccept) {
       const allTalismans = [...RPG_TALISMAN_IDS];
       const boostedState = resolveHeroFatigueState(
@@ -2644,11 +3738,7 @@ export function acceptQuest(
         hero.level,
         allTalismans
       );
-      const fatigueDelta = Math.max(0, boostedState.stats.maxFatigue - beforeState.stats.maxFatigue);
-      const nextFatigue = Math.min(
-        boostedState.stats.maxFatigue,
-        beforeState.currentFatigue + fatigueDelta
-      );
+      const nextFatigue = Math.min(beforeState.currentFatigue, boostedState.stats.maxFatigue);
       logs = appendLog(
         logs,
         'buff',
@@ -2766,11 +3856,14 @@ export function resolveQuestChoice(
       );
     }
 
+    const placements = getUserNpcPlacements(db, userId);
     if (stage.requiredNpcId) {
       const reqNpc = world.npcMap[stage.requiredNpcId];
-      if (reqNpc && hero.location_id !== reqNpc.locationId) {
+      const reqNpcLoc = resolveEffectiveNpcLocation(world, placements, stage.requiredNpcId);
+      const expectedLocId = reqNpcLoc?.locationId ?? reqNpc?.locationId;
+      if (reqNpc && expectedLocId && hero.location_id !== expectedLocId) {
         const npcLocName =
-          world.getLocationByIdStrict(reqNpc.locationId)?.name ?? reqNpc.locationId;
+          world.getLocationByIdStrict(expectedLocId)?.name ?? expectedLocId;
         throw new AppError(
           400,
           `Этот выбор делается у «${reqNpc.name}» в локации «${npcLocName}».`
@@ -2794,10 +3887,10 @@ export function resolveQuestChoice(
       hero.level,
       currentHeldTalismans
     );
-    requireNotExhausted(beforeState.currentFatigue);
+    requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
     const { classInfo, stats } = beforeState;
-    const spentFatigue = spendFatigue(beforeState.currentFatigue, settings.quest_cost);
-    const fatigueCostSuffix = settings.quest_cost > 0 ? ` (−${settings.quest_cost} уст.)` : '';
+    const spentFatigue = addFatigue(beforeState.currentFatigue, settings.quest_cost, stats.maxFatigue);
+    const fatigueCostSuffix = settings.quest_cost > 0 ? ` (+${settings.quest_cost} уст.)` : '';
 
     let passed = true;
     let roll: number | null = null;
@@ -2848,6 +3941,11 @@ export function resolveQuestChoice(
     let logs = parseLog(hero.log_json);
     let completion: QuestCompletionRewardDTO | null = null;
 
+    const choiceNpcMoves = passed ? choice.npcMovesOnSuccess : choice.npcMovesOnFailure;
+    if (choiceNpcMoves?.length) {
+      logs = applyQuestNpcMovesInTx(db, userId, world, choiceNpcMoves, quest.id, logs);
+    }
+
     if (nextStageId && quest.stages[nextStageId]) {
       // Advance to next branching stage
       db.prepare(
@@ -2856,16 +3954,28 @@ export function resolveQuestChoice(
          WHERE user_id = ? AND quest_id = ?`
       ).run(nextStageId, JSON.stringify(outcome), userId, quest.id);
 
+      const nextStageDef = quest.stages[nextStageId];
+      if (nextStageDef?.npcMovesOnEnter?.length) {
+        logs = applyQuestNpcMovesInTx(
+          db,
+          userId,
+          world,
+          nextStageDef.npcMovesOnEnter,
+          quest.id,
+          logs
+        );
+      }
+
       logs = appendLog(
         logs,
         'quest',
         `Задание «${quest.title}»: ${passed ? 'проверка пройдена' : 'испытание далось нелегко'}${fatigueCostSuffix}.`
       );
-      if (spentFatigue === 0) {
+      if (spentFatigue >= stats.maxFatigue) {
         logs = appendLog(
           logs,
           'system',
-          'Вы полностью выбились из сил! Отправляйтесь в мирный город и ложитесь спать.'
+          'Шкала усталости заполнена! Отправляйтесь в мирный город и ложитесь спать или передохните.'
         );
       }
 
@@ -2936,11 +4046,7 @@ export function resolveQuestChoice(
         nextHp = Math.min(nextHp, nextComputed.stats.maxHp);
       }
 
-      const fatigueDelta = nextComputed.stats.maxFatigue - stats.maxFatigue;
-      const nextFatigue =
-        fatigueDelta > 0
-          ? Math.min(nextComputed.stats.maxFatigue, spentFatigue + fatigueDelta)
-          : Math.min(spentFatigue, nextComputed.stats.maxFatigue);
+      const nextFatigue = Math.min(spentFatigue, nextComputed.stats.maxFatigue);
 
       // 1. Grant RPG equipment items
       const rpgItemsAwarded: EquipmentTemplate[] = [];
@@ -3050,11 +4156,11 @@ export function resolveQuestChoice(
           `Предмет «${siteItemSkippedDueToLimit.name}» не выдан: достигнут лимит получения на игрока (${siteItemSkippedDueToLimit.limit} шт.).`
         );
       }
-      if (nextFatigue === 0) {
+      if (nextFatigue >= nextComputed.stats.maxFatigue) {
         logs = appendLog(
           logs,
           'system',
-          'Вы полностью выбились из сил! Отправляйтесь в мирный город и ложитесь спать.'
+          'Шкала усталости заполнена! Отправляйтесь в мирный город и ложитесь спать или передохните.'
         );
       }
 
@@ -3084,6 +4190,10 @@ export function resolveQuestChoice(
           'quest',
           'Пепельный Император Шэнь вновь обращён в камень! Все 12 Печатей Зверей заперты в Хранилище Элдории.'
         );
+      }
+
+      if (quest.npcMovesOnComplete?.length) {
+        logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnComplete, quest.id, logs);
       }
 
       db.prepare(

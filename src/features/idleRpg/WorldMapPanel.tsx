@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Compass, Lock, MapPin, Moon, ScrollText, Swords, Users, X } from 'lucide-react';
+import { ArrowRight, Compass, Lock, MapPin, Moon, ScrollText, Sun, Swords, Users, X } from 'lucide-react';
 import { resolveCharacterClass } from '../../idleRpg/classes';
 import { WORLD_MAP_IMAGE_URL } from '../../idleRpg/world';
 import {
@@ -20,6 +20,7 @@ interface WorldMapPanelProps {
   fitStage?: boolean;
   onTravel: (locationId: string) => void;
   onRest: () => void;
+  onWake?: () => void;
   onOpenNpcs: () => void;
   onOpenQuests: () => void;
 }
@@ -145,12 +146,13 @@ export function WorldMapPanel({
   fitStage = false,
   onTravel,
   onRest,
+  onWake,
   onOpenNpcs,
   onOpenQuests,
 }: WorldMapPanelProps) {
   const { hero } = state;
   const sleepDurationLabel = formatSleepDurationShort(state.fatigue_settings.sleep_duration_minutes);
-  const needsSleep = hero.fatigue < hero.max_fatigue || hero.hp < hero.max_hp;
+  const needsSleep = hero.fatigue > 0 || hero.hp < hero.max_hp;
   const [filter, setFilter] = useState<MapFilter>('all');
   const [inspectedLocId, setInspectedLocId] = useState<string | null>(null);
   const [mapImageFailed, setMapImageFailed] = useState<boolean>(false);
@@ -683,10 +685,22 @@ export function WorldMapPanel({
                 )}
 
                 {isSelectedHere && inspectedLoc.type === 'peaceful' && hero.is_sleeping && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 text-xs font-medium text-sky-200 whitespace-nowrap">
-                    <Moon className="w-3.5 h-3.5" />
-                    <span>Герой спит…</span>
-                  </span>
+                  onWake ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={onWake}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      <span>Проснуться</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 text-xs font-medium text-sky-200 whitespace-nowrap">
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>Герой спит…</span>
+                    </span>
+                  )
                 )}
 
                 {isSelectedHere && inspectedLoc.type === 'peaceful' && (

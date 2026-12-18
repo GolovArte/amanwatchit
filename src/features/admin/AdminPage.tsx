@@ -20,6 +20,7 @@ import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
+import { AdminDenSettingsCard } from './AdminDenSettingsCard';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
 import { AdminNewsSettingsPanel } from './AdminNewsSettingsPanel';
 import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
@@ -445,6 +446,8 @@ export function AdminPage() {
       </section>
 
       <AdminShopAnnouncementCard surface="admin" />
+
+      <AdminDenSettingsCard />
 
       {/* TAB 1: Pending Requests */}
       {activeTab === 'requests' && (

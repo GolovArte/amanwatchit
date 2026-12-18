@@ -32,6 +32,16 @@ export const NPC_SPRITE_OPTIONS: readonly { key: string; label: string }[] = [
   { key: 'jeweler', label: 'Ювелир' },
   { key: 'relic_peddler', label: 'Торговец реликвиями' },
   { key: 'aman', label: 'Бармен Aman' },
+  { key: 'shen', label: 'Пепельный Император Шэнь' },
+  { key: 'valmont', label: 'Лорд Вальмонт' },
+  { key: 'finnick', label: 'Финник (Чёрная Перчатка)' },
+  { key: 'chow', label: 'Чой (Чёрная Перчатка)' },
+  { key: 'krys', label: 'Крыс (Чёрная Перчатка)' },
+  { key: 'black_hand_mercenary', label: 'Наёмник Чёрной Перчатки' },
+  { key: 'hero_yang', label: 'Дерзкий Двойник (Ян)' },
+  { key: 'el_toro', label: 'Эль Торо' },
+  { key: 'sir_super_moose', label: 'Сэр Супер-Лось' },
+  { key: 'windmill_watchman', label: 'Сторож мельницы' },
 ];
 
 export const ENEMY_SPRITE_OPTIONS: readonly { key: string; label: string }[] = [
@@ -86,17 +96,17 @@ export const CONSUMABLE_ICON_OPTIONS: readonly { key: string; label: string }[] 
 ];
 
 export const LOCATION_BACKDROP_PRESETS: readonly { url: string; label: string }[] = [
-  { url: '/assets/locations/oakshield_citadel.jpg', label: 'Крепость Дубовый Щит' },
-  { url: '/assets/locations/whispering_grove.jpg', label: 'Шепчущая Роща' },
-  { url: '/assets/locations/crossroads_sanctuary.jpg', label: 'Приют Перепутья' },
-  { url: '/assets/locations/sunken_ruins.jpg', label: 'Затопленные Руины' },
-  { url: '/assets/locations/ashen_citadel_peak.jpg', label: 'Пепельная Цитадель' },
+  { url: '/src/assets/images/oakshield_citadel_tall_1797585581328.jpg', label: 'Крепость Дубовый Щит (3:2)' },
+  { url: '/src/assets/images/whispering_grove_tall_1797585584585.jpg', label: 'Шепчущая Роща (3:2)' },
+  { url: '/src/assets/images/crossroads_sanctuary_tall_1797585584417.jpg', label: 'Приют Перепутья (3:2)' },
+  { url: '/src/assets/images/sunken_ruins_tall_1797585589329.jpg', label: 'Затопленные Руины (3:2)' },
+  { url: '/src/assets/images/ashen_citadel_peak_tall_1797585589632.jpg', label: 'Пепельная Цитадель (3:2)' },
 ];
 
 export const ZONE_BACKDROP_PRESETS: readonly { url: string; label: string }[] = [
   { url: '/src/assets/images/oakshield_zone_garrison_1797507811220.jpg', label: 'Дубовый Щит · Ратуша' },
   { url: '/src/assets/images/oakshield_zone_blacksmith_1797507813737.jpg', label: 'Дубовый Щит · Кузница' },
-  { url: '/src/assets/images/oakshield_zone_market_1797507814339.jpg', label: 'Дубовый Щит · Рынок' },
+  { url: '/src/assets/images/oakshield_market_tall_1797585589132.jpg', label: 'Дубовый Щит · Рынок (3:2)' },
   { url: '/src/assets/images/oakshield_zone_tavern_1797507812970.jpg', label: 'Дубовый Щит · Таверна' },
   { url: '/src/assets/images/oakshield_zone_temple_1797507814384.jpg', label: 'Дубовый Щит · Храм' },
   { url: '/src/assets/images/crossroads_zone_caravan_1797508441513.jpg', label: 'Перекрёсток · Караван' },

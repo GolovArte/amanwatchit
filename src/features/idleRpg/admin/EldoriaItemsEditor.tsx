@@ -341,7 +341,7 @@ export function EldoriaItemsEditor({
                           </span>
                         </div>
                         <p className="text-[11px] text-[#9A968E] font-mono tabular-nums">
-                          +{cons.restoreFatigue} уст. · {cons.buyGold} з.
+                          −{cons.restoreFatigue} уст. · {cons.buyGold} з.
                         </p>
                       </div>
                     </button>
@@ -742,7 +742,7 @@ export function EldoriaItemsEditor({
                     </div>
                   </div>
                   <div>
-                    <label className={EDITOR_LABEL_CLASS}>Восстановление усталости</label>
+                    <label className={EDITOR_LABEL_CLASS}>Снятие усталости</label>
                     <input
                       type="number"
                       min={0}

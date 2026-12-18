@@ -17,6 +17,7 @@ import {
   NPC_SPRITE_OPTIONS,
   slugifyEntityId,
 } from './eldoriaEditorConstants';
+import { EldoriaAudioField } from './EldoriaAudioField';
 
 interface EldoriaCharactersEditorProps {
   world: EldoriaWorldView;
@@ -38,6 +39,7 @@ function createEmptyNpc(defaultLocationId: string): NpcDefinition {
     shopItemIds: [],
     shopConsumableIds: [],
     canRest: false,
+    recruitable: false,
   };
 }
 
@@ -105,6 +107,7 @@ export function EldoriaCharactersEditor({
     setSelectedNpcId(npc.id);
     setNpcDraft({
       ...npc,
+      recruitable: npc.recruitable === true,
       equippedIds: [...npc.equippedIds],
       shopItemIds: [...(npc.shopItemIds ?? [])],
       shopConsumableIds: [...(npc.shopConsumableIds ?? [])],
@@ -150,7 +153,20 @@ export function EldoriaCharactersEditor({
 
   const handleSaveNpc = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveEntity('npc', npcDraft);
+    const trimmedAudio = npcDraft.greetingAudioUrl?.trim();
+    const trimmedZone = npcDraft.zoneId?.trim();
+    const payload: NpcDefinition = {
+      ...npcDraft,
+      ...(trimmedZone ? { zoneId: trimmedZone } : {}),
+      ...(trimmedAudio ? { greetingAudioUrl: trimmedAudio } : {}),
+    };
+    if (!trimmedAudio) {
+      delete payload.greetingAudioUrl;
+    }
+    if (!trimmedZone) {
+      delete payload.zoneId;
+    }
+    await onSaveEntity('npc', payload);
     setSelectedNpcId(npcDraft.id);
     setIsNewNpc(false);
   };
@@ -247,7 +263,11 @@ export function EldoriaCharactersEditor({
               ? filteredNpcs.map((npc) => {
                   const active = !isNewNpc && selectedNpcId === npc.id;
                   const origin = formatOriginLabel(world.entityOrigins.npc[npc.id]);
-                  const locName = world.locationMap[npc.locationId]?.name ?? npc.locationId;
+                  const locObj = world.locationMap[npc.locationId];
+                  const locName = locObj?.name ?? npc.locationId;
+                  const zoneObj =
+                    locObj?.zones?.find((z) => z.id === npc.zoneId) ??
+                    locObj?.zones?.find((z) => z.npcIds.includes(npc.id));
                   return (
                     <button
                       key={npc.id}
@@ -265,12 +285,20 @@ export function EldoriaCharactersEditor({
                           <span className="text-xs font-semibold text-[#F5F3EE] truncate">
                             {npc.name}
                           </span>
-                          <span className={`text-[10px] font-medium shrink-0 ${origin.className}`}>
-                            {origin.text}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {npc.recruitable === true && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                                Спутник
+                              </span>
+                            )}
+                            <span className={`text-[10px] font-medium ${origin.className}`}>
+                              {origin.text}
+                            </span>
+                          </div>
                         </div>
                         <p className="text-[11px] text-[#9A968E] truncate">
                           {npc.roleTitle} · {locName}
+                          {zoneObj ? ` (${zoneObj.name})` : ''}
                         </p>
                       </div>
                     </button>
@@ -404,12 +432,44 @@ export function EldoriaCharactersEditor({
                     <label className={EDITOR_LABEL_CLASS}>Локация нахождения</label>
                     <select
                       value={npcDraft.locationId}
-                      onChange={(e) => setNpcDraft((d) => ({ ...d, locationId: e.target.value }))}
+                      onChange={(e) => {
+                        const nextLocId = e.target.value;
+                        const nextZones = world.locationMap[nextLocId]?.zones ?? [];
+                        setNpcDraft((d) => ({
+                          ...d,
+                          locationId: nextLocId,
+                          zoneId:
+                            d.zoneId && nextZones.some((z) => z.id === d.zoneId)
+                              ? d.zoneId
+                              : nextZones[0]?.id,
+                        }));
+                      }}
                       className={EDITOR_INPUT_CLASS}
                     >
                       {world.locations.map((loc) => (
                         <option key={loc.id} value={loc.id}>
                           {loc.name} ({loc.type === 'peaceful' ? 'мирная' : 'боевая'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Зона / квартал (если есть)</label>
+                    <select
+                      value={npcDraft.zoneId ?? ''}
+                      disabled={!(world.locationMap[npcDraft.locationId]?.zones?.length)}
+                      onChange={(e) =>
+                        setNpcDraft((d) => ({
+                          ...d,
+                          zoneId: e.target.value || undefined,
+                        }))
+                      }
+                      className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
+                    >
+                      <option value="">Автоматически / вся локация</option>
+                      {(world.locationMap[npcDraft.locationId]?.zones ?? []).map((z) => (
+                        <option key={z.id} value={z.id}>
+                          {z.name}
                         </option>
                       ))}
                     </select>
@@ -430,7 +490,7 @@ export function EldoriaCharactersEditor({
                       <option value="female">Женский</option>
                     </select>
                   </div>
-                  <div className="flex items-end pb-1">
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
                     <label className="inline-flex items-center gap-2 text-xs text-[#D5D1C8] cursor-pointer">
                       <input
                         type="checkbox"
@@ -439,6 +499,17 @@ export function EldoriaCharactersEditor({
                         className="accent-[#D4A853]"
                       />
                       Может предоставить ночлег (восстановление сил)
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D5D1C8] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={npcDraft.recruitable === true}
+                        onChange={(e) =>
+                          setNpcDraft((d) => ({ ...d, recruitable: e.target.checked }))
+                        }
+                        className="accent-emerald-400"
+                      />
+                      Можно брать в отряд героя (спутник)
                     </label>
                   </div>
                 </div>
@@ -467,14 +538,23 @@ export function EldoriaCharactersEditor({
                   </div>
                 </div>
 
-                <div>
-                  <label className={EDITOR_LABEL_CLASS}>Реплика приветствия</label>
-                  <textarea
-                    rows={3}
-                    value={npcDraft.greeting}
-                    onChange={(e) => setNpcDraft((d) => ({ ...d, greeting: e.target.value }))}
-                    className={EDITOR_INPUT_CLASS}
-                    required
+                <div className="space-y-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Реплика приветствия</label>
+                    <textarea
+                      rows={3}
+                      value={npcDraft.greeting}
+                      onChange={(e) => setNpcDraft((d) => ({ ...d, greeting: e.target.value }))}
+                      className={EDITOR_INPUT_CLASS}
+                      required
+                    />
+                  </div>
+                  <EldoriaAudioField
+                    value={npcDraft.greetingAudioUrl ?? ''}
+                    onChange={(nextUrl) =>
+                      setNpcDraft((d) => ({ ...d, greetingAudioUrl: nextUrl }))
+                    }
+                    label="Звуковая дорожка приветствия (опционально)"
                   />
                 </div>
               </div>

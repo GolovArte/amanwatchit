@@ -330,6 +330,16 @@ export const NPC_SPRITE_URLS: Record<string, string> = {
   jeweler: '/assets/npcs/jeweler.png',
   relic_peddler: '/assets/npcs/relic_peddler.png',
   aman: '/assets/npcs/aman.png',
+  shen: '/assets/npcs/shen.png',
+  valmont: '/assets/npcs/valmont.png',
+  finnick: '/assets/npcs/finnick.png',
+  chow: '/assets/npcs/chow.png',
+  krys: '/assets/npcs/krys.png',
+  hero_yang: '/assets/npcs/hero_yang.png',
+  el_toro: '/assets/npcs/el_toro.png',
+  sir_super_moose: '/assets/npcs/sir_super_moose.png',
+  windmill_watchman: '/assets/npcs/windmill_watchman.png',
+  black_hand_mercenary: '/assets/npcs/black_hand_mercenary.png',
 };
 
 /**

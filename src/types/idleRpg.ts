@@ -96,6 +96,8 @@ export type EquipmentClassTag =
 
 export type RpgLocationType = 'peaceful' | 'hostile';
 
+export type RpgArenaBiome = 'forest' | 'snow' | 'field' | 'lava' | 'dungeon';
+
 export type RpgLocationKind = 'town' | 'wilds' | 'dungeon';
 
 export interface RpgMapPoint {
@@ -205,6 +207,17 @@ export interface LocationAmbientNpc {
   quickAction?: 'rest' | 'open_shop';
 }
 
+export interface RpgWalkableBounds {
+  /** Leftmost walkable edge in % of the artwork width (2..94). */
+  minX: number;
+  /** Rightmost walkable edge in % of the artwork width (6..98). */
+  maxX: number;
+  /** Highest (furthest back) walkable footline in % of the artwork height (10..96). */
+  minY: number;
+  /** Lowest (closest foreground) walkable footline in % of the artwork height (14..98). */
+  maxY: number;
+}
+
 export interface LocationZoneDefinition {
   id: string;
   name: string;
@@ -217,6 +230,8 @@ export interface LocationZoneDefinition {
   zoom: number;
   /** Optional dedicated scene backdrop shown after zooming into this segment (replaces panorama). */
   backdropUrl?: string;
+  /** Virtual walkable floor/road bounds for hero, companions, and NPCs inside this segment (% of artwork). */
+  walkableBounds?: RpgWalkableBounds;
   /** Clickable building region on the full panorama (percentages 0..100). */
   hotspot: {
     left: number;
@@ -247,6 +262,10 @@ export interface LocationDefinition {
   recommendedLevel: number;
   minLevel: number;
   backdropUrl: string;
+  /** Optional explicit battle arena biome override for hostile combat arenas. */
+  arenaBiome?: RpgArenaBiome;
+  /** Virtual walkable floor/road bounds for hero, companions, and NPCs on the main panorama (% of artwork). */
+  walkableBounds?: RpgWalkableBounds;
   accentHex: string;
   enemyIds: readonly string[];
   npcIds: readonly string[];
@@ -258,14 +277,27 @@ export interface LocationDefinition {
   peacefulHealPerTick?: number;
 }
 
+export interface RpgVoiceProfile {
+  model: string;
+  voice: string;
+  language: string;
+  style: string;
+}
+
 export interface NpcDefinition {
   id: string;
   name: string;
   roleTitle: string;
   gender?: RpgHeroGender;
   locationId: string;
+  /** Optional panoramic sub-zone ID inside `locationId` (e.g. 'tavern', 'market_square'). */
+  zoneId?: string;
   spriteKey: string;
   greeting: string;
+  /** Optional audio track URL played when talking to this NPC. */
+  greetingAudioUrl?: string;
+  /** Canonical TTS voice configuration so this character keeps a consistent voice. */
+  voiceProfile?: RpgVoiceProfile;
   /** Equipment IDs worn by this NPC so their RPG class is derived by the same rule engine. */
   equippedIds: readonly string[];
   /** Optional RPG equipment IDs sold by this NPC for in-game gold. */
@@ -274,6 +306,28 @@ export interface NpcDefinition {
   shopConsumableIds?: readonly string[];
   /** Whether this NPC offers town inn sleep to restore fatigue and HP. */
   canRest?: boolean;
+  /** Whether this NPC can be recruited as a party companion (defaults to true for friendly NPCs). */
+  recruitable?: boolean;
+}
+
+export interface QuestNpcMoveAction {
+  npcId: string;
+  /** Target location ID, or null to return this NPC to their default home location. */
+  locationId: string | null;
+  /** Optional sub-zone ID inside the target location. */
+  zoneId?: string | null;
+  /** Optional temporary greeting while the NPC is stationed at the relocated destination. */
+  greeting?: string;
+}
+
+export interface NpcPlacementDTO {
+  npc_id: string;
+  location_id: string;
+  zone_id: string | null;
+  greeting_override: string | null;
+  source: 'manual' | 'quest';
+  source_quest_id: string | null;
+  updated_at: string;
 }
 
 export interface QuestStatCheck {
@@ -306,6 +360,8 @@ export interface QuestChoice {
   successNarrative: string;
   /** Bonus multiplier on success (e.g. 1.25 for risky choices). */
   successRewardMultiplier?: number;
+  /** Optional NPC movements triggered when this choice succeeds. */
+  npcMovesOnSuccess?: readonly QuestNpcMoveAction[];
   /** Next stage ID on failure, or null to complete with partial/fallback outcome. */
   failureNextStageId?: string | null;
   failureNarrative?: string;
@@ -313,6 +369,8 @@ export interface QuestChoice {
   failureHpDamage?: number;
   /** Multiplier applied if quest resolves on failure path (default 0.6). */
   failureRewardMultiplier?: number;
+  /** Optional NPC movements triggered when this choice fails. */
+  npcMovesOnFailure?: readonly QuestNpcMoveAction[];
 }
 
 export type RpgTalismanId =
@@ -343,8 +401,12 @@ export interface RpgTalismanDefinition {
 
 export interface QuestDialogueLine {
   speaker: string;
+  /** Optional catalog NPC ID linked to this dialogue line for portrait & voice resolution. */
+  npcId?: string;
   speakerRole?: 'npc' | 'hero' | 'villain' | 'narrator';
   text: string;
+  /** Optional audio track URL attached to this dialogue line. */
+  audioUrl?: string;
 }
 
 export interface QuestStage {
@@ -355,6 +417,10 @@ export interface QuestStage {
   requiredLocationId?: string;
   /** Optional NPC the hero should be meeting (by location) to make this stage's choice. */
   requiredNpcId?: string;
+  /** Optional NPC IDs participating in this stage's scene/dialogue. */
+  participantNpcIds?: readonly string[];
+  /** Optional NPC movements applied automatically when entering this stage. */
+  npcMovesOnEnter?: readonly QuestNpcMoveAction[];
   /** Optional comedic/story dialogue exchange displayed before choices. */
   dialogue?: readonly QuestDialogueLine[];
   choices: readonly QuestChoice[];
@@ -382,6 +448,10 @@ export interface QuestDefinition {
   equipsAllTalismansOnAccept?: boolean;
   /** Seals all 12 talismans back into the Vault upon completing the finale quest. */
   sealsAllTalismansOnComplete?: boolean;
+  /** Optional NPC movements applied immediately when this quest is accepted. */
+  npcMovesOnAccept?: readonly QuestNpcMoveAction[];
+  /** Optional NPC movements applied upon completing this quest (use locationId: null to return home). */
+  npcMovesOnComplete?: readonly QuestNpcMoveAction[];
   /** Optional intro dialogue lines displayed when previewing or accepting the quest. */
   introDialogue?: readonly QuestDialogueLine[];
   /** Optional location the hero must travel to before resolving choices. */
@@ -403,9 +473,44 @@ export interface RpgInventoryItemDTO {
   template_id: string;
   item_kind: 'equipment' | 'consumable';
   equipped_slot: EquipmentSlot | null;
+  /** Non-null when this inventory item is currently equipped by a recruited party companion. */
+  companion_npc_id: string | null;
   acquired_at: string;
   template: EquipmentTemplate | null;
   consumable: RpgConsumableTemplate | null;
+}
+
+export interface RpgCompanionEquippedSlotDTO {
+  slot: EquipmentSlot;
+  template: EquipmentTemplate | null;
+  /** Non-null when this slot holds a player-owned inventory item; null when using the NPC's default base gear. */
+  instance_id: string | null;
+  is_default: boolean;
+}
+
+export interface RpgCompanionDTO {
+  npc_id: string;
+  slot_index: number;
+  name: string;
+  role_title: string;
+  sprite_key: string;
+  gender: RpgHeroGender;
+  level: number;
+  hp: number;
+  max_hp: number;
+  is_knocked_out: boolean;
+  class_id: RpgClassId;
+  class_info: RpgClassDefinition;
+  stats: RpgStatsBlock;
+  equipped: Record<EquipmentSlot, RpgCompanionEquippedSlotDTO>;
+  recruited_at: string;
+}
+
+export interface RpgCompanionCombatActionDTO {
+  npc_id: string;
+  name: string;
+  kind: 'attack' | 'crit' | 'heal';
+  amount: number;
 }
 
 export interface RpgActiveFatigueBuffDTO {
@@ -500,6 +605,7 @@ export interface RpgActiveCombatDTO {
   round: number;
   hero_effects: RpgCombatEffectDTO[];
   enemy_effects: RpgCombatEffectDTO[];
+  last_companion_actions?: RpgCompanionCombatActionDTO[];
 }
 
 export interface RpgLogEntryDTO {
@@ -544,6 +650,8 @@ export interface IdleRpgHeroDTO {
   active_fatigue_buffs: RpgActiveFatigueBuffDTO[];
   gold: number;
   location_id: string;
+  in_battle_arena: boolean;
+  location_arena_id: string | null;
   class_id: RpgClassId;
   class_info: RpgClassDefinition;
   stats: RpgStatsBlock;
@@ -622,6 +730,10 @@ export interface IdleRpgWorldRegistryDTO {
 
 export interface IdleRpgStateDTO {
   hero: IdleRpgHeroDTO;
+  /** Recruited party companions who travel and fight alongside the hero. */
+  companions: RpgCompanionDTO[];
+  /** Maximum number of companions allowed in the active party. */
+  max_companions: number;
   fatigue_settings: IdleRpgFatigueSettingsDTO;
   active_combat: RpgActiveCombatDTO | null;
   inventory: RpgInventoryItemDTO[];
@@ -629,6 +741,8 @@ export interface IdleRpgStateDTO {
   completed_quest_ids: string[];
   daily_completed_quest_ids: string[];
   quest_rewards: Record<string, QuestEffectiveSiteRewardDTO>;
+  /** Per-player dynamic NPC placements triggered by quests or manual relocations. */
+  npc_placements: Record<string, NpcPlacementDTO>;
   recent_log: RpgLogEntryDTO[];
   idle_report: IdleSummaryReportDTO | null;
   server_time_ms: number;
@@ -749,5 +863,12 @@ export interface TavernPatronDTO {
 export interface TavernPatronsResponseDTO {
   patrons: TavernPatronDTO[];
   total_other_players: number;
+}
+
+export interface EldoriaAudioUploadResponseDTO {
+  id: string;
+  url: string;
+  content_type: string;
+  size_bytes: number;
 }
 

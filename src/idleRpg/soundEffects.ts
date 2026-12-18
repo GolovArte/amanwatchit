@@ -61,6 +61,26 @@ interface ToneOptions {
   type?: OscillatorType;
   attack?: number;
   filterFreq?: number;
+  isDialogue?: boolean;
+}
+
+const activeDialogueNodes = new Set<{ osc: OscillatorNode; gain: GainNode }>();
+
+function stopDialogueWebAudio(): void {
+  for (const entry of activeDialogueNodes) {
+    try {
+      entry.osc.onended = null;
+      entry.osc.stop();
+    } catch {
+      // Oscillator may already be stopped
+    }
+    try {
+      entry.gain.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+  }
+  activeDialogueNodes.clear();
 }
 
 function scheduleTone(ctx: AudioContext, opts: ToneOptions): void {
@@ -92,6 +112,13 @@ function scheduleTone(ctx: AudioContext, opts: ToneOptions): void {
   }
 
   gain.connect(ctx.destination);
+  if (opts.isDialogue) {
+    const entry = { osc, gain };
+    activeDialogueNodes.add(entry);
+    osc.onended = () => {
+      activeDialogueNodes.delete(entry);
+    };
+  }
   osc.start(now);
   osc.stop(now + opts.duration + 0.03);
 }
@@ -172,6 +199,7 @@ export function playNpcDialogueOpenSfx(tone: NpcVoiceTone = 'warm'): void {
     mischief: { notes: [349.23, 440.0, 392.0, 523.25], type: 'square', filter: 1100 },
   };
 
+  stopDialogueWebAudio();
   const preset = patterns[tone];
   preset.notes.forEach((freq, idx) => {
     scheduleTone(ctx, {
@@ -183,6 +211,7 @@ export function playNpcDialogueOpenSfx(tone: NpcVoiceTone = 'warm'): void {
       type: preset.type,
       attack: 0.008,
       filterFreq: preset.filter,
+      isDialogue: true,
     });
   });
 }
@@ -190,28 +219,136 @@ export function playNpcDialogueOpenSfx(tone: NpcVoiceTone = 'warm'): void {
 const AMAN_GREETING_AUDIO_URL =
   '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.wav';
 
-let amanAudioElement: HTMLAudioElement | null = null;
+let activeCustomAudioEl: HTMLAudioElement | null = null;
+let activeCustomAudioUrl = '';
+let activeCustomAudioToken = 0;
 
-/**
- * Plays Aman's attached greeting voice line (respecting mute setting unless forced).
- */
-export function playAmanGreetingVoiceSfx(forceUnmuted = false): boolean {
-  if (!forceUnmuted && isRpgSfxMuted()) return false;
+export function stopCustomAudioTrack(): void {
+  activeCustomAudioToken += 1;
+  if (activeCustomAudioEl) {
+    activeCustomAudioEl.onended = null;
+    activeCustomAudioEl.onerror = null;
+    activeCustomAudioEl.pause();
+    try {
+      activeCustomAudioEl.currentTime = 0;
+    } catch {
+      // Ignore if audio metadata is not yet loaded
+    }
+  }
+}
+
+export function stopDialogueAudio(): void {
+  stopCustomAudioTrack();
+  stopDialogueWebAudio();
+}
+
+function playSingleCustomAudioInternal(
+  url: string,
+  token: number,
+  options?: { forceUnmuted?: boolean; volume?: number; onEnded?: () => void }
+): boolean {
+  const cleanUrl = typeof url === 'string' ? url.trim() : '';
+  if (!cleanUrl) return false;
+  if (!options?.forceUnmuted && isRpgSfxMuted()) return false;
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
 
   try {
-    const audio = amanAudioElement ?? new Audio(AMAN_GREETING_AUDIO_URL);
-    amanAudioElement = audio;
-    audio.currentTime = 0;
-    audio.volume = 0.85;
-    const playPromise = audio.play();
+    if (activeCustomAudioEl) {
+      activeCustomAudioEl.onended = null;
+      activeCustomAudioEl.onerror = null;
+      activeCustomAudioEl.pause();
+    }
+    if (!activeCustomAudioEl || activeCustomAudioUrl !== cleanUrl) {
+      activeCustomAudioEl = new Audio(cleanUrl);
+      activeCustomAudioUrl = cleanUrl;
+    }
+    const el = activeCustomAudioEl;
+    el.currentTime = 0;
+    el.volume = options?.volume ?? 0.85;
+    el.onended = () => {
+      if (token !== activeCustomAudioToken) return;
+      options?.onEnded?.();
+    };
+    el.onerror = () => {
+      if (token !== activeCustomAudioToken) return;
+      options?.onEnded?.();
+    };
+    const playPromise = el.play();
     if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {});
+      playPromise.catch(() => {
+        if (token === activeCustomAudioToken) {
+          options?.onEnded?.();
+        }
+      });
     }
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Plays any custom NPC/dialogue audio track URL (respecting mute setting unless forced).
+ * Stops any previously playing custom dialogue track or sequence to prevent overlap.
+ */
+export function playCustomAudioTrack(
+  url: string,
+  options?: { forceUnmuted?: boolean; volume?: number; onEnded?: () => void }
+): boolean {
+  stopDialogueWebAudio();
+  activeCustomAudioToken += 1;
+  const token = activeCustomAudioToken;
+  return playSingleCustomAudioInternal(url, token, options);
+}
+
+/**
+ * Plays an ordered list of dialogue audio URLs sequentially without overlapping.
+ */
+export function playCustomAudioSequence(
+  urls: readonly string[],
+  options?: {
+    forceUnmuted?: boolean;
+    volume?: number;
+    onTrackChange?: (url: string | null, index: number) => void;
+  }
+): boolean {
+  const cleanUrls = urls.map((u) => u.trim()).filter(Boolean);
+  if (cleanUrls.length === 0) return false;
+  if (!options?.forceUnmuted && isRpgSfxMuted()) return false;
+
+  stopDialogueWebAudio();
+  activeCustomAudioToken += 1;
+  const token = activeCustomAudioToken;
+
+  const playAt = (index: number): boolean => {
+    if (token !== activeCustomAudioToken) return false;
+    if (index >= cleanUrls.length) {
+      options?.onTrackChange?.(null, -1);
+      return false;
+    }
+    const url = cleanUrls[index];
+    options?.onTrackChange?.(url, index);
+    return playSingleCustomAudioInternal(url, token, {
+      forceUnmuted: options?.forceUnmuted,
+      volume: options?.volume,
+      onEnded: () => {
+        if (token !== activeCustomAudioToken) return;
+        playAt(index + 1);
+      },
+    });
+  };
+
+  return playAt(0);
+}
+
+/**
+ * Plays Aman's attached greeting voice line (or custom override URL).
+ */
+export function playAmanGreetingVoiceSfx(
+  forceUnmuted = false,
+  customUrl?: string
+): boolean {
+  return playCustomAudioTrack(customUrl || AMAN_GREETING_AUDIO_URL, { forceUnmuted });
 }
 
 /**

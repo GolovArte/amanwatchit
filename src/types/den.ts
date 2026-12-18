@@ -45,10 +45,18 @@ export interface DenWallAvailableItemDTO {
   placed_count: number;
 }
 
+export interface DenSettingsDTO {
+  max_wall_segments: number;
+  updated_by_username?: string | null;
+  updated_at?: string | null;
+}
+
 export interface DenStateDTO {
   placements: DenWallPlacementDTO[];
   available_items: DenWallAvailableItemDTO[];
   rpg_hero: DenRpgHeroDTO | null;
+  wall_segments: number;
+  max_wall_segments: number;
 }
 
 export interface DenPlayerSummaryDTO {
