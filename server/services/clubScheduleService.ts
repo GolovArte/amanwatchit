@@ -16,16 +16,26 @@ import type {
   WatchedUserSummaryDTO,
   WatchStatus,
 } from '../../src/types/index.ts';
-import { getWatchStatusLabel, isGameEntry } from '../../src/types/index.ts';
+import {
+  getMediaDomainForEntry,
+  getWatchStatusLabel,
+  isComicEntry,
+  isGameEntry,
+  isMangaEntry,
+} from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
+import type { ComicVineClient } from '../integrations/comicvineClient.ts';
 import type { IgdbClient } from '../integrations/igdbClient.ts';
+import type { MangaDexClient } from '../integrations/mangadexClient.ts';
 import type { TmdbClient } from '../integrations/tmdbClient.ts';
 import {
   assertValidCategory,
   getCatalogItemById,
   getTitleById,
   hasTitleWonAuction,
+  resolveOrCreateComicVineTitle,
   resolveOrCreateIgdbTitle,
+  resolveOrCreateMangaDexTitle,
   resolveOrCreateManualTitle,
   resolveOrCreateTmdbTitle,
 } from './titleCatalogService.ts';
@@ -97,8 +107,13 @@ function parseOptionalRating(value: unknown): number | null {
 
 function parseEpisodeProgress(
   seasonInput: unknown,
-  episodeInput: unknown
+  episodeInput: unknown,
+  mode: 'series' | 'manga' | 'comic' | 'game' = 'series'
 ): { watchedSeason: number; watchedEpisode: number } {
+  if (mode === 'game') {
+    return { watchedSeason: 0, watchedEpisode: 0 };
+  }
+
   const rawSeason =
     seasonInput === undefined || seasonInput === null || seasonInput === ''
       ? 0
@@ -107,6 +122,23 @@ function parseEpisodeProgress(
     episodeInput === undefined || episodeInput === null || episodeInput === ''
       ? 0
       : Number(episodeInput);
+
+  if (mode === 'comic') {
+    if (!Number.isInteger(rawEpisode) || rawEpisode < 0 || rawEpisode > 10000) {
+      throw new AppError(400, 'Номер выпуска должен быть целым числом от 0 до 10000.');
+    }
+    return { watchedSeason: 0, watchedEpisode: rawEpisode };
+  }
+
+  if (mode === 'manga') {
+    if (!Number.isInteger(rawSeason) || rawSeason < 0 || rawSeason > 500) {
+      throw new AppError(400, 'Номер тома должен быть целым числом от 0 до 500.');
+    }
+    if (!Number.isInteger(rawEpisode) || rawEpisode < 0 || rawEpisode > 10000) {
+      throw new AppError(400, 'Номер главы должен быть целым числом от 0 до 10000.');
+    }
+    return { watchedSeason: rawSeason, watchedEpisode: rawEpisode };
+  }
 
   if (!Number.isInteger(rawSeason) || rawSeason < 0 || rawSeason > 200) {
     throw new AppError(400, 'Номер сезона должен быть целым числом от 0 до 200.');
@@ -118,6 +150,13 @@ function parseEpisodeProgress(
     return { watchedSeason: 0, watchedEpisode: 0 };
   }
   return { watchedSeason: rawSeason, watchedEpisode: rawEpisode };
+}
+
+function getProgressModeForCategory(category: TitleCategory): 'series' | 'manga' | 'comic' | 'game' {
+  if (category === 'game') return 'game';
+  if (category === 'manga') return 'manga';
+  if (category === 'comic') return 'comic';
+  return 'series';
 }
 
 function parseOptionalManualSeasons(value: unknown): TitleSeasonDTO[] | undefined {
@@ -374,6 +413,8 @@ export async function createWatchedEntry(
     title_id?: unknown;
     tmdb_id?: unknown;
     igdb_id?: unknown;
+    mangadex_id?: unknown;
+    comicvine_id?: unknown;
     media_type?: unknown;
     name?: unknown;
     category?: unknown;
@@ -385,7 +426,9 @@ export async function createWatchedEntry(
     rating?: unknown;
     notes?: unknown;
   },
-  igdbClient?: IgdbClient
+  igdbClient?: IgdbClient,
+  mangadexClient?: MangaDexClient,
+  comicvineClient?: ComicVineClient
 ): Promise<WatchedEntryDTO> {
   const watchStatus: WatchStatus =
     payload.watch_status !== undefined && payload.watch_status !== null && payload.watch_status !== ''
@@ -397,14 +440,24 @@ export async function createWatchedEntry(
     payload.media_type === 'game' ||
     (payload.igdb_id !== undefined && payload.igdb_id !== null && payload.igdb_id !== '');
 
-  const { watchedSeason, watchedEpisode } = isGameRequest
-    ? { watchedSeason: 0, watchedEpisode: 0 }
-    : parseEpisodeProgress(payload.watched_season, payload.watched_episode);
-  const manualSeasons = isGameRequest ? undefined : parseOptionalManualSeasons(payload.seasons);
+  const isMangaRequest =
+    payload.category === 'manga' ||
+    payload.media_type === 'manga' ||
+    (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim().length > 0);
+
+  const isComicRequest =
+    payload.category === 'comic' ||
+    payload.media_type === 'comic' ||
+    (payload.comicvine_id !== undefined && payload.comicvine_id !== null && payload.comicvine_id !== '');
+
+  const isReadingRequest = isMangaRequest || isComicRequest;
+
+  const manualSeasons =
+    isGameRequest || isReadingRequest ? undefined : parseOptionalManualSeasons(payload.seasons);
 
   const watchedDate = assertValidWatchedDate(
     payload.watched_date ?? new Date().toISOString().slice(0, 10),
-    isGameRequest ? 'Дата прохождения' : 'Дата просмотра'
+    isGameRequest ? 'Дата прохождения' : isReadingRequest ? 'Дата прочтения' : 'Дата просмотра'
   );
   const rating = watchStatus === 'watched' ? parseOptionalRating(payload.rating) : null;
   if (watchStatus === 'watched' && rating === null) {
@@ -412,7 +465,9 @@ export async function createWatchedEntry(
       400,
       isGameRequest
         ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
-        : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+        : isReadingRequest
+          ? 'Укажите оценку для прочитанного тайтла (от 0.5 до 5 звёзд).'
+          : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
     );
   }
   const notes =
@@ -426,7 +481,11 @@ export async function createWatchedEntry(
     ? assertValidCategory(payload.category)
     : isGameRequest
       ? 'game'
-      : 'movie';
+      : isMangaRequest
+        ? 'manga'
+        : isComicRequest
+          ? 'comic'
+          : 'movie';
 
   if (payload.title_id !== undefined && payload.title_id !== null && payload.title_id !== '') {
     const parsedId = Number(payload.title_id);
@@ -451,8 +510,36 @@ export async function createWatchedEntry(
         const resolvedTitle = getTitleById(db, parsedId);
         if (isGameEntry(null, resolvedTitle)) {
           category = 'game';
+        } else if (isMangaEntry(null, resolvedTitle)) {
+          category = 'manga';
+        } else if (isComicEntry(null, resolvedTitle)) {
+          category = 'comic';
         }
       }
+    }
+  } else if (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim()) {
+    if (!mangadexClient) {
+      throw new AppError(503, 'Клиент MangaDex не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateMangaDexTitle(db, mangadexClient, payload.mangadex_id);
+    if (!payload.category) {
+      category = 'manga';
+    }
+  } else if (
+    payload.comicvine_id !== undefined &&
+    payload.comicvine_id !== null &&
+    payload.comicvine_id !== ''
+  ) {
+    const parsedComicVineId = Number(payload.comicvine_id);
+    if (!Number.isInteger(parsedComicVineId) || parsedComicVineId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор Comic Vine.');
+    }
+    if (!comicvineClient) {
+      throw new AppError(503, 'Клиент Comic Vine не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateComicVineTitle(db, comicvineClient, parsedComicVineId);
+    if (!payload.category) {
+      category = 'comic';
     }
   } else if (payload.igdb_id !== undefined && payload.igdb_id !== null && payload.igdb_id !== '') {
     const parsedIgdbId = Number(payload.igdb_id);
@@ -496,6 +583,12 @@ export async function createWatchedEntry(
     customName = null;
   }
 
+  const { watchedSeason, watchedEpisode } = parseEpisodeProgress(
+    payload.watched_season,
+    payload.watched_episode,
+    getProgressModeForCategory(category)
+  );
+
   // Check if user already has this title in one of their lists
   const existingEntry = db
     .prepare(
@@ -508,7 +601,10 @@ export async function createWatchedEntry(
   if (existingEntry) {
     if (existingEntry.watch_status === watchStatus) {
       const titleDto = titleId ? getTitleById(db, titleId) : null;
-      const statusLabel = getWatchStatusLabel(watchStatus, isGameEntry(category, titleDto));
+      const statusLabel = getWatchStatusLabel(
+        watchStatus,
+        getMediaDomainForEntry(category, titleDto)
+      );
       throw new AppError(
         409,
         `Этот тайтл уже есть в вашем списке «${statusLabel}».`
@@ -633,7 +729,8 @@ export function updateWatchedEntry(
   const { watchedSeason: nextSeason, watchedEpisode: nextEpisode } = progressUpdated
     ? parseEpisodeProgress(
         payload.watched_season ?? existing.watched_season,
-        payload.watched_episode ?? existing.watched_episode
+        payload.watched_episode ?? existing.watched_episode,
+        getProgressModeForCategory(nextCategory)
       )
     : {
         watchedSeason: existing.watched_season,
@@ -642,7 +739,14 @@ export function updateWatchedEntry(
 
   const nextDate: string =
     payload.watched_date !== undefined
-      ? assertValidWatchedDate(payload.watched_date, 'Дата просмотра')
+      ? assertValidWatchedDate(
+          payload.watched_date,
+          nextCategory === 'game'
+            ? 'Дата прохождения'
+            : nextCategory === 'manga' || nextCategory === 'comic'
+              ? 'Дата прочтения'
+              : 'Дата просмотра'
+        )
       : nextStatus === 'watched' && existing.watch_status !== 'watched'
         ? new Date().toISOString().slice(0, 10)
         : existing.watched_date;
@@ -663,7 +767,9 @@ export function updateWatchedEntry(
         400,
         nextCategory === 'game'
           ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
-          : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+          : nextCategory === 'manga' || nextCategory === 'comic'
+            ? 'Укажите оценку для прочитанного тайтла (от 0.5 до 5 звёзд).'
+            : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
       );
     }
   }
@@ -849,10 +955,10 @@ function parseCollectionSortOrder(value: unknown): WatchedCollectionSortOrder {
 }
 
 export function assertValidMediaDomain(value: unknown): WatchedMediaDomain {
-  if (value === 'video' || value === 'game') {
+  if (value === 'video' || value === 'game' || value === 'reading') {
     return value;
   }
-  throw new AppError(400, 'Неверный тип коллекции. Допустимы: video, game.');
+  throw new AppError(400, 'Неверный тип коллекции. Допустимы: video, game, reading.');
 }
 
 function parseCollectionName(value: unknown): string {
@@ -908,7 +1014,9 @@ function validateCollectionEntries(
   if (entryIds.length === 0) return;
 
   const stmt = db.prepare(
-    `SELECT w.id, w.added_by_user_id, w.category, w.watch_status, t.media_type AS title_media_type, t.igdb_id AS title_igdb_id
+    `SELECT w.id, w.added_by_user_id, w.category, w.watch_status,
+            t.media_type AS title_media_type, t.igdb_id AS title_igdb_id,
+            t.mangadex_id AS title_mangadex_id, t.comicvine_id AS title_comicvine_id
      FROM watched_entries w
      LEFT JOIN titles t ON t.id = w.title_id
      WHERE w.id = ?`
@@ -940,6 +1048,8 @@ function validateCollectionEntries(
           watch_status: WatchStatus;
           title_media_type: string | null;
           title_igdb_id: number | null;
+          title_mangadex_id: string | null;
+          title_comicvine_id: number | null;
         }
       | undefined;
 
@@ -952,16 +1062,20 @@ function validateCollectionEntries(
     if (row.watch_status !== 'watched') {
       throw new AppError(
         400,
-        'В коллекцию можно добавлять только записи из категории «Просмотрено» / «Пройдено».'
+        'В коллекцию можно добавлять только записи из категории «Просмотрено» / «Пройдено» / «Прочитано».'
       );
     }
-    const entryIsGame = isGameEntry(row.category, {
+    const entryDomain = getMediaDomainForEntry(row.category, {
       media_type: row.title_media_type ?? '',
       igdb_id: row.title_igdb_id ?? null,
+      mangadex_id: row.title_mangadex_id ?? null,
+      comicvine_id: row.title_comicvine_id ?? null,
     });
-    const entryDomain: WatchedMediaDomain = entryIsGame ? 'game' : 'video';
     if (entryDomain !== mediaDomain) {
-      throw new AppError(400, 'Нельзя смешивать фильмы/сериалы и игры в одной коллекции.');
+      throw new AppError(
+        400,
+        'Нельзя смешивать видео, игры и мангу/комиксы в одной коллекции.'
+      );
     }
 
     const conflict = (
@@ -1007,7 +1121,12 @@ function hydrateWatchedCollectionRow(
     id: row.id,
     user_id: row.user_id,
     username: row.username,
-    media_domain: row.media_domain === 'game' ? 'game' : 'video',
+    media_domain:
+      row.media_domain === 'game'
+        ? 'game'
+        : row.media_domain === 'reading'
+          ? 'reading'
+          : 'video',
     name: row.name,
     rating: row.rating,
     notes: row.notes,
@@ -1163,7 +1282,12 @@ export function updateWatchedCollection(
       : existingSortOrder;
   const hasEntryIdsUpdate = payload.entry_ids !== undefined;
   const nextEntryIds = hasEntryIdsUpdate ? parseCollectionEntryIds(payload.entry_ids) : [];
-  const mediaDomain: WatchedMediaDomain = existing.media_domain === 'game' ? 'game' : 'video';
+  const mediaDomain: WatchedMediaDomain =
+    existing.media_domain === 'game'
+      ? 'game'
+      : existing.media_domain === 'reading'
+        ? 'reading'
+        : 'video';
 
   const tx = db.transaction(() => {
     if (hasEntryIdsUpdate) {
@@ -1282,12 +1406,16 @@ export async function createCalendarEvent(
     title_id?: unknown;
     tmdb_id?: unknown;
     igdb_id?: unknown;
+    mangadex_id?: unknown;
+    comicvine_id?: unknown;
     media_type?: unknown;
     description?: unknown;
   },
   options: {
     tmdbClient?: TmdbClient;
     igdbClient?: IgdbClient;
+    mangadexClient?: MangaDexClient;
+    comicvineClient?: ComicVineClient;
     actorRole?: UserRole;
     actorPremiumActive?: boolean;
   } = {}
@@ -1339,6 +1467,26 @@ export async function createCalendarEvent(
     }
     titleId = t.id;
     linkedName = t.name;
+  } else if (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim()) {
+    if (!options.mangadexClient) {
+      throw new AppError(503, 'Клиент MangaDex не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateMangaDexTitle(db, options.mangadexClient, payload.mangadex_id);
+    linkedName = getTitleById(db, titleId).name;
+  } else if (
+    payload.comicvine_id !== undefined &&
+    payload.comicvine_id !== null &&
+    payload.comicvine_id !== ''
+  ) {
+    const parsedComicVineId = Number(payload.comicvine_id);
+    if (!Number.isInteger(parsedComicVineId) || parsedComicVineId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор Comic Vine.');
+    }
+    if (!options.comicvineClient) {
+      throw new AppError(503, 'Клиент Comic Vine не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateComicVineTitle(db, options.comicvineClient, parsedComicVineId);
+    linkedName = getTitleById(db, titleId).name;
   } else if (payload.igdb_id !== undefined && payload.igdb_id !== null && payload.igdb_id !== '') {
     const parsedIgdbId = Number(payload.igdb_id);
     if (!Number.isInteger(parsedIgdbId) || parsedIgdbId <= 0) {

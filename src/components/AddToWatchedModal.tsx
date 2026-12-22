@@ -12,8 +12,8 @@ import {
 } from './WatchedRewardHint';
 import {
   CATEGORY_LABELS,
+  getMediaDomainForEntry,
   getWatchStatusLabel,
-  isGameEntry,
   type TitleCategory,
   type TitleDTO,
   type WatchedEntryDTO,
@@ -202,9 +202,11 @@ export function AddToWatchedModal({
   });
 
   const displayName = title?.name ?? customName ?? existingEntry?.name ?? '';
-  const isGame = isGameEntry(category, title);
+  const mediaDomain = getMediaDomainForEntry(category, title);
+  const isGame = mediaDomain === 'game';
+  const isReading = mediaDomain === 'reading';
   const [watchStatus, setWatchStatus] = useState<WatchStatus>(initialStatus);
-  const statusLabel = getWatchStatusLabel(watchStatus, isGame);
+  const statusLabel = getWatchStatusLabel(watchStatus, mediaDomain);
   const isEditingSameStatus = Boolean(
     existingEntry && existingEntry.watch_status === watchStatus
   );
@@ -300,8 +302,8 @@ export function AddToWatchedModal({
           ? `Отзыв для «${displayName}» обновлён.`
           : `Заметка для «${displayName}» обновлена.`
         : isMovingExisting
-          ? `«${displayName}» ${isGame ? 'перенесена' : 'перенесён'} в «${statusLabel}».`
-          : `«${displayName}» ${isGame ? 'добавлена' : 'добавлен'} в «${statusLabel}».`;
+          ? `«${displayName}» ${isGame || category === 'manga' ? 'перенесена' : 'перенесён'} в «${statusLabel}».`
+          : `«${displayName}» ${isGame || category === 'manga' ? 'добавлена' : 'добавлен'} в «${statusLabel}».`;
       notify(formatWatchedRewardToast(baseMsg, saved.reward), 'success');
       onSaved?.(saved);
       onClose();
@@ -321,7 +323,9 @@ export function AddToWatchedModal({
       notify(
         isGame
           ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
-          : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+          : isReading
+            ? 'Поставьте оценку от 0.5 до 5 звёзд для прочитанного тайтла.'
+            : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
         'error'
       );
       return;
@@ -386,6 +390,7 @@ export function AddToWatchedModal({
                 src={title?.poster_url ?? null}
                 alt={displayName}
                 isGame={isGame}
+                isReading={isReading}
                 compact
               />
             </div>
@@ -432,7 +437,9 @@ export function AddToWatchedModal({
                       }`}
                     >
                       <OptionIcon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{getWatchStatusLabel(statusOption, isGame)}</span>
+                      <span className="truncate">
+                        {getWatchStatusLabel(statusOption, mediaDomain)}
+                      </span>
                       {isCurrentOwn && (
                         <Check
                           aria-label="Уже в этом разделе"
@@ -505,14 +512,20 @@ export function AddToWatchedModal({
                 isReviewMode
                   ? isGame
                     ? 'Поделитесь впечатлениями после прохождения...'
-                    : 'Поделитесь впечатлениями после просмотра...'
+                    : isReading
+                      ? 'Поделитесь впечатлениями после прочтения...'
+                      : 'Поделитесь впечатлениями после просмотра...'
                   : watchStatus === 'watching'
                     ? isGame
                       ? 'Текущие впечатления, прогресс или пометки...'
-                      : 'Впечатления, на какой серии остановились или пометки...'
+                      : isReading
+                        ? 'Текущие впечатления, на какой главе или выпуске остановились...'
+                        : 'Впечатления, на какой серии остановились или пометки...'
                     : isGame
                       ? 'Почему хотите пройти или кто посоветовал...'
-                      : 'Почему хотите посмотреть или кто посоветовал...'
+                      : isReading
+                        ? 'Почему хотите прочитать или кто посоветовал...'
+                        : 'Почему хотите посмотреть или кто посоветовал...'
               }
               className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
             />
@@ -538,9 +551,13 @@ export function AddToWatchedModal({
                     ? includeDay
                       ? 'Дата прохождения'
                       : 'Месяц прохождения'
-                    : includeDay
-                      ? 'Дата просмотра'
-                      : 'Месяц просмотра'}
+                    : isReading
+                      ? includeDay
+                        ? 'Дата прочтения'
+                        : 'Месяц прочтения'
+                      : includeDay
+                        ? 'Дата просмотра'
+                        : 'Месяц просмотра'}
                 </label>
                 <button
                   type="button"

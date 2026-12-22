@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Compass, Lock, MapPin, Moon, ScrollText, Sun, Swords, Users, X } from 'lucide-react';
 import { resolveCharacterClass } from '../../idleRpg/classes';
-import { WORLD_MAP_IMAGE_URL } from '../../idleRpg/world';
+import { isLocationUnlocked, WORLD_MAP_IMAGE_URL } from '../../idleRpg/world';
+import { areQuestPrerequisitesMet } from '../../idleRpg/quests';
 import {
   RPG_LOCATION_KIND_META,
   type IdleRpgStateDTO,
@@ -162,18 +163,35 @@ export function WorldMapPanel({
     setInspectedLocId(null);
   }, [hero.location_id]);
 
+  const visibleLocations = useMemo(() => {
+    const completedSet = new Set(state.completed_quest_ids);
+    return world.locations.filter(
+      (loc) =>
+        loc.id === hero.location_id ||
+        isLocationUnlocked(loc, completedSet, hero.castle_visited)
+    );
+  }, [world.locations, state.completed_quest_ids, hero.location_id, hero.castle_visited]);
+
+  const visibleLocationMap = useMemo<Record<string, LocationDefinition>>(() => {
+    const map: Record<string, LocationDefinition> = {};
+    for (const loc of visibleLocations) {
+      map[loc.id] = loc;
+    }
+    return map;
+  }, [visibleLocations]);
+
   const inspectedLoc: LocationDefinition | null = useMemo(
-    () => (inspectedLocId ? world.getLocationByIdStrict(inspectedLocId) ?? null : null),
-    [inspectedLocId, world]
+    () => (inspectedLocId ? visibleLocationMap[inspectedLocId] ?? null : null),
+    [inspectedLocId, visibleLocationMap]
   );
 
-  // Deduplicated undirected trail segments between connected locations
+  // Deduplicated undirected trail segments between visible connected locations
   const trailSegments = useMemo(() => {
     const seen = new Set<string>();
     const edges: Array<{ from: LocationDefinition; to: LocationDefinition; key: string }> = [];
-    for (const loc of world.locations) {
+    for (const loc of visibleLocations) {
       for (const targetId of loc.connectedLocationIds) {
-        const target = world.locationMap[targetId];
+        const target = visibleLocationMap[targetId];
         if (!target) continue;
         const edgeKey = [loc.id, target.id].sort().join('__');
         if (seen.has(edgeKey)) continue;
@@ -182,18 +200,18 @@ export function WorldMapPanel({
       }
     }
     return edges;
-  }, [world.locations, world.locationMap]);
+  }, [visibleLocations, visibleLocationMap]);
 
   // Highlighted route edge keys from current hero location to inspected destination
   const highlightedEdgeKeys = useMemo(() => {
     const targetId = inspectedLoc?.id ?? hero.location_id;
-    const path = findTrailPath(world.locationMap, hero.location_id, targetId);
+    const path = findTrailPath(visibleLocationMap, hero.location_id, targetId);
     const keys = new Set<string>();
     for (let i = 0; i < path.length - 1; i++) {
       keys.add([path[i], path[i + 1]].sort().join('__'));
     }
     return keys;
-  }, [world.locationMap, hero.location_id, inspectedLoc?.id]);
+  }, [visibleLocationMap, hero.location_id, inspectedLoc?.id]);
 
   // Quest badges per location: available NPC quests to accept OR active objective target
   const questSignalsByLoc = useMemo(() => {
@@ -201,12 +219,12 @@ export function WorldMapPanel({
     const activeIds = new Set(state.active_quests.map((q) => q.quest_id));
     const doneIds = new Set([...state.completed_quest_ids, ...state.daily_completed_quest_ids]);
 
-    for (const loc of world.locations) {
+    for (const loc of visibleLocations) {
       signals[loc.id] = { availableToAccept: 0, activeObjective: 0 };
     }
 
     for (const quest of world.quests) {
-      const prereqMet = !quest.prerequisiteQuestId || doneIds.has(quest.prerequisiteQuestId);
+      const prereqMet = areQuestPrerequisitesMet(quest, doneIds);
       if (
         !activeIds.has(quest.id) &&
         !doneIds.has(quest.id) &&
@@ -262,7 +280,7 @@ export function WorldMapPanel({
     state.active_quests,
     state.completed_quest_ids,
     state.daily_completed_quest_ids,
-    world.locations,
+    visibleLocations,
     world.npcMap,
     world.questMap,
     world.quests,
@@ -270,11 +288,11 @@ export function WorldMapPanel({
 
   const countsByKind = useMemo(() => {
     const counts: Record<RpgLocationKind, number> = { town: 0, wilds: 0, dungeon: 0 };
-    for (const loc of world.locations) {
+    for (const loc of visibleLocations) {
       counts[loc.locationKind] += 1;
     }
     return counts;
-  }, [world.locations]);
+  }, [visibleLocations]);
 
   const isSelectedHere = inspectedLoc ? inspectedLoc.id === hero.location_id : false;
   const isSelectedLocked = inspectedLoc ? hero.level < inspectedLoc.minLevel : false;
@@ -323,7 +341,7 @@ export function WorldMapPanel({
           >
             {(
               [
-                ['all', `Все (${world.locations.length})`],
+                ['all', `Все (${visibleLocations.length})`],
                 ['town', `${RPG_LOCATION_KIND_META.town.pluralLabel} (${countsByKind.town})`],
                 ['wilds', `${RPG_LOCATION_KIND_META.wilds.pluralLabel} (${countsByKind.wilds})`],
                 ['dungeon', `${RPG_LOCATION_KIND_META.dungeon.pluralLabel} (${countsByKind.dungeon})`],
@@ -450,7 +468,7 @@ export function WorldMapPanel({
         </svg>
 
         {/* Interactive Visual Markers for Towns, Locations & Dungeons */}
-        {world.locations.map((loc) => {
+        {visibleLocations.map((loc) => {
           const isHere = loc.id === hero.location_id;
           const isSelected = loc.id === inspectedLoc?.id;
           const locked = hero.level < loc.minLevel;

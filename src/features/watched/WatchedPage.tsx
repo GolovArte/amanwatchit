@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   Bookmark,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -28,6 +29,7 @@ import { ApiError, api } from '../../api/client';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
 import { PosterImage } from '../../components/PosterImage';
+import { ReadingProgressControl } from '../../components/ReadingProgressControl';
 import { WatchedCollectionCard } from '../../components/WatchedCollectionCard';
 import { WatchedCollectionModal } from '../../components/WatchedCollectionModal';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
@@ -44,21 +46,26 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import {
   CATEGORY_LABELS,
+  getMediaDomainForEntry,
   getWatchStatusLabel,
   isGameEntry,
+  isReadingEntry,
   normalizeTitleCategory,
+  type ComicVineSearchResultDTO,
   type IgdbSearchResultDTO,
+  type MangaDexSearchResultDTO,
   type SiteCatalogTitleDTO,
   type TitleCategory,
   type TmdbSearchResultDTO,
   type WatchedCollectionDTO,
   type WatchedCollectionSortOrder,
   type WatchedEntryDTO,
+  type WatchedMediaDomain,
   type WatchedUserSummaryDTO,
   type WatchStatus,
 } from '../../types';
 
-type MediaDomain = 'video' | 'game';
+type MediaDomain = WatchedMediaDomain;
 
 const CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: string }> = [
   { value: 'all', label: 'Все категории' },
@@ -66,6 +73,12 @@ const CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: string }> =
   { value: 'series', label: 'Сериалы' },
   { value: 'cartoon', label: 'Мультфильмы / Аниме' },
   { value: 'other', label: 'Другое' },
+];
+
+const READING_CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: string }> = [
+  { value: 'all', label: 'Все категории' },
+  { value: 'manga', label: 'Манга' },
+  { value: 'comic', label: 'Комиксы' },
 ];
 
 const CAROUSEL_ORDER: WatchStatus[] = ['watched', 'watching', 'plan_to_watch'];
@@ -80,7 +93,8 @@ const TAB_BG_URLS: Record<WatchStatus, string> = {
   plan_to_watch: '/assets/aistudio/Peacemaker_-_Title_Card_36da1911.webp',
 };
 
-function getTabBgUrl(status: WatchStatus, isGames: boolean): string {
+function getTabBgUrl(status: WatchStatus, domainOrIsGames: MediaDomain | boolean): string {
+  const isGames = domainOrIsGames === true || domainOrIsGames === 'game';
   if (isGames) {
     if (status === 'watched') return COMPLETED_GAMES_BG_URL;
     if (status === 'watching') return PLAYING_GAMES_BG_URL;
@@ -97,7 +111,9 @@ function parseWatchTabParam(raw: string | null): WatchStatus {
 }
 
 function parseMediaDomainParam(raw: string | null): MediaDomain {
-  return raw === 'games' || raw === 'game' ? 'game' : 'video';
+  if (raw === 'games' || raw === 'game') return 'game';
+  if (raw === 'reading' || raw === 'manga' || raw === 'comics') return 'reading';
+  return 'video';
 }
 
 function getStatusIcon(status: WatchStatus) {
@@ -371,6 +387,7 @@ interface QuickAddToListMenuProps {
   fullWidth?: boolean;
   compactFullWidth?: boolean;
   isGame?: boolean;
+  mediaDomain?: MediaDomain;
 }
 
 function QuickAddToListMenu({
@@ -388,7 +405,9 @@ function QuickAddToListMenu({
   fullWidth = false,
   compactFullWidth = false,
   isGame = false,
+  mediaDomain,
 }: QuickAddToListMenuProps) {
+  const resolvedDomain: MediaDomain = mediaDomain ?? (isGame ? 'game' : 'video');
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -498,7 +517,7 @@ function QuickAddToListMenu({
               const Icon = getStatusIcon(statusKey);
               const isAlreadyHere = currentOwnStatus === statusKey;
               const isSavingThis = isPending && pendingStatus === statusKey;
-              const label = getWatchStatusLabel(statusKey, isGame);
+              const label = getWatchStatusLabel(statusKey, resolvedDomain);
               return (
                 <button
                   key={statusKey}
@@ -581,6 +600,7 @@ export function WatchedPage() {
     parseMediaDomainParam(searchParams.get('mode'))
   );
   const isGamesDomain = mediaDomain === 'game';
+  const isReadingDomain = mediaDomain === 'reading';
   const [activeStatus, setActiveStatus] = useState<WatchStatus>(() =>
     parseWatchTabParam(searchParams.get('tab'))
   );
@@ -683,12 +703,29 @@ export function WatchedPage() {
   const [igdbError, setIgdbError] = useState<string | null>(null);
   const [igdbHasSearched, setIgdbHasSearched] = useState(false);
   const igdbReqSeqRef = useRef(0);
+  const [selectedMangaDexItem, setSelectedMangaDexItem] =
+    useState<MangaDexSearchResultDTO | null>(null);
+  const [mangadexResults, setMangadexResults] = useState<MangaDexSearchResultDTO[]>([]);
+  const [mangadexSearching, setMangadexSearching] = useState(false);
+  const [mangadexError, setMangadexError] = useState<string | null>(null);
+  const [mangadexHasSearched, setMangadexHasSearched] = useState(false);
+  const mangadexReqSeqRef = useRef(0);
+  const [selectedComicVineItem, setSelectedComicVineItem] =
+    useState<ComicVineSearchResultDTO | null>(null);
+  const [comicvineResults, setComicvineResults] = useState<ComicVineSearchResultDTO[]>([]);
+  const [comicvineSearching, setComicvineSearching] = useState(false);
+  const [comicvineError, setComicvineError] = useState<string | null>(null);
+  const [comicvineHasSearched, setComicvineHasSearched] = useState(false);
+  const comicvineReqSeqRef = useRef(0);
   const titlePickerRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const addFormRef = useRef<HTMLFormElement | null>(null);
-  const [category, setCategory] = useState<TitleCategory>(() =>
-    parseMediaDomainParam(searchParams.get('mode')) === 'game' ? 'game' : 'movie'
-  );
+  const [category, setCategory] = useState<TitleCategory>(() => {
+    const initialDomain = parseMediaDomainParam(searchParams.get('mode'));
+    if (initialDomain === 'game') return 'game';
+    if (initialDomain === 'reading') return 'manga';
+    return 'movie';
+  });
   const [manualSeasonsCount, setManualSeasonsCount] = useState('');
   const [manualEpisodesCount, setManualEpisodesCount] = useState('');
   const [watchedDate, setWatchedDate] = useState(getCurrentMonthIso);
@@ -707,6 +744,8 @@ export function WatchedPage() {
           const next = new URLSearchParams(prev);
           if (nextDomain === 'game') {
             next.set('mode', 'games');
+          } else if (nextDomain === 'reading') {
+            next.set('mode', 'reading');
           } else {
             next.delete('mode');
           }
@@ -720,6 +759,8 @@ export function WatchedPage() {
       setSelectedSiteTitle(null);
       setSelectedTmdbItem(null);
       setSelectedIgdbItem(null);
+      setSelectedMangaDexItem(null);
+      setSelectedComicVineItem(null);
       setTitleQuery('');
       setPickerOpen(false);
       setTmdbResults([]);
@@ -728,7 +769,13 @@ export function WatchedPage() {
       setIgdbResults([]);
       setIgdbError(null);
       setIgdbHasSearched(false);
-      setCategory(nextDomain === 'game' ? 'game' : 'movie');
+      setMangadexResults([]);
+      setMangadexError(null);
+      setMangadexHasSearched(false);
+      setComicvineResults([]);
+      setComicvineError(null);
+      setComicvineHasSearched(false);
+      setCategory(nextDomain === 'game' ? 'game' : nextDomain === 'reading' ? 'manga' : 'movie');
       setManualSeasonsCount('');
       setManualEpisodesCount('');
     },
@@ -791,14 +838,87 @@ export function WatchedPage() {
     }
   }, []);
 
+  const runMangaDexSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      setMangadexResults([]);
+      setMangadexError(null);
+      setMangadexHasSearched(false);
+      setMangadexSearching(false);
+      return;
+    }
+    const reqId = ++mangadexReqSeqRef.current;
+    setMangadexSearching(true);
+    setMangadexError(null);
+    setMangadexHasSearched(true);
+    try {
+      const res = await api.searchMangaDex(q);
+      if (reqId !== mangadexReqSeqRef.current) return;
+      setMangadexResults(res.results);
+    } catch (err) {
+      if (reqId !== mangadexReqSeqRef.current) return;
+      setMangadexResults([]);
+      setMangadexError(err instanceof ApiError ? err.detail : 'Ошибка поиска в MangaDex.');
+    } finally {
+      if (reqId === mangadexReqSeqRef.current) {
+        setMangadexSearching(false);
+      }
+    }
+  }, []);
+
+  const runComicVineSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      setComicvineResults([]);
+      setComicvineError(null);
+      setComicvineHasSearched(false);
+      setComicvineSearching(false);
+      return;
+    }
+    const reqId = ++comicvineReqSeqRef.current;
+    setComicvineSearching(true);
+    setComicvineError(null);
+    setComicvineHasSearched(true);
+    try {
+      const res = await api.searchComicVine(q);
+      if (reqId !== comicvineReqSeqRef.current) return;
+      setComicvineResults(res.results);
+    } catch (err) {
+      if (reqId !== comicvineReqSeqRef.current) return;
+      setComicvineResults([]);
+      setComicvineError(err instanceof ApiError ? err.detail : 'Ошибка поиска в Comic Vine.');
+    } finally {
+      if (reqId === comicvineReqSeqRef.current) {
+        setComicvineSearching(false);
+      }
+    }
+  }, []);
+
+  const runReadingSearch = useCallback(
+    async (rawQuery: string) => {
+      await Promise.allSettled([runMangaDexSearch(rawQuery), runComicVineSearch(rawQuery)]);
+    },
+    [runMangaDexSearch, runComicVineSearch]
+  );
+
+  const hasSelectedExternalOrSite = Boolean(
+    selectedSiteTitle ||
+      selectedTmdbItem ||
+      selectedIgdbItem ||
+      selectedMangaDexItem ||
+      selectedComicVineItem
+  );
+
   useEffect(() => {
-    if (!showAddForm || selectedSiteTitle || selectedTmdbItem || selectedIgdbItem) {
+    if (!showAddForm || hasSelectedExternalOrSite) {
       return;
     }
     const q = titleQuery.trim();
     if (q.length < 2) {
       tmdbReqSeqRef.current += 1;
       igdbReqSeqRef.current += 1;
+      mangadexReqSeqRef.current += 1;
+      comicvineReqSeqRef.current += 1;
       setTmdbResults([]);
       setTmdbError(null);
       setTmdbHasSearched(false);
@@ -807,11 +927,21 @@ export function WatchedPage() {
       setIgdbError(null);
       setIgdbHasSearched(false);
       setIgdbSearching(false);
+      setMangadexResults([]);
+      setMangadexError(null);
+      setMangadexHasSearched(false);
+      setMangadexSearching(false);
+      setComicvineResults([]);
+      setComicvineError(null);
+      setComicvineHasSearched(false);
+      setComicvineSearching(false);
       return;
     }
     const timer = window.setTimeout(() => {
       if (isGamesDomain) {
         void runIgdbSearch(q);
+      } else if (isReadingDomain) {
+        void runReadingSearch(q);
       } else {
         void runTmdbSearch(q);
       }
@@ -819,13 +949,13 @@ export function WatchedPage() {
     return () => window.clearTimeout(timer);
   }, [
     showAddForm,
-    selectedSiteTitle,
-    selectedTmdbItem,
-    selectedIgdbItem,
+    hasSelectedExternalOrSite,
     titleQuery,
     isGamesDomain,
+    isReadingDomain,
     runTmdbSearch,
     runIgdbSearch,
+    runReadingSearch,
   ]);
 
   // Close unified title picker dropdown on outside click
@@ -936,16 +1066,16 @@ export function WatchedPage() {
   }, [selectedEntry]);
 
   const domainWatchedData = useMemo(
-    () => (watchedQuery.data ?? []).filter((e) => isGameEntry(e.category, e.title) === isGamesDomain),
-    [watchedQuery.data, isGamesDomain]
+    () => (watchedQuery.data ?? []).filter((e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain),
+    [watchedQuery.data, mediaDomain]
   );
 
   const allDomainWatchedEntries = useMemo(() => {
     const raw = isViewingAll
       ? (watchedQuery.data ?? [])
       : (allWatchedForDomainCountsQuery.data ?? watchedQuery.data ?? []);
-    return raw.filter((e) => isGameEntry(e.category, e.title) === isGamesDomain);
-  }, [isViewingAll, watchedQuery.data, allWatchedForDomainCountsQuery.data, isGamesDomain]);
+    return raw.filter((e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain);
+  }, [isViewingAll, watchedQuery.data, allWatchedForDomainCountsQuery.data, mediaDomain]);
 
   const domainCollections = useMemo(
     () => watchedCollectionsQuery.data ?? [],
@@ -968,9 +1098,9 @@ export function WatchedPage() {
       return domainWatchedData.filter((e) => e.added_by_user_id === user.id);
     }
     return (myAllWatchedQuery.data ?? []).filter(
-      (e) => isGameEntry(e.category, e.title) === isGamesDomain
+      (e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain
     );
-  }, [user?.id, isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, isGamesDomain]);
+  }, [user?.id, isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, mediaDomain]);
 
   const modalAvailableEntries = useMemo(() => {
     const source =
@@ -1078,7 +1208,7 @@ export function WatchedPage() {
       isViewingOwnList || isViewingAll
         ? domainWatchedData.filter((e) => e.added_by_user_id === user?.id)
         : (myAllWatchedQuery.data ?? []).filter(
-            (e) => isGameEntry(e.category, e.title) === isGamesDomain
+            (e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain
           );
 
     for (const item of source) {
@@ -1088,7 +1218,7 @@ export function WatchedPage() {
       byName.set(item.name.trim().toLowerCase(), item);
     }
     return { byTitleId, byName };
-  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, isGamesDomain]);
+  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, mediaDomain]);
 
   const getMyEntryForEntry = useCallback(
     (entry: WatchedEntryDTO): WatchedEntryDTO | null => {
@@ -1116,26 +1246,32 @@ export function WatchedPage() {
     const titleIds = new Set<number>();
     const tmdbIds = new Set<number>();
     const igdbIds = new Set<number>();
+    const mangadexIds = new Set<string>();
+    const comicvineIds = new Set<number>();
     const source =
       isViewingOwnList || isViewingAll
         ? domainWatchedData.filter((e) => e.added_by_user_id === user?.id)
         : (myAllWatchedQuery.data ?? []).filter(
-            (e) => isGameEntry(e.category, e.title) === isGamesDomain
+            (e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain
           );
 
     for (const item of source) {
       if (item.title_id) titleIds.add(item.title_id);
       if (item.title?.tmdb_id) tmdbIds.add(item.title.tmdb_id);
       if (item.title?.igdb_id) igdbIds.add(item.title.igdb_id);
+      if (item.title?.mangadex_id) mangadexIds.add(item.title.mangadex_id);
+      if (item.title?.comicvine_id) comicvineIds.add(item.title.comicvine_id);
     }
-    return { titleIds, tmdbIds, igdbIds };
-  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, isGamesDomain]);
+    return { titleIds, tmdbIds, igdbIds, mangadexIds, comicvineIds };
+  }, [isViewingOwnList, isViewingAll, domainWatchedData, myAllWatchedQuery.data, user?.id, mediaDomain]);
 
   const isSiteTitleInMyAnyList = useCallback(
     (item: SiteCatalogTitleDTO): boolean => {
       if (myAnyListIds.titleIds.has(item.id)) return true;
       if (item.title.tmdb_id && myAnyListIds.tmdbIds.has(item.title.tmdb_id)) return true;
       if (item.title.igdb_id && myAnyListIds.igdbIds.has(item.title.igdb_id)) return true;
+      if (item.title.mangadex_id && myAnyListIds.mangadexIds.has(item.title.mangadex_id)) return true;
+      if (item.title.comicvine_id && myAnyListIds.comicvineIds.has(item.title.comicvine_id)) return true;
       return false;
     },
     [myAnyListIds]
@@ -1143,8 +1279,8 @@ export function WatchedPage() {
 
   const siteTitles = siteTitlesQuery.data ?? [];
   const domainSiteTitles = useMemo(
-    () => siteTitles.filter((item) => isGameEntry(item.category, item.title) === isGamesDomain),
-    [siteTitles, isGamesDomain]
+    () => siteTitles.filter((item) => getMediaDomainForEntry(item.category, item.title) === mediaDomain),
+    [siteTitles, mediaDomain]
   );
   const trimmedTitleQuery = titleQuery.trim();
   const normalizedTitleQuery = trimmedTitleQuery.toLowerCase();
@@ -1215,6 +1351,36 @@ export function WatchedPage() {
     [igdbResults, matchedCatalogIgdbIds]
   );
 
+  const matchedCatalogMangaDexIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.mangadex_id) {
+        ids.add(item.title.mangadex_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredMangaDexResults = useMemo(
+    () => mangadexResults.filter((item) => !matchedCatalogMangaDexIds.has(item.mangadex_id)),
+    [mangadexResults, matchedCatalogMangaDexIds]
+  );
+
+  const matchedCatalogComicVineIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.comicvine_id) {
+        ids.add(item.title.comicvine_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredComicVineResults = useMemo(
+    () => comicvineResults.filter((item) => !matchedCatalogComicVineIds.has(item.comicvine_id)),
+    [comicvineResults, matchedCatalogComicVineIds]
+  );
+
   const resetFormState = useCallback(() => {
     setMovingEntry(null);
     setTitleQuery('');
@@ -1222,22 +1388,30 @@ export function WatchedPage() {
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTmdbResults([]);
     setTmdbError(null);
     setTmdbHasSearched(false);
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
     setRating(null);
     setRatingError(false);
     setNotes('');
-    setCategory(isGamesDomain ? 'game' : 'movie');
+    setCategory(isGamesDomain ? 'game' : isReadingDomain ? 'manga' : 'movie');
     setManualSeasonsCount('');
     setManualEpisodesCount('');
     setWatchedDate(getCurrentMonthIso());
     setIncludeWatchedDay(false);
     setShowAddForm(false);
-  }, [isGamesDomain]);
+  }, [isGamesDomain, isReadingDomain]);
 
   const createMutation = useMutation({
     mutationFn: api.createWatched,
@@ -1259,8 +1433,9 @@ export function WatchedPage() {
       }
       switchWatchStatus(created.watch_status);
       resetFormState();
-      const createdIsGame = isGameEntry(created.category, created.title);
-      const baseMsg = `«${created.name}» ${createdIsGame ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdIsGame)}».`;
+      const createdDomain = getMediaDomainForEntry(created.category, created.title);
+      const isFeminine = createdDomain === 'game' || created.category === 'manga';
+      const baseMsg = `«${created.name}» ${isFeminine ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdDomain)}».`;
       notify(formatWatchedRewardToast(baseMsg, created.reward), 'success');
     },
     onError: (err) => {
@@ -1302,8 +1477,9 @@ export function WatchedPage() {
         switchWatchStatus(updated.watch_status);
       }
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
-      const updatedIsGame = isGameEntry(updated.category, updated.title);
-      const baseMsg = `«${updated.name}» ${updatedIsGame ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedIsGame)}».`;
+      const updatedDomain = getMediaDomainForEntry(updated.category, updated.title);
+      const isFeminine = updatedDomain === 'game' || updated.category === 'manga';
+      const baseMsg = `«${updated.name}» ${isFeminine ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedDomain)}».`;
       notify(formatWatchedRewardToast(baseMsg, updated.reward), 'success');
     },
     onError: (err) => {
@@ -1590,6 +1766,8 @@ export function WatchedPage() {
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery('');
     setPickerOpen(false);
     setTmdbResults([]);
@@ -1598,9 +1776,15 @@ export function WatchedPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
     setRating(null);
     setNotes('');
-    setCategory(isGamesDomain ? 'game' : 'movie');
+    setCategory(isGamesDomain ? 'game' : isReadingDomain ? 'manga' : 'movie');
     setManualSeasonsCount('');
     setManualEpisodesCount('');
     setWatchedDate(getCurrentMonthIso());
@@ -1610,8 +1794,8 @@ export function WatchedPage() {
   };
 
   /**
-   * Opens the "Добавить в мой список просмотренного / пройденного" form pre-filled with the title
-   * being transferred from «Запланировано» or «Смотрю» / «Играю».
+   * Opens the "Добавить в мой список просмотренного / пройденного / прочитанного" form pre-filled
+   * with the title being transferred from «Запланировано» or «Смотрю» / «Играю» / «Читаю».
    */
   const handleStartMoveToWatched = (entry: WatchedEntryDTO) => {
     setSelectedEntry(null);
@@ -1640,6 +1824,8 @@ export function WatchedPage() {
 
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery(entry.name);
     setCategory(
       isGameEntry(entry.category, entry.title) ? 'game' : normalizeTitleCategory(entry.category)
@@ -1656,6 +1842,12 @@ export function WatchedPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
     setShowAddForm(true);
     scrollToAddForm();
   };
@@ -1664,6 +1856,8 @@ export function WatchedPage() {
     setSelectedSiteTitle(item);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery(item.title.name);
     setCategory(
       isGameEntry(item.category, item.title) ? 'game' : normalizeTitleCategory(item.category)
@@ -1675,6 +1869,12 @@ export function WatchedPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
   };
 
   const handleSelectTmdbItem = (item: TmdbSearchResultDTO) => {
@@ -1686,6 +1886,8 @@ export function WatchedPage() {
     setSelectedTmdbItem(item);
     setSelectedSiteTitle(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery(item.name);
     setPickerOpen(false);
     setTmdbResults([]);
@@ -1710,6 +1912,8 @@ export function WatchedPage() {
     setSelectedIgdbItem(item);
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery(item.name);
     setCategory('game');
     setPickerOpen(false);
@@ -1718,11 +1922,61 @@ export function WatchedPage() {
     setIgdbHasSearched(false);
   };
 
+  const handleSelectMangaDexItem = (item: MangaDexSearchResultDTO) => {
+    const existingSiteTitle = domainSiteTitles.find(
+      (t) => t.title.mangadex_id === item.mangadex_id
+    );
+    if (existingSiteTitle) {
+      handleSelectSiteTitle(existingSiteTitle);
+      return;
+    }
+    setSelectedMangaDexItem(item);
+    setSelectedComicVineItem(null);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery(item.name);
+    setCategory('manga');
+    setPickerOpen(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
+  };
+
+  const handleSelectComicVineItem = (item: ComicVineSearchResultDTO) => {
+    const existingSiteTitle = domainSiteTitles.find(
+      (t) => t.title.comicvine_id === item.comicvine_id
+    );
+    if (existingSiteTitle) {
+      handleSelectSiteTitle(existingSiteTitle);
+      return;
+    }
+    setSelectedComicVineItem(item);
+    setSelectedMangaDexItem(null);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setTitleQuery(item.name);
+    setCategory('comic');
+    setPickerOpen(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
+  };
+
   const handleClearTitleSelection = (focusInput = true) => {
     setMovingEntry(null);
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setTitleQuery('');
     setTmdbResults([]);
     setTmdbError(null);
@@ -1730,6 +1984,12 @@ export function WatchedPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangadexResults([]);
+    setMangadexError(null);
+    setMangadexHasSearched(false);
+    setComicvineResults([]);
+    setComicvineError(null);
+    setComicvineHasSearched(false);
     if (focusInput) {
       setPickerOpen(true);
       window.setTimeout(() => titleInputRef.current?.focus(), 0);
@@ -1741,13 +2001,15 @@ export function WatchedPage() {
     const requiresRating = Boolean(movingEntry) || formTargetStatus === 'watched';
     if (requiresRating && rating === null) {
       setRatingError(true);
-      const isGameSubmit = movingEntry
-        ? isGameEntry(movingEntry.category, movingEntry.title)
-        : isGamesDomain;
+      const submitDomain = movingEntry
+        ? getMediaDomainForEntry(movingEntry.category, movingEntry.title)
+        : mediaDomain;
       notify(
-        isGameSubmit
+        submitDomain === 'game'
           ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
-          : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+          : submitDomain === 'reading'
+            ? 'Поставьте оценку от 0.5 до 5 звёзд для прочитанного тайтла.'
+            : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
         'error'
       );
       return;
@@ -1757,9 +2019,15 @@ export function WatchedPage() {
     const ratingVal = requiresRating ? rating : null;
     const effectiveDate = formTargetStatus === 'watched' ? watchedDate : getCurrentMonthIso();
     const cleanedNotes = notes.trim() || undefined;
-    const effectiveCategory: TitleCategory = isGamesDomain ? 'game' : category;
+    const effectiveCategory: TitleCategory = isGamesDomain
+      ? 'game'
+      : isReadingDomain
+        ? category === 'comic'
+          ? 'comic'
+          : 'manga'
+        : category;
 
-    // Transferring an existing entry from «Запланировано» or «Смотрю»/«Играю» -> «Просмотрено»/«Пройдено»
+    // Transferring an existing entry -> «Просмотрено»/«Пройдено»/«Прочитано»
     if (movingEntry) {
       moveStatusMutation.mutate({
         entryId: movingEntry.id,
@@ -1802,6 +2070,26 @@ export function WatchedPage() {
       return;
     }
 
+    if (selectedMangaDexItem) {
+      createMutation.mutate({
+        mangadex_id: selectedMangaDexItem.mangadex_id,
+        media_type: 'manga',
+        ...commonPayload,
+        category: 'manga',
+      });
+      return;
+    }
+
+    if (selectedComicVineItem) {
+      createMutation.mutate({
+        comicvine_id: selectedComicVineItem.comicvine_id,
+        media_type: 'comic',
+        ...commonPayload,
+        category: 'comic',
+      });
+      return;
+    }
+
     if (selectedTmdbItem) {
       createMutation.mutate({
         tmdb_id: selectedTmdbItem.tmdb_id,
@@ -1815,7 +2103,9 @@ export function WatchedPage() {
       notify(
         isGamesDomain
           ? 'Выберите игру из каталога или IGDB либо введите название.'
-          : 'Выберите тайтл из каталога или TMDB либо введите название.',
+          : isReadingDomain
+            ? 'Выберите мангу или комикс из каталога, MangaDex или Comic Vine либо введите название.'
+            : 'Выберите тайтл из каталога или TMDB либо введите название.',
         'error'
       );
       return;
@@ -1827,6 +2117,16 @@ export function WatchedPage() {
         media_type: 'game',
         ...commonPayload,
         category: 'game',
+      });
+      return;
+    }
+
+    if (isReadingDomain) {
+      createMutation.mutate({
+        name: trimmedTitleQuery,
+        media_type: effectiveCategory === 'comic' ? 'comic' : 'manga',
+        ...commonPayload,
+        category: effectiveCategory === 'comic' ? 'comic' : 'manga',
       });
       return;
     }
@@ -2006,7 +2306,9 @@ export function WatchedPage() {
   }, [modalReviews]);
 
   const renderEntryCard = (entry: WatchedEntryDTO) => {
-    const entryIsGame = isGameEntry(entry.category, entry.title);
+    const entryDomain = getMediaDomainForEntry(entry.category, entry.title);
+    const entryIsGame = entryDomain === 'game';
+    const entryIsReading = entryDomain === 'reading';
     const releaseYear = entry.title?.release_date ? entry.title.release_date.slice(0, 4) : null;
     const canManage =
       user?.role === 'admin' || (user && user.id === entry.added_by_user_id);
@@ -2016,6 +2318,9 @@ export function WatchedPage() {
     const isMovingThis =
       moveStatusMutation.isPending && moveStatusMutation.variables?.entryId === entry.id;
     const platformsList = entry.title?.platforms ?? [];
+    const publisherName = entry.title?.publisher ?? null;
+    const totalIssuesCount = entry.title?.total_issues ?? null;
+    const authorsList = entry.title?.authors ?? [];
 
     return (
       <article
@@ -2031,7 +2336,7 @@ export function WatchedPage() {
         }}
         aria-label={`Открыть карточку «${entry.name}»`}
         className={`relative min-w-0 max-w-full hover:z-30 focus-within:z-30 p-3 sm:p-5 rounded-xl border border-white/[0.14] ${
-          getTabBgUrl(entry.watch_status, entryIsGame)
+          getTabBgUrl(entry.watch_status, entryDomain)
             ? 'bg-[#14141B]/30 backdrop-blur-md'
             : 'bg-[#16161D]/33 backdrop-blur-md'
         } hover:bg-[#14141B]/45 hover:border-[#D4A853]/45 focus:outline-none focus:border-[#D4A853] transition-colors flex gap-3 sm:gap-4 cursor-pointer text-left`}
@@ -2042,6 +2347,7 @@ export function WatchedPage() {
             alt={entry.name}
             compact
             isGame={entryIsGame}
+            isReading={entryIsReading}
           />
         </div>
 
@@ -2052,6 +2358,17 @@ export function WatchedPage() {
                 const hasYear = Boolean(releaseYear);
                 const hasRating = entry.watch_status === 'watched' && entry.rating !== null;
                 const hasPlatforms = entryIsGame && platformsList.length > 0;
+                const readingMeta = entryIsReading
+                  ? publisherName
+                    ? totalIssuesCount
+                      ? `${publisherName} · ${totalIssuesCount} вып.`
+                      : publisherName
+                    : authorsList.length > 0
+                      ? authorsList.slice(0, 2).join(', ')
+                      : totalIssuesCount
+                        ? `${totalIssuesCount} вып.`
+                        : null
+                  : null;
                 return (
                   <div className="flex flex-wrap items-center gap-y-0.5 gap-x-1.5 text-xs text-[#9A968E] min-w-0 flex-1">
                     <span className="hidden sm:inline leading-tight">
@@ -2092,6 +2409,22 @@ export function WatchedPage() {
                         </span>
                       </>
                     )}
+                    {readingMeta && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className={hasYear || hasRating ? 'inline' : 'hidden sm:inline'}
+                        >
+                          ·
+                        </span>
+                        <span
+                          title={readingMeta}
+                          className="text-[11px] text-[#9A968E] truncate max-w-full"
+                        >
+                          {readingMeta}
+                        </span>
+                      </>
+                    )}
                   </div>
                 );
               })()}
@@ -2124,6 +2457,7 @@ export function WatchedPage() {
             )}
 
             {!entryIsGame &&
+              !entryIsReading &&
               entry.watch_status !== 'watched' &&
               entry.title?.seasons &&
               entry.title.seasons.length > 0 && (
@@ -2146,6 +2480,32 @@ export function WatchedPage() {
                   }
                 />
               )}
+
+            {entryIsReading && entry.watch_status === 'watching' && (
+              <div className="mt-2.5">
+                <ReadingProgressControl
+                  category={entry.category}
+                  watchedSeason={entry.watched_season}
+                  watchedEpisode={entry.watched_episode}
+                  lastVolume={entry.title?.last_volume}
+                  lastChapter={entry.title?.last_chapter}
+                  totalIssues={entry.title?.total_issues}
+                  interactive={Boolean(canManage)}
+                  isUpdating={
+                    updateProgressMutation.isPending &&
+                    updateProgressMutation.variables?.entryId === entry.id
+                  }
+                  compact
+                  onSelectProgress={(watched_season, watched_episode) =>
+                    updateProgressMutation.mutate({
+                      entryId: entry.id,
+                      watched_season,
+                      watched_episode,
+                    })
+                  }
+                />
+              </div>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -2168,7 +2528,7 @@ export function WatchedPage() {
                     className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md border border-[#D4A853]/40 bg-[#D4A853]/12 text-[10px] sm:text-[11px] font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                   >
                     <Play className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
-                    <span className="truncate">{getWatchStatusLabel('watching', entryIsGame)}</span>
+                    <span className="truncate">{getWatchStatusLabel('watching', entryDomain)}</span>
                   </button>
                 )}
 
@@ -2179,7 +2539,7 @@ export function WatchedPage() {
                   className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md bg-[#D4A853] text-[#0B0B0E] text-[10px] sm:text-[11px] font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                 >
                   <CheckCircle2 className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
-                  <span className="truncate">{getWatchStatusLabel('watched', entryIsGame)}</span>
+                  <span className="truncate">{getWatchStatusLabel('watched', entryDomain)}</span>
                 </button>
 
                 {entry.watch_status === 'watching' && (
@@ -2195,7 +2555,7 @@ export function WatchedPage() {
                     className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md border border-white/12 bg-[#0B0B0E]/60 text-[10px] sm:text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap min-w-0"
                   >
                     <Bookmark className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
-                    <span className="truncate">{getWatchStatusLabel('plan_to_watch', entryIsGame)}</span>
+                    <span className="truncate">{getWatchStatusLabel('plan_to_watch', entryDomain)}</span>
                   </button>
                 )}
               </div>
@@ -2226,7 +2586,7 @@ export function WatchedPage() {
                     mode={isOwnEntry ? 'move' : 'add'}
                     currentOwnStatus={isOwnEntry ? entry.watch_status : myOwnStatus}
                     isPending={isOwnEntry ? isMovingThis : false}
-                    isGame={entryIsGame}
+                    mediaDomain={entryDomain}
                     compactFullWidth
                     showListOptions={isOwnEntry || isOtherUsersEntry}
                     lotStatus={entry.lot_status}
@@ -2304,11 +2664,17 @@ export function WatchedPage() {
       : activeStatus === 'watching'
         ? 'Добавить в «Играю»'
         : 'Добавить в «Запланировано»'
-    : activeStatus === 'watched'
-      ? 'Отметить просмотренным'
-      : activeStatus === 'watching'
-        ? 'Добавить в «Смотрю»'
-        : 'Добавить в список';
+    : isReadingDomain
+      ? activeStatus === 'watched'
+        ? 'Отметить прочитанным'
+        : activeStatus === 'watching'
+          ? 'Добавить в «Читаю»'
+          : 'Добавить в «Запланировано»'
+      : activeStatus === 'watched'
+        ? 'Отметить просмотренным'
+        : activeStatus === 'watching'
+          ? 'Добавить в «Смотрю»'
+          : 'Добавить в список';
 
   return (
     <>
@@ -2344,15 +2710,25 @@ export function WatchedPage() {
                 : activeStatus === 'watching'
                   ? 'Игры, которые участники проходят прямо сейчас. Переносите завершённые игры в «Пройдено» с оценкой и отзывом.'
                   : 'Игры в планах. В один клик переносите игры в «Играю» или сразу в «Пройдено» с оценкой и отзывом.'
-              : activeStatus === 'watched'
-                ? isViewingAll
-                  ? 'Списки просмотренных тайтлов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
-                  : isViewingOwnList
-                    ? 'Ваш личный архив просмотренных тайтлов. Нажмите на карточку, чтобы читать все отзывы участников.'
-                    : `Список просмотренного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
-                : activeStatus === 'watching'
-                  ? 'Тайтлы, которые участники смотрят прямо сейчас. Переносите завершённые тайтлы в «Просмотрено» с оценкой и отзывом.'
-                  : 'Планы на просмотр. В один клик переносите тайтлы в «Смотрю» или сразу в «Просмотрено» с оценкой и отзывом.'}
+              : isReadingDomain
+                ? activeStatus === 'watched'
+                  ? isViewingAll
+                    ? 'Списки прочитанной манги и комиксов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                    : isViewingOwnList
+                      ? 'Ваш личный архив прочитанной манги и комиксов. Нажмите на карточку, чтобы читать все отзывы участников.'
+                      : `Список прочитанного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                  : activeStatus === 'watching'
+                    ? 'Манга и комиксы, которые участники читают прямо сейчас. Отмечайте том, главу или выпуск и переносите завершённое в «Прочитано».'
+                    : 'Планы на чтение манги и комиксов. В один клик переносите тайтлы в «Читаю» или сразу в «Прочитано» с оценкой и отзывом.'
+                : activeStatus === 'watched'
+                  ? isViewingAll
+                    ? 'Списки просмотренных тайтлов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                    : isViewingOwnList
+                      ? 'Ваш личный архив просмотренных тайтлов. Нажмите на карточку, чтобы читать все отзывы участников.'
+                      : `Список просмотренного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                  : activeStatus === 'watching'
+                    ? 'Тайтлы, которые участники смотрят прямо сейчас. Переносите завершённые тайтлы в «Просмотрено» с оценкой и отзывом.'
+                    : 'Планы на просмотр. В один клик переносите тайтлы в «Смотрю» или сразу в «Просмотрено» с оценкой и отзывом.'}
           </p>
         </div>
 
@@ -2391,20 +2767,20 @@ export function WatchedPage() {
       {/* Watched Review Reward Progress Banner */}
       <WatchedRewardProgressBanner progress={rewardStatusQuery.data} />
 
-      {/* Top-Level Domain Switcher (Фильмы / Игры) + 3-Tab Status Switcher */}
+      {/* Top-Level Domain Switcher (Фильмы / Игры / Манга и комиксы) + 3-Tab Status Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Тип контента"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-[#D4A853]/30 w-full sm:w-auto"
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-[#D4A853]/30 w-full sm:w-auto"
         >
           <button
             type="button"
             role="tab"
-            aria-selected={!isGamesDomain}
+            aria-selected={mediaDomain === 'video'}
             onClick={() => switchMediaDomain('video')}
             className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              !isGamesDomain
+              mediaDomain === 'video'
                 ? 'bg-[#D4A853] text-[#0B0B0E]'
                 : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
             }`}
@@ -2426,11 +2802,31 @@ export function WatchedPage() {
             <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
             <span>Игры</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isReadingDomain}
+            onClick={() => switchMediaDomain('reading')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              isReadingDomain
+                ? 'bg-[#D4A853] text-[#0B0B0E]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>Манга и комиксы</span>
+          </button>
         </div>
 
         <div
           role="tablist"
-          aria-label={isGamesDomain ? 'Раздел списка игр' : 'Раздел списка просмотра'}
+          aria-label={
+            isGamesDomain
+              ? 'Раздел списка игр'
+              : isReadingDomain
+                ? 'Раздел списка чтения'
+                : 'Раздел списка просмотра'
+          }
           className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-white/15 w-full sm:w-auto"
         >
           {(
@@ -2442,7 +2838,7 @@ export function WatchedPage() {
           ).map(({ key, icon: Icon }) => {
             const isActive = activeStatus === key;
             const count = tabCounts[key];
-            const label = getWatchStatusLabel(key, isGamesDomain);
+            const label = getWatchStatusLabel(key, mediaDomain);
             return (
               <button
                 key={key}
@@ -2487,18 +2883,24 @@ export function WatchedPage() {
                     : formTargetStatus === 'watching'
                       ? 'Добавить в «Играю»'
                       : 'Добавить в «Запланировано»'
-                  : formTargetStatus === 'watched'
-                    ? 'Добавить в мой список просмотренного'
-                    : formTargetStatus === 'watching'
-                      ? 'Добавить в «Смотрю»'
-                      : 'Добавить в «Запланировано»'}
+                  : isReadingDomain
+                    ? formTargetStatus === 'watched'
+                      ? 'Добавить в мой список прочитанного'
+                      : formTargetStatus === 'watching'
+                        ? 'Добавить в «Читаю»'
+                        : 'Добавить в «Запланировано»'
+                    : formTargetStatus === 'watched'
+                      ? 'Добавить в мой список просмотренного'
+                      : formTargetStatus === 'watching'
+                        ? 'Добавить в «Смотрю»'
+                        : 'Добавить в «Запланировано»'}
               </h2>
               {movingEntry && (
                 <span className="text-xs font-medium text-[#D4A853]">
                   Перенос из «
                   {getWatchStatusLabel(
                     movingEntry.watch_status,
-                    isGameEntry(movingEntry.category, movingEntry.title)
+                    getMediaDomainForEntry(movingEntry.category, movingEntry.title)
                   )}
                   »
                 </span>
@@ -2519,7 +2921,9 @@ export function WatchedPage() {
               >
                 {isGamesDomain
                   ? 'Игра — выберите из каталога сайта или найдите в IGDB'
-                  : 'Тайтл — выберите из каталога сайта или найдите в TMDB'}
+                  : isReadingDomain
+                    ? 'Манга или комикс — выберите из каталога сайта или найдите одновременно в MangaDex и Comic Vine'
+                    : 'Тайтл — выберите из каталога сайта или найдите в TMDB'}
               </label>
 
               <div className="flex gap-2">
@@ -2533,12 +2937,12 @@ export function WatchedPage() {
                     maxLength={200}
                     value={titleQuery}
                     onFocus={() => {
-                      if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                      if (!hasSelectedExternalOrSite) {
                         setPickerOpen(true);
                       }
                     }}
                     onClick={() => {
-                      if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                      if (!hasSelectedExternalOrSite) {
                         setPickerOpen(true);
                       }
                     }}
@@ -2548,6 +2952,8 @@ export function WatchedPage() {
                       if (selectedSiteTitle) setSelectedSiteTitle(null);
                       if (selectedTmdbItem) setSelectedTmdbItem(null);
                       if (selectedIgdbItem) setSelectedIgdbItem(null);
+                      if (selectedMangaDexItem) setSelectedMangaDexItem(null);
+                      if (selectedComicVineItem) setSelectedComicVineItem(null);
                       setPickerOpen(true);
                     }}
                     onKeyDown={(e) => {
@@ -2555,17 +2961,14 @@ export function WatchedPage() {
                         setPickerOpen(false);
                         return;
                       }
-                      if (
-                        e.key === 'Enter' &&
-                        !selectedSiteTitle &&
-                        !selectedTmdbItem &&
-                        !selectedIgdbItem
-                      ) {
+                      if (e.key === 'Enter' && !hasSelectedExternalOrSite) {
                         e.preventDefault();
                         setPickerOpen(true);
                         if (titleQuery.trim().length >= 2) {
                           if (isGamesDomain) {
                             void runIgdbSearch(titleQuery);
+                          } else if (isReadingDomain) {
+                            void runReadingSearch(titleQuery);
                           } else {
                             void runTmdbSearch(titleQuery);
                           }
@@ -2575,12 +2978,14 @@ export function WatchedPage() {
                     placeholder={
                       isGamesDomain
                         ? 'Нажмите, чтобы открыть каталог игр сайта, или введите название для поиска в IGDB...'
-                        : 'Нажмите, чтобы открыть каталог сайта, или введите название для поиска...'
+                        : isReadingDomain
+                          ? 'Нажмите, чтобы открыть каталог, или введите название для поиска в MangaDex и Comic Vine...'
+                          : 'Нажмите, чтобы открыть каталог сайта, или введите название для поиска...'
                     }
                     className="w-full pl-9 pr-9 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                   />
 
-                  {titleQuery || selectedSiteTitle || selectedTmdbItem || selectedIgdbItem ? (
+                  {titleQuery || hasSelectedExternalOrSite ? (
                     <button
                       type="button"
                       onClick={() => handleClearTitleSelection(true)}
@@ -2608,32 +3013,41 @@ export function WatchedPage() {
                   )}
                 </div>
 
-                {!selectedSiteTitle &&
-                  !selectedTmdbItem &&
-                  !selectedIgdbItem &&
-                  trimmedTitleQuery.length >= 2 && (
-                    <button
-                      type="button"
-                      disabled={isGamesDomain ? igdbSearching : tmdbSearching}
-                      onClick={() => {
-                        setPickerOpen(true);
-                        if (isGamesDomain) {
-                          void runIgdbSearch(titleQuery);
-                        } else {
-                          void runTmdbSearch(titleQuery);
-                        }
-                      }}
-                      className="px-3.5 py-2 rounded-lg border border-white/12 bg-[#1D1D24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {isGamesDomain
+                {!hasSelectedExternalOrSite && trimmedTitleQuery.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={
+                      isGamesDomain
                         ? igdbSearching
+                        : isReadingDomain
+                          ? mangadexSearching && comicvineSearching
+                          : tmdbSearching
+                    }
+                    onClick={() => {
+                      setPickerOpen(true);
+                      if (isGamesDomain) {
+                        void runIgdbSearch(titleQuery);
+                      } else if (isReadingDomain) {
+                        void runReadingSearch(titleQuery);
+                      } else {
+                        void runTmdbSearch(titleQuery);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-white/12 bg-[#1D1D24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isGamesDomain
+                      ? igdbSearching
+                        ? 'Ищем...'
+                        : 'IGDB'
+                      : isReadingDomain
+                        ? mangadexSearching || comicvineSearching
                           ? 'Ищем...'
-                          : 'IGDB'
+                          : 'Найти'
                         : tmdbSearching
                           ? 'Ищем...'
                           : 'TMDB'}
-                    </button>
-                  )}
+                  </button>
+                )}
               </div>
 
               {/* Selected Site Catalog Title Info Card */}
@@ -2645,6 +3059,7 @@ export function WatchedPage() {
                       alt={selectedSiteTitle.title.name}
                       compact
                       isGame={isGameEntry(selectedSiteTitle.category, selectedSiteTitle.title)}
+                      isReading={isReadingEntry(selectedSiteTitle.category, selectedSiteTitle.title)}
                     />
                   </div>
                   <div className="flex-1 min-w-0 space-y-1">
@@ -2891,14 +3306,167 @@ export function WatchedPage() {
                 </div>
               )}
 
-              {/* Unified Dropdown: Site Catalog on click, or Site Catalog + TMDB/IGDB when typing */}
-              {pickerOpen && !selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem && (
+              {/* Selected MangaDex Manga Info Card */}
+              {!selectedSiteTitle && selectedMangaDexItem && (
+                <div className="p-3.5 sm:p-4 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3.5 items-start">
+                  <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                    <PosterImage
+                      src={selectedMangaDexItem.poster_url}
+                      alt={selectedMangaDexItem.name}
+                      compact
+                      isReading
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#D4A853]">Из базы MangaDex</span>
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#9A968E]">Манга</span>
+                      {selectedMangaDexItem.release_date && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            {selectedMangaDexItem.release_date.slice(0, 4)}
+                          </span>
+                        </>
+                      )}
+                      {selectedMangaDexItem.last_chapter && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            Гл. {selectedMangaDexItem.last_chapter}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                      {selectedMangaDexItem.name}
+                    </p>
+
+                    {selectedMangaDexItem.original_name &&
+                      selectedMangaDexItem.original_name !== selectedMangaDexItem.name && (
+                        <p className="text-xs text-[#68655F] truncate">
+                          {selectedMangaDexItem.original_name}
+                        </p>
+                      )}
+
+                    {selectedMangaDexItem.authors.length > 0 && (
+                      <p className="text-[11px] text-[#D4A853]/85 truncate">
+                        Авторы: {selectedMangaDexItem.authors.join(', ')}
+                      </p>
+                    )}
+
+                    {selectedMangaDexItem.genres.length > 0 && (
+                      <p className="text-[11px] text-[#9A968E] truncate">
+                        {selectedMangaDexItem.genres.join(', ')}
+                      </p>
+                    )}
+
+                    {selectedMangaDexItem.overview && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedMangaDexItem.overview}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleClearTitleSelection(true)}
+                    aria-label="Снять выбор из MangaDex"
+                    className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Selected Comic Vine Comic Info Card */}
+              {!selectedSiteTitle && selectedComicVineItem && (
+                <div className="p-3.5 sm:p-4 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3.5 items-start">
+                  <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                    <PosterImage
+                      src={selectedComicVineItem.poster_url}
+                      alt={selectedComicVineItem.name}
+                      compact
+                      isReading
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#D4A853]">Из базы Comic Vine</span>
+                      <span className="text-[#68655F]" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[#9A968E]">Комикс</span>
+                      {selectedComicVineItem.release_date && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            {selectedComicVineItem.release_date.slice(0, 4)}
+                          </span>
+                        </>
+                      )}
+                      {selectedComicVineItem.total_issues !== null && (
+                        <>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-[#9A968E]">
+                            Выпусков: {selectedComicVineItem.total_issues}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                      {selectedComicVineItem.name}
+                    </p>
+
+                    {selectedComicVineItem.publisher && (
+                      <p className="text-[11px] text-[#D4A853]/85 truncate">
+                        Издатель: {selectedComicVineItem.publisher}
+                      </p>
+                    )}
+
+                    {selectedComicVineItem.overview && (
+                      <p className="text-xs text-[#D4D0C8] leading-relaxed line-clamp-2 pt-0.5">
+                        {selectedComicVineItem.overview}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleClearTitleSelection(true)}
+                    aria-label="Снять выбор из Comic Vine"
+                    className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Unified Dropdown: Site Catalog on click, or Site Catalog + TMDB / IGDB / (MangaDex + Comic Vine) when typing */}
+              {pickerOpen && !hasSelectedExternalOrSite && (
                 <div className="rounded-xl border border-white/12 bg-[#0B0B0E] shadow-2xl overflow-hidden">
                   {trimmedTitleQuery.length === 0 ? (
                     <>
                       <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
-                          {isGamesDomain ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                          {isGamesDomain
+                            ? 'Игры в каталоге сайта'
+                            : isReadingDomain
+                              ? 'Манга и комиксы в каталоге сайта'
+                              : 'Каталог сайта'}
                         </span>
                         <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
                           {siteCatalogForPicker.length}
@@ -2914,10 +3482,14 @@ export function WatchedPage() {
                           {domainSiteTitles.length > 0
                             ? isGamesDomain
                               ? 'Все игры из каталога сайта уже добавлены в ваши списки. Введите название для поиска в IGDB или добавления вручную.'
-                              : 'Все тайтлы из каталога сайта уже добавлены в ваши списки. Введите название для поиска в TMDB или добавления вручную.'
+                              : isReadingDomain
+                                ? 'Вся манга и комиксы из каталога сайта уже добавлены в ваши списки. Введите название для поиска в MangaDex и Comic Vine или добавления вручную.'
+                                : 'Все тайтлы из каталога сайта уже добавлены в ваши списки. Введите название для поиска в TMDB или добавления вручную.'
                             : isGamesDomain
                               ? 'В каталоге сайта пока нет игр. Начните вводить название для поиска в IGDB или добавления вручную.'
-                              : 'Каталог сайта пока пуст. Начните вводить название для поиска в TMDB или добавления вручную.'}
+                              : isReadingDomain
+                                ? 'В каталоге сайта пока нет манги и комиксов. Начните вводить название для поиска одновременно в MangaDex и Comic Vine.'
+                                : 'Каталог сайта пока пуст. Начните вводить название для поиска в TMDB или добавления вручную.'}
                         </div>
                       ) : (
                         <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.06]">
@@ -2934,6 +3506,7 @@ export function WatchedPage() {
                                   alt={item.title.name}
                                   compact
                                   isGame={isGamesDomain}
+                                  isReading={isReadingDomain}
                                 />
                               </div>
                               <div className="flex-1 min-w-0">
@@ -2968,6 +3541,12 @@ export function WatchedPage() {
                                         </span>
                                       </>
                                     )}
+                                  {isReadingDomain && item.title.publisher && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">{item.title.publisher}</span>
+                                    </>
+                                  )}
                                   {item.lot_status === 'in_lots' && item.coins_total > 0 && (
                                     <>
                                       <span aria-hidden="true">·</span>
@@ -3001,7 +3580,9 @@ export function WatchedPage() {
                       <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
                         {isGamesDomain
                           ? 'Нажмите на игру из списка или начните вводить название для поиска по каталогу сайта и в базе IGDB.'
-                          : 'Нажмите на тайтл из списка или начните вводить буквы для поиска по каталогу сайта и в базе TMDB.'}
+                          : isReadingDomain
+                            ? 'Нажмите на тайтл из списка или начните вводить название для одновременного поиска в MangaDex и Comic Vine.'
+                            : 'Нажмите на тайтл из списка или начните вводить буквы для поиска по каталогу сайта и в базе TMDB.'}
                       </div>
                     </>
                   ) : (
@@ -3009,7 +3590,11 @@ export function WatchedPage() {
                       {/* Typing Mode — Part 1: Site Catalog Search */}
                       <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
-                          {isGamesDomain ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                          {isGamesDomain
+                            ? 'Игры в каталоге сайта'
+                            : isReadingDomain
+                              ? 'Манга и комиксы в каталоге сайта'
+                              : 'Каталог сайта'}
                         </span>
                         <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
                           {matchingSiteTitles.length}
@@ -3039,6 +3624,7 @@ export function WatchedPage() {
                                   alt={item.title.name}
                                   compact
                                   isGame={isGamesDomain}
+                                  isReading={isReadingDomain}
                                 />
                               </div>
                               <div className="flex-1 min-w-0">
@@ -3073,6 +3659,12 @@ export function WatchedPage() {
                                         </span>
                                       </>
                                     )}
+                                  {isReadingDomain && item.title.publisher && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">{item.title.publisher}</span>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                               {item.lot_status === 'winner' ? (
@@ -3095,7 +3687,7 @@ export function WatchedPage() {
                         </div>
                       )}
 
-                      {/* Typing Mode — Part 2: External Search (IGDB for Games, TMDB for Films) */}
+                      {/* Typing Mode — Part 2: External Search (IGDB for Games, MangaDex + Comic Vine stacked for Reading, TMDB for Films) */}
                       {isGamesDomain ? (
                         <>
                           <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
@@ -3185,6 +3777,185 @@ export function WatchedPage() {
                           <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
                             Выберите игру из каталога сайта или из IGDB, либо нажмите «Сохранить»,
                             чтобы добавить вручную.
+                          </div>
+                        </>
+                      ) : isReadingDomain ? (
+                        <>
+                          {/* Stacked Result Group 1: Manga · MangaDex */}
+                          <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                              Манга · MangaDex
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                              {mangadexSearching
+                                ? 'Поиск...'
+                                : trimmedTitleQuery.length < 2
+                                  ? 'от 2 символов'
+                                  : filteredMangaDexResults.length}
+                            </span>
+                          </div>
+
+                          {trimmedTitleQuery.length < 2 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              Введите минимум 2 символа для поиска в MangaDex.
+                            </div>
+                          ) : mangadexSearching ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                              Ищем мангу в MangaDex...
+                            </div>
+                          ) : mangadexError ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                              {mangadexError}
+                            </div>
+                          ) : mangadexHasSearched && filteredMangaDexResults.length === 0 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              {mangadexResults.length > 0
+                                ? 'Вся найденная манга уже показана в каталоге сайта выше.'
+                                : 'В MangaDex совпадений не найдено.'}
+                            </div>
+                          ) : (
+                            <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredMangaDexResults.map((item) => (
+                                <button
+                                  key={`md-${item.mangadex_id}`}
+                                  type="button"
+                                  onClick={() => handleSelectMangaDexItem(item)}
+                                  className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                >
+                                  <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                    <PosterImage
+                                      src={item.poster_url}
+                                      alt={item.name}
+                                      compact
+                                      isReading
+                                    />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                      {item.name}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                      <span>Манга</span>
+                                      {item.release_date && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">
+                                            {item.release_date.slice(0, 4)}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.authors.length > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="truncate">
+                                            {item.authors.slice(0, 2).join(', ')}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.genres.length > 0 && item.authors.length === 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="truncate">
+                                            {item.genres.slice(0, 3).join(', ')}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Stacked Result Group 2: Comics · Comic Vine */}
+                          <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                              Комиксы · Comic Vine
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                              {comicvineSearching
+                                ? 'Поиск...'
+                                : trimmedTitleQuery.length < 2
+                                  ? 'от 2 символов'
+                                  : filteredComicVineResults.length}
+                            </span>
+                          </div>
+
+                          {trimmedTitleQuery.length < 2 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              Введите минимум 2 символа для поиска в Comic Vine.
+                            </div>
+                          ) : comicvineSearching ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                              Ищем серии комиксов в Comic Vine...
+                            </div>
+                          ) : comicvineError ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                              {comicvineError}
+                            </div>
+                          ) : comicvineHasSearched && filteredComicVineResults.length === 0 ? (
+                            <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                              {comicvineResults.length > 0
+                                ? 'Все найденные серии комиксов уже показаны в каталоге сайта выше.'
+                                : 'В Comic Vine совпадений не найдено.'}
+                            </div>
+                          ) : (
+                            <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.06]">
+                              {filteredComicVineResults.map((item) => (
+                                <button
+                                  key={`cv-${item.comicvine_id}`}
+                                  type="button"
+                                  onClick={() => handleSelectComicVineItem(item)}
+                                  className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                >
+                                  <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                    <PosterImage
+                                      src={item.poster_url}
+                                      alt={item.name}
+                                      compact
+                                      isReading
+                                    />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                      {item.name}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                      <span>Комикс</span>
+                                      {item.publisher && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="truncate">{item.publisher}</span>
+                                        </>
+                                      )}
+                                      {item.release_date && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">
+                                            {item.release_date.slice(0, 4)}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.total_issues !== null && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums text-[#D4A853]">
+                                            {item.total_issues} вып.
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
+                            Выберите тайтл из каталога, MangaDex или Comic Vine, либо нажмите
+                            «Сохранить», чтобы добавить вручную.
                           </div>
                         </>
                       ) : (
@@ -3288,16 +4059,19 @@ export function WatchedPage() {
                   onChange={(e) => setCategory(e.target.value as TitleCategory)}
                   className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
                 >
-                  {CATEGORY_OPTIONS.filter((o) => o.value !== 'all').map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  {(isReadingDomain ? READING_CATEGORY_OPTIONS : CATEGORY_OPTIONS)
+                    .filter((o) => o.value !== 'all')
+                    .map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                 </select>
               </div>
             )}
 
             {!isGamesDomain &&
+              !isReadingDomain &&
               formTargetStatus !== 'watched' &&
               !selectedSiteTitle &&
               !selectedTmdbItem &&
@@ -3356,9 +4130,13 @@ export function WatchedPage() {
                         ? includeWatchedDay
                           ? 'Дата прохождения'
                           : 'Месяц прохождения'
-                        : includeWatchedDay
-                          ? 'Дата просмотра'
-                          : 'Месяц просмотра'}
+                        : isReadingDomain
+                          ? includeWatchedDay
+                            ? 'Дата прочтения'
+                            : 'Месяц прочтения'
+                          : includeWatchedDay
+                            ? 'Дата просмотра'
+                            : 'Месяц просмотра'}
                     </label>
                     <button
                       type="button"
@@ -3412,7 +4190,7 @@ export function WatchedPage() {
                   />
                   {ratingError && (
                     <p className="mt-1 text-[11px] text-[#FCA5A5]">
-                      Укажите оценку для раздела «{isGamesDomain ? 'Пройдено' : 'Просмотрено'}».
+                      Укажите оценку для раздела «{getWatchStatusLabel('watched', mediaDomain)}».
                     </p>
                   )}
                 </div>
@@ -3430,7 +4208,9 @@ export function WatchedPage() {
                     : formTargetStatus === 'watching'
                       ? isGamesDomain
                         ? 'Заметка о прохождении (необязательно)'
-                        : 'Заметка о просмотре (необязательно)'
+                        : isReadingDomain
+                          ? 'Заметка о чтении (необязательно)'
+                          : 'Заметка о просмотре (необязательно)'
                       : 'Заметка (необязательно)'}
                 </label>
                 <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
@@ -3450,11 +4230,17 @@ export function WatchedPage() {
                       : formTargetStatus === 'watching'
                         ? 'На каком этапе остановились или первые впечатления...'
                         : 'Почему хотите сыграть в эту игру...'
-                    : formTargetStatus === 'watched'
-                      ? 'Поделитесь впечатлениями после просмотра...'
-                      : formTargetStatus === 'watching'
-                        ? 'На какой серии остановились или первые впечатления...'
-                        : 'Почему хотите посмотреть этот тайтл...'
+                    : isReadingDomain
+                      ? formTargetStatus === 'watched'
+                        ? 'Поделитесь впечатлениями после прочтения...'
+                        : formTargetStatus === 'watching'
+                          ? 'На какой главе или выпуске остановились, первые впечатления...'
+                          : 'Почему хотите прочитать эту мангу или комикс...'
+                      : formTargetStatus === 'watched'
+                        ? 'Поделитесь впечатлениями после просмотра...'
+                        : formTargetStatus === 'watching'
+                          ? 'На какой серии остановились или первые впечатления...'
+                          : 'Почему хотите посмотреть этот тайтл...'
                 }
                 className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
               />
@@ -3482,11 +4268,7 @@ export function WatchedPage() {
               disabled={
                 createMutation.isPending ||
                 moveStatusMutation.isPending ||
-                (!movingEntry &&
-                  !selectedSiteTitle &&
-                  !selectedTmdbItem &&
-                  !selectedIgdbItem &&
-                  !trimmedTitleQuery)
+                (!movingEntry && !hasSelectedExternalOrSite && !trimmedTitleQuery)
               }
               className="px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 cursor-pointer"
             >
@@ -3495,7 +4277,9 @@ export function WatchedPage() {
                 : movingEntry
                   ? isGamesDomain
                     ? 'Перенести в пройдено'
-                    : 'Перенести в просмотрено'
+                    : isReadingDomain
+                      ? 'Перенести в прочитано'
+                      : 'Перенести в просмотрено'
                   : 'Сохранить'}
             </button>
           </div>
@@ -3571,7 +4355,7 @@ export function WatchedPage() {
                 onChange={(e) => setCategoryFilter(e.target.value as TitleCategory | 'all')}
                 className="px-3 py-2 rounded-lg bg-[#141419] border border-white/10 text-xs text-[#F5F3EE] focus:border-[#D4A853]"
               >
-                {CATEGORY_OPTIONS.map((opt) => (
+                {(isReadingDomain ? READING_CATEGORY_OPTIONS : CATEGORY_OPTIONS).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -3587,8 +4371,8 @@ export function WatchedPage() {
         {/* Background Layer 2 (furthest behind) */}
         {(() => {
           const Back2Icon = getStatusIcon(thirdPeekStatus);
-          const bgUrl = getTabBgUrl(thirdPeekStatus, isGamesDomain);
-          const thirdLabel = getWatchStatusLabel(thirdPeekStatus, isGamesDomain);
+          const bgUrl = getTabBgUrl(thirdPeekStatus, mediaDomain);
+          const thirdLabel = getWatchStatusLabel(thirdPeekStatus, mediaDomain);
           return (
             <button
               key={`peek2-${thirdPeekStatus}-${carouselAnimKey}`}
@@ -3633,8 +4417,8 @@ export function WatchedPage() {
           const Back1Icon = getStatusIcon(nextPeekStatus);
           const back1Items = entriesByStatus[nextPeekStatus];
           const previewNames = back1Items.slice(0, 3).map((item) => item.name);
-          const bgUrl = getTabBgUrl(nextPeekStatus, isGamesDomain);
-          const nextLabel = getWatchStatusLabel(nextPeekStatus, isGamesDomain);
+          const bgUrl = getTabBgUrl(nextPeekStatus, mediaDomain);
+          const nextLabel = getWatchStatusLabel(nextPeekStatus, mediaDomain);
           return (
             <button
               key={`peek1-${nextPeekStatus}-${carouselAnimKey}`}
@@ -3693,6 +4477,7 @@ export function WatchedPage() {
                           alt=""
                           compact
                           isGame={isGamesDomain}
+                          isReading={isReadingDomain}
                         />
                       </div>
                       <span className="text-[11px] text-[#9A968E] truncate">{preview.name}</span>
@@ -3709,7 +4494,7 @@ export function WatchedPage() {
           (() => {
             const ExitIcon = getStatusIcon(exitingStatus);
             const exitEntries = filterEntriesForStatus(exitingStatus);
-            const bgUrl = getTabBgUrl(exitingStatus, isGamesDomain);
+            const bgUrl = getTabBgUrl(exitingStatus, mediaDomain);
             return (
               <div
                 key={`exit-${exitingStatus}-${carouselAnimKey}`}
@@ -3734,7 +4519,7 @@ export function WatchedPage() {
                     <div className="flex items-center gap-2.5">
                       <ExitIcon className="w-4 h-4 text-[#D4A853]" />
                       <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE]">
-                        {getWatchStatusLabel(exitingStatus, isGamesDomain)}
+                        {getWatchStatusLabel(exitingStatus, mediaDomain)}
                       </h2>
                       <span className="font-mono text-xs tabular-nums text-[#9A968E]">
                         {tabCounts[exitingStatus]}
@@ -3761,8 +4546,8 @@ export function WatchedPage() {
         {(() => {
           const ActiveIcon = getStatusIcon(activeStatus);
           const groupedUserSections = groupEntriesByUser(filteredEntries);
-          const bgUrl = getTabBgUrl(activeStatus, isGamesDomain);
-          const activeStatusLabel = getWatchStatusLabel(activeStatus, isGamesDomain);
+          const bgUrl = getTabBgUrl(activeStatus, mediaDomain);
+          const activeStatusLabel = getWatchStatusLabel(activeStatus, mediaDomain);
           return (
             <div
               key={`active-${activeStatus}-${carouselAnimKey}`}
@@ -3855,11 +4640,17 @@ export function WatchedPage() {
                             : activeStatus === 'watching'
                               ? 'В разделе «Играю» пока нет игр'
                               : 'В разделе «Запланировано» пока нет игр'
-                          : activeStatus === 'watched'
-                            ? 'Список просмотренного пока пуст'
-                            : activeStatus === 'watching'
-                              ? 'В разделе «Смотрю» пока нет тайтлов'
-                              : 'В разделе «Запланировано» пока нет тайтлов'
+                          : isReadingDomain
+                            ? activeStatus === 'watched'
+                              ? 'Список прочитанного пока пуст'
+                              : activeStatus === 'watching'
+                                ? 'В разделе «Читаю» пока нет манги и комиксов'
+                                : 'В разделе «Запланировано» пока нет манги и комиксов'
+                            : activeStatus === 'watched'
+                              ? 'Список просмотренного пока пуст'
+                              : activeStatus === 'watching'
+                                ? 'В разделе «Смотрю» пока нет тайтлов'
+                                : 'В разделе «Запланировано» пока нет тайтлов'
                         : isViewingOwnList
                           ? isGamesDomain
                             ? activeStatus === 'watched'
@@ -3867,11 +4658,17 @@ export function WatchedPage() {
                               : activeStatus === 'watching'
                                 ? 'Вы пока не отметили игры в «Играю»'
                                 : 'В вашем разделе «Запланировано» пока нет игр'
-                            : activeStatus === 'watched'
-                              ? 'Ваш список просмотренного пока пуст'
-                              : activeStatus === 'watching'
-                                ? 'Вы пока не отметили тайтлы в «Смотрю»'
-                                : 'В вашем разделе «Запланировано» пока пусто'
+                            : isReadingDomain
+                              ? activeStatus === 'watched'
+                                ? 'Ваш список прочитанного пока пуст'
+                                : activeStatus === 'watching'
+                                  ? 'Вы пока не отметили тайтлы в «Читаю»'
+                                  : 'В вашем разделе «Запланировано» пока нет манги и комиксов'
+                              : activeStatus === 'watched'
+                                ? 'Ваш список просмотренного пока пуст'
+                                : activeStatus === 'watching'
+                                  ? 'Вы пока не отметили тайтлы в «Смотрю»'
+                                  : 'В вашем разделе «Запланировано» пока пусто'
                           : `У пользователя ${selectedUser?.username ?? ''} в разделе «${activeStatusLabel}» пока пусто`}
                     </p>
                     <p className="text-sm text-[#9A968E] max-w-md mx-auto">
@@ -3883,13 +4680,21 @@ export function WatchedPage() {
                           : activeStatus === 'watching'
                             ? 'Добавляйте сюда игры, которые проходите сейчас, или переносите их из «Запланировано».'
                             : 'Сохраняйте интересные игры на будущее и в один клик переносите их в «Играю» или «Пройдено».'
-                        : activeStatus === 'watched'
-                          ? isViewingAll || isViewingOwnList
-                            ? 'Отмечайте фильмы, сериалы и аниме после просмотра, выставляйте оценки и оставляйте отзывы.'
-                            : 'Выберите другого участника из списка выше или добавьте просмотренный тайтл в свой профиль.'
-                          : activeStatus === 'watching'
-                            ? 'Добавляйте сюда то, что смотрите сейчас, или переносите тайтлы из «Запланировано».'
-                            : 'Сохраняйте интересные тайтлы на будущее и в один клик переносите их в «Смотрю» или «Просмотрено».'}
+                        : isReadingDomain
+                          ? activeStatus === 'watched'
+                            ? isViewingAll || isViewingOwnList
+                              ? 'Отмечайте прочитанную мангу и комиксы из MangaDex и Comic Vine, выставляйте оценки и оставляйте отзывы.'
+                              : 'Выберите другого участника из списка выше или добавьте прочитанный тайтл в свой профиль.'
+                            : activeStatus === 'watching'
+                              ? 'Добавляйте сюда мангу и комиксы, которые читаете сейчас, и отмечайте том, главу или выпуск.'
+                              : 'Сохраняйте интересную мангу и комиксы на будущее и в один клик переносите их в «Читаю» или «Прочитано».'
+                          : activeStatus === 'watched'
+                            ? isViewingAll || isViewingOwnList
+                              ? 'Отмечайте фильмы, сериалы и аниме после просмотра, выставляйте оценки и оставляйте отзывы.'
+                              : 'Выберите другого участника из списка выше или добавьте просмотренный тайтл в свой профиль.'
+                            : activeStatus === 'watching'
+                              ? 'Добавляйте сюда то, что смотрите сейчас, или переносите тайтлы из «Запланировано».'
+                              : 'Сохраняйте интересные тайтлы на будущее и в один клик переносите их в «Смотрю» или «Просмотрено».'}
                     </p>
                     <div className="pt-2">
                       <button
@@ -4030,8 +4835,13 @@ export function WatchedPage() {
 
       {/* Expanded Watched Title Modal (~67% viewport) with stacked multi-user reviews */}
       {selectedEntry && (() => {
-        const selectedIsGame = isGameEntry(selectedEntry.category, selectedEntry.title);
+        const selectedDomain = getMediaDomainForEntry(selectedEntry.category, selectedEntry.title);
+        const selectedIsGame = selectedDomain === 'game';
+        const selectedIsReading = selectedDomain === 'reading';
         const selectedPlatforms = selectedEntry.title?.platforms ?? [];
+        const selectedAuthors = selectedEntry.title?.authors ?? [];
+        const selectedPublisher = selectedEntry.title?.publisher ?? null;
+        const selectedTotalIssues = selectedEntry.title?.total_issues ?? null;
         const ratingProvider = selectedIsGame || selectedEntry.title?.igdb_id ? 'IGDB' : 'TMDB';
         const canManageSelected = Boolean(
           user?.role === 'admin' || (user && user.id === selectedEntry.added_by_user_id)
@@ -4095,7 +4905,7 @@ export function WatchedPage() {
               </div>
             )}
 
-            {/* Top-right actions: Watch/Steam/IGDB + Close */}
+            {/* Top-right actions: Watch/Steam/IGDB/MangaDex/ComicVine + Close */}
             <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
               <WatchRezkaButton
                 titleName={selectedEntry.name}
@@ -4123,13 +4933,18 @@ export function WatchedPage() {
                       src={selectedEntry.title?.poster_url ?? null}
                       alt={selectedEntry.name}
                       isGame={selectedIsGame}
+                      isReading={selectedIsReading}
                     />
                   </div>
 
                   <div className="p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md border border-white/12 space-y-2.5">
                     <div className="flex items-baseline justify-between gap-2 text-xs">
                       <span className="text-[#9A968E]">
-                        {selectedIsGame ? 'Прошли' : 'Посмотрели'}
+                        {selectedIsGame
+                          ? 'Прошли'
+                          : selectedIsReading
+                            ? 'Прочитали'
+                            : 'Посмотрели'}
                       </span>
                       <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
                         {modalReviews.length}
@@ -4153,7 +4968,7 @@ export function WatchedPage() {
                         <QuickAddToListMenu
                           titleName={selectedEntry.name}
                           currentOwnStatus={getMyStatusForEntry(selectedEntry)}
-                          isGame={selectedIsGame}
+                          mediaDomain={selectedDomain}
                           isPending={false}
                           pendingStatus={null}
                           onPrimaryClick={() =>
@@ -4207,6 +5022,14 @@ export function WatchedPage() {
                         </span>
                       </>
                     )}
+                    {selectedTotalIssues !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          Выпусков: {selectedTotalIssues}
+                        </span>
+                      </>
+                    )}
                     {selectedEntry.title?.tmdb_rating !== null &&
                       selectedEntry.title?.tmdb_rating !== undefined && (
                         <>
@@ -4235,6 +5058,18 @@ export function WatchedPage() {
                   {selectedPlatforms.length > 0 && (
                     <p className="mt-2.5 text-xs text-[#D4A853]/95">
                       Платформы: {selectedPlatforms.join(' · ')}
+                    </p>
+                  )}
+
+                  {selectedPublisher && (
+                    <p className="mt-2.5 text-xs text-[#D4A853]/95">
+                      Издатель: {selectedPublisher}
+                    </p>
+                  )}
+
+                  {selectedAuthors.length > 0 && (
+                    <p className="mt-2 text-xs text-[#D4A853]/95">
+                      Авторы: {selectedAuthors.join(', ')}
                     </p>
                   )}
 
@@ -4288,7 +5123,9 @@ export function WatchedPage() {
                       <div className="p-4 rounded-xl bg-[#0B0B0E]/45 backdrop-blur-md border border-white/12 text-xs text-[#B8B3AA]">
                         {selectedIsGame
                           ? 'Пока никто из участников не отметил эту игру пройденной.'
-                          : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
+                          : selectedIsReading
+                            ? 'Пока никто из участников не отметил этот тайтл прочитанным.'
+                            : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -4395,9 +5232,13 @@ export function WatchedPage() {
                                             ? editIncludeWatchedDay
                                               ? 'Дата прохождения'
                                               : 'Месяц прохождения'
-                                            : editIncludeWatchedDay
-                                              ? 'Дата просмотра'
-                                              : 'Месяц просмотра'}
+                                            : selectedIsReading
+                                              ? editIncludeWatchedDay
+                                                ? 'Дата прочтения'
+                                                : 'Месяц прочтения'
+                                              : editIncludeWatchedDay
+                                                ? 'Дата просмотра'
+                                                : 'Месяц просмотра'}
                                         </label>
                                         <button
                                           type="button"
@@ -4445,7 +5286,9 @@ export function WatchedPage() {
                                     placeholder={
                                       selectedIsGame
                                         ? 'Поделитесь впечатлениями после прохождения...'
-                                        : 'Поделитесь впечатлениями после просмотра...'
+                                        : selectedIsReading
+                                          ? 'Поделитесь впечатлениями после прочтения...'
+                                          : 'Поделитесь впечатлениями после просмотра...'
                                     }
                                     className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                                   />
@@ -4485,7 +5328,9 @@ export function WatchedPage() {
                                             notify(
                                               selectedIsGame
                                                 ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
-                                                : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+                                                : selectedIsReading
+                                                  ? 'Поставьте оценку от 0.5 до 5 звёзд для прочитанного тайтла.'
+                                                  : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
                                               'error'
                                             );
                                             return;
@@ -4530,7 +5375,9 @@ export function WatchedPage() {
                                   <p className="text-xs text-[#68655F] italic">
                                     {selectedIsGame
                                       ? 'Отмечено пройденной без текстового отзыва.'
-                                      : 'Отмечено просмотренным без текстового отзыва.'}
+                                      : selectedIsReading
+                                        ? 'Отмечено прочитанным без текстового отзыва.'
+                                        : 'Отмечено просмотренным без текстового отзыва.'}
                                   </p>
                                   {isOwnReview && (
                                     <WatchedReviewShortNudge
@@ -4550,6 +5397,7 @@ export function WatchedPage() {
                   </section>
 
                   {!selectedIsGame &&
+                    !selectedIsReading &&
                     selectedEntry.watch_status !== 'watched' &&
                     selectedEntry.title?.seasons &&
                     selectedEntry.title.seasons.length > 0 && (
@@ -4579,7 +5427,37 @@ export function WatchedPage() {
                       </div>
                     )}
 
-                  {/* Note section for «Смотрю» / «Играю» / «Запланировано» entries */}
+                  {selectedIsReading && selectedEntry.watch_status !== 'watched' && (
+                    <div className="mt-5 pt-4 border-t border-white/[0.08]">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9A968E] mb-3">
+                        Прогресс чтения
+                      </h3>
+                      <ReadingProgressControl
+                        category={selectedEntry.category}
+                        watchedSeason={selectedEntry.watched_season}
+                        watchedEpisode={selectedEntry.watched_episode}
+                        lastVolume={selectedEntry.title?.last_volume}
+                        lastChapter={selectedEntry.title?.last_chapter}
+                        totalIssues={selectedEntry.title?.total_issues}
+                        interactive={Boolean(
+                          user?.role === 'admin' || user?.id === selectedEntry.added_by_user_id
+                        )}
+                        isUpdating={
+                          updateProgressMutation.isPending &&
+                          updateProgressMutation.variables?.entryId === selectedEntry.id
+                        }
+                        onSelectProgress={(watched_season, watched_episode) =>
+                          updateProgressMutation.mutate({
+                            entryId: selectedEntry.id,
+                            watched_season,
+                            watched_episode,
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {/* Note section for «Смотрю» / «Играю» / «Читаю» / «Запланировано» entries */}
                   {selectedEntry.watch_status !== 'watched' &&
                     (Boolean(selectedEntry.notes) || canManageSelected) && (
                       <div className="mt-5 pt-4 border-t border-white/[0.08] space-y-2.5">
@@ -4589,7 +5467,9 @@ export function WatchedPage() {
                               ? selectedEntry.watch_status === 'watching'
                                 ? selectedIsGame
                                   ? 'Заметка о прохождении'
-                                  : 'Заметка о просмотре'
+                                  : selectedIsReading
+                                    ? 'Заметка о чтении'
+                                    : 'Заметка о просмотре'
                                 : 'Моя заметка'
                               : `Заметка · ${selectedEntry.added_by_username}`}
                           </h3>
@@ -4618,9 +5498,13 @@ export function WatchedPage() {
                                   ? selectedEntry.watch_status === 'watching'
                                     ? 'На каком этапе остановились или первые впечатления...'
                                     : 'Почему хотите сыграть в эту игру...'
-                                  : selectedEntry.watch_status === 'watching'
-                                    ? 'На какой серии остановились или первые впечатления...'
-                                    : 'Почему хотите посмотреть этот тайтл...'
+                                  : selectedIsReading
+                                    ? selectedEntry.watch_status === 'watching'
+                                      ? 'На какой главе или выпуске остановились, первые впечатления...'
+                                      : 'Почему хотите прочитать эту мангу или комикс...'
+                                    : selectedEntry.watch_status === 'watching'
+                                      ? 'На какой серии остановились или первые впечатления...'
+                                      : 'Почему хотите посмотреть этот тайтл...'
                               }
                               className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                             />

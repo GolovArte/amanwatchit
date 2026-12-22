@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  BookOpen,
   Calendar as CalendarIcon,
   Check,
   ChevronDown,
@@ -29,15 +30,20 @@ import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
 import {
   CATEGORY_LABELS,
+  getMediaDomainForEntry,
   hasActivePremiumPrivileges,
   isGameEntry,
+  isReadingEntry,
   type CalendarEventDTO,
   type CalendarScope,
   type CalendarSourceKind,
+  type ComicVineSearchResultDTO,
   type IgdbSearchResultDTO,
+  type MangaDexSearchResultDTO,
   type SiteCatalogTitleDTO,
   type TitleDTO,
   type TmdbSearchResultDTO,
+  type WatchedMediaDomain,
   type WinnerDTO,
 } from '../../types';
 
@@ -172,6 +178,8 @@ interface TitlePickerOption {
   originalName: string | null;
   posterUrl: string | null;
   categoryLabel: string;
+  isGame: boolean;
+  isReading: boolean;
   sourceKind: CalendarSourceKind;
   badgeText: string;
   optionLabel: string;
@@ -202,8 +210,9 @@ export function CalendarPage() {
   const [selectedDate, setSelectedDate] = useState(todayIso);
 
   // Unified Personal Calendar search/picker state (modeled after WatchedPage)
-  const [personalMediaMode, setPersonalMediaMode] = useState<'video' | 'game'>('video');
+  const [personalMediaMode, setPersonalMediaMode] = useState<WatchedMediaDomain>('video');
   const isPersonalGameMode = personalMediaMode === 'game';
+  const isPersonalReadingMode = personalMediaMode === 'reading';
   const [personalTitleQuery, setPersonalTitleQuery] = useState('');
   const [personalPickerOpen, setPersonalPickerOpen] = useState(false);
   const [selectedSiteTitle, setSelectedSiteTitle] = useState<SiteCatalogTitleDTO | null>(null);
@@ -217,10 +226,24 @@ export function CalendarPage() {
   const [igdbSearching, setIgdbSearching] = useState(false);
   const [igdbError, setIgdbError] = useState<string | null>(null);
   const [igdbHasSearched, setIgdbHasSearched] = useState(false);
+  const [selectedMangaDexItem, setSelectedMangaDexItem] =
+    useState<MangaDexSearchResultDTO | null>(null);
+  const [mangadexResults, setMangaDexResults] = useState<MangaDexSearchResultDTO[]>([]);
+  const [mangadexSearching, setMangaDexSearching] = useState(false);
+  const [mangadexError, setMangaDexError] = useState<string | null>(null);
+  const [mangadexHasSearched, setMangaDexHasSearched] = useState(false);
+  const [selectedComicVineItem, setSelectedComicVineItem] =
+    useState<ComicVineSearchResultDTO | null>(null);
+  const [comicvineResults, setComicVineResults] = useState<ComicVineSearchResultDTO[]>([]);
+  const [comicvineSearching, setComicVineSearching] = useState(false);
+  const [comicvineError, setComicVineError] = useState<string | null>(null);
+  const [comicvineHasSearched, setComicVineHasSearched] = useState(false);
   const personalPickerRef = useRef<HTMLDivElement | null>(null);
   const personalInputRef = useRef<HTMLInputElement | null>(null);
   const tmdbReqSeqRef = useRef(0);
   const igdbReqSeqRef = useRef(0);
+  const mangadexReqSeqRef = useRef(0);
+  const comicvineReqSeqRef = useRef(0);
 
   // Auction Calendar form state
   const [titleSearch, setTitleSearch] = useState('');
@@ -294,14 +317,88 @@ export function CalendarPage() {
     }
   }, []);
 
+  const runMangaDexSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      mangadexReqSeqRef.current += 1;
+      setMangaDexResults([]);
+      setMangaDexError(null);
+      setMangaDexHasSearched(false);
+      setMangaDexSearching(false);
+      return;
+    }
+    const reqId = ++mangadexReqSeqRef.current;
+    setMangaDexSearching(true);
+    setMangaDexError(null);
+    setMangaDexHasSearched(true);
+    try {
+      const res = await api.searchMangaDex(q);
+      if (reqId !== mangadexReqSeqRef.current) return;
+      setMangaDexResults(res.results);
+    } catch (err) {
+      if (reqId !== mangadexReqSeqRef.current) return;
+      setMangaDexResults([]);
+      setMangaDexError(err instanceof ApiError ? err.detail : 'Ошибка поиска в MangaDex.');
+    } finally {
+      if (reqId === mangadexReqSeqRef.current) {
+        setMangaDexSearching(false);
+      }
+    }
+  }, []);
+
+  const runComicVineSearch = useCallback(async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      comicvineReqSeqRef.current += 1;
+      setComicVineResults([]);
+      setComicVineError(null);
+      setComicVineHasSearched(false);
+      setComicVineSearching(false);
+      return;
+    }
+    const reqId = ++comicvineReqSeqRef.current;
+    setComicVineSearching(true);
+    setComicVineError(null);
+    setComicVineHasSearched(true);
+    try {
+      const res = await api.searchComicVine(q);
+      if (reqId !== comicvineReqSeqRef.current) return;
+      setComicVineResults(res.results);
+    } catch (err) {
+      if (reqId !== comicvineReqSeqRef.current) return;
+      setComicVineResults([]);
+      setComicVineError(err instanceof ApiError ? err.detail : 'Ошибка поиска в Comic Vine.');
+    } finally {
+      if (reqId === comicvineReqSeqRef.current) {
+        setComicVineSearching(false);
+      }
+    }
+  }, []);
+
+  const runReadingSearch = useCallback(
+    async (rawQuery: string) => {
+      await Promise.allSettled([runMangaDexSearch(rawQuery), runComicVineSearch(rawQuery)]);
+    },
+    [runMangaDexSearch, runComicVineSearch]
+  );
+
   useEffect(() => {
-    if (activeTab !== 'personal' || selectedSiteTitle || selectedTmdbItem || selectedIgdbItem) {
+    if (
+      activeTab !== 'personal' ||
+      selectedSiteTitle ||
+      selectedTmdbItem ||
+      selectedIgdbItem ||
+      selectedMangaDexItem ||
+      selectedComicVineItem
+    ) {
       return;
     }
     const q = personalTitleQuery.trim();
     if (q.length < 2) {
       tmdbReqSeqRef.current += 1;
       igdbReqSeqRef.current += 1;
+      mangadexReqSeqRef.current += 1;
+      comicvineReqSeqRef.current += 1;
       setTmdbResults([]);
       setTmdbError(null);
       setTmdbHasSearched(false);
@@ -310,11 +407,21 @@ export function CalendarPage() {
       setIgdbError(null);
       setIgdbHasSearched(false);
       setIgdbSearching(false);
+      setMangaDexResults([]);
+      setMangaDexError(null);
+      setMangaDexHasSearched(false);
+      setMangaDexSearching(false);
+      setComicVineResults([]);
+      setComicVineError(null);
+      setComicVineHasSearched(false);
+      setComicVineSearching(false);
       return;
     }
     const timer = window.setTimeout(() => {
       if (isPersonalGameMode) {
         void runIgdbSearch(q);
+      } else if (isPersonalReadingMode) {
+        void runReadingSearch(q);
       } else {
         void runTmdbSearch(q);
       }
@@ -325,10 +432,14 @@ export function CalendarPage() {
     selectedSiteTitle,
     selectedTmdbItem,
     selectedIgdbItem,
+    selectedMangaDexItem,
+    selectedComicVineItem,
     personalTitleQuery,
     isPersonalGameMode,
+    isPersonalReadingMode,
     runTmdbSearch,
     runIgdbSearch,
+    runReadingSearch,
   ]);
 
   useEffect(() => {
@@ -508,14 +619,14 @@ export function CalendarPage() {
     [allEvents, user]
   );
 
-  // Unified Site Catalog + TMDB / IGDB lists for Personal Calendar picker
+  // Unified Site Catalog + TMDB / IGDB / MangaDex + Comic Vine lists for Personal Calendar picker
   const allSiteTitles = siteTitlesQuery.data ?? [];
   const siteTitles = useMemo(
     () =>
       allSiteTitles.filter(
-        (item) => isGameEntry(item.category, item.title) === isPersonalGameMode
+        (item) => getMediaDomainForEntry(item.category, item.title) === personalMediaMode
       ),
-    [allSiteTitles, isPersonalGameMode]
+    [allSiteTitles, personalMediaMode]
   );
   const trimmedPersonalQuery = personalTitleQuery.trim();
   const normalizedPersonalQuery = trimmedPersonalQuery.toLowerCase();
@@ -580,6 +691,36 @@ export function CalendarPage() {
     [igdbResults, matchedCatalogIgdbIds]
   );
 
+  const matchedCatalogMangaDexIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.mangadex_id) {
+        ids.add(item.title.mangadex_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredMangaDexResults = useMemo(
+    () => mangadexResults.filter((item) => !matchedCatalogMangaDexIds.has(item.mangadex_id)),
+    [mangadexResults, matchedCatalogMangaDexIds]
+  );
+
+  const matchedCatalogComicVineIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const item of matchingSiteTitles) {
+      if (item.title.comicvine_id) {
+        ids.add(item.title.comicvine_id);
+      }
+    }
+    return ids;
+  }, [matchingSiteTitles]);
+
+  const filteredComicVineResults = useMemo(
+    () => comicvineResults.filter((item) => !matchedCatalogComicVineIds.has(item.comicvine_id)),
+    [comicvineResults, matchedCatalogComicVineIds]
+  );
+
   const auctionTitleOptions = useMemo<TitlePickerOption[]>(() => {
     const list: TitlePickerOption[] = [];
     const seenWinners = new Set<number>();
@@ -594,6 +735,8 @@ export function CalendarPage() {
         originalName: w.title.original_name,
         posterUrl: w.title.poster_url,
         categoryLabel: catLabel,
+        isGame: isGameEntry(w.category, w.title),
+        isReading: isReadingEntry(w.category, w.title),
         sourceKind: 'winner',
         badgeText: 'Победитель аукциона',
         optionLabel: `${w.title.name} · Победитель (${w.auction_name})`,
@@ -612,6 +755,8 @@ export function CalendarPage() {
         originalName: lot.title.original_name,
         posterUrl: lot.title.poster_url,
         categoryLabel: catLabel,
+        isGame: isGameEntry(lot.category, lot.title),
+        isReading: isReadingEntry(lot.category, lot.title),
         sourceKind: 'lot',
         badgeText: `Лот · ${catLabel}`,
         optionLabel: `${lot.title.name} · Лот (${catLabel})`,
@@ -643,6 +788,8 @@ export function CalendarPage() {
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setPersonalTitleQuery('');
     setTmdbResults([]);
     setTmdbError(null);
@@ -650,6 +797,12 @@ export function CalendarPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangaDexResults([]);
+    setMangaDexError(null);
+    setMangaDexHasSearched(false);
+    setComicVineResults([]);
+    setComicVineError(null);
+    setComicVineHasSearched(false);
     setPersonalPickerOpen(focusInput);
     if (focusInput) {
       window.setTimeout(() => personalInputRef.current?.focus(), 0);
@@ -660,6 +813,8 @@ export function CalendarPage() {
     setSelectedSiteTitle(item);
     setSelectedTmdbItem(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setPersonalTitleQuery(item.title.name);
     setPersonalPickerOpen(false);
     setTmdbResults([]);
@@ -668,12 +823,20 @@ export function CalendarPage() {
     setIgdbResults([]);
     setIgdbError(null);
     setIgdbHasSearched(false);
+    setMangaDexResults([]);
+    setMangaDexError(null);
+    setMangaDexHasSearched(false);
+    setComicVineResults([]);
+    setComicVineError(null);
+    setComicVineHasSearched(false);
   };
 
   const handleSelectTmdbItem = (item: TmdbSearchResultDTO) => {
     setSelectedTmdbItem(item);
     setSelectedSiteTitle(null);
     setSelectedIgdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setPersonalTitleQuery(item.name);
     setPersonalPickerOpen(false);
   };
@@ -682,9 +845,39 @@ export function CalendarPage() {
     setSelectedIgdbItem(item);
     setSelectedSiteTitle(null);
     setSelectedTmdbItem(null);
+    setSelectedMangaDexItem(null);
+    setSelectedComicVineItem(null);
     setPersonalTitleQuery(item.name);
     setPersonalPickerOpen(false);
   };
+
+  const handleSelectMangaDexItem = (item: MangaDexSearchResultDTO) => {
+    setSelectedMangaDexItem(item);
+    setSelectedComicVineItem(null);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setPersonalTitleQuery(item.name);
+    setPersonalPickerOpen(false);
+  };
+
+  const handleSelectComicVineItem = (item: ComicVineSearchResultDTO) => {
+    setSelectedComicVineItem(item);
+    setSelectedMangaDexItem(null);
+    setSelectedSiteTitle(null);
+    setSelectedTmdbItem(null);
+    setSelectedIgdbItem(null);
+    setPersonalTitleQuery(item.name);
+    setPersonalPickerOpen(false);
+  };
+
+  const hasSelectedPersonalTitle = Boolean(
+    selectedSiteTitle ||
+      selectedTmdbItem ||
+      selectedIgdbItem ||
+      selectedMangaDexItem ||
+      selectedComicVineItem
+  );
 
   const createMutation = useMutation({
     mutationFn: api.createCalendarEvent,
@@ -865,11 +1058,13 @@ export function CalendarPage() {
     e.preventDefault();
 
     if (activeTab === 'personal') {
-      if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem && !trimmedPersonalQuery) {
+      if (!hasSelectedPersonalTitle && !trimmedPersonalQuery) {
         notify(
           isPersonalGameMode
             ? 'Выберите игру из каталога сайта, найдите в IGDB или введите название.'
-            : 'Выберите тайтл из каталога сайта, найдите в TMDB или введите название.',
+            : isPersonalReadingMode
+              ? 'Выберите мангу/комикс из каталога сайта, найдите в MangaDex/Comic Vine или введите название.'
+              : 'Выберите тайтл из каталога сайта, найдите в TMDB или введите название.',
           'error'
         );
         return;
@@ -883,15 +1078,31 @@ export function CalendarPage() {
         title:
           selectedSiteTitle?.title.name ??
           selectedIgdbItem?.name ??
+          selectedMangaDexItem?.name ??
+          selectedComicVineItem?.name ??
           selectedTmdbItem?.name ??
           trimmedPersonalQuery,
         title_id: selectedSiteTitle?.id,
-        tmdb_id: !selectedSiteTitle && !selectedIgdbItem ? selectedTmdbItem?.tmdb_id : undefined,
+        tmdb_id:
+          !selectedSiteTitle &&
+          !selectedIgdbItem &&
+          !selectedMangaDexItem &&
+          !selectedComicVineItem
+            ? selectedTmdbItem?.tmdb_id
+            : undefined,
         igdb_id: !selectedSiteTitle ? selectedIgdbItem?.igdb_id : undefined,
+        mangadex_id: !selectedSiteTitle ? selectedMangaDexItem?.mangadex_id : undefined,
+        comicvine_id: !selectedSiteTitle ? selectedComicVineItem?.comicvine_id : undefined,
         media_type: !selectedSiteTitle
           ? isPersonalGameMode
             ? 'game'
-            : selectedTmdbItem?.media_type
+            : selectedMangaDexItem
+              ? 'manga'
+              : selectedComicVineItem
+                ? 'comic'
+                : isPersonalReadingMode
+                  ? 'manga'
+                  : selectedTmdbItem?.media_type
           : undefined,
         description: description.trim() || undefined,
       });
@@ -1328,6 +1539,7 @@ export function CalendarPage() {
                 {selectedDayItems.map((item) => {
                   if (item.kind === 'auto_auction') {
                     const winnerIsGame = isGameEntry(item.winner.category, item.linked_title);
+                    const winnerIsReading = isReadingEntry(item.winner.category, item.linked_title);
                     return (
                       <div
                         key={item.key}
@@ -1339,6 +1551,7 @@ export function CalendarPage() {
                             alt={item.linked_title.name}
                             compact
                             isGame={winnerIsGame}
+                            isReading={winnerIsReading}
                           />
                         </div>
                         <div className="flex-1 min-w-0">
@@ -1402,6 +1615,7 @@ export function CalendarPage() {
 
                   const watchTitleName = ev.linked_title?.name ?? ev.title;
                   const evIsGame = isGameEntry(null, ev.linked_title);
+                  const evIsReading = isReadingEntry(null, ev.linked_title);
 
                   return (
                     <div key={item.key} className="py-3 first:pt-0 last:pb-0 flex items-start gap-3">
@@ -1412,6 +1626,7 @@ export function CalendarPage() {
                             alt={ev.linked_title.name}
                             compact
                             isGame={evIsGame}
+                            isReading={evIsReading}
                           />
                         </div>
                       )}
@@ -1495,24 +1710,24 @@ export function CalendarPage() {
                     </p>
                   </div>
 
-                  {/* Compact Films / Games toggle */}
+                  {/* Compact Films / Games / Manga & Comics toggle */}
                   <div
                     role="tablist"
                     aria-label="Тип тайтла для календаря"
-                    className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12"
+                    className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12"
                   >
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={!isPersonalGameMode}
+                      aria-selected={personalMediaMode === 'video'}
                       onClick={() => {
                         if (personalMediaMode !== 'video') {
                           setPersonalMediaMode('video');
                           clearPersonalPicker(false);
                         }
                       }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                        !isPersonalGameMode
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        personalMediaMode === 'video'
                           ? 'bg-[#D4A853] text-[#0B0B0E]'
                           : 'text-[#9A968E] hover:text-[#F5F3EE]'
                       }`}
@@ -1530,7 +1745,7 @@ export function CalendarPage() {
                           clearPersonalPicker(false);
                         }
                       }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                         isPersonalGameMode
                           ? 'bg-[#D4A853] text-[#0B0B0E]'
                           : 'text-[#9A968E] hover:text-[#F5F3EE]'
@@ -1539,10 +1754,29 @@ export function CalendarPage() {
                       <Gamepad2 className="w-3 h-3 shrink-0" />
                       <span>Игры</span>
                     </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isPersonalReadingMode}
+                      onClick={() => {
+                        if (personalMediaMode !== 'reading') {
+                          setPersonalMediaMode('reading');
+                          clearPersonalPicker(false);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        isPersonalReadingMode
+                          ? 'bg-[#D4A853] text-[#0B0B0E]'
+                          : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                      }`}
+                    >
+                      <BookOpen className="w-3 h-3 shrink-0" />
+                      <span>Манга и комиксы</span>
+                    </button>
                   </div>
                 </div>
 
-                {/* Unified Search Bar: Site Catalog first, TMDB / IGDB below */}
+                {/* Unified Search Bar: Site Catalog first, TMDB / IGDB / MangaDex + Comic Vine below */}
                 <div ref={personalPickerRef} className="space-y-2.5">
                   <label
                     htmlFor="cal-personal-search"
@@ -1550,7 +1784,9 @@ export function CalendarPage() {
                   >
                     {isPersonalGameMode
                       ? 'Поиск игры (каталог сайта и IGDB)'
-                      : 'Поиск тайтла (каталог сайта и TMDB)'}
+                      : isPersonalReadingMode
+                        ? 'Поиск манги и комиксов (каталог сайта, MangaDex и Comic Vine)'
+                        : 'Поиск тайтла (каталог сайта и TMDB)'}
                   </label>
 
                   <div className="flex gap-2">
@@ -1564,12 +1800,12 @@ export function CalendarPage() {
                         maxLength={200}
                         value={personalTitleQuery}
                         onFocus={() => {
-                          if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                          if (!hasSelectedPersonalTitle) {
                             setPersonalPickerOpen(true);
                           }
                         }}
                         onClick={() => {
-                          if (!selectedSiteTitle && !selectedTmdbItem && !selectedIgdbItem) {
+                          if (!hasSelectedPersonalTitle) {
                             setPersonalPickerOpen(true);
                           }
                         }}
@@ -1579,6 +1815,8 @@ export function CalendarPage() {
                           if (selectedSiteTitle) setSelectedSiteTitle(null);
                           if (selectedTmdbItem) setSelectedTmdbItem(null);
                           if (selectedIgdbItem) setSelectedIgdbItem(null);
+                          if (selectedMangaDexItem) setSelectedMangaDexItem(null);
+                          if (selectedComicVineItem) setSelectedComicVineItem(null);
                           setPersonalPickerOpen(true);
                         }}
                         onKeyDown={(e) => {
@@ -1586,17 +1824,14 @@ export function CalendarPage() {
                             setPersonalPickerOpen(false);
                             return;
                           }
-                          if (
-                            e.key === 'Enter' &&
-                            !selectedSiteTitle &&
-                            !selectedTmdbItem &&
-                            !selectedIgdbItem
-                          ) {
+                          if (e.key === 'Enter' && !hasSelectedPersonalTitle) {
                             e.preventDefault();
                             setPersonalPickerOpen(true);
                             if (personalTitleQuery.trim().length >= 2) {
                               if (isPersonalGameMode) {
                                 void runIgdbSearch(personalTitleQuery);
+                              } else if (isPersonalReadingMode) {
+                                void runReadingSearch(personalTitleQuery);
                               } else {
                                 void runTmdbSearch(personalTitleQuery);
                               }
@@ -1606,15 +1841,14 @@ export function CalendarPage() {
                         placeholder={
                           isPersonalGameMode
                             ? 'Нажмите для каталога игр или введите название...'
-                            : 'Нажмите для каталога сайта или введите название...'
+                            : isPersonalReadingMode
+                              ? 'Нажмите для каталога или введите название манги/комикса...'
+                              : 'Нажмите для каталога сайта или введите название...'
                         }
                         className="w-full pl-9 pr-9 py-2.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                       />
 
-                      {personalTitleQuery ||
-                      selectedSiteTitle ||
-                      selectedTmdbItem ||
-                      selectedIgdbItem ? (
+                      {personalTitleQuery || hasSelectedPersonalTitle ? (
                         <button
                           type="button"
                           onClick={() => clearPersonalPicker(true)}
@@ -1642,32 +1876,41 @@ export function CalendarPage() {
                       )}
                     </div>
 
-                    {!selectedSiteTitle &&
-                      !selectedTmdbItem &&
-                      !selectedIgdbItem &&
-                      trimmedPersonalQuery.length >= 2 && (
-                        <button
-                          type="button"
-                          disabled={isPersonalGameMode ? igdbSearching : tmdbSearching}
-                          onClick={() => {
-                            setPersonalPickerOpen(true);
-                            if (isPersonalGameMode) {
-                              void runIgdbSearch(personalTitleQuery);
-                            } else {
-                              void runTmdbSearch(personalTitleQuery);
-                            }
-                          }}
-                          className="px-3 py-2 rounded-lg border border-white/12 bg-[#1D1D24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {isPersonalGameMode
+                    {!hasSelectedPersonalTitle && trimmedPersonalQuery.length >= 2 && (
+                      <button
+                        type="button"
+                        disabled={
+                          isPersonalGameMode
                             ? igdbSearching
+                            : isPersonalReadingMode
+                              ? mangadexSearching || comicvineSearching
+                              : tmdbSearching
+                        }
+                        onClick={() => {
+                          setPersonalPickerOpen(true);
+                          if (isPersonalGameMode) {
+                            void runIgdbSearch(personalTitleQuery);
+                          } else if (isPersonalReadingMode) {
+                            void runReadingSearch(personalTitleQuery);
+                          } else {
+                            void runTmdbSearch(personalTitleQuery);
+                          }
+                        }}
+                        className="px-3 py-2 rounded-lg border border-white/12 bg-[#1D1D24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {isPersonalGameMode
+                          ? igdbSearching
+                            ? 'Ищем...'
+                            : 'IGDB'
+                          : isPersonalReadingMode
+                            ? mangadexSearching || comicvineSearching
                               ? 'Ищем...'
-                              : 'IGDB'
+                              : 'Найти'
                             : tmdbSearching
                               ? 'Ищем...'
                               : 'TMDB'}
-                        </button>
-                      )}
+                      </button>
+                    )}
                   </div>
 
                   {/* Selected Site Catalog Title Info Card */}
@@ -1679,6 +1922,7 @@ export function CalendarPage() {
                           alt={selectedSiteTitle.title.name}
                           compact
                           isGame={isPersonalGameMode}
+                          isReading={isPersonalReadingMode}
                         />
                       </div>
                       <div className="flex-1 min-w-0 space-y-0.5">
@@ -1858,17 +2102,126 @@ export function CalendarPage() {
                     </div>
                   )}
 
-                  {/* Unified Dropdown: Site Catalog first, TMDB / IGDB search below */}
-                  {personalPickerOpen &&
-                    !selectedSiteTitle &&
-                    !selectedTmdbItem &&
-                    !selectedIgdbItem && (
+                  {/* Selected MangaDex Manga Info Card */}
+                  {!selectedSiteTitle && selectedMangaDexItem && (
+                    <div className="p-3 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3 items-start">
+                      <div className="w-11 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                        <PosterImage
+                          src={selectedMangaDexItem.poster_url}
+                          alt={selectedMangaDexItem.name}
+                          compact
+                          isReading
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-semibold text-[#D4A853]">Из базы MangaDex</span>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[#9A968E]">Манга</span>
+                          {selectedMangaDexItem.release_date && (
+                            <>
+                              <span className="text-[#68655F]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#9A968E]">
+                                {selectedMangaDexItem.release_date.slice(0, 4)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                          {selectedMangaDexItem.name}
+                        </p>
+                        {selectedMangaDexItem.authors.length > 0 && (
+                          <p className="text-[11px] text-[#9A968E] truncate">
+                            {selectedMangaDexItem.authors.slice(0, 3).join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => clearPersonalPicker(true)}
+                        aria-label="Снять выбор из MangaDex"
+                        className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Selected Comic Vine Comic Info Card */}
+                  {!selectedSiteTitle && selectedComicVineItem && (
+                    <div className="p-3 rounded-xl border border-[#D4A853]/45 bg-[#0B0B0E]/90 flex gap-3 items-start">
+                      <div className="w-11 aspect-[2/3] rounded-lg overflow-hidden bg-[#141419] border border-white/10 shrink-0">
+                        <PosterImage
+                          src={selectedComicVineItem.poster_url}
+                          alt={selectedComicVineItem.name}
+                          compact
+                          isReading
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-semibold text-[#D4A853]">Из базы Comic Vine</span>
+                          <span className="text-[#68655F]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[#9A968E]">Комикс</span>
+                          {selectedComicVineItem.release_date && (
+                            <>
+                              <span className="text-[#68655F]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#9A968E]">
+                                {selectedComicVineItem.release_date.slice(0, 4)}
+                              </span>
+                            </>
+                          )}
+                          {selectedComicVineItem.total_issues !== null && (
+                            <>
+                              <span className="text-[#68655F]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-[#9A968E]">
+                                {selectedComicVineItem.total_issues} вып.
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <p className="text-sm font-semibold text-[#F5F3EE] leading-snug">
+                          {selectedComicVineItem.name}
+                        </p>
+                        {selectedComicVineItem.publisher && (
+                          <p className="text-[11px] text-[#9A968E] truncate">
+                            {selectedComicVineItem.publisher}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => clearPersonalPicker(true)}
+                        aria-label="Снять выбор из Comic Vine"
+                        className="p-1 rounded text-[#9A968E] hover:text-[#F5F3EE] transition-colors shrink-0 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Unified Dropdown: Site Catalog first, TMDB / IGDB / MangaDex + Comic Vine search below */}
+                  {personalPickerOpen && !hasSelectedPersonalTitle && (
                       <div className="rounded-xl border border-white/12 bg-[#0B0B0E] shadow-2xl overflow-hidden">
                         {trimmedPersonalQuery.length === 0 ? (
                           <>
                             <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
-                                {isPersonalGameMode ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                                {isPersonalGameMode
+                                  ? 'Игры в каталоге сайта'
+                                  : isPersonalReadingMode
+                                    ? 'Манга и комиксы в каталоге сайта'
+                                    : 'Каталог сайта'}
                               </span>
                               <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
                                 {siteCatalogForPicker.length}
@@ -1883,7 +2236,9 @@ export function CalendarPage() {
                               <div className="px-3.5 py-3 text-xs text-[#9A968E]">
                                 {isPersonalGameMode
                                   ? 'В каталоге сайта пока нет игр. Начните вводить название для поиска в IGDB.'
-                                  : 'Каталог сайта пока пуст. Начните вводить название для поиска в TMDB.'}
+                                  : isPersonalReadingMode
+                                    ? 'В каталоге сайта пока нет манги и комиксов. Начните вводить название для поиска в MangaDex и Comic Vine.'
+                                    : 'Каталог сайта пока пуст. Начните вводить название для поиска в TMDB.'}
                               </div>
                             ) : (
                               <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.06]">
@@ -1900,6 +2255,7 @@ export function CalendarPage() {
                                         alt={item.title.name}
                                         compact
                                         isGame={isPersonalGameMode}
+                                        isReading={isPersonalReadingMode}
                                       />
                                     </div>
                                     <div className="flex-1 min-w-0">
@@ -1949,7 +2305,9 @@ export function CalendarPage() {
                             <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
                               {isPersonalGameMode
                                 ? 'Выберите игру из каталога или начните вводить название для поиска в каталоге сайта и IGDB.'
-                                : 'Выберите тайтл из каталога или начните вводить название для поиска в каталоге сайта и TMDB.'}
+                                : isPersonalReadingMode
+                                  ? 'Выберите тайтл из каталога или начните вводить название для одновременного поиска в MangaDex и Comic Vine.'
+                                  : 'Выберите тайтл из каталога или начните вводить название для поиска в каталоге сайта и TMDB.'}
                             </div>
                           </>
                         ) : (
@@ -1957,7 +2315,11 @@ export function CalendarPage() {
                             {/* Part 1: Matching Site Catalog Titles */}
                             <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#141419]/80 flex items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
-                                {isPersonalGameMode ? 'Игры в каталоге сайта' : 'Каталог сайта'}
+                                {isPersonalGameMode
+                                  ? 'Игры в каталоге сайта'
+                                  : isPersonalReadingMode
+                                    ? 'Манга и комиксы в каталоге сайта'
+                                    : 'Каталог сайта'}
                               </span>
                               <span className="text-[11px] font-mono tabular-nums text-[#9A968E]">
                                 {matchingSiteTitles.length}
@@ -1987,6 +2349,7 @@ export function CalendarPage() {
                                         alt={item.title.name}
                                         compact
                                         isGame={isPersonalGameMode}
+                                        isReading={isPersonalReadingMode}
                                       />
                                     </div>
                                     <div className="flex-1 min-w-0">
@@ -2125,6 +2488,177 @@ export function CalendarPage() {
                                   на дату», чтобы сохранить без привязки.
                                 </div>
                               </>
+                            ) : isPersonalReadingMode ? (
+                              <>
+                                {/* Stacked Group 1: Manga · MangaDex */}
+                                <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                                    Манга · MangaDex
+                                  </span>
+                                  <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                    {mangadexSearching
+                                      ? 'Поиск...'
+                                      : trimmedPersonalQuery.length < 2
+                                        ? 'от 2 символов'
+                                        : filteredMangaDexResults.length}
+                                  </span>
+                                </div>
+
+                                {trimmedPersonalQuery.length < 2 ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                                    Введите минимум 2 символа для поиска в MangaDex.
+                                  </div>
+                                ) : mangadexSearching ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                                    Ищем в базе MangaDex...
+                                  </div>
+                                ) : mangadexError ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                                    {mangadexError}
+                                  </div>
+                                ) : mangadexHasSearched && filteredMangaDexResults.length === 0 ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                                    {mangadexResults.length > 0
+                                      ? 'Все найденные в MangaDex тайтлы уже показаны в каталоге сайта выше.'
+                                      : 'В MangaDex ничего не найдено.'}
+                                  </div>
+                                ) : (
+                                  <div className="max-h-48 overflow-y-auto divide-y divide-white/[0.06]">
+                                    {filteredMangaDexResults.slice(0, 6).map((item) => (
+                                      <button
+                                        key={`mangadex-${item.mangadex_id}`}
+                                        type="button"
+                                        onClick={() => handleSelectMangaDexItem(item)}
+                                        className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                      >
+                                        <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                          <PosterImage
+                                            src={item.poster_url}
+                                            alt={item.name}
+                                            compact
+                                            isReading
+                                          />
+                                        </div>
+                                        <div className="flex-1 min-w-0">
+                                          <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                            {item.name}
+                                          </p>
+                                          <div className="flex items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                            <span>Манга</span>
+                                            {item.release_date && (
+                                              <>
+                                                <span aria-hidden="true">·</span>
+                                                <span className="font-mono tabular-nums">
+                                                  {item.release_date.slice(0, 4)}
+                                                </span>
+                                              </>
+                                            )}
+                                            {item.authors.length > 0 && (
+                                              <>
+                                                <span aria-hidden="true">·</span>
+                                                <span className="truncate">
+                                                  {item.authors.slice(0, 2).join(', ')}
+                                                </span>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Stacked Group 2: Comics · Comic Vine */}
+                                <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                                    Комиксы · Comic Vine
+                                  </span>
+                                  <span className="text-[11px] font-mono tabular-nums text-[#68655F]">
+                                    {comicvineSearching
+                                      ? 'Поиск...'
+                                      : trimmedPersonalQuery.length < 2
+                                        ? 'от 2 символов'
+                                        : filteredComicVineResults.length}
+                                  </span>
+                                </div>
+
+                                {trimmedPersonalQuery.length < 2 ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                                    Введите минимум 2 символа для поиска в Comic Vine.
+                                  </div>
+                                ) : comicvineSearching ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#9A968E]">
+                                    Ищем в базе Comic Vine...
+                                  </div>
+                                ) : comicvineError ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#FDE68A]">
+                                    {comicvineError}
+                                  </div>
+                                ) : comicvineHasSearched && filteredComicVineResults.length === 0 ? (
+                                  <div className="px-3.5 py-2.5 text-xs text-[#68655F]">
+                                    {comicvineResults.length > 0
+                                      ? 'Все найденные в Comic Vine серии уже показаны в каталоге сайта выше.'
+                                      : 'В Comic Vine ничего не найдено.'}
+                                  </div>
+                                ) : (
+                                  <div className="max-h-48 overflow-y-auto divide-y divide-white/[0.06]">
+                                    {filteredComicVineResults.slice(0, 6).map((item) => (
+                                      <button
+                                        key={`comicvine-${item.comicvine_id}`}
+                                        type="button"
+                                        onClick={() => handleSelectComicVineItem(item)}
+                                        className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-[#141419] transition-colors cursor-pointer"
+                                      >
+                                        <div className="w-8 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
+                                          <PosterImage
+                                            src={item.poster_url}
+                                            alt={item.name}
+                                            compact
+                                            isReading
+                                          />
+                                        </div>
+                                        <div className="flex-1 min-w-0">
+                                          <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                                            {item.name}
+                                          </p>
+                                          <div className="flex items-center gap-1.5 text-[11px] text-[#9A968E]">
+                                            <span>Комикс</span>
+                                            {item.release_date && (
+                                              <>
+                                                <span aria-hidden="true">·</span>
+                                                <span className="font-mono tabular-nums">
+                                                  {item.release_date.slice(0, 4)}
+                                                </span>
+                                              </>
+                                            )}
+                                            {item.publisher && (
+                                              <>
+                                                <span aria-hidden="true">·</span>
+                                                <span className="truncate">{item.publisher}</span>
+                                              </>
+                                            )}
+                                            {item.total_issues !== null && (
+                                              <>
+                                                <span aria-hidden="true">·</span>
+                                                <span className="font-mono tabular-nums shrink-0">
+                                                  {item.total_issues} вып.
+                                                </span>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <Check className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                <div className="px-3.5 py-2 border-t border-white/[0.06] bg-[#141419]/60 text-[11px] text-[#9A968E]">
+                                  Выберите мангу/комикс из каталога, MangaDex или Comic Vine, либо
+                                  нажмите «Поставить на дату», чтобы сохранить вручную.
+                                </div>
+                              </>
                             ) : (
                               <>
                                 <div className="px-3.5 py-2 border-y border-white/10 bg-[#141419]/80 flex items-center justify-between gap-2">
@@ -2245,7 +2779,9 @@ export function CalendarPage() {
                       placeholder={
                         isPersonalGameMode
                           ? 'Например, кооператив или первое прохождение...'
-                          : 'Например, 1 сезон или совместный просмотр...'
+                          : isPersonalReadingMode
+                            ? 'Например, том 1 или совместное обсуждение...'
+                            : 'Например, 1 сезон или совместный просмотр...'
                       }
                       className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
                     />
@@ -2256,10 +2792,7 @@ export function CalendarPage() {
                   type="submit"
                   disabled={
                     createMutation.isPending ||
-                    (!selectedSiteTitle &&
-                      !selectedTmdbItem &&
-                      !selectedIgdbItem &&
-                      !trimmedPersonalQuery)
+                    (!hasSelectedPersonalTitle && !trimmedPersonalQuery)
                   }
                   className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
                 >
@@ -2392,7 +2925,13 @@ export function CalendarPage() {
               {selectedOption && (
                 <div className="flex items-center gap-3 p-2.5 rounded-lg border border-[#38BDF8]/30 bg-[#0B0B0E]/70">
                   <div className="w-9 aspect-[2/3] rounded overflow-hidden bg-[#141419] shrink-0">
-                    <PosterImage src={selectedOption.posterUrl} alt={selectedOption.name} compact />
+                    <PosterImage
+                      src={selectedOption.posterUrl}
+                      alt={selectedOption.name}
+                      compact
+                      isGame={selectedOption.isGame}
+                      isReading={selectedOption.isReading}
+                    />
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#F5F3EE] truncate">
@@ -2583,7 +3122,12 @@ export function CalendarPage() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-2">
-                          <WatchRezkaButton titleName={item.winner.title.name} compact />
+                          <WatchRezkaButton
+                            titleName={item.winner.title.name}
+                            category={item.winner.category}
+                            title={item.winner.title}
+                            compact
+                          />
                           <Link
                             to={`/auction/${item.winner.auction_id}`}
                             className="text-xs font-medium text-[#D4A853] hover:text-[#E5BC6B]"

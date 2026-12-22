@@ -7,9 +7,12 @@ import type {
   CalendarEventDTO,
   CalendarScope,
   CalendarSourceKind,
+  CastleBlackjackAction,
+  CastleBlackjackResponseDTO,
   CatalogItemDTO,
   ClaimPassiveBonusResponseDTO,
   CoinTransactionDTO,
+  ComicVineSearchResultDTO,
   DenFrameStyle,
   DenPlayerSummaryDTO,
   DenRoomViewDTO,
@@ -26,6 +29,7 @@ import type {
   InventoryUserSummaryDTO,
   ItemTradeDTO,
   LotBetDTO,
+  MangaDexSearchResultDTO,
   MarkNewsViewsResponseDTO,
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
@@ -93,6 +97,8 @@ export interface SetupStatusResponse {
   needs_admin_setup: boolean;
   tmdb_configured: boolean;
   igdb_configured?: boolean;
+  mangadex_configured?: boolean;
+  comicvine_configured?: boolean;
   daily_coins_amount: number;
 }
 
@@ -241,6 +247,20 @@ export const api = {
     );
   },
 
+  searchMangaDex(query: string): Promise<{ results: MangaDexSearchResultDTO[] }> {
+    const params = new URLSearchParams({ q: query });
+    return requestJson<{ results: MangaDexSearchResultDTO[] }>(
+      `/metadata/mangadex/search?${params.toString()}`
+    );
+  },
+
+  searchComicVine(query: string): Promise<{ results: ComicVineSearchResultDTO[] }> {
+    const params = new URLSearchParams({ q: query });
+    return requestJson<{ results: ComicVineSearchResultDTO[] }>(
+      `/metadata/comicvine/search?${params.toString()}`
+    );
+  },
+
   listSiteTitles(searchQuery?: string): Promise<SiteCatalogTitleDTO[]> {
     const q = searchQuery?.trim();
     const qs = q ? `?${new URLSearchParams({ q }).toString()}` : '';
@@ -256,6 +276,8 @@ export const api = {
     title_id?: number;
     tmdb_id?: number;
     igdb_id?: number;
+    mangadex_id?: string;
+    comicvine_id?: number;
     media_type?: string;
     name?: string;
     original_name?: string;
@@ -263,6 +285,8 @@ export const api = {
     why_watch?: string;
     release_date?: string;
     poster_url?: string;
+    publisher?: string;
+    total_issues?: number;
     genres?: string[];
     platforms?: string[];
   }): Promise<TitleRequestDTO> {
@@ -310,6 +334,8 @@ export const api = {
     title_id?: number;
     tmdb_id?: number;
     igdb_id?: number;
+    mangadex_id?: string;
+    comicvine_id?: number;
     media_type?: string;
     category?: TitleCategory;
     name?: string;
@@ -318,6 +344,8 @@ export const api = {
     why_watch?: string;
     release_date?: string;
     poster_url?: string;
+    publisher?: string;
+    total_issues?: number;
     genres?: string[];
     platforms?: string[];
   }): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
@@ -507,7 +535,9 @@ export const api = {
     title_id?: number;
     tmdb_id?: number;
     igdb_id?: number;
-    media_type?: 'movie' | 'tv' | 'game';
+    mangadex_id?: string;
+    comicvine_id?: number;
+    media_type?: 'movie' | 'tv' | 'game' | 'manga' | 'comic';
     name?: string;
     category?: TitleCategory;
     watch_status?: WatchStatus;
@@ -623,7 +653,9 @@ export const api = {
     title_id?: number;
     tmdb_id?: number;
     igdb_id?: number;
-    media_type?: 'movie' | 'tv' | 'game';
+    mangadex_id?: string;
+    comicvine_id?: number;
+    media_type?: 'movie' | 'tv' | 'game' | 'manga' | 'comic';
     description?: string;
   }): Promise<CalendarEventDTO> {
     return requestJson<CalendarEventDTO>('/calendar', {
@@ -1171,6 +1203,37 @@ export const api = {
     });
   },
 
+  getCastleBlackjackState(): Promise<CastleBlackjackResponseDTO> {
+    return requestJson<CastleBlackjackResponseDTO>('/idle-rpg/castle/blackjack/state');
+  },
+
+  dealCastleBlackjack(bet: number): Promise<CastleBlackjackResponseDTO> {
+    return requestJson<CastleBlackjackResponseDTO>('/idle-rpg/castle/blackjack/deal', {
+      method: 'POST',
+      body: { bet },
+    });
+  },
+
+  actCastleBlackjack(action: CastleBlackjackAction): Promise<CastleBlackjackResponseDTO> {
+    return requestJson<CastleBlackjackResponseDTO>('/idle-rpg/castle/blackjack/action', {
+      method: 'POST',
+      body: { action },
+    });
+  },
+
+  startCastleConstruction(room_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/castle/construction/start', {
+      method: 'POST',
+      body: { room_id },
+    });
+  },
+
+  syncCastleConstruction(): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/castle/construction/sync', {
+      method: 'POST',
+    });
+  },
+
   enterIdleRpgBattleArena(enemy_id?: string | null): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/combat/enter', {
       method: 'POST',
@@ -1253,6 +1316,13 @@ export const api = {
     }>('/idle-rpg/quests/choose', {
       method: 'POST',
       body: { quest_id, choice_id },
+    });
+  },
+
+  completeIdleRpgQuestSkirmish(quest_id: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/skirmish-complete', {
+      method: 'POST',
+      body: { quest_id },
     });
   },
 

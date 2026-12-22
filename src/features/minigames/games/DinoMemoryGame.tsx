@@ -629,65 +629,71 @@ export function DinoMemoryGame({
 
       {/* Felt Paleontology Table Arena */}
       <div className="relative rounded-2xl border border-[#D4A853]/25 bg-[radial-gradient(ellipse_at_top,#163529_0%,#0D2119_58%,#081410_100%)] shadow-[0_20px_50px_rgba(0,0,0,0.55)] overflow-hidden">
-        {/* Clean Unboxed HUD Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 sm:px-6 py-3.5 border-b border-[#D4A853]/15 bg-black/20 text-xs sm:text-sm">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-            <div className="flex items-baseline gap-1.5">
+        {/* Clean Unboxed HUD Strip (fixed height +30% so the board never jumps on score/streak changes) */}
+        <div className="h-[96px] min-h-[96px] max-h-[96px] sm:h-[68px] sm:min-h-[68px] sm:max-h-[68px] px-3 sm:px-6 border-b border-[#D4A853]/15 bg-black/20 text-[11px] sm:text-sm leading-none flex flex-col justify-center sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4 overflow-hidden shrink-0">
+          <div className="flex flex-nowrap items-center gap-x-3 sm:gap-x-4 min-w-0 whitespace-nowrap overflow-hidden">
+            <div className="flex items-baseline gap-1 sm:gap-1.5 shrink-0">
               <span className="text-[#9AA8A1]">Очки</span>
-              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-sm sm:text-base">
+              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] text-xs sm:text-base min-w-[5.5ch] inline-block">
                 {displayedScore.toLocaleString('ru-RU')}
               </span>
             </div>
 
-            <span aria-hidden="true" className="text-white/15">
+            <span aria-hidden="true" className="hidden sm:inline text-white/15 shrink-0">
               ·
             </span>
 
-            <div className="flex items-baseline gap-1.5">
+            <div className="flex items-baseline gap-1 sm:gap-1.5 shrink-0">
               <span className="text-[#9AA8A1]">Пары</span>
               <span className="font-mono font-semibold tabular-nums text-[#E5BC6B]">
                 {game.matchedPairs}/{game.totalPairs}
               </span>
             </div>
 
-            <span aria-hidden="true" className="text-white/15">
+            <span aria-hidden="true" className="hidden sm:inline text-white/15 shrink-0">
               ·
             </span>
 
-            <div className="flex items-baseline gap-1.5">
+            <div className="flex items-baseline gap-1 sm:gap-1.5 shrink-0">
               <span className="text-[#9AA8A1]">Ходы</span>
-              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] min-w-[3ch] inline-block">
                 {game.moves}
               </span>
             </div>
 
-            {game.streak >= 2 && (
-              <>
-                <span aria-hidden="true" className="text-white/15">
-                  ·
-                </span>
-                <div className="flex items-baseline gap-1.5">
-                  <span className="text-[#9AA8A1]">Серия</span>
-                  <span className="font-mono font-semibold tabular-nums text-[#34D399]">
-                    ×{game.streak}
-                  </span>
-                </div>
-              </>
-            )}
+            <span
+              aria-hidden="true"
+              className={`hidden sm:inline text-white/15 shrink-0 transition-opacity duration-150 ${
+                game.streak >= 2 ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              ·
+            </span>
+            <div
+              aria-hidden={game.streak < 2}
+              className={`flex items-baseline gap-1 sm:gap-1.5 shrink-0 transition-opacity duration-150 ${
+                game.streak >= 2 ? 'opacity-100' : 'opacity-0 pointer-events-none select-none'
+              }`}
+            >
+              <span className="text-[#9AA8A1]">Серия</span>
+              <span className="font-mono font-semibold tabular-nums text-[#34D399] min-w-[2.5ch] inline-block">
+                ×{Math.max(2, game.streak)}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4">
-            <div className="flex items-baseline gap-1.5">
+          <div className="flex flex-nowrap items-center gap-3.5 sm:gap-4 shrink-0 whitespace-nowrap">
+            <div className="flex items-baseline gap-1 sm:gap-1.5 shrink-0">
               <span className="text-[#9AA8A1]">Время</span>
-              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+              <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] min-w-[5ch] inline-block">
                 {formatClock(elapsedSec)}
               </span>
             </div>
 
             {config.enabled && (
-              <div className="flex items-center gap-1.5 text-[#D4A853]">
+              <div className="flex items-center gap-1 sm:gap-1.5 text-[#D4A853] shrink-0">
                 <Coins className="w-3.5 h-3.5 shrink-0" />
-                <span className="font-mono font-semibold tabular-nums">
+                <span className="font-mono font-semibold tabular-nums min-w-[6ch] inline-block">
                   +{rewardPreview.coins_awarded} Е
                 </span>
               </div>

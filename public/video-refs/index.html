@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Материалы для генерации видео — Большая обсерватория</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0b0e;
+        --card: #15141b;
+        --border: rgba(212, 168, 83, 0.28);
+        --gold: #d4a853;
+        --gold-hi: #f5d88f;
+        --text: #f5f3ee;
+        --muted: #9e998f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 32px 20px 64px;
+        background: radial-gradient(circle at top center, #1b172a 0%, var(--bg) 55%);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
+        line-height: 1.5;
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        color: var(--gold-hi);
+      }
+      h2 {
+        margin: 40px 0 14px;
+        font-size: 20px;
+        color: var(--gold);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 8px;
+      }
+      p.lead {
+        margin: 0 0 24px;
+        color: var(--muted);
+        max-width: 780px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+        gap: 18px;
+      }
+      .grid-heroes {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .thumb {
+        background: #0d0c12;
+        aspect-ratio: 16 / 10;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        padding: 8px;
+      }
+      .thumb.sprite {
+        aspect-ratio: 1 / 1;
+        background:
+          linear-gradient(45deg, #1b1a23 25%, transparent 25%),
+          linear-gradient(-45deg, #1b1a23 25%, transparent 25%),
+          linear-gradient(45deg, transparent 75%, #1b1a23 75%),
+          linear-gradient(-45deg, transparent 75%, #1b1a23 75%);
+        background-size: 18px 18px;
+        background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+        background-color: #13121a;
+      }
+      .thumb img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        border-radius: 6px;
+      }
+      .thumb.cover img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 6px;
+      }
+      .body {
+        padding: 12px 14px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        flex: 1;
+      }
+      .badge {
+        display: inline-block;
+        width: fit-content;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        color: #0b0b0e;
+        background: var(--gold);
+        padding: 2px 8px;
+        border-radius: 999px;
+      }
+      .title {
+        font-weight: 600;
+        font-size: 15px;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        word-break: break-all;
+      }
+      .actions {
+        margin-top: auto;
+        padding-top: 8px;
+        display: flex;
+        gap: 8px;
+      }
+      a.btn,
+      button.btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: rgba(212, 168, 83, 0.14);
+        color: var(--gold-hi);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        flex: 1;
+      }
+      a.btn:hover,
+      button.btn:hover {
+        background: rgba(212, 168, 83, 0.28);
+      }
+      a.btn.secondary {
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--text);
+        border-color: rgba(255, 255, 255, 0.14);
+      }
+      .prompt-box {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 16px;
+        margin-top: 16px;
+      }
+      pre {
+        margin: 12px 0 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 13px;
+        color: #e8e4db;
+        background: #0d0c12;
+        padding: 14px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Материалы для генерации видео — Большая обсерватория</h1>
+      <p class="lead">
+        Все 6 основных референсов для 8-секундного пролёта камеры вокруг Aman в
+        <strong>gemini-omni-1.2-flash</strong> + все 16 спрайтов классов героя. Нажми
+        <strong>«Скачать»</strong> под нужной картинкой, чтобы сохранить оригинал в полном качестве.
+      </p>
+
+      <h2>Основные референсы сцены (6 изображений)</h2>
+      <div class="grid">
+        <div class="card">
+          <div class="thumb cover">
+            <img src="/assets/video_refs/1_observatory_backdrop.jpg" alt="Большая обсерватория" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 1</span>
+            <div class="title">Локация: Большая обсерватория</div>
+            <div class="meta">1_observatory_backdrop.jpg</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/1_observatory_backdrop.jpg" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/1_observatory_backdrop.jpg" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="thumb sprite">
+            <img src="/assets/video_refs/2_aman.png" alt="Aman" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 2</span>
+            <div class="title">Aman (под глобусом)</div>
+            <div class="meta">2_aman.png</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/2_aman.png" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/2_aman.png" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="thumb sprite">
+            <img src="/assets/video_refs/3_iris.png" alt="Айрис" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 3</span>
+            <div class="title">Айрис (детектив в отряде)</div>
+            <div class="meta">3_iris.png</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/3_iris.png" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/3_iris.png" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="thumb sprite">
+            <img src="/assets/video_refs/4_manya.png" alt="Маня" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 4</span>
+            <div class="title">Маня (кот-берсерк в отряде)</div>
+            <div class="meta">4_manya.png</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/4_manya.png" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/4_manya.png" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="thumb sprite">
+            <img src="/assets/video_refs/5_hero_warrior_male.png" alt="Герой (пример: Воин М)" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 5</span>
+            <div class="title">Герой (Воин М · можно заменить ниже)</div>
+            <div class="meta">5_hero_warrior_male.png</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/5_hero_warrior_male.png" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/5_hero_warrior_male.png" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="thumb cover">
+            <img src="/assets/video_refs/6_observatory_arena.jpg" alt="Арена Обсерватории" />
+          </div>
+          <div class="body">
+            <span class="badge">Reference Image 6 (опц.)</span>
+            <div class="title">Свет и пол арены Обсерватории</div>
+            <div class="meta">6_observatory_arena.jpg</div>
+            <div class="actions">
+              <a class="btn" href="/assets/video_refs/6_observatory_arena.jpg" download>Скачать</a>
+              <a class="btn secondary" href="/assets/video_refs/6_observatory_arena.jpg" target="_blank">Открыть</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h2>Все 16 спрайтов Героя (на замену Reference Image 5)</h2>
+      <div class="grid-heroes" id="heroes-grid"></div>
+
+      <h2>Промт для gemini-omni-1.2-flash (8 сек, 16:9)</h2>
+      <div class="prompt-box">
+        <button class="btn" id="copy-btn" type="button" style="flex:none;width:auto;">Скопировать промт</button>
+        <pre id="omni-prompt">Cinematic 8-second continuous single-take camera flyby in a rich stylized dark-fantasy RPG painterly art style matching Reference Image 1 (a colossal gothic stone observatory beneath a starry dome, with an enormous glowing magical planetary globe rotating slowly inside golden brass armillary rings at the center).
+
+Characters from the reference images occupy the hall:
+- On the left stone floor stands the stunned three-hero party: the fantasy hero (Reference Image 5) flanked by the clever female detective Iris (Reference Image 3) and the burly anthropomorphic cat berserker Manya holding a cleaver (Reference Image 4), all staring ahead in shock.
+- Across the hall on the central raised dais beneath the colossal glowing planetary globe stands Aman (Reference Image 2), composed and enigmatic, bathed in golden-indigo celestial light and drifting starlight dust motes.
+
+Exact 8-second camera choreography (one seamless fluid steadicam shot, no cuts):
+- 0.0s to 2.5s: Start framed behind and slightly beside the three heroes (Reference Images 3, 4, 5) looking across the grand observatory toward Aman. The camera smoothly accelerates forward in a sweeping low-angle dolly glide straight from the heroes across the polished marble floor toward Aman beneath the giant planet globe.
+- 2.5s to 6.0s: Reaching Aman (Reference Image 2), the camera performs a dramatic, tight 360-degree orbital arc completely around him as the giant glowing planetary globe and brass rings slowly revolve overhead. Aman stays poised with a calm, knowing smirk; faint golden and violet astral light begins to shimmer subtly around his coat and shoulders as dust motes swirl in volumetric shafts of starlight.
+- 6.0s to 8.0s: Completing the full orbit around Aman, the camera pulls smoothly back and glides swiftly in reverse across the vast hall, returning to a dramatic framing of the stunned heroes (Reference Images 3, 4, 5) bracing for what comes next.
+
+Style & audio cues: Rich painterly dark-fantasy anime/JRPG cutscene aesthetic consistent with all reference artwork, crisp silhouettes, smooth 24fps cinematic motion, dramatic volumetric rim lighting, deep indigo shadows and warm golden glow from the globe. Ambient cosmic orchestral hum and slow resonant brass-ring rotation sound, no dialogue, no subtitles, no UI overlays.</pre>
+      </div>
+    </div>
+
+    <script>
+      const heroes = [
+        ['warrior_male.png', 'Воин (М)'],
+        ['warrior_female.png', 'Воин (Ж)'],
+        ['mage_male.png', 'Маг (М)'],
+        ['mage_female.png', 'Маг (Ж)'],
+        ['rogue_male.png', 'Разбойник (М)'],
+        ['rogue_female.png', 'Разбойник (Ж)'],
+        ['ranger_male.png', 'Следопыт (М)'],
+        ['ranger_female.png', 'Следопыт (Ж)'],
+        ['paladin_male.png', 'Паладин (М)'],
+        ['paladin_female.png', 'Паладин (Ж)'],
+        ['barbarian_male.png', 'Варвар (М)'],
+        ['barbarian_female.png', 'Варвар (Ж)'],
+        ['necromancer_male.png', 'Некромант (М)'],
+        ['necromancer_female.png', 'Некромант (Ж)'],
+        ['wanderer_male.png', 'Странник (М)'],
+        ['wanderer_female.png', 'Странник (Ж)'],
+      ];
+      const grid = document.getElementById('heroes-grid');
+      grid.innerHTML = heroes
+        .map(
+          ([file, label]) => `
+        <div class="card">
+          <div class="thumb sprite">
+            <img src="/assets/heroes/${file}" alt="${label}" loading="lazy" />
+          </div>
+          <div class="body">
+            <div class="title">${label}</div>
+            <div class="meta">${file}</div>
+            <div class="actions">
+              <a class="btn" href="/assets/heroes/${file}" download>Скачать</a>
+            </div>
+          </div>
+        </div>`
+        )
+        .join('');
+
+      document.getElementById('copy-btn').addEventListener('click', async () => {
+        const txt = document.getElementById('omni-prompt').textContent;
+        await navigator.clipboard.writeText(txt);
+        const btn = document.getElementById('copy-btn');
+        btn.textContent = 'Скопировано!';
+        setTimeout(() => (btn.textContent = 'Скопировать промт'), 1800);
+      });
+    </script>
+  </body>
+</html>

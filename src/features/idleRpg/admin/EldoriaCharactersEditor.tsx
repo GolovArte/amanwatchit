@@ -12,6 +12,7 @@ import {
   EDITOR_INPUT_CLASS,
   EDITOR_LABEL_CLASS,
   EDITOR_SECTION_CLASS,
+  ELDORIA_VOICE_OPTIONS,
   ENEMY_SPRITE_OPTIONS,
   formatOriginLabel,
   NPC_SPRITE_OPTIONS,
@@ -91,7 +92,9 @@ export function EldoriaCharactersEditor({
       (n) =>
         n.name.toLowerCase().includes(q) ||
         n.id.toLowerCase().includes(q) ||
-        n.roleTitle.toLowerCase().includes(q)
+        n.roleTitle.toLowerCase().includes(q) ||
+        (n.description ?? '').toLowerCase().includes(q) ||
+        (n.voiceProfile?.voice ?? '').toLowerCase().includes(q)
     );
   }, [search, world.npcs]);
 
@@ -107,7 +110,10 @@ export function EldoriaCharactersEditor({
     setSelectedNpcId(npc.id);
     setNpcDraft({
       ...npc,
+      description: npc.description ?? '',
+      voiceProfile: npc.voiceProfile ? { ...npc.voiceProfile } : undefined,
       recruitable: npc.recruitable === true,
+      canRoam: npc.canRoam !== false,
       equippedIds: [...npc.equippedIds],
       shopItemIds: [...(npc.shopItemIds ?? [])],
       shopConsumableIds: [...(npc.shopConsumableIds ?? [])],
@@ -165,6 +171,11 @@ export function EldoriaCharactersEditor({
     }
     if (!trimmedZone) {
       delete payload.zoneId;
+    }
+    if (npcDraft.canRoam === false) {
+      payload.canRoam = false;
+    } else {
+      delete payload.canRoam;
     }
     await onSaveEntity('npc', payload);
     setSelectedNpcId(npcDraft.id);
@@ -264,7 +275,7 @@ export function EldoriaCharactersEditor({
                   const active = !isNewNpc && selectedNpcId === npc.id;
                   const origin = formatOriginLabel(world.entityOrigins.npc[npc.id]);
                   const locObj = world.locationMap[npc.locationId];
-                  const locName = locObj?.name ?? npc.locationId;
+                  const locName = locObj?.name ?? (npc.locationId || 'Не размещён');
                   const zoneObj =
                     locObj?.zones?.find((z) => z.id === npc.zoneId) ??
                     locObj?.zones?.find((z) => z.npcIds.includes(npc.id));
@@ -289,6 +300,11 @@ export function EldoriaCharactersEditor({
                             {npc.recruitable === true && (
                               <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
                                 Спутник
+                              </span>
+                            )}
+                            {npc.canRoam === false && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-white/[0.06] text-[#B8B3AA] border border-white/[0.12]">
+                                Закреплён
                               </span>
                             )}
                             <span className={`text-[10px] font-medium ${origin.className}`}>
@@ -446,6 +462,7 @@ export function EldoriaCharactersEditor({
                       }}
                       className={EDITOR_INPUT_CLASS}
                     >
+                      <option value="">Не размещён (скрыт)</option>
                       {world.locations.map((loc) => (
                         <option key={loc.id} value={loc.id}>
                           {loc.name} ({loc.type === 'peaceful' ? 'мирная' : 'боевая'})
@@ -511,6 +528,17 @@ export function EldoriaCharactersEditor({
                       />
                       Можно брать в отряд героя (спутник)
                     </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D5D1C8] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={npcDraft.canRoam !== false}
+                        onChange={(e) =>
+                          setNpcDraft((d) => ({ ...d, canRoam: e.target.checked }))
+                        }
+                        className="accent-sky-400"
+                      />
+                      Может свободно перемещаться (когда нет магазина/квестов)
+                    </label>
                   </div>
                 </div>
 
@@ -539,6 +567,70 @@ export function EldoriaCharactersEditor({
                 </div>
 
                 <div className="space-y-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Краткая характеристика</label>
+                    <textarea
+                      rows={2}
+                      value={npcDraft.description ?? ''}
+                      onChange={(e) => setNpcDraft((d) => ({ ...d, description: e.target.value }))}
+                      placeholder="Характер, роль в районе и отличительные черты персонажа"
+                      className={EDITOR_INPUT_CLASS}
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={EDITOR_LABEL_CLASS}>Голос озвучки (TTS)</label>
+                      <select
+                        value={npcDraft.voiceProfile?.voice ?? ''}
+                        onChange={(e) => {
+                          const nextVoice = e.target.value;
+                          setNpcDraft((d) => ({
+                            ...d,
+                            voiceProfile: nextVoice
+                              ? {
+                                  model: d.voiceProfile?.model || 'gemini-3.8-flash-tts',
+                                  voice: nextVoice,
+                                  language: d.voiceProfile?.language || 'ru-RU',
+                                  style: d.voiceProfile?.style || '',
+                                }
+                              : undefined,
+                          }));
+                        }}
+                        className={EDITOR_INPUT_CLASS}
+                      >
+                        <option value="">Не назначен</option>
+                        {npcDraft.voiceProfile?.voice &&
+                          !ELDORIA_VOICE_OPTIONS.includes(npcDraft.voiceProfile.voice) && (
+                            <option value={npcDraft.voiceProfile.voice}>
+                              {npcDraft.voiceProfile.voice}
+                            </option>
+                          )}
+                        {ELDORIA_VOICE_OPTIONS.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={EDITOR_LABEL_CLASS}>Характер речи (стиль TTS)</label>
+                      <input
+                        type="text"
+                        value={npcDraft.voiceProfile?.style ?? ''}
+                        disabled={!npcDraft.voiceProfile?.voice}
+                        onChange={(e) =>
+                          setNpcDraft((d) => ({
+                            ...d,
+                            voiceProfile: d.voiceProfile
+                              ? { ...d.voiceProfile, style: e.target.value }
+                              : undefined,
+                          }))
+                        }
+                        placeholder="Например: Warm, calm female healer speaking Russian"
+                        className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
+                      />
+                    </div>
+                  </div>
                   <div>
                     <label className={EDITOR_LABEL_CLASS}>Реплика приветствия</label>
                     <textarea

@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'motion/react';
 import { ChevronDown, Coins, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
-import { EarnWaterIntro } from '../../components/EarnWaterIntro';
 import type { MiniGameRunResultDTO } from '../../types';
 import { getMiniGamePlugin } from './registry';
 
@@ -41,16 +39,6 @@ export function EarnCoinsPage() {
   );
   const [selectedGameId, setSelectedGameId] = useState<string>('');
   const [rewardRulesOpen, setRewardRulesOpen] = useState<boolean>(false);
-  const [introDone, setIntroDone] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false
-  );
-  const [uiRevealed, setUiRevealed] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false
-  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -59,15 +47,6 @@ export function EarnCoinsPage() {
     sync();
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
-  }, []);
-
-  const handleIntroRevealUi = useCallback(() => {
-    setUiRevealed(true);
-  }, []);
-
-  const handleIntroComplete = useCallback(() => {
-    setUiRevealed(true);
-    setIntroDone(true);
   }, []);
 
   useEffect(() => {
@@ -159,30 +138,7 @@ export function EarnCoinsPage() {
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_22%,rgba(11,11,14,0.68)_100%)]" />
       </div>
 
-      {/* Foreground-to-background liquid water-wave entrance on page entry */}
-      {!introDone && (
-        <EarnWaterIntro
-          imageUrl={EARN_PAGE_BG_URL}
-          onRevealUi={handleIntroRevealUi}
-          onComplete={handleIntroComplete}
-        />
-      )}
-
-      <motion.div
-        initial={false}
-        animate={
-          uiRevealed
-            ? { opacity: 1, y: 0, scale: 1 }
-            : { opacity: 0, y: 18, scale: 0.985 }
-        }
-        transition={{
-          duration: 0.85,
-          ease: [0.16, 1, 0.3, 1],
-        }}
-        className={`relative z-10 space-y-8 will-change-transform ${
-          uiRevealed ? 'pointer-events-auto' : 'pointer-events-none'
-        }`}
-      >
+      <div className="relative z-10 space-y-8">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
         <div>
@@ -419,7 +375,7 @@ export function EarnCoinsPage() {
           )}
         </>
       )}
-      </motion.div>
+      </div>
     </>
   );
 }

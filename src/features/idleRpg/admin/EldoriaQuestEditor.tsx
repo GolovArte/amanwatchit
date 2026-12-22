@@ -189,6 +189,7 @@ function QuestNpcMovesEditor({
                                 ...item,
                                 locationId: nextLocId,
                                 zoneId: nextLocId ? nextZones[0]?.id ?? null : undefined,
+                                ...(nextLocId ? {} : { setAsHome: undefined }),
                               }
                             : item
                         )
@@ -234,21 +235,40 @@ function QuestNpcMovesEditor({
                   </button>
                 </div>
                 {mv.locationId && (
-                  <input
-                    type="text"
-                    value={mv.greeting ?? ''}
-                    onChange={(e) =>
-                      onChange(
-                        moves.map((item, i) =>
-                          i === idx
-                            ? { ...item, greeting: e.target.value || undefined }
-                            : item
+                  <div className="space-y-1.5">
+                    <input
+                      type="text"
+                      value={mv.greeting ?? ''}
+                      onChange={(e) =>
+                        onChange(
+                          moves.map((item, i) =>
+                            i === idx
+                              ? { ...item, greeting: e.target.value || undefined }
+                              : item
+                          )
                         )
-                      )
-                    }
-                    placeholder="Временное приветствие на новом месте (опционально)..."
-                    className="w-full rounded bg-[#0B0B0E] border border-white/[0.08] px-2 py-1 text-[11px] text-[#D5D1C8]"
-                  />
+                      }
+                      placeholder="Временное приветствие на новом месте (опционально)..."
+                      className="w-full rounded bg-[#0B0B0E] border border-white/[0.08] px-2 py-1 text-[11px] text-[#D5D1C8]"
+                    />
+                    <label className="inline-flex items-center gap-2 text-[11px] text-[#CFCAC0] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(mv.setAsHome)}
+                        onChange={(e) =>
+                          onChange(
+                            moves.map((item, i) =>
+                              i === idx
+                                ? { ...item, setAsHome: e.target.checked || undefined }
+                                : item
+                            )
+                          )
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                      Сделать базовой локацией (по сюжету)
+                    </label>
+                  </div>
                 )}
               </div>
             );
@@ -420,6 +440,7 @@ function sanitizeMovesDraft(moves: QuestNpcMoveAction[]): QuestNpcMoveAction[] {
       locationId: m.locationId ? m.locationId.trim() : null,
       ...(m.locationId && m.zoneId ? { zoneId: m.zoneId.trim() } : {}),
       ...(m.greeting?.trim() ? { greeting: m.greeting.trim() } : {}),
+      ...(m.locationId && m.setAsHome ? { setAsHome: true } : {}),
     }));
 }
 

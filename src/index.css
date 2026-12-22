@@ -431,6 +431,73 @@
   will-change: transform, opacity;
 }
 
+@keyframes castle-cozy-letter-emerge {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.92);
+    filter: blur(8px) brightness(1.35) drop-shadow(0 0 18px rgba(245, 225, 164, 0.65));
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.03);
+    filter: blur(0px) brightness(1.1) drop-shadow(0 0 22px rgba(245, 225, 164, 0.72))
+      drop-shadow(0 0 40px rgba(157, 185, 240, 0.45));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0px) brightness(1) drop-shadow(0 0 16px rgba(245, 225, 164, 0.6))
+      drop-shadow(0 0 32px rgba(157, 185, 240, 0.35));
+  }
+}
+
+@keyframes castle-cozy-title-dissolve-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(1.06);
+    filter: blur(8px);
+  }
+}
+
+@keyframes castle-cozy-divider-grow {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.15);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scaleX(1);
+  }
+}
+
+.castle-cozy-letter {
+  display: inline-block;
+  opacity: 0;
+  animation: castle-cozy-letter-emerge 740ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity, filter;
+}
+
+.castle-cozy-subtitle {
+  opacity: 0;
+  animation: castle-cozy-letter-emerge 760ms cubic-bezier(0.16, 1, 0.3, 1) 420ms forwards;
+  will-change: transform, opacity, filter;
+}
+
+.castle-cozy-title-dissolve {
+  animation: castle-cozy-title-dissolve-out 560ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity, filter;
+}
+
+.castle-cozy-divider {
+  animation: castle-cozy-divider-grow 700ms cubic-bezier(0.16, 1, 0.3, 1) 260ms both;
+  will-change: transform, opacity;
+}
+
 /* ============================================================================
    Eldoria Battle Animations & Combat VFX (Compositor-Only GPU Transforms)
    ============================================================================ */
@@ -1077,6 +1144,662 @@
   will-change: opacity, transform;
 }
 
+@keyframes npc-stage-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(72px, 6px, 0) scale(0.84);
+    filter: brightness(1.35) drop-shadow(0 0 18px rgba(251, 191, 36, 0.7));
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(42px, -8px, 0) scale(0.95);
+    filter: brightness(1.18) drop-shadow(0 0 14px rgba(251, 191, 36, 0.5));
+  }
+  52% {
+    opacity: 1;
+    transform: translate3d(18px, 2px, 0) scale(1);
+    filter: brightness(1.08) drop-shadow(0 0 10px rgba(251, 191, 36, 0.3));
+  }
+  76% {
+    opacity: 1;
+    transform: translate3d(-4px, -4px, 0) scale(1.04);
+    filter: brightness(1.04) drop-shadow(0 0 8px rgba(251, 191, 36, 0.2));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes npc-arrival-aura {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  25% {
+    opacity: 0.9;
+    transform: scale(1.05);
+  }
+  75% {
+    opacity: 0.55;
+    transform: scale(1.3);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+@keyframes npc-entrance-banner {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 10px, 0) scale(0.96);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -6px, 0) scale(0.98);
+  }
+}
+
+.npc-stage-enter {
+  animation: npc-stage-enter 950ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform, filter;
+}
+
+.npc-arrival-aura {
+  animation: npc-arrival-aura 1250ms ease-out both;
+  will-change: opacity, transform;
+}
+
+.npc-entrance-banner {
+  animation: npc-entrance-banner 1900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes quest-star-fly {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(0.25) rotate(-40deg);
+    filter: brightness(1.6) drop-shadow(0 0 18px rgba(253, 224, 71, 0.95));
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(-50%, -50%, 0) scale(1.45) rotate(12deg);
+    filter: brightness(1.5) drop-shadow(0 0 26px rgba(251, 191, 36, 1));
+  }
+  26% {
+    opacity: 1;
+    transform: translate3d(-50%, -50%, 0) scale(1.18) rotate(0deg);
+    filter: brightness(1.3) drop-shadow(0 0 20px rgba(251, 191, 36, 0.95));
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(
+        calc(-50% + var(--star-mid-x, 0px)),
+        calc(-50% + var(--star-mid-y, 80px)),
+        0
+      )
+      scale(1.08) rotate(190deg);
+    filter: brightness(1.35) drop-shadow(0 0 18px rgba(251, 191, 36, 0.9));
+  }
+  92% {
+    opacity: 1;
+    transform: translate3d(
+        calc(-50% + var(--star-dx, 0px)),
+        calc(-50% + var(--star-dy, 160px)),
+        0
+      )
+      scale(0.65) rotate(360deg);
+    filter: brightness(1.5) drop-shadow(0 0 16px rgba(253, 224, 71, 0.95));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(
+        calc(-50% + var(--star-dx, 0px)),
+        calc(-50% + var(--star-dy, 160px)),
+        0
+      )
+      scale(0.2) rotate(405deg);
+    filter: brightness(1.8);
+  }
+}
+
+@keyframes quest-star-burst {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(0.35);
+  }
+  18% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(1.1);
+  }
+  55% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(2.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(2.3);
+  }
+}
+
+@keyframes quest-btn-star-hit {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+  30% {
+    transform: scale(1.07);
+    box-shadow: 0 0 22px 4px rgba(251, 191, 36, 0.72),
+      inset 0 0 14px rgba(253, 224, 71, 0.35);
+  }
+  65% {
+    transform: scale(0.98);
+    box-shadow: 0 0 12px 2px rgba(212, 168, 83, 0.4);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.quest-star-fly {
+  animation: quest-star-fly 920ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity, transform, filter;
+}
+
+.quest-star-burst {
+  animation: quest-star-burst 680ms ease-out forwards;
+  will-change: opacity, transform;
+}
+
+.quest-btn-star-hit {
+  animation: quest-btn-star-hit 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, box-shadow;
+}
+
+/* Skirmish Initiative Dice Animations */
+@keyframes skirmish-die-roll-player {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.95);
+  }
+  20% {
+    transform: translate3d(-4px, -16px, 0) rotate(110deg) scale(1.08);
+  }
+  42% {
+    transform: translate3d(5px, 2px, 0) rotate(220deg) scale(0.92);
+  }
+  65% {
+    transform: translate3d(-3px, -12px, 0) rotate(310deg) scale(1.06);
+  }
+  84% {
+    transform: translate3d(2px, -2px, 0) rotate(350deg) scale(0.98);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(360deg) scale(1);
+  }
+}
+
+@keyframes skirmish-die-roll-enemy {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.94);
+  }
+  18% {
+    transform: translate3d(6px, -14px, 0) rotate(-95deg) scale(1.1);
+  }
+  38% {
+    transform: translate3d(-7px, 3px, 0) rotate(-205deg) scale(0.9);
+  }
+  62% {
+    transform: translate3d(5px, -11px, 0) rotate(-300deg) scale(1.08);
+  }
+  82% {
+    transform: translate3d(-3px, 1px, 0) rotate(-345deg) scale(0.96);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-360deg) scale(1);
+  }
+}
+
+@keyframes skirmish-die-settle {
+  0% {
+    transform: scale(0.86);
+  }
+  48% {
+    transform: scale(1.18);
+  }
+  75% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.skirmish-die-roll-player {
+  animation: skirmish-die-roll-player 520ms cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+  will-change: transform;
+}
+
+.skirmish-die-roll-enemy {
+  animation: skirmish-die-roll-enemy 460ms cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+  will-change: transform;
+}
+
+.skirmish-die-settle {
+  animation: skirmish-die-settle 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform;
+}
+
+/* Castle Blackjack Card Animations (Compositor-Only GPU Transforms) */
+@keyframes bj-card-deal-dealer {
+  0% {
+    opacity: 0;
+    transform: translate3d(88px, -74px, 0) rotate(14deg) scale(0.76);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(-2px, 3px, 0) rotate(-1.2deg) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bj-card-deal-player {
+  0% {
+    opacity: 0;
+    transform: translate3d(96px, -110px, 0) rotate(16deg) scale(0.74);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(-2px, 4px, 0) rotate(-1deg) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bj-outcome-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.9);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.bj-card-deal-dealer {
+  animation: bj-card-deal-dealer 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.bj-card-deal-player {
+  animation: bj-card-deal-player 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.bj-outcome-pop {
+  animation: bj-outcome-pop 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.bj-card-perspective {
+  perspective: 900px;
+}
+
+.bj-card-3d-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.bj-card-3d-inner.is-face-up {
+  transform: rotateY(180deg);
+}
+
+.bj-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.bj-card-front {
+  transform: rotateY(180deg);
+}
+
+/* Snezhok High-Res Pixel Dealer Rig Animations (Compositor-Only GPU Transforms) */
+@keyframes snezhok-dealer-idle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(1.5px, -4px, 0) scale(0.992, 1.018) rotate(0.45deg);
+  }
+  50% {
+    transform: translate3d(0, 1px, 0) scale(1.01, 0.992) rotate(0deg);
+  }
+  75% {
+    transform: translate3d(-1.5px, -3.5px, 0) scale(0.994, 1.015) rotate(-0.45deg);
+  }
+}
+
+@keyframes snezhok-dealer-turn {
+  0%, 100% {
+    transform: translate3d(0, -1px, 0) scale(1.006, 1.006) rotate(-0.35deg);
+  }
+  30% {
+    transform: translate3d(2px, -5px, 0) scale(0.996, 1.022) rotate(0.55deg);
+  }
+  65% {
+    transform: translate3d(-1px, 1px, 0) scale(1.012, 0.992) rotate(-0.6deg);
+  }
+}
+
+@keyframes snezhok-dealer-dealing {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  16% {
+    transform: translate3d(-4px, 4px, 0) scale(1.028, 0.968) rotate(-1.6deg);
+  }
+  44% {
+    transform: translate3d(7px, -6px, 0) scale(0.985, 1.032) rotate(1.9deg);
+  }
+  72% {
+    transform: translate3d(-2px, 2px, 0) scale(1.01, 0.99) rotate(-0.5deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-dealer-revealing {
+  0%, 100% {
+    transform: translate3d(-2px, -2px, 0) scale(1.01, 0.994) rotate(-0.9deg);
+  }
+  50% {
+    transform: translate3d(3px, -7px, 0) scale(0.994, 1.026) rotate(1.1deg);
+  }
+}
+
+@keyframes snezhok-dealer-smug-arc {
+  0% {
+    transform: translate3d(0, 2px, 0) scale(1.03, 0.96) rotate(0deg);
+  }
+  14% {
+    transform: translate3d(0, -10px, 0) scale(0.98, 1.04) rotate(-1.5deg);
+  }
+  28% {
+    transform: translate3d(0, 2px, 0) scale(1.02, 0.985) rotate(1deg);
+  }
+  44% {
+    transform: translate3d(0, -6px, 0) scale(0.99, 1.024) rotate(-0.9deg);
+  }
+  60% {
+    transform: translate3d(0, 1px, 0) scale(1.014, 0.988) rotate(0.8deg);
+  }
+  76% {
+    transform: translate3d(0, -4px, 0) scale(0.995, 1.015) rotate(-0.5deg);
+  }
+  90% {
+    transform: translate3d(0, 1px, 0) scale(1.004, 0.996) rotate(0.2deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-dealer-surprised-arc {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  8% {
+    transform: translate3d(-6px, -11px, 0) scale(0.97, 1.045) rotate(-2.3deg);
+  }
+  18% {
+    transform: translate3d(5px, 4px, 0) scale(1.032, 0.964) rotate(1.7deg);
+  }
+  29% {
+    transform: translate3d(-3px, -3px, 0) scale(0.992, 1.015) rotate(-1.1deg);
+  }
+  40% {
+    transform: translate3d(2px, 1px, 0) scale(1.01, 0.992) rotate(0.7deg);
+  }
+  52% {
+    transform: translate3d(-2px, -3px, 0) scale(0.995, 1.012) rotate(-0.7deg);
+  }
+  66% {
+    transform: translate3d(1.5px, 1px, 0) scale(1.006, 0.995) rotate(0.45deg);
+  }
+  84% {
+    transform: translate3d(0, -1px, 0) scale(0.998, 1.004) rotate(-0.15deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-dealer-blackjack-arc {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  7% {
+    transform: translate3d(-8px, -13px, 0) scale(0.96, 1.055) rotate(-3deg);
+  }
+  16% {
+    transform: translate3d(7px, 5px, 0) scale(1.04, 0.955) rotate(2.2deg);
+  }
+  26% {
+    transform: translate3d(-5px, -5px, 0) scale(0.985, 1.025) rotate(-1.7deg);
+  }
+  37% {
+    transform: translate3d(4px, 2px, 0) scale(1.016, 0.986) rotate(1.1deg);
+  }
+  50% {
+    transform: translate3d(-3px, -3px, 0) scale(0.994, 1.014) rotate(-0.9deg);
+  }
+  65% {
+    transform: translate3d(2px, 1px, 0) scale(1.008, 0.994) rotate(0.5deg);
+  }
+  84% {
+    transform: translate3d(0, -1px, 0) scale(0.998, 1.004) rotate(-0.15deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-dealer-push {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  26% {
+    transform: translate3d(2px, -5px, 0) scale(0.994, 1.018) rotate(1.1deg);
+  }
+  60% {
+    transform: translate3d(-2px, 1px, 0) scale(1.008, 0.992) rotate(-0.9deg);
+  }
+  85% {
+    transform: translate3d(0.5px, -1px, 0) scale(0.999, 1.004) rotate(0.2deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-dealer-state-shift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  30% {
+    transform: translate3d(0, 2.5px, 0) scale(1.014, 0.984);
+  }
+  65% {
+    transform: translate3d(0, -2.5px, 0) scale(0.994, 1.012);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes snezhok-emote-float {
+  0% {
+    opacity: 0;
+    transform: translate3d(-2px, 6px, 0) scale(0.7) rotate(-10deg);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(1px, -3px, 0) scale(1.06) rotate(4deg);
+  }
+  38% {
+    opacity: 1;
+    transform: translate3d(3px, -8px, 0) scale(1.02) rotate(-4deg);
+  }
+  66% {
+    opacity: 0.95;
+    transform: translate3d(2px, -4px, 0) scale(1.04) rotate(5deg);
+  }
+  84% {
+    opacity: 0.75;
+    transform: translate3d(3px, -9px, 0) scale(0.96) rotate(2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(4px, -13px, 0) scale(0.82) rotate(6deg);
+  }
+}
+
+@keyframes snezhok-emote-shock {
+  0% {
+    opacity: 0;
+    transform: translate3d(-4px, 6px, 0) scale(0.55) rotate(-14deg);
+  }
+  10% {
+    opacity: 1;
+    transform: translate3d(2px, -6px, 0) scale(1.18) rotate(8deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(0.98) rotate(-4deg);
+  }
+  58% {
+    opacity: 0.96;
+    transform: translate3d(1px, -4px, 0) scale(1.03) rotate(3deg);
+  }
+  82% {
+    opacity: 0.65;
+    transform: translate3d(1px, -7px, 0) scale(0.95) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(2px, -11px, 0) scale(0.82) rotate(-3deg);
+  }
+}
+
+@keyframes snezhok-dealer-aura-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scale(1.04);
+  }
+}
+
+.snezhok-dealer-idle {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-idle 2.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snezhok-dealer-turn {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-turn 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snezhok-dealer-dealing {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-dealing 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-dealer-revealing {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-revealing 0.95s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snezhok-dealer-smug {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-smug-arc 2.15s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  will-change: transform;
+}
+
+.snezhok-dealer-surprised {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-surprised-arc 2.45s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  will-change: transform;
+}
+
+.snezhok-dealer-blackjack-shock {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-blackjack-arc 2.75s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  will-change: transform;
+}
+
+.snezhok-dealer-push {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-push 1.75s ease-in-out 1 both;
+  will-change: transform;
+}
+
+.snezhok-dealer-state-shift {
+  transform-origin: center bottom;
+  animation: snezhok-dealer-state-shift 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-emote-float {
+  transform-origin: center center;
+  animation: snezhok-emote-float 2.1s ease-out 1 both;
+  will-change: transform, opacity;
+}
+
+.snezhok-emote-shock {
+  transform-origin: left bottom;
+  animation: snezhok-emote-shock 2.2s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  will-change: transform, opacity;
+}
+
+.snezhok-dealer-aura-pulse {
+  animation: snezhok-dealer-aura-pulse 3.4s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-carousel-rise-up,
   .animate-carousel-drop-down,
@@ -1095,6 +1818,10 @@
   .eldoria-fire-letter,
   .eldoria-title-dissolve,
   .eldoria-rune-line,
+  .castle-cozy-letter,
+  .castle-cozy-subtitle,
+  .castle-cozy-title-dissolve,
+  .castle-cozy-divider,
   .battle-shake-light,
   .battle-shake-medium,
   .battle-shake-heavy,
@@ -1129,10 +1856,35 @@
   .arena-party-enter,
   .arena-party-exit,
   .arena-enemy-enter,
-  .arena-enemy-exit {
+  .arena-enemy-exit,
+  .npc-stage-enter,
+  .npc-arrival-aura,
+  .npc-entrance-banner,
+  .quest-star-fly,
+  .quest-star-burst,
+  .quest-btn-star-hit,
+  .skirmish-die-roll-player,
+  .skirmish-die-roll-enemy,
+  .skirmish-die-settle,
+  .bj-card-deal-dealer,
+  .bj-card-deal-player,
+  .bj-outcome-pop,
+  .snezhok-dealer-idle,
+  .snezhok-dealer-turn,
+  .snezhok-dealer-dealing,
+  .snezhok-dealer-revealing,
+  .snezhok-dealer-smug,
+  .snezhok-dealer-surprised,
+  .snezhok-dealer-blackjack-shock,
+  .snezhok-dealer-push,
+  .snezhok-dealer-state-shift,
+  .snezhok-emote-float,
+  .snezhok-emote-shock,
+  .snezhok-dealer-aura-pulse {
     animation: none !important;
   }
-  .memory-card-inner {
+  .memory-card-inner,
+  .bj-card-3d-inner {
     transition-duration: 0.01ms !important;
   }
   .notification-marquee-viewport {

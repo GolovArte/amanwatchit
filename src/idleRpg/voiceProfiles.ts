@@ -189,6 +189,119 @@ export const CHARACTER_VOICE_PROFILES: Readonly<Record<string, RpgVoiceProfile>>
     language: 'ru-RU',
     style: 'Cocky, gruff bandit bruiser speaking Russian with swagger',
   },
+  // --- Upper District (Верхний квартал): 7 unused prebuilt Gemini TTS voices + 5 tailored male voices ---
+  astrologer_selena: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Erinome',
+    language: 'ru-RU',
+    style:
+      'Clear, articulate, composed female royal astrologer speaking Russian with scholarly precision and subtle wonder',
+  },
+  registrar_helga: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Autonoe',
+    language: 'ru-RU',
+    style:
+      'Brisk, confident, no-nonsense female adventurers guild registrar speaking Russian with crisp bureaucratic authority',
+  },
+  horologist_gideon: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Schedar',
+    language: 'ru-RU',
+    style:
+      'Measured, meticulous, rhythmic middle-aged male master clockmaker speaking Russian with calm mechanical pride',
+  },
+  treasurer_clara: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Pulcherrima',
+    language: 'ru-RU',
+    style:
+      'Poised, sharp, dignified female royal bank treasurer speaking Russian with effortless aristocratic authority',
+  },
+  bathkeeper_nerissa: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Sulafat',
+    language: 'ru-RU',
+    style:
+      'Warm, serene, soothing female thermal bathhouse healer speaking Russian with gentle restorative hospitality',
+  },
+  gladiator_marcus: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Iapetus',
+    language: 'ru-RU',
+    style:
+      'Stern, weathered, commanding veteran male duel arena referee speaking Russian with disciplined honor',
+  },
+  virtuosa_amelia: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Laomedeia',
+    language: 'ru-RU',
+    style:
+      'Lyrical, lively, graceful female bardic amphitheater virtuosa speaking Russian with bright theatrical warmth',
+  },
+  gatekeeper_kaelen: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Umbriel',
+    language: 'ru-RU',
+    style:
+      'Calm, resonant, vigilant male arcane waygate sentinel speaking Russian with quiet mystical composure',
+  },
+  herald_bramwell: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Rasalgethi',
+    language: 'ru-RU',
+    style:
+      'Cheerful, ringing, booming male city herald speaking Russian with festive town-crier gusto',
+  },
+  courier_iris: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Callirrhoe',
+    language: 'ru-RU',
+    style:
+      'Bright, friendly, nimble young female city courier speaking Russian with upbeat hurried charm',
+  },
+  gardener_fiona: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Vindemiatrix',
+    language: 'ru-RU',
+    style:
+      'Gentle, mellow, kindhearted female royal avenue gardener speaking Russian with cozy neighborly warmth',
+  },
+  lamplighter_tobias: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Enceladus',
+    language: 'ru-RU',
+    style:
+      'Soft, warm, reflective older male evening lamplighter speaking Russian with gentle storyteller calm',
+  },
+  detective_iris: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Erinome',
+    language: 'ru-RU',
+    style:
+      'Clever, sharp, poised young female detective-rogue speaking Russian with wry curiosity and quiet confidence',
+  },
+  manya: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Umbriel',
+    language: 'ru-RU',
+    style:
+      'Low, laconic, deadpan burly cat bruiser speaking Russian with calm grumpy warmth and dry humor',
+  },
+  maid_snezhok: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Aoede',
+    language: 'ru-RU',
+    style:
+      'Playful, cheeky, energetic teasing castle maid and blackjack croupier speaking Russian with sassy charm and lively laughter',
+  },
+  gnome_scout_captive: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Zubenelgenubi',
+    language: 'ru-RU',
+    style:
+      'Squeaky, fast-talking, mischievous yet easily panicked tiny bearded underpants gnome scout speaking Russian with comedic bravado',
+  },
 };
 
 export function getCharacterVoiceProfile(characterId: string): RpgVoiceProfile | undefined {
@@ -279,6 +392,26 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
   const s = speakerName.trim();
   if (s === 'Aman') {
     return { speakerKey: 'aman', profile: STORY_SPEAKER_VOICE_PROFILES.aman_quest };
+  }
+  if (s === 'Третья личность') {
+    return {
+      speakerKey: 'aman_third_persona',
+      profile: {
+        ...STORY_SPEAKER_VOICE_PROFILES.aman_quest,
+        style:
+          'Deep, resonant, commanding male voice with cosmic grandeur and dark amusement speaking deliberate theatrical Russian',
+      },
+    };
+  }
+  if (s === 'Вторая личность') {
+    return {
+      speakerKey: 'aman_second_persona',
+      profile: {
+        ...STORY_SPEAKER_VOICE_PROFILES.aman_quest,
+        style:
+          'Deadly quiet, ice-cold, low whisper-calm menacing male voice speaking clipped chilling Russian with absolute finality',
+      },
+    };
   }
   if (s.startsWith('Герой') || s.startsWith('Дерзкий Двойник')) {
     const base = CHARACTER_VOICE_PROFILES.hero;
@@ -417,6 +550,78 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
       speakerKey: 'black_hand_mercenary',
       profile: STORY_SPEAKER_VOICE_PROFILES.black_hand_mercenary,
     };
+  }
+  if (s.startsWith('Астролог Селена')) {
+    return { speakerKey: 'astrologer_selena', profile: CHARACTER_VOICE_PROFILES.astrologer_selena };
+  }
+  if (s.startsWith('Регистратор Хельга')) {
+    return { speakerKey: 'registrar_helga', profile: CHARACTER_VOICE_PROFILES.registrar_helga };
+  }
+  if (s.startsWith('Часовщик Гидеон')) {
+    return { speakerKey: 'horologist_gideon', profile: CHARACTER_VOICE_PROFILES.horologist_gideon };
+  }
+  if (s.startsWith('Казначей Клара')) {
+    return { speakerKey: 'treasurer_clara', profile: CHARACTER_VOICE_PROFILES.treasurer_clara };
+  }
+  if (s.startsWith('Хранительница Нерисса')) {
+    return { speakerKey: 'bathkeeper_nerissa', profile: CHARACTER_VOICE_PROFILES.bathkeeper_nerissa };
+  }
+  if (s.startsWith('Распорядитель Маркус')) {
+    return { speakerKey: 'gladiator_marcus', profile: CHARACTER_VOICE_PROFILES.gladiator_marcus };
+  }
+  if (s.startsWith('Маэстра Амелия')) {
+    return { speakerKey: 'virtuosa_amelia', profile: CHARACTER_VOICE_PROFILES.virtuosa_amelia };
+  }
+  if (s.startsWith('Хранитель врат Кайлен')) {
+    return { speakerKey: 'gatekeeper_kaelen', profile: CHARACTER_VOICE_PROFILES.gatekeeper_kaelen };
+  }
+  if (s.startsWith('Глашатай Брамвелл')) {
+    return { speakerKey: 'herald_bramwell', profile: CHARACTER_VOICE_PROFILES.herald_bramwell };
+  }
+  if (s.startsWith('Курьер Айрис')) {
+    return { speakerKey: 'courier_iris', profile: CHARACTER_VOICE_PROFILES.courier_iris };
+  }
+  if (s.startsWith('Садовница Фиона')) {
+    return { speakerKey: 'gardener_fiona', profile: CHARACTER_VOICE_PROFILES.gardener_fiona };
+  }
+  if (s.startsWith('Кузнец Торин')) {
+    return {
+      speakerKey: 'blacksmith_torin',
+      profile: { ...CHARACTER_VOICE_PROFILES.blacksmith_torin, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Командир Роланд')) {
+    return {
+      speakerKey: 'commander_roland',
+      profile: { ...CHARACTER_VOICE_PROFILES.commander_roland, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Айрис') || s.startsWith('Детектив Айрис')) {
+    return {
+      speakerKey: 'detective_iris',
+      profile: { ...CHARACTER_VOICE_PROFILES.detective_iris, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Маня')) {
+    return {
+      speakerKey: 'manya',
+      profile: { ...CHARACTER_VOICE_PROFILES.manya, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Снежок')) {
+    return {
+      speakerKey: 'maid_snezhok',
+      profile: { ...CHARACTER_VOICE_PROFILES.maid_snezhok, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Гномик') || s.startsWith('Шмыг') || s.startsWith('Пленный гномик')) {
+    return {
+      speakerKey: 'gnome_scout_captive',
+      profile: { ...CHARACTER_VOICE_PROFILES.gnome_scout_captive, model: 'gemini-3.8-flash-lite-tts' },
+    };
+  }
+  if (s.startsWith('Фонарщик Тобиас')) {
+    return { speakerKey: 'lamplighter_tobias', profile: CHARACTER_VOICE_PROFILES.lamplighter_tobias };
   }
   return {
     speakerKey: 'hero',

@@ -18,7 +18,9 @@ import {
   type TitleSeasonDTO,
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
+import type { ComicVineClient } from '../integrations/comicvineClient.ts';
 import type { IgdbClient } from '../integrations/igdbClient.ts';
+import type { MangaDexClient } from '../integrations/mangadexClient.ts';
 import type { TmdbClient } from '../integrations/tmdbClient.ts';
 
 const VALID_CATEGORIES: ReadonlySet<TitleCategory> = new Set([
@@ -27,6 +29,8 @@ const VALID_CATEGORIES: ReadonlySet<TitleCategory> = new Set([
   'cartoon',
   'anime',
   'game',
+  'manga',
+  'comic',
   'other',
 ]);
 
@@ -34,13 +38,13 @@ export function assertValidCategory(value: unknown): TitleCategory {
   if (typeof value !== 'string' || !VALID_CATEGORIES.has(value as TitleCategory)) {
     throw new AppError(
       400,
-      'Неверная категория. Допустимы: movie, series, cartoon, anime, game, other.'
+      'Неверная категория. Допустимы: movie, series, cartoon, anime, game, manga, comic, other.'
     );
   }
   return value as TitleCategory;
 }
 
-const PROXIED_IMAGE_PATH_RE = /^\/img\/(tmdb|igdb)\/[a-zA-Z0-9._/-]+$/;
+const PROXIED_IMAGE_PATH_RE = /^\/img\/(tmdb|igdb|mangadex|comicvine)\/[a-zA-Z0-9._/-]+$/;
 
 function rewriteProxiedImageUrl(url: string | null): string | null {
   if (!url) return url;
@@ -49,6 +53,12 @@ function rewriteProxiedImageUrl(url: string | null): string | null {
   }
   if (url.startsWith('https://images.igdb.com/igdb/image/upload/')) {
     return `/img/igdb/${url.slice('https://images.igdb.com/igdb/image/upload/'.length)}`;
+  }
+  if (url.startsWith('https://uploads.mangadex.org/covers/')) {
+    return `/img/mangadex/${url.slice('https://uploads.mangadex.org/covers/'.length)}`;
+  }
+  if (url.startsWith('https://comicvine.gamespot.com/a/uploads/')) {
+    return `/img/comicvine/${url.slice('https://comicvine.gamespot.com/a/uploads/'.length)}`;
   }
   return url;
 }
@@ -77,6 +87,8 @@ interface TitleRow {
   id: number;
   tmdb_id: number | null;
   igdb_id?: number | null;
+  mangadex_id?: string | null;
+  comicvine_id?: number | null;
   media_type: string;
   name: string;
   original_name: string | null;
@@ -89,6 +101,10 @@ interface TitleRow {
   imdb_id: string | null;
   igdb_url?: string | null;
   steam_url?: string | null;
+  mangadex_url?: string | null;
+  comicvine_url?: string | null;
+  publisher?: string | null;
+  total_issues?: number | null;
   genres: string;
   platforms?: string | null;
   raw_payload?: string;
@@ -172,10 +188,41 @@ export function mapTitleRow(row: TitleRow): TitleDTO {
     }
   }
 
+  let authors: string[] = [];
+  let lastVolume: string | null = null;
+  let lastChapter: string | null = null;
+  let publicationStatus: string | null = null;
+  if (typeof row.raw_payload === 'string' && row.raw_payload.trim()) {
+    try {
+      const parsed = JSON.parse(row.raw_payload) as {
+        authors?: unknown;
+        last_volume?: unknown;
+        last_chapter?: unknown;
+        publication_status?: unknown;
+      };
+      if (Array.isArray(parsed?.authors)) {
+        authors = parsed.authors.filter((a): a is string => typeof a === 'string' && a.trim().length > 0);
+      }
+      if (typeof parsed?.last_volume === 'string' && parsed.last_volume.trim()) {
+        lastVolume = parsed.last_volume.trim();
+      }
+      if (typeof parsed?.last_chapter === 'string' && parsed.last_chapter.trim()) {
+        lastChapter = parsed.last_chapter.trim();
+      }
+      if (typeof parsed?.publication_status === 'string' && parsed.publication_status.trim()) {
+        publicationStatus = parsed.publication_status.trim();
+      }
+    } catch {
+      // ignore malformed raw_payload
+    }
+  }
+
   return {
     id: row.id,
     tmdb_id: row.tmdb_id,
     igdb_id: row.igdb_id ?? null,
+    mangadex_id: row.mangadex_id ?? null,
+    comicvine_id: row.comicvine_id ?? null,
     media_type: row.media_type,
     name: row.name,
     original_name: row.original_name,
@@ -188,6 +235,14 @@ export function mapTitleRow(row: TitleRow): TitleDTO {
     imdb_id: row.imdb_id,
     igdb_url: row.igdb_url ?? null,
     steam_url: row.steam_url ?? null,
+    mangadex_url: row.mangadex_url ?? null,
+    comicvine_url: row.comicvine_url ?? null,
+    publisher: row.publisher ?? null,
+    total_issues: typeof row.total_issues === 'number' ? row.total_issues : null,
+    authors,
+    last_volume: lastVolume,
+    last_chapter: lastChapter,
+    publication_status: publicationStatus,
     genres,
     platforms,
     seasons: extractSeasonsFromRawPayload(row.raw_payload),
@@ -338,6 +393,8 @@ export interface CreateRequestPayload {
   title_id?: number;
   tmdb_id?: number;
   igdb_id?: number;
+  mangadex_id?: string;
+  comicvine_id?: number;
   media_type?: string;
   name?: string;
   original_name?: string | null;
@@ -345,6 +402,8 @@ export interface CreateRequestPayload {
   why_watch?: string | null;
   release_date?: string | null;
   poster_url?: string | null;
+  publisher?: string | null;
+  total_issues?: number | null;
   genres?: string[];
   platforms?: string[];
 }
@@ -448,6 +507,111 @@ export async function resolveOrCreateIgdbTitle(
   return insertTx.immediate();
 }
 
+export async function resolveOrCreateMangaDexTitle(
+  db: AppDatabase,
+  mangadexClient: MangaDexClient,
+  mangadexId: string,
+  cleanWhyWatch: string | null = null
+): Promise<number> {
+  const normalizedId = mangadexId.trim().toLowerCase();
+  const existingTitle = db
+    .prepare('SELECT id FROM titles WHERE mangadex_id = ?')
+    .get(normalizedId) as { id: number } | undefined;
+
+  if (existingTitle) {
+    return existingTitle.id;
+  }
+
+  const details = await mangadexClient.fetchMangaDetails(normalizedId);
+  const rawPayload = JSON.stringify({
+    authors: details.authors,
+    publication_status: details.publication_status,
+    content_rating: details.content_rating,
+    last_volume: details.last_volume,
+    last_chapter: details.last_chapter,
+  });
+
+  const insertTx = db.transaction(() => {
+    const again = db
+      .prepare('SELECT id FROM titles WHERE mangadex_id = ?')
+      .get(details.mangadex_id) as { id: number } | undefined;
+    if (again) return again.id;
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, igdb_url, steam_url, mangadex_url, comicvine_url, publisher, total_issues,
+          genres, platforms, raw_payload
+        ) VALUES (NULL, NULL, ?, NULL, 'manga', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, '[]', ?)`
+      )
+      .run(
+        details.mangadex_id,
+        details.name,
+        details.original_name,
+        details.overview,
+        cleanWhyWatch,
+        details.poster_url,
+        details.backdrop_url,
+        details.release_date,
+        details.mangadex_url,
+        JSON.stringify(details.genres ?? []),
+        rawPayload
+      );
+    return Number(info.lastInsertRowid);
+  });
+  return insertTx.immediate();
+}
+
+export async function resolveOrCreateComicVineTitle(
+  db: AppDatabase,
+  comicvineClient: ComicVineClient,
+  comicvineId: number,
+  cleanWhyWatch: string | null = null
+): Promise<number> {
+  const existingTitle = db
+    .prepare('SELECT id FROM titles WHERE comicvine_id = ?')
+    .get(comicvineId) as { id: number } | undefined;
+
+  if (existingTitle) {
+    return existingTitle.id;
+  }
+
+  const details = await comicvineClient.fetchVolumeDetails(comicvineId);
+  const insertTx = db.transaction(() => {
+    const again = db
+      .prepare('SELECT id FROM titles WHERE comicvine_id = ?')
+      .get(details.comicvine_id) as { id: number } | undefined;
+    if (again) return again.id;
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, igdb_url, steam_url, mangadex_url, comicvine_url, publisher, total_issues,
+          genres, platforms, raw_payload
+        ) VALUES (NULL, NULL, NULL, ?, 'comic', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, '[]', '[]', '{}')`
+      )
+      .run(
+        details.comicvine_id,
+        details.name,
+        details.original_name,
+        details.overview,
+        cleanWhyWatch,
+        details.poster_url,
+        details.backdrop_url,
+        details.release_date,
+        details.comicvine_url,
+        details.publisher,
+        details.total_issues
+      );
+    return Number(info.lastInsertRowid);
+  });
+  return insertTx.immediate();
+}
+
 export function resolveOrCreateManualTitle(
   db: AppDatabase,
   name: string,
@@ -466,12 +630,14 @@ export function resolveOrCreateManualTitle(
   const tx = db.transaction(() => {
     const allTitleRows = db
       .prepare(
-        'SELECT id, tmdb_id, igdb_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL OR igdb_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
+        'SELECT id, tmdb_id, igdb_id, mangadex_id, comicvine_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL OR igdb_id IS NOT NULL OR mangadex_id IS NOT NULL OR comicvine_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
       )
       .all() as Array<{
       id: number;
       tmdb_id: number | null;
       igdb_id: number | null;
+      mangadex_id: string | null;
+      comicvine_id: number | null;
       name: string;
       original_name: string | null;
       raw_payload: string;
@@ -486,6 +652,8 @@ export function resolveOrCreateManualTitle(
       if (
         existingByName.tmdb_id === null &&
         existingByName.igdb_id === null &&
+        existingByName.mangadex_id === null &&
+        existingByName.comicvine_id === null &&
         seasons &&
         seasons.length > 0 &&
         extractSeasonsFromRawPayload(existingByName.raw_payload).length === 0
@@ -523,7 +691,9 @@ export async function createTitleRequest(
   tmdbClient: TmdbClient,
   userId: number,
   payload: CreateRequestPayload,
-  igdbClient?: IgdbClient
+  igdbClient?: IgdbClient,
+  mangadexClient?: MangaDexClient,
+  comicvineClient?: ComicVineClient
 ): Promise<TitleRequestDTO> {
   let titleId: number;
   const cleanWhyWatch =
@@ -543,6 +713,20 @@ export async function createTitleRequest(
       throw new AppError(404, 'Тайтл не найден в каталоге сайта.');
     }
     titleId = existingTitle.id;
+  } else if (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim()) {
+    if (!mangadexClient) {
+      throw new AppError(503, 'Клиент MangaDex не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateMangaDexTitle(db, mangadexClient, payload.mangadex_id, cleanWhyWatch);
+  } else if (
+    typeof payload.comicvine_id === 'number' &&
+    Number.isInteger(payload.comicvine_id) &&
+    payload.comicvine_id > 0
+  ) {
+    if (!comicvineClient) {
+      throw new AppError(503, 'Клиент Comic Vine не инициализирован на сервере.');
+    }
+    titleId = await resolveOrCreateComicVineTitle(db, comicvineClient, payload.comicvine_id, cleanWhyWatch);
   } else if (typeof payload.igdb_id === 'number' && Number.isInteger(payload.igdb_id) && payload.igdb_id > 0) {
     if (!igdbClient) {
       throw new AppError(503, 'Клиент IGDB не инициализирован на сервере.');
@@ -556,7 +740,7 @@ export async function createTitleRequest(
     if (cleanName.length < 1 || cleanName.length > 200) {
       throw new AppError(
         400,
-        'Укажите название тайтла (от 1 до 200 символов) или выберите тайтл из каталога / TMDB / IGDB.'
+        'Укажите название тайтла (от 1 до 200 символов) или выберите тайтл из каталога / TMDB / IGDB / MangaDex / Comic Vine.'
       );
     }
     const cleanMediaType =
@@ -570,11 +754,23 @@ export async function createTitleRequest(
     const platforms = Array.isArray(payload.platforms)
       ? payload.platforms.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
       : [];
+    const publisher =
+      typeof payload.publisher === 'string' && payload.publisher.trim()
+        ? payload.publisher.trim().slice(0, 120)
+        : null;
+    const totalIssues =
+      typeof payload.total_issues === 'number' &&
+      Number.isInteger(payload.total_issues) &&
+      payload.total_issues >= 0
+        ? payload.total_issues
+        : null;
     const normalizedName = cleanName.toLowerCase();
 
     const manualTx = db.transaction(() => {
       const manualRows = db
-        .prepare('SELECT id, name FROM titles WHERE tmdb_id IS NULL AND igdb_id IS NULL')
+        .prepare(
+          'SELECT id, name FROM titles WHERE tmdb_id IS NULL AND igdb_id IS NULL AND mangadex_id IS NULL AND comicvine_id IS NULL'
+        )
         .all() as Array<{ id: number; name: string }>;
       const existingByName = manualRows.find((r) => r.name.trim().toLowerCase() === normalizedName);
 
@@ -585,10 +781,11 @@ export async function createTitleRequest(
       const info = db
         .prepare(
           `INSERT INTO titles (
-            tmdb_id, igdb_id, media_type, name, original_name, overview, why_watch,
+            tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type, name, original_name, overview, why_watch,
             poster_url, backdrop_url, release_date, tmdb_rating,
-            imdb_id, igdb_url, steam_url, genres, platforms, raw_payload
-          ) VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, '{}')`
+            imdb_id, igdb_url, steam_url, mangadex_url, comicvine_url, publisher, total_issues,
+            genres, platforms, raw_payload
+          ) VALUES (NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, '{}')`
         )
         .run(
           cleanMediaType,
@@ -598,6 +795,8 @@ export async function createTitleRequest(
           cleanWhyWatch,
           posterUrl,
           payload.release_date ? String(payload.release_date).trim().slice(0, 20) : null,
+          publisher,
+          totalIssues,
           JSON.stringify(genres),
           JSON.stringify(platforms)
         );
@@ -632,11 +831,13 @@ export async function createTitleRequest(
       !payload.title_id &&
       !payload.tmdb_id &&
       !payload.igdb_id &&
+      !payload.mangadex_id &&
+      !payload.comicvine_id &&
       typeof payload.media_type === 'string' &&
       payload.media_type.trim()
     ) {
       db.prepare(
-        "UPDATE titles SET media_type = ?, updated_at = datetime('now') WHERE id = ? AND tmdb_id IS NULL AND igdb_id IS NULL"
+        "UPDATE titles SET media_type = ?, updated_at = datetime('now') WHERE id = ? AND tmdb_id IS NULL AND igdb_id IS NULL AND mangadex_id IS NULL AND comicvine_id IS NULL"
       ).run(payload.media_type.trim().slice(0, 32), titleId);
     }
 
@@ -661,6 +862,18 @@ function inferCategoryFromTitle(title: TitleDTO, explicitCategory?: unknown): Ti
   if (title.media_type === 'game' || (typeof title.igdb_id === 'number' && title.igdb_id > 0)) {
     return 'game';
   }
+  if (
+    title.media_type === 'manga' ||
+    (typeof title.mangadex_id === 'string' && title.mangadex_id.trim().length > 0)
+  ) {
+    return 'manga';
+  }
+  if (
+    title.media_type === 'comic' ||
+    (typeof title.comicvine_id === 'number' && title.comicvine_id > 0)
+  ) {
+    return 'comic';
+  }
   const lowerGenres = title.genres.map((g) => g.toLowerCase());
   if (lowerGenres.some((g) => g.includes('мультфильм') || g.includes('animation'))) {
     return 'cartoon';
@@ -673,7 +886,7 @@ function inferCategoryFromTitle(title: TitleDTO, explicitCategory?: unknown): Ti
 }
 
 /**
- * Allows any authenticated user to add a title (from TMDB, IGDB, or manual entry)
+ * Allows any authenticated user to add a title (from TMDB, IGDB, MangaDex, Comic Vine, or manual entry)
  * directly into the active catalog while preserving full request/proposer audit history.
  */
 export async function addTitleDirectlyToCatalog(
@@ -681,9 +894,19 @@ export async function addTitleDirectlyToCatalog(
   tmdbClient: TmdbClient,
   userId: number,
   payload: CreateRequestPayload & { category?: unknown },
-  igdbClient?: IgdbClient
+  igdbClient?: IgdbClient,
+  mangadexClient?: MangaDexClient,
+  comicvineClient?: ComicVineClient
 ): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
-  const createdReq = await createTitleRequest(db, tmdbClient, userId, payload, igdbClient);
+  const createdReq = await createTitleRequest(
+    db,
+    tmdbClient,
+    userId,
+    payload,
+    igdbClient,
+    mangadexClient,
+    comicvineClient
+  );
   const resolvedCategory = inferCategoryFromTitle(createdReq.title, payload.category);
   return approveTitleRequest(db, createdReq.id, resolvedCategory);
 }

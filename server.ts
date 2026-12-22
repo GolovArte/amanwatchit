@@ -4,7 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/app.ts';
-import { createDatabase } from './server/db/database.ts';
+import {
+  createDatabase,
+  ensureAdminChapter25Completed,
+  ensureAdminLevel7,
+  ensureAdminStarterLegendaryGrant,
+} from './server/db/database.ts';
 import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
@@ -38,6 +43,9 @@ async function startServer() {
 
   // Seed or sync admin if ADMIN_USERNAME & ADMIN_PASSWORD are provided via env
   syncEnvAdmin(db);
+  ensureAdminChapter25Completed(db);
+  ensureAdminStarterLegendaryGrant(db);
+  ensureAdminLevel7(db);
 
   // Retroactively credit previously written qualifying reviews (> 30 chars) once per (user, title)
   const backfill = backfillAllWatchedReviewRewards(db);
@@ -59,6 +67,14 @@ async function startServer() {
   if (!isProd) {
     // Cache raw static artwork in dev so browser reloads don't burst-fetch dozens of PNG/JPG files
     // through the preview reverse proxy, while still letting Vite handle ?import / ?url / ?raw queries.
+    const hasViteTransformQuery = (query: Record<string, unknown>) =>
+      'import' in query ||
+      'url' in query ||
+      'raw' in query ||
+      'inline' in query ||
+      'worker' in query ||
+      'sharedworker' in query;
+
     const publicAssetsDir = path.resolve(process.cwd(), 'public', 'assets');
     if (fs.existsSync(publicAssetsDir)) {
       const publicStatic = express.static(publicAssetsDir, {
@@ -66,7 +82,7 @@ async function startServer() {
         etag: true,
       });
       app.use('/assets', (req, res, next) => {
-        if (Object.keys(req.query).length > 0) {
+        if (hasViteTransformQuery(req.query as Record<string, unknown>)) {
           next();
           return;
         }
@@ -80,7 +96,7 @@ async function startServer() {
         etag: true,
       });
       app.use('/src/assets/images', (req, res, next) => {
-        if (Object.keys(req.query).length > 0) {
+        if (hasViteTransformQuery(req.query as Record<string, unknown>)) {
           next();
           return;
         }

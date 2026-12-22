@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { syncShopCatalog } from '../services/shopService.ts';
@@ -70,6 +71,8 @@ export function runMigrations(db: AppDatabase): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       tmdb_id INTEGER UNIQUE,
       igdb_id INTEGER,
+      mangadex_id TEXT,
+      comicvine_id INTEGER,
       media_type TEXT NOT NULL DEFAULT 'movie',
       name TEXT NOT NULL,
       original_name TEXT,
@@ -82,6 +85,10 @@ export function runMigrations(db: AppDatabase): void {
       imdb_id TEXT,
       igdb_url TEXT,
       steam_url TEXT,
+      mangadex_url TEXT,
+      comicvine_url TEXT,
+      publisher TEXT,
+      total_issues INTEGER,
       genres TEXT NOT NULL DEFAULT '[]',
       platforms TEXT NOT NULL DEFAULT '[]',
       raw_payload TEXT NOT NULL DEFAULT '{}',
@@ -102,7 +109,7 @@ export function runMigrations(db: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS catalog_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
-      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'manga', 'comic', 'other')),
       coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
       added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -254,7 +261,7 @@ export function runMigrations(db: AppDatabase): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
       custom_name TEXT,
-      category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+      category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'manga', 'comic', 'other')),
       watch_status TEXT NOT NULL DEFAULT 'watched' CHECK (watch_status IN ('watched', 'watching', 'plan_to_watch')),
       watched_season INTEGER NOT NULL DEFAULT 0 CHECK (watched_season >= 0),
       watched_episode INTEGER NOT NULL DEFAULT 0 CHECK (watched_episode >= 0),
@@ -269,7 +276,7 @@ export function runMigrations(db: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS watched_collections (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      media_domain TEXT NOT NULL DEFAULT 'video' CHECK (media_domain IN ('video', 'game')),
+      media_domain TEXT NOT NULL DEFAULT 'video' CHECK (media_domain IN ('video', 'game', 'reading')),
       name TEXT NOT NULL,
       rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
       notes TEXT,
@@ -538,8 +545,32 @@ export function runMigrations(db: AppDatabase): void {
   if (!titleCols.some((c) => c.name === 'platforms')) {
     db.exec("ALTER TABLE titles ADD COLUMN platforms TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!titleCols.some((c) => c.name === 'mangadex_id')) {
+    db.exec('ALTER TABLE titles ADD COLUMN mangadex_id TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'comicvine_id')) {
+    db.exec('ALTER TABLE titles ADD COLUMN comicvine_id INTEGER');
+  }
+  if (!titleCols.some((c) => c.name === 'mangadex_url')) {
+    db.exec('ALTER TABLE titles ADD COLUMN mangadex_url TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'comicvine_url')) {
+    db.exec('ALTER TABLE titles ADD COLUMN comicvine_url TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'publisher')) {
+    db.exec('ALTER TABLE titles ADD COLUMN publisher TEXT');
+  }
+  if (!titleCols.some((c) => c.name === 'total_issues')) {
+    db.exec('ALTER TABLE titles ADD COLUMN total_issues INTEGER');
+  }
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_igdb_id ON titles(igdb_id) WHERE igdb_id IS NOT NULL'
+  );
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_mangadex_id ON titles(mangadex_id) WHERE mangadex_id IS NOT NULL'
+  );
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_comicvine_id ON titles(comicvine_id) WHERE comicvine_id IS NOT NULL'
   );
 
   // Idempotent column migrations for auction types and elimination tracking
@@ -597,7 +628,9 @@ export function runMigrations(db: AppDatabase): void {
   if (
     catalogSchemaRow &&
     (/title_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(catalogSchemaRow.sql) ||
-      !catalogSchemaRow.sql.includes("'game'"))
+      !catalogSchemaRow.sql.includes("'game'") ||
+      !catalogSchemaRow.sql.includes("'manga'") ||
+      !catalogSchemaRow.sql.includes("'comic'"))
   ) {
     db.pragma('foreign_keys = OFF');
     try {
@@ -606,7 +639,7 @@ export function runMigrations(db: AppDatabase): void {
           CREATE TABLE catalog_items_new (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
-            category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+            category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'manga', 'comic', 'other')),
             coins_total INTEGER NOT NULL DEFAULT 0 CHECK (coins_total >= 0),
             status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
             added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -737,12 +770,17 @@ export function runMigrations(db: AppDatabase): void {
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_watched_entries_status ON watched_entries(watch_status)');
 
-  // Idempotent migration for existing SQLite databases created before 'game' category in watched_entries CHECK constraint
+  // Idempotent migration for existing SQLite databases created before 'game'/'manga'/'comic' categories in watched_entries CHECK constraint
   const watchedSchemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watched_entries'")
     .get() as { sql: string } | undefined;
 
-  if (watchedSchemaRow?.sql && !watchedSchemaRow.sql.includes("'game'")) {
+  if (
+    watchedSchemaRow?.sql &&
+    (!watchedSchemaRow.sql.includes("'game'") ||
+      !watchedSchemaRow.sql.includes("'manga'") ||
+      !watchedSchemaRow.sql.includes("'comic'"))
+  ) {
     db.pragma('foreign_keys = OFF');
     try {
       const migrateWatched = db.transaction(() => {
@@ -751,7 +789,7 @@ export function runMigrations(db: AppDatabase): void {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
             custom_name TEXT,
-            category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'other')),
+            category TEXT NOT NULL DEFAULT 'movie' CHECK (category IN ('movie', 'series', 'cartoon', 'anime', 'game', 'manga', 'comic', 'other')),
             watch_status TEXT NOT NULL DEFAULT 'watched' CHECK (watch_status IN ('watched', 'watching', 'plan_to_watch')),
             watched_season INTEGER NOT NULL DEFAULT 0 CHECK (watched_season >= 0),
             watched_episode INTEGER NOT NULL DEFAULT 0 CHECK (watched_episode >= 0),
@@ -778,6 +816,44 @@ export function runMigrations(db: AppDatabase): void {
         `);
       });
       migrateWatched.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  // Idempotent migration for watched_collections media_domain CHECK constraint to include 'reading'
+  const watchedCollectionsSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watched_collections'")
+    .get() as { sql: string } | undefined;
+
+  if (watchedCollectionsSchemaRow?.sql && !watchedCollectionsSchemaRow.sql.includes("'reading'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateCollections = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE watched_collections_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            media_domain TEXT NOT NULL DEFAULT 'video' CHECK (media_domain IN ('video', 'game', 'reading')),
+            name TEXT NOT NULL,
+            rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 10)),
+            notes TEXT,
+            sort_order TEXT NOT NULL DEFAULT 'release_asc' CHECK (sort_order IN ('release_asc', 'release_desc')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO watched_collections_new (
+            id, user_id, media_domain, name, rating, notes, sort_order, created_at, updated_at
+          )
+          SELECT
+            id, user_id, media_domain, name, rating, notes, sort_order, created_at, updated_at
+          FROM watched_collections;
+          DROP TABLE watched_collections;
+          ALTER TABLE watched_collections_new RENAME TO watched_collections;
+          CREATE INDEX IF NOT EXISTS idx_watched_collections_user_id ON watched_collections(user_id);
+        `);
+      });
+      migrateCollections.immediate();
     } finally {
       db.pragma('foreign_keys = ON');
     }
@@ -1270,6 +1346,31 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_idle_rpg_npc_placements_user ON idle_rpg_npc_placements(user_id);
 
+    CREATE TABLE IF NOT EXISTS idle_rpg_npc_homes (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      npc_id TEXT NOT NULL,
+      home_location_id TEXT NOT NULL,
+      home_zone_id TEXT,
+      greeting_override TEXT,
+      source_quest_id TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, npc_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_npc_homes_user ON idle_rpg_npc_homes(user_id);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_npc_journeys (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      npc_id TEXT NOT NULL,
+      from_location_id TEXT NOT NULL,
+      from_zone_id TEXT,
+      to_location_id TEXT NOT NULL,
+      to_zone_id TEXT,
+      started_at_ms INTEGER NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, npc_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_npc_journeys_user ON idle_rpg_npc_journeys(user_id);
+
     CREATE TABLE IF NOT EXISTS idle_rpg_companions (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       npc_id TEXT NOT NULL,
@@ -1280,6 +1381,27 @@ export function runMigrations(db: AppDatabase): void {
       PRIMARY KEY (user_id, npc_id)
     );
     CREATE INDEX IF NOT EXISTS idx_idle_rpg_companions_user ON idle_rpg_companions(user_id);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_castle_materials (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      wood INTEGER NOT NULL DEFAULT 0 CHECK (wood >= 0),
+      metal INTEGER NOT NULL DEFAULT 0 CHECK (metal >= 0),
+      stone INTEGER NOT NULL DEFAULT 0 CHECK (stone >= 0),
+      luxury INTEGER NOT NULL DEFAULT 0 CHECK (luxury >= 0),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_castle_rooms (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      room_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('building', 'built')),
+      started_at_ms INTEGER,
+      completes_at_ms INTEGER,
+      built_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, room_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_castle_rooms_user ON idle_rpg_castle_rooms(user_id);
   `);
 
   // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
@@ -1332,6 +1454,9 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!rpgHeroCols.some((c) => c.name === 'location_arena_id')) {
     db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN location_arena_id TEXT');
+  }
+  if (!rpgHeroCols.some((c) => c.name === 'castle_visited')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN castle_visited INTEGER NOT NULL DEFAULT 0');
   }
 
   // One-time idempotent migration: invert legacy remaining-stamina fatigue (100=rested, 0=exhausted)
@@ -1460,4 +1585,606 @@ export function runMigrations(db: AppDatabase): void {
     });
     backfillTx.immediate();
   }
+
+  ensureAdminChapter25Completed(db);
+  ensureAdminStarterLegendaryGrant(db);
+  ensureAdminLevel7(db);
+  ensureAdminNewYearActsAndLevel12(db);
+  ensureLockedCastleAndUpperDistrictRelocated(db);
+  ensureTestlohHeroAndNewYearCh12(db);
+}
+
+/**
+ * One-time idempotent migration marking Chapter 25 ('talisman_25_dragon_finale')
+ * as completed for the `admin` hero without altering stats, gold, location,
+ * inventory, or other quests. Gated by `site_settings` so it runs once per DB.
+ */
+export function ensureAdminChapter25Completed(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_admin_ch25_complete_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const adminUser = db
+    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!adminUser) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO idle_rpg_heroes (user_id, character_name, character_created)
+       VALUES (?, 'admin', 0)`
+    ).run(adminUser.id);
+
+    const existingQuest = db
+      .prepare(
+        `SELECT status FROM idle_rpg_quests
+         WHERE user_id = ? AND quest_id = 'talisman_25_dragon_finale'
+         LIMIT 1`
+      )
+      .get(adminUser.id) as { status: string } | undefined;
+
+    if (existingQuest?.status !== 'completed') {
+      db.prepare(
+        `INSERT INTO idle_rpg_quests (
+           user_id, quest_id, status, stage_id, kills_done, completed_date, accepted_at, updated_at
+         ) VALUES (?, 'talisman_25_dragon_finale', 'completed', 'finale_clash', 2, date('now'), datetime('now'), datetime('now'))
+         ON CONFLICT(user_id, quest_id) DO UPDATE SET
+           status = 'completed',
+           stage_id = 'finale_clash',
+           kills_done = MAX(kills_done, 2),
+           completed_date = COALESCE(completed_date, date('now')),
+           updated_at = datetime('now')`
+      ).run(adminUser.id);
+
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET quests_completed_count = quests_completed_count + 1,
+             updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(adminUser.id);
+    }
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_admin_ch25_complete_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+const ADMIN_LEGENDARY_GRANT_ITEMS: readonly string[] = [
+  'obsidian_sunblade',
+  'dragonscale_bulwark',
+  'dragon_heart_pendant',
+];
+
+/**
+ * One-time idempotent migration placing the three requested legendary items
+ * (unequipped) into the `admin` hero's inventory and adding 10,000 gold.
+ * Gated by `site_settings` so it executes once per DB.
+ */
+export function ensureAdminStarterLegendaryGrant(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_admin_legendary_grant_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const adminUser = db
+    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!adminUser) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO idle_rpg_heroes (user_id, character_name, character_created)
+       VALUES (?, 'admin', 0)`
+    ).run(adminUser.id);
+
+    const hasItemStmt = db.prepare(
+      `SELECT 1 FROM idle_rpg_inventory WHERE user_id = ? AND template_id = ? LIMIT 1`
+    );
+    const insertItemStmt = db.prepare(
+      `INSERT INTO idle_rpg_inventory (instance_id, user_id, template_id, equipped_slot)
+       VALUES (?, ?, ?, NULL)`
+    );
+
+    for (const templateId of ADMIN_LEGENDARY_GRANT_ITEMS) {
+      const exists = hasItemStmt.get(adminUser.id, templateId);
+      if (!exists) {
+        const instanceId = `item_${crypto.randomBytes(8).toString('hex')}`;
+        insertItemStmt.run(instanceId, adminUser.id, templateId);
+      }
+    }
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET gold = gold + 10000,
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(adminUser.id);
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_admin_legendary_grant_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+/**
+ * One-time idempotent migration raising the `admin` hero to at least level 7.
+ * Resets per-level XP to 0 only if upgraded from a lower level so XP stays valid.
+ */
+export function ensureAdminLevel7(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_admin_level_7_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const adminUser = db
+    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!adminUser) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO idle_rpg_heroes (user_id, character_name, character_created)
+       VALUES (?, 'admin', 0)`
+    ).run(adminUser.id);
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET xp = CASE WHEN level < 7 THEN 0 ELSE xp END,
+           level = MAX(level, 7),
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(adminUser.id);
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_admin_level_7_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+const ADMIN_NEW_YEAR_ACTS12_COMPLETED_QUESTS: ReadonlyArray<{
+  questId: string;
+  stageId: string;
+}> = [
+  { questId: 'aman_skirmish_tutorial', stageId: 'backyard_skirmish_debrief' },
+  { questId: 'newyear_gnomes_01_silk_case', stageId: 'report_to_aman_and_iris' },
+  { questId: 'newyear_gnomes_02_zark_ambush', stageId: 'zark_legend_and_manya' },
+  { questId: 'newyear_gnomes_03_stage_two_secret', stageId: 'mayor_secret_admission' },
+  { questId: 'newyear_gnomes_04_grove_burrow', stageId: 'grove_gnome_interrogation' },
+  { questId: 'newyear_gnomes_05_sewer_valmont', stageId: 'sewer_valmont_mercy' },
+];
+
+/**
+ * One-time idempotent migration setting the `admin` hero to level 12,
+ * marking Acts 1 & 2 of the New Year gnome storyline (and its tutorial prerequisite)
+ * as completed, activating the finale quest (`newyear_gnomes_06_spooky_castle`),
+ * and adding Detective Iris (`detective_iris`) and Manya (`manya`) to the party.
+ */
+export function ensureAdminNewYearActsAndLevel12(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_admin_ny_acts12_lv12_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const adminUser = db
+    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!adminUser) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO idle_rpg_heroes (user_id, character_name, character_created)
+       VALUES (?, 'admin', 0)`
+    ).run(adminUser.id);
+
+    // Raise admin hero to level 12 (resetting XP if upgraded from lower level, and topping up HP)
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET xp = CASE WHEN level < 12 THEN 0 ELSE xp END,
+           level = MAX(level, 12),
+           hp = MAX(hp, 360),
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(adminUser.id);
+
+    // Mark tutorial + New Year Acts 1 & 2 quests completed
+    let newlyCompletedCount = 0;
+    const selectQuestStmt = db.prepare(
+      `SELECT status FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? LIMIT 1`
+    );
+    const upsertCompletedQuestStmt = db.prepare(
+      `INSERT INTO idle_rpg_quests (
+         user_id, quest_id, status, stage_id, kills_done, completed_date, accepted_at, updated_at, progress_json
+       ) VALUES (?, ?, 'completed', ?, 0, date('now'), datetime('now'), datetime('now'), '{"visited_location_ids":[],"talked_npc_ids":[],"skirmish_completed":true,"rested_to_zero":true}')
+       ON CONFLICT(user_id, quest_id) DO UPDATE SET
+         status = 'completed',
+         stage_id = excluded.stage_id,
+         completed_date = COALESCE(completed_date, date('now')),
+         updated_at = datetime('now')`
+    );
+
+    for (const q of ADMIN_NEW_YEAR_ACTS12_COMPLETED_QUESTS) {
+      const existing = selectQuestStmt.get(adminUser.id, q.questId) as
+        | { status: string }
+        | undefined;
+      if (existing?.status !== 'completed') {
+        upsertCompletedQuestStmt.run(adminUser.id, q.questId, q.stageId);
+        newlyCompletedCount += 1;
+      }
+    }
+
+    if (newlyCompletedCount > 0) {
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET quests_completed_count = quests_completed_count + ?,
+             updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(newlyCompletedCount, adminUser.id);
+    }
+
+    // Activate Chapter 6 (Finale Part 1) if not already present
+    const ch6Existing = selectQuestStmt.get(
+      adminUser.id,
+      'newyear_gnomes_06_spooky_castle'
+    ) as { status: string } | undefined;
+    if (!ch6Existing) {
+      db.prepare(
+        `INSERT INTO idle_rpg_quests (
+           user_id, quest_id, status, stage_id, kills_done, progress_json, accepted_at, updated_at
+         ) VALUES (?, 'newyear_gnomes_06_spooky_castle', 'active', 'sewer_locked_door_stage', 0, '{"visited_location_ids":[],"talked_npc_ids":[],"skirmish_completed":false,"rested_to_zero":false}', datetime('now'), datetime('now'))`
+      ).run(adminUser.id);
+    }
+
+    // Sync world NPC placements resulting from Act 2 completion
+    db.prepare(
+      `INSERT INTO idle_rpg_npc_placements (
+         user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+       ) VALUES (?, 'valmont', 'oakshield_sewers', 'sewer_valmont_chamber', ?, 'quest', 'newyear_gnomes_04_grove_burrow', datetime('now'))
+       ON CONFLICT(user_id, npc_id) DO UPDATE SET
+         location_id = excluded.location_id,
+         zone_id = excluded.zone_id,
+         greeting_override = excluded.greeting_override,
+         source = excluded.source,
+         source_quest_id = excluded.source_quest_id,
+         updated_at = datetime('now')`
+    ).run(
+      adminUser.id,
+      'Неужели вы действительно притащились в эту сырость ради чужих кальсон? Восхитительное упрямство — и совершенно напрасное!'
+    );
+
+    db.prepare(
+      `INSERT INTO idle_rpg_npc_placements (
+         user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+       ) VALUES (?, 'gnome_scout_captive', 'oakshield_citadel', 'garrison', ?, 'quest', 'newyear_gnomes_04_grove_burrow', datetime('now'))
+       ON CONFLICT(user_id, npc_id) DO UPDATE SET
+         location_id = excluded.location_id,
+         zone_id = excluded.zone_id,
+         greeting_override = excluded.greeting_override,
+         source = excluded.source,
+         source_quest_id = excluded.source_quest_id,
+         updated_at = datetime('now')`
+    ).run(
+      adminUser.id,
+      'Я честно сдался и всё рассказал! Передайте коту с тесаком, чтобы не смотрел на меня так пристально!'
+    );
+
+    // Ensure Detective Iris and Manya are in admin's party
+    const currentCompanions = db
+      .prepare(
+        `SELECT npc_id, slot_index FROM idle_rpg_companions WHERE user_id = ? ORDER BY slot_index ASC`
+      )
+      .all(adminUser.id) as Array<{ npc_id: string; slot_index: number }>;
+
+    const usedSlots = new Set<number>(currentCompanions.map((c) => c.slot_index));
+    const existingNpcIds = new Set<string>(currentCompanions.map((c) => c.npc_id));
+
+    const partyAdditions: ReadonlyArray<{ npcId: string; hp: number }> = [
+      { npcId: 'detective_iris', hp: 260 },
+      { npcId: 'manya', hp: 300 },
+    ];
+
+    for (const comp of partyAdditions) {
+      if (existingNpcIds.has(comp.npcId)) continue;
+      let freeSlot = 0;
+      while (usedSlots.has(freeSlot)) {
+        freeSlot += 1;
+      }
+      db.prepare(
+        `INSERT INTO idle_rpg_companions (user_id, npc_id, slot_index, hp, recruited_at, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`
+      ).run(adminUser.id, comp.npcId, freeSlot, comp.hp);
+      usedSlots.add(freeSlot);
+      existingNpcIds.add(comp.npcId);
+    }
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_admin_ny_acts12_lv12_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+/**
+ * Ensures that no hero remains stranded inside `player_castle` or `oakshield_upper_district`
+ * if they have not completed the New Year finale quest (`newyear_gnomes_07_observatory_finale`).
+ */
+export function ensureLockedCastleAndUpperDistrictRelocated(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_castle_upper_lock_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.exec(`
+      UPDATE idle_rpg_heroes
+      SET location_id = 'oakshield_citadel',
+          castle_visited = 0,
+          updated_at = datetime('now')
+      WHERE user_id NOT IN (
+        SELECT user_id FROM idle_rpg_quests
+        WHERE quest_id = 'newyear_gnomes_07_observatory_finale' AND status = 'completed'
+      )
+      AND (location_id IN ('player_castle', 'oakshield_upper_district') OR castle_visited != 0);
+    `);
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_castle_upper_lock_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+const TESTLOH_COMPLETED_QUESTS: ReadonlyArray<{
+  questId: string;
+  stageId: string;
+}> = [
+  { questId: 'talisman_01_rooster_find', stageId: 'rooster_alley' },
+  { questId: 'talisman_02_rooster_deliver', stageId: 'rooster_vault' },
+  { questId: 'talisman_03_ox_find', stageId: 'ox_ring' },
+  { questId: 'talisman_04_ox_deliver', stageId: 'ox_deliver' },
+  { questId: 'talisman_05_snake_find', stageId: 'snake_market' },
+  { questId: 'talisman_06_snake_deliver', stageId: 'snake_deliver' },
+  { questId: 'talisman_07_rabbit_find', stageId: 'rabbit_chase' },
+  { questId: 'talisman_08_rabbit_deliver', stageId: 'rabbit_deliver' },
+  { questId: 'talisman_09_sheep_find', stageId: 'sheep_tavern' },
+  { questId: 'talisman_10_sheep_deliver', stageId: 'sheep_deliver' },
+  { questId: 'talisman_11_dragon_find', stageId: 'dragon_caravan' },
+  { questId: 'talisman_12_dragon_deliver', stageId: 'dragon_deliver' },
+  { questId: 'talisman_13_rat_find', stageId: 'rat_toy' },
+  { questId: 'talisman_14_rat_deliver', stageId: 'rat_deliver' },
+  { questId: 'talisman_15_pig_find', stageId: 'pig_clocktower' },
+  { questId: 'talisman_16_pig_deliver', stageId: 'pig_deliver' },
+  { questId: 'talisman_17_horse_find', stageId: 'horse_shrine' },
+  { questId: 'talisman_18_horse_deliver', stageId: 'horse_deliver' },
+  { questId: 'talisman_19_monkey_find', stageId: 'monkey_chaos' },
+  { questId: 'talisman_20_monkey_deliver', stageId: 'monkey_deliver' },
+  { questId: 'talisman_21_dog_find', stageId: 'dog_windmill' },
+  { questId: 'talisman_22_dog_deliver', stageId: 'dog_deliver' },
+  { questId: 'talisman_23_tiger_find', stageId: 'tiger_split' },
+  { questId: 'talisman_24_tiger_deliver', stageId: 'tiger_deliver' },
+  { questId: 'talisman_25_dragon_finale', stageId: 'finale_clash' },
+  { questId: 'aman_erudition_quiz', stageId: 'quiz_q3_0' },
+  { questId: 'aman_skirmish_tutorial', stageId: 'backyard_skirmish_debrief' },
+  { questId: 'newyear_gnomes_01_silk_case', stageId: 'report_to_aman_and_iris' },
+  { questId: 'newyear_gnomes_02_zark_ambush', stageId: 'zark_legend_and_manya' },
+];
+
+/**
+ * One-time idempotent migration initializing the `testloh` hero as created (Lv 8),
+ * marking all 25 Seal quests, Aman's erudition quiz, the skirmish tutorial, and
+ * New Year Chapters 1 & 2 as completed, activating Chapter 3, recruiting Detective Iris
+ * and Manya into the party, and sealing all 12 talismans in the Vault.
+ */
+export function ensureTestlohHeroAndNewYearCh12(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_testloh_ny_ch12_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const user = db
+    .prepare("SELECT id FROM users WHERE LOWER(username) = 'testloh' LIMIT 1")
+    .get() as { id: number } | undefined;
+  if (!user) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    const allTalismansJson = JSON.stringify([
+      'rooster',
+      'ox',
+      'snake',
+      'rabbit',
+      'sheep',
+      'dragon',
+      'rat',
+      'pig',
+      'horse',
+      'monkey',
+      'dog',
+      'tiger',
+    ]);
+
+    db.prepare(
+      `INSERT OR IGNORE INTO idle_rpg_heroes (
+         user_id, character_name, gender, backstory_id, character_created,
+         level, xp, hp, gold, location_id, castle_visited
+       ) VALUES (?, 'testloh', 'male', 'warrior_citadel_oath', 1, 8, 294, 218, 3335, 'oakshield_citadel', 0)`
+    ).run(user.id);
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET character_name = CASE WHEN TRIM(character_name) = '' THEN 'testloh' ELSE character_name END,
+           character_created = 1,
+           level = MAX(level, 8),
+           xp = CASE WHEN level < 8 THEN 294 ELSE xp END,
+           hp = MAX(hp, 218),
+           gold = MAX(gold, 3335),
+           location_id = 'oakshield_citadel',
+           castle_visited = 0,
+           held_talismans_json = '[]',
+           vaulted_talismans_json = ?,
+           fatigue = 0,
+           updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(allTalismansJson, user.id);
+
+    const selectQuestStmt = db.prepare(
+      `SELECT status FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? LIMIT 1`
+    );
+    const upsertCompletedQuestStmt = db.prepare(
+      `INSERT INTO idle_rpg_quests (
+         user_id, quest_id, status, stage_id, kills_done, completed_date, accepted_at, updated_at, progress_json
+       ) VALUES (?, ?, 'completed', ?, 0, date('now'), datetime('now'), datetime('now'), '{"visited_location_ids":[],"talked_npc_ids":[],"skirmish_completed":true,"rested_to_zero":true}')
+       ON CONFLICT(user_id, quest_id) DO UPDATE SET
+         status = 'completed',
+         stage_id = excluded.stage_id,
+         completed_date = COALESCE(completed_date, date('now')),
+         updated_at = datetime('now')`
+    );
+
+    let newlyCompletedCount = 0;
+    for (const q of TESTLOH_COMPLETED_QUESTS) {
+      const existing = selectQuestStmt.get(user.id, q.questId) as { status: string } | undefined;
+      if (existing?.status !== 'completed') {
+        upsertCompletedQuestStmt.run(user.id, q.questId, q.stageId);
+        newlyCompletedCount += 1;
+      }
+    }
+
+    if (newlyCompletedCount > 0) {
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET quests_completed_count = quests_completed_count + ?,
+             updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(newlyCompletedCount, user.id);
+    }
+
+    // Activate Chapter 3 (auto-accepted upon completing Chapter 2)
+    const ch3Existing = selectQuestStmt.get(
+      user.id,
+      'newyear_gnomes_03_stage_two_secret'
+    ) as { status: string } | undefined;
+    if (!ch3Existing) {
+      db.prepare(
+        `INSERT INTO idle_rpg_quests (
+           user_id, quest_id, status, stage_id, kills_done, progress_json, accepted_at, updated_at
+         ) VALUES (?, 'newyear_gnomes_03_stage_two_secret', 'active', 'manya_stage_two_reveal', 0, '{"visited_location_ids":[],"talked_npc_ids":[],"skirmish_completed":false,"rested_to_zero":false}', datetime('now'), datetime('now'))`
+      ).run(user.id);
+    }
+
+    // Set Iris & Manya home/placement to Oakshield tavern (Chapter 2 completion state)
+    const tavernMoves: ReadonlyArray<{ npcId: string; greeting: string }> = [
+      {
+        npcId: 'detective_iris',
+        greeting:
+          'Первая часть дела закрыта блестяще! Заглядывай в таверну, когда позовёшь в новый поход — я всегда готова идти по следу трусокрадов.',
+      },
+      {
+        npcId: 'manya',
+        greeting:
+          'Мяу. Эль у Амана тёплый, а мой тесак наточен. Понадобится берсерк в отряд — просто позови.',
+      },
+    ];
+    for (const move of tavernMoves) {
+      db.prepare(
+        `INSERT INTO idle_rpg_npc_homes (
+           user_id, npc_id, home_location_id, home_zone_id, greeting_override, source_quest_id, updated_at
+         ) VALUES (?, ?, 'oakshield_citadel', 'tavern', ?, 'newyear_gnomes_02_zark_ambush', datetime('now'))
+         ON CONFLICT(user_id, npc_id) DO UPDATE SET
+           home_location_id = excluded.home_location_id,
+           home_zone_id = excluded.home_zone_id,
+           greeting_override = excluded.greeting_override,
+           source_quest_id = excluded.source_quest_id,
+           updated_at = datetime('now')`
+      ).run(user.id, move.npcId, move.greeting);
+
+      db.prepare(
+        `INSERT INTO idle_rpg_npc_placements (
+           user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
+         ) VALUES (?, ?, 'oakshield_citadel', 'tavern', ?, 'quest', 'newyear_gnomes_02_zark_ambush', datetime('now'))
+         ON CONFLICT(user_id, npc_id) DO UPDATE SET
+           location_id = excluded.location_id,
+           zone_id = excluded.zone_id,
+           greeting_override = excluded.greeting_override,
+           source = excluded.source,
+           source_quest_id = excluded.source_quest_id,
+           updated_at = datetime('now')`
+      ).run(user.id, move.npcId, move.greeting);
+    }
+
+    // Recruit Detective Iris & Manya into testloh's party
+    const currentCompanions = db
+      .prepare(
+        `SELECT npc_id, slot_index FROM idle_rpg_companions WHERE user_id = ? ORDER BY slot_index ASC`
+      )
+      .all(user.id) as Array<{ npc_id: string; slot_index: number }>;
+    const usedSlots = new Set<number>(currentCompanions.map((c) => c.slot_index));
+    const existingNpcIds = new Set<string>(currentCompanions.map((c) => c.npc_id));
+
+    const partyAdditions: ReadonlyArray<{ npcId: string; hp: number }> = [
+      { npcId: 'detective_iris', hp: 185 },
+      { npcId: 'manya', hp: 205 },
+    ];
+    for (const comp of partyAdditions) {
+      if (existingNpcIds.has(comp.npcId)) continue;
+      let freeSlot = 0;
+      while (usedSlots.has(freeSlot)) {
+        freeSlot += 1;
+      }
+      db.prepare(
+        `INSERT INTO idle_rpg_companions (user_id, npc_id, slot_index, hp, recruited_at, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`
+      ).run(user.id, comp.npcId, freeSlot, comp.hp);
+      usedSlots.add(freeSlot);
+      existingNpcIds.add(comp.npcId);
+    }
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_testloh_ny_ch12_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
 }

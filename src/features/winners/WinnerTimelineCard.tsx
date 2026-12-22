@@ -4,7 +4,13 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, CheckCircle2, Coins, RotateCcw, Trophy } from 'lucide-react';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
-import { CATEGORY_LABELS, isGameEntry, type TitleCategory, type WinnerDTO } from '../../types';
+import {
+  CATEGORY_LABELS,
+  isGameEntry,
+  isReadingEntry,
+  type TitleCategory,
+  type WinnerDTO,
+} from '../../types';
 
 export interface TimelineWinnerEntry {
   winner: WinnerDTO;
@@ -310,6 +316,7 @@ function CardSurface({
                 src={winner.title.poster_url}
                 alt={winner.title.name}
                 isGame={isGameEntry(winner.category, winner.title)}
+                isReading={isReadingEntry(winner.category, winner.title)}
                 compact
               />
             </div>
@@ -382,6 +389,20 @@ function CardSurface({
                 (winner.title.platforms?.length ?? 0) > 0 && (
                   <p className="text-xs text-[#9A968E] truncate mt-1">
                     {winner.title.platforms!.slice(0, 4).join(' · ')}
+                  </p>
+                )}
+
+              {isReadingEntry(winner.category, winner.title) &&
+                (winner.title.publisher || winner.title.total_issues != null) && (
+                  <p className="text-xs text-[#9A968E] truncate mt-1">
+                    {[
+                      winner.title.publisher,
+                      winner.title.total_issues != null
+                        ? `${winner.title.total_issues} вып.`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                 )}
 

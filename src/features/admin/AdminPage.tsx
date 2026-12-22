@@ -40,7 +40,7 @@ import {
   type TitleCategory,
 } from '../../types';
 
-const ALL_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'game'];
+const ALL_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'game', 'manga', 'comic'];
 
 export function AdminPage() {
   const { user, updateBalanceLocal, refreshUser } = useAuth();
@@ -338,6 +338,8 @@ export function AdminPage() {
 
   const defaultCategoryForTitle = (mediaType: string, genres: string[]): TitleCategory => {
     if (mediaType === 'game') return 'game';
+    if (mediaType === 'manga') return 'manga';
+    if (mediaType === 'comic') return 'comic';
     const lowerGenres = genres.map((g) => g.toLowerCase());
     if (lowerGenres.some((g) => g.includes('мультфильм') || g.includes('animation'))) {
       return 'cartoon';

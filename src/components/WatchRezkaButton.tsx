@@ -1,5 +1,11 @@
-import { Gamepad2, Play } from 'lucide-react';
-import { isGameEntry, type TitleCategory, type TitleDTO } from '../types';
+import { BookOpen, Gamepad2, Play } from 'lucide-react';
+import {
+  isComicEntry,
+  isGameEntry,
+  isMangaEntry,
+  type TitleCategory,
+  type TitleDTO,
+} from '../types';
 
 export function buildRezkaSearchUrl(titleName: string): string {
   const params = new URLSearchParams({
@@ -15,6 +21,20 @@ export function buildSteamSearchUrl(titleName: string): string {
     term: titleName.trim(),
   });
   return `https://store.steampowered.com/search/?${params.toString()}`;
+}
+
+export function buildMangaDexSearchUrl(titleName: string): string {
+  const params = new URLSearchParams({
+    q: titleName.trim(),
+  });
+  return `https://mangadex.org/titles?${params.toString()}`;
+}
+
+export function buildComicVineSearchUrl(titleName: string): string {
+  const params = new URLSearchParams({
+    q: titleName.trim(),
+  });
+  return `https://comicvine.gamespot.com/search/?${params.toString()}`;
 }
 
 function getSafeExternalHttpsUrl(raw: string | null | undefined): string | null {
@@ -34,8 +54,21 @@ interface WatchRezkaButtonProps {
   iconOnlyOnMobile?: boolean;
   className?: string;
   isGame?: boolean;
+  isReading?: boolean;
   category?: TitleCategory | string | null;
-  title?: Pick<TitleDTO, 'media_type' | 'igdb_id' | 'steam_url' | 'igdb_url'> | null;
+  title?:
+    | Pick<
+        TitleDTO,
+        | 'media_type'
+        | 'igdb_id'
+        | 'steam_url'
+        | 'igdb_url'
+        | 'mangadex_id'
+        | 'comicvine_id'
+        | 'mangadex_url'
+        | 'comicvine_url'
+      >
+    | null;
 }
 
 export function WatchRezkaButton({
@@ -44,17 +77,43 @@ export function WatchRezkaButton({
   iconOnlyOnMobile = false,
   className = '',
   isGame,
+  isReading,
   category,
   title,
 }: WatchRezkaButtonProps) {
-  const resolvedIsGame = Boolean(isGame || isGameEntry(category, title));
-  const hideLabelOnMobile = iconOnlyOnMobile && resolvedIsGame;
+  const resolvedIsManga = isMangaEntry(category, title);
+  const resolvedIsComic = !resolvedIsManga && (isComicEntry(category, title) || Boolean(isReading));
+  const resolvedIsReading = resolvedIsManga || resolvedIsComic;
+  const resolvedIsGame = !resolvedIsReading && Boolean(isGame || isGameEntry(category, title));
+  const hideLabelOnMobile = iconOnlyOnMobile && (resolvedIsGame || resolvedIsReading);
 
   let href: string;
   let label: string;
   let tooltip: string;
 
-  if (resolvedIsGame) {
+  if (resolvedIsManga) {
+    const safeMangaDexUrl = getSafeExternalHttpsUrl(title?.mangadex_url);
+    if (safeMangaDexUrl) {
+      href = safeMangaDexUrl;
+      label = 'MangaDex';
+      tooltip = `Открыть «${titleName}» на MangaDex`;
+    } else {
+      href = buildMangaDexSearchUrl(titleName);
+      label = 'MangaDex';
+      tooltip = `Найти «${titleName}» на MangaDex`;
+    }
+  } else if (resolvedIsComic) {
+    const safeComicVineUrl = getSafeExternalHttpsUrl(title?.comicvine_url);
+    if (safeComicVineUrl) {
+      href = safeComicVineUrl;
+      label = 'Comic Vine';
+      tooltip = `Открыть «${titleName}» на Comic Vine`;
+    } else {
+      href = buildComicVineSearchUrl(titleName);
+      label = 'Comic Vine';
+      tooltip = `Найти «${titleName}» на Comic Vine`;
+    }
+  } else if (resolvedIsGame) {
     const safeSteamUrl = getSafeExternalHttpsUrl(title?.steam_url);
     const safeIgdbUrl = getSafeExternalHttpsUrl(title?.igdb_url);
     if (safeSteamUrl) {
@@ -95,7 +154,17 @@ export function WatchRezkaButton({
           : 'gap-1.5 px-2.5 py-1 text-xs leading-tight'
       } ${className}`}
     >
-      {resolvedIsGame ? (
+      {resolvedIsReading ? (
+        <BookOpen
+          className={
+            compact
+              ? hideLabelOnMobile
+                ? 'w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0'
+                : 'w-3 h-3 shrink-0'
+              : 'w-3.5 h-3.5 shrink-0'
+          }
+        />
+      ) : resolvedIsGame ? (
         <Gamepad2
           className={
             compact

@@ -17,8 +17,6 @@ const queryClient = new QueryClient({
   },
 });
 
-const CURRENT_RELEASE_ID = 'eldoria-personal-chronicles-2026-01';
-
 function isChunkLoadError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   const lower = msg.toLowerCase();
@@ -59,11 +57,6 @@ const AuthPage = lazyWithRetry(() =>
 const FirstLoginTermsModal = lazyWithRetry(() =>
   import('./features/terms/FirstLoginTermsModal').then((m) => ({
     default: m.FirstLoginTermsModal,
-  }))
-);
-const ReleaseAnnouncementOverlay = lazyWithRetry(() =>
-  import('./features/release/ReleaseAnnouncementOverlay').then((m) => ({
-    default: m.ReleaseAnnouncementOverlay,
   }))
 );
 const DenPage = lazyWithRetry(() =>
@@ -111,25 +104,11 @@ const NewsPage = lazyWithRetry(() =>
 
 function AuthConditionalOverlays() {
   const { user, isLoading } = useAuth();
-  if (isLoading || !user) return null;
-
-  const needsTerms = user.terms_accepted === false;
-  let needsReleaseOverlay = false;
-  if (!needsTerms && user.last_seen_release_id !== CURRENT_RELEASE_ID) {
-    try {
-      needsReleaseOverlay =
-        window.localStorage.getItem(`ww_seen_release_v1_${user.id}`) !== CURRENT_RELEASE_ID;
-    } catch {
-      needsReleaseOverlay = true;
-    }
-  }
-
-  if (!needsTerms && !needsReleaseOverlay) return null;
+  if (isLoading || !user || user.terms_accepted !== false) return null;
 
   return (
     <Suspense fallback={null}>
-      {needsTerms && <FirstLoginTermsModal />}
-      {needsReleaseOverlay && <ReleaseAnnouncementOverlay />}
+      <FirstLoginTermsModal />
     </Suspense>
   );
 }

@@ -59,6 +59,7 @@ export function WatchedCollectionModal({
   onDelete,
 }: WatchedCollectionModalProps) {
   const isGamesDomain = mediaDomain === 'game';
+  const isReadingDomain = mediaDomain === 'reading';
   const [name, setName] = useState('');
   const [rating, setRating] = useState<number | null>(null);
   const [hoverRating, setHoverRating] = useState<number | null>(null);
@@ -256,7 +257,9 @@ export function WatchedCollectionModal({
               placeholder={
                 isGamesDomain
                   ? 'Например: Трилогия Ведьмак, Серия Dark Souls, Halo...'
-                  : 'Например: Гарри Поттер, Властелин колец, Вселенная Marvel...'
+                  : isReadingDomain
+                    ? 'Например: Берсерк, Человек-паук, Вселенная DC...'
+                    : 'Например: Гарри Поттер, Властелин колец, Вселенная Marvel...'
               }
               className="w-full rounded-lg border border-white/10 bg-[#0E0E13] px-3.5 py-2.5 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
             />
@@ -342,7 +345,11 @@ export function WatchedCollectionModal({
               maxLength={4000}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Напишите общее впечатление о серии, порядок просмотра или личную заметку..."
+              placeholder={
+                isReadingDomain
+                  ? 'Напишите общее впечатление о серии, порядок чтения или личную заметку...'
+                  : 'Напишите общее впечатление о серии, порядок просмотра или личную заметку...'
+              }
               className="w-full rounded-lg border border-white/10 bg-[#0E0E13] px-3.5 py-2.5 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60 resize-y"
             />
           </div>
@@ -416,7 +423,9 @@ export function WatchedCollectionModal({
               <div className="p-6 rounded-xl border border-white/[0.08] bg-[#0E0E13] text-center text-xs text-[#9A968E]">
                 {isGamesDomain
                   ? 'В вашем разделе «Пройдено» пока нет игр. Сначала отметьте пройденные игры, чтобы объединить их в коллекцию.'
-                  : 'В вашем разделе «Просмотрено» пока нет тайтлов. Сначала добавьте просмотренные фильмы или сериалы, чтобы объединить их в коллекцию.'}
+                  : isReadingDomain
+                    ? 'В вашем разделе «Прочитано» пока нет манги или комиксов. Сначала отметьте прочитанные тайтлы, чтобы объединить их в коллекцию.'
+                    : 'В вашем разделе «Просмотрено» пока нет тайтлов. Сначала добавьте просмотренные фильмы или сериалы, чтобы объединить их в коллекцию.'}
               </div>
             ) : filteredEntries.length === 0 ? (
               <div className="p-5 rounded-xl border border-white/[0.08] bg-[#0E0E13] text-center text-xs text-[#9A968E]">
@@ -463,6 +472,7 @@ export function WatchedCollectionModal({
                           alt={entry.name}
                           compact
                           isGame={isGamesDomain}
+                          isReading={isReadingDomain}
                         />
                       </div>
 
@@ -475,7 +485,7 @@ export function WatchedCollectionModal({
                               <span className="text-white/20">·</span>
                             </>
                           )}
-                          <span>{getWatchStatusLabel(entry.watch_status, isGamesDomain)}</span>
+                          <span>{getWatchStatusLabel(entry.watch_status, mediaDomain)}</span>
                           {entry.rating !== null && (
                             <>
                               <span className="text-white/20">·</span>

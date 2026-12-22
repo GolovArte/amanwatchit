@@ -177,6 +177,12 @@ export interface RpgConsumableTemplate {
   buffName?: string;
   buffMaxFatigue?: number;
   buffDurationMinutes?: number;
+  /** Optional skirmish combat effect: removes all negative status effects on target. */
+  cleansesDebuffs?: boolean;
+  /** Optional skirmish combat buff applied on target during tactical skirmishes. */
+  skirmishBuffId?: 'empowered' | 'focused' | 'enduring';
+  /** Duration in turns for the skirmish combat buff (defaults to 3). */
+  skirmishBuffTurns?: number;
   sellGold: number;
   buyGold: number;
 }
@@ -187,6 +193,8 @@ export interface EnemyDefinition {
   level: number;
   spriteKey: string;
   isBoss?: boolean;
+  /** Optional explicit override for how many attack/defense skills this enemy uses in skirmishes (2–4). */
+  skirmishSkillCount?: 2 | 3 | 4;
   maxHp: number;
   damage: number;
   defense: number;
@@ -239,12 +247,75 @@ export interface LocationZoneDefinition {
     width: number;
     height: number;
   };
+  /** Optional street doorway X position (%) where the hero walks to enter this zone on a 2D scrollable map. */
+  entryX?: number;
+  /** Optional street doorway Y position (%) where the hero walks to enter this zone on a 2D scrollable map. */
+  entryY?: number;
+  /** Optional corner side for the interior return exit door (defaults to 'left'). */
+  exitCorner?: 'left' | 'right';
+  /** Optional parent zone ID when this zone is entered from another sub-zone rather than the main overview panorama. */
+  parentZoneId?: string;
+  /** Optional doorway button position (%) inside the parent zone when parentZoneId is set. */
+  parentDoorPosition?: { x: number; y: number };
   /** Interactive world NPC IDs (from RPG_NPC_LIST) stationed in this zone. */
   npcIds: readonly string[];
   /** Optional enemy IDs associated with this zone (auto-focuses camera during combat). */
   enemyIds?: readonly string[];
   /** Extra townsfolk sprites who appear in this zone with atmospheric dialogue. */
   ambientNpcs?: readonly LocationAmbientNpc[];
+  /** Optional quest ID that must be completed before this sub-zone becomes visible and accessible. */
+  requiredCompletedQuestId?: string;
+}
+
+export interface LocationOverviewPortal {
+  targetLocationId: string;
+  label?: string;
+  /** Render style: 'hotspot' sits over background architecture (e.g. Castle above Market); 'bottom' renders a bottom-center exit bar. */
+  placement?: 'hotspot' | 'bottom';
+  hotspot: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  };
+  /** Walkable point (%) on the panorama floor the hero walks toward before transitioning. */
+  walkTarget?: { x: number; y: number };
+}
+
+export interface RpgScrollableLandmark {
+  id: string;
+  name: string;
+  /** Horizontal position in % of the full scrollable map (0..100). */
+  x: number;
+  /** Vertical position in % of the full scrollable map (0..100). */
+  y: number;
+}
+
+export interface RpgWalkableObstacle {
+  /** Left edge in % of the full scrollable map (0..100). */
+  minX: number;
+  /** Right edge in % of the full scrollable map (0..100). */
+  maxX: number;
+  /** Top edge in % of the full scrollable map (0..100). */
+  minY: number;
+  /** Bottom edge in % of the full scrollable map (0..100). */
+  maxY: number;
+}
+
+export interface RpgScrollableWorldConfig {
+  /** Horizontal canvas size relative to viewport width (e.g. 2.0 = 200%). */
+  widthScale: number;
+  /** Vertical canvas size relative to viewport height (e.g. 2.0 = 200%). */
+  heightScale: number;
+  /** Initial hero spawn point (% of full map canvas). */
+  spawnX?: number;
+  spawnY?: number;
+  /** Optional vertical anchor (%) for the road exit back on the left edge. */
+  leftExitY?: number;
+  /** Optional district landmark markers shown on the map and minimap. */
+  landmarks?: readonly RpgScrollableLandmark[];
+  /** Impassable rectangular footprints (buildings, walls, bath pools, arena pits, amphitheaters). */
+  obstacles?: readonly RpgWalkableObstacle[];
 }
 
 export interface LocationDefinition {
@@ -266,11 +337,25 @@ export interface LocationDefinition {
   arenaBiome?: RpgArenaBiome;
   /** Virtual walkable floor/road bounds for hero, companions, and NPCs on the main panorama (% of artwork). */
   walkableBounds?: RpgWalkableBounds;
+  /** Optional large 2D scrollable district where the camera tracks the walking hero horizontally and vertically. */
+  scrollableWorld?: RpgScrollableWorldConfig;
   accentHex: string;
   enemyIds: readonly string[];
   npcIds: readonly string[];
   /** Optional interactive panoramic sub-zones with smooth camera zoom and localized NPCs. */
   zones?: readonly LocationZoneDefinition[];
+  /** Optional dedicated location-transition portals rendered directly on the overview panorama. */
+  overviewPortals?: readonly LocationOverviewPortal[];
+  /** Optional custom label for the overview tab in the zone switcher bar (defaults to 'Вся панорама'). */
+  overviewTabLabel?: string;
+  /** Optional custom label for interior room exit buttons back to the overview (defaults to 'К обзору'). */
+  exitCornerLabel?: string;
+  /** Marks a private player home so random roaming town NPCs do not wander in uninvited. */
+  isPrivateHome?: boolean;
+  /** Optional quest ID that must be completed before this location becomes visible and accessible. */
+  requiredCompletedQuestId?: string;
+  /** When true, the location only unlocks after the player has entered their Castle at least once. */
+  requiresCastleVisited?: boolean;
   /** Passive gold earned per idle tick in peaceful locations (guard duty / tavern errands). */
   peacefulGoldPerTick?: number;
   /** Passive HP restored per idle tick in peaceful locations. */
@@ -288,10 +373,18 @@ export interface NpcDefinition {
   id: string;
   name: string;
   roleTitle: string;
+  /** Brief character profile / personality summary shown in Eldoria admin panel. */
+  description?: string;
   gender?: RpgHeroGender;
   locationId: string;
   /** Optional panoramic sub-zone ID inside `locationId` (e.g. 'tavern', 'market_square'). */
   zoneId?: string;
+  /** Explicit default base home location (falls back to `locationId`). */
+  homeLocationId?: string;
+  /** Explicit default base home zone (falls back to `zoneId`). */
+  homeZoneId?: string;
+  /** Whether this NPC may roam freely when they have no active duties (defaults to true). */
+  canRoam?: boolean;
   spriteKey: string;
   greeting: string;
   /** Optional audio track URL played when talking to this NPC. */
@@ -308,6 +401,8 @@ export interface NpcDefinition {
   canRest?: boolean;
   /** Whether this NPC can be recruited as a party companion (defaults to true for friendly NPCs). */
   recruitable?: boolean;
+  /** Optional quest ID whose completion permanently unlocks recruitment for this NPC. */
+  recruitUnlockQuestId?: string;
 }
 
 export interface QuestNpcMoveAction {
@@ -318,6 +413,8 @@ export interface QuestNpcMoveAction {
   zoneId?: string | null;
   /** Optional temporary greeting while the NPC is stationed at the relocated destination. */
   greeting?: string;
+  /** When true (and locationId !== null), permanently updates the NPC's base home for this player. */
+  setAsHome?: boolean;
 }
 
 export interface NpcPlacementDTO {
@@ -328,6 +425,85 @@ export interface NpcPlacementDTO {
   source: 'manual' | 'quest';
   source_quest_id: string | null;
   updated_at: string;
+}
+
+export type NpcDutyReason =
+  | 'shop'
+  | 'quest_available'
+  | 'quest_turn_in'
+  | 'quest_active_target'
+  | 'manual_placement'
+  | 'quest_relocated'
+  | 'companion_in_party'
+  | 'non_peaceful_home'
+  | 'roaming_disabled'
+  | (string & {});
+
+export interface NpcHomeDTO {
+  npc_id: string;
+  home_location_id: string;
+  home_zone_id: string | null;
+  greeting_override: string | null;
+  source_quest_id: string | null;
+  updated_at: string;
+}
+
+export interface NpcWaypoint {
+  x: number;
+  y: number;
+}
+
+export interface NpcTransitLegDTO {
+  location_id: string;
+  zone_id: string | null;
+  waypoints: NpcWaypoint[];
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface NpcTransitDTO {
+  from_location_id: string;
+  from_zone_id: string | null;
+  to_location_id: string;
+  to_zone_id: string | null;
+  legs: NpcTransitLegDTO[];
+  started_at_ms: number;
+  arrives_at_ms: number;
+}
+
+export interface NpcJourneyDTO {
+  npc_id: string;
+  from_location_id: string;
+  from_zone_id: string | null;
+  to_location_id: string;
+  to_zone_id: string | null;
+  started_at_ms: number;
+}
+
+export type NpcRuntimeMode =
+  | 'home'
+  | 'roaming'
+  | 'in_transit'
+  | 'quest_relocated'
+  | 'manual_relocated';
+
+export interface NpcRuntimeLocationDTO {
+  npc_id: string;
+  location_id: string;
+  zone_id: string | null;
+  home_location_id: string;
+  home_zone_id: string | null;
+  home_is_overridden: boolean;
+  mode: NpcRuntimeMode;
+  duties: NpcDutyReason[];
+  can_roam: boolean;
+  greeting_override: string | null;
+  next_move_at_ms: number | null;
+  /** Full multi-scene walking route when the NPC is physically travelling. */
+  transit?: NpcTransitDTO | null;
+  /** Final destination when `mode === 'in_transit'`. */
+  destination_location_id?: string | null;
+  destination_zone_id?: string | null;
 }
 
 export interface QuestStatCheck {
@@ -371,6 +547,10 @@ export interface QuestChoice {
   failureRewardMultiplier?: number;
   /** Optional NPC movements triggered when this choice fails. */
   npcMovesOnFailure?: readonly QuestNpcMoveAction[];
+  /** Launches the quest's configured skirmish encounter immediately when this choice succeeds. */
+  triggersSkirmishOnSuccess?: boolean;
+  /** Optional location ID to teleport the hero to atomically when this choice succeeds. */
+  teleportHeroLocationIdOnSuccess?: string;
 }
 
 export type RpgTalismanId =
@@ -423,7 +603,35 @@ export interface QuestStage {
   npcMovesOnEnter?: readonly QuestNpcMoveAction[];
   /** Optional comedic/story dialogue exchange displayed before choices. */
   dialogue?: readonly QuestDialogueLine[];
+  /** When true, the quest's configured skirmish must be won before choices on this stage can be resolved. */
+  requiredSkirmishComplete?: boolean;
+  /** When true, the hero must rest until fatigue reaches 0 before this stage's dialogue/choices unlock. */
+  requiredFatigueZero?: boolean;
   choices: readonly QuestChoice[];
+}
+
+export interface QuestSkirmishConfig {
+  id: string;
+  title: string;
+  arenaId?: string;
+  mode: 'sandbox' | 'world';
+  /** Fixed enemy template IDs for each round (1..3 rounds, up to 4 enemies per round). */
+  waveEnemyIds: readonly (readonly string[])[];
+  /** Displays step-by-step interactive skirmish rule modals before Round 1 begins. */
+  showTutorial?: boolean;
+  /** Resets the player squad's starting fatigue to 0 when Round 1 starts. */
+  resetFatigueToZero?: boolean;
+  /** Optional NPC movements applied immediately when this skirmish is won. */
+  npcMovesOnSkirmishComplete?: readonly QuestNpcMoveAction[];
+  /** Optional custom toast/log message displayed when this skirmish is won. */
+  victoryNotice?: string;
+  /** Optional dedicated battle soundtrack played exclusively for this skirmish encounter. */
+  customBgmTrack?: {
+    id: string;
+    title: string;
+    vibe: string;
+    url: string;
+  };
 }
 
 export interface QuestDefinition {
@@ -440,6 +648,8 @@ export interface QuestDefinition {
   storylineStep?: number;
   /** Quest ID that must be completed before this quest can be accepted. */
   prerequisiteQuestId?: string;
+  /** Multiple quest IDs that must ALL be completed before this quest can be accepted. */
+  prerequisiteQuestIds?: readonly string[];
   /** Talisman granted into the hero's active buff slots upon completing this quest. */
   grantsTalismanId?: RpgTalismanId;
   /** Talisman surrendered to the Vault upon completing this quest (removes active buff). */
@@ -463,6 +673,18 @@ export interface QuestDefinition {
   requiredBattleLocationId?: string;
   /** Optional specific enemy ID to defeat for `requiredKills`. */
   requiredEnemyId?: string;
+  /** Optional fixed skirmish encounter linked to this quest (e.g. Aman's backyard tutorial skirmish). */
+  skirmishChallenge?: QuestSkirmishConfig;
+  /** Optional NPC IDs to automatically recruit into the party on completion (if a slot is free), or unlock for recruitment. */
+  autoRecruitNpcIdsOnComplete?: readonly string[];
+  /** Optional quest ID to automatically activate immediately upon completing this quest. */
+  autoAcceptNextQuestId?: string;
+  /** Optional post-completion reset applied atomically when this quest finishes (e.g. finale reset before Castle life). */
+  postCompleteHeroReset?: {
+    clearUnequippedInventory?: boolean;
+    setLevel?: number;
+    setGold?: number;
+  };
   initialStageId: string;
   stages: Readonly<Record<string, QuestStage>>;
   rewards: QuestRewardBundle;
@@ -541,6 +763,8 @@ export interface ActiveQuestProgressDTO {
   kills_required: number;
   visited_location_ids: string[];
   talked_npc_ids: string[];
+  skirmish_completed?: boolean;
+  rested_to_zero?: boolean;
   accepted_at: string;
   last_outcome: QuestCheckOutcomeDTO | null;
 }
@@ -575,6 +799,8 @@ export interface QuestCompletionRewardDTO {
   } | null;
   talisman_granted?: RpgTalismanId | null;
   talisman_submitted?: RpgTalismanId | null;
+  auto_recruited_companions?: { npc_id: string; name: string }[];
+  unlocked_recruit_companions?: { npc_id: string; name: string }[];
   outcome: QuestCheckOutcomeDTO;
 }
 
@@ -662,6 +888,7 @@ export interface IdleRpgHeroDTO {
   site_coins_earned_today: number;
   site_coins_daily_limit: number;
   coins_balance: number;
+  castle_visited: boolean;
 }
 
 export interface QuestEffectiveSiteRewardDTO {
@@ -728,6 +955,37 @@ export interface IdleRpgWorldRegistryDTO {
   entity_origins: Record<IdleRpgEntityType, Record<string, IdleRpgEntityOrigin>>;
 }
 
+export type CastleMaterialId = 'wood' | 'metal' | 'stone' | 'luxury';
+
+export type CastleMaterialsStockDTO = Record<CastleMaterialId, number>;
+
+export type CastleRoomConstructionStatus = 'locked' | 'available' | 'building' | 'built';
+
+export interface CastleRoomProgressDTO {
+  room_id: string;
+  status: CastleRoomConstructionStatus;
+  started_at_ms: number | null;
+  completes_at_ms: number | null;
+  remaining_ms: number;
+  built_at: string | null;
+}
+
+export interface CastleActiveBuildDTO {
+  room_id: string;
+  started_at_ms: number;
+  completes_at_ms: number;
+  remaining_ms: number;
+  duration_ms: number;
+}
+
+export interface CastleConstructionStateDTO {
+  materials: CastleMaterialsStockDTO;
+  unlocked_room_ids: string[];
+  built_room_ids: string[];
+  rooms: CastleRoomProgressDTO[];
+  active_build: CastleActiveBuildDTO | null;
+}
+
 export interface IdleRpgStateDTO {
   hero: IdleRpgHeroDTO;
   /** Recruited party companions who travel and fight alongside the hero. */
@@ -743,6 +1001,12 @@ export interface IdleRpgStateDTO {
   quest_rewards: Record<string, QuestEffectiveSiteRewardDTO>;
   /** Per-player dynamic NPC placements triggered by quests or manual relocations. */
   npc_placements: Record<string, NpcPlacementDTO>;
+  /** Per-player persistent base home overrides changed through quests or storylines. */
+  npc_homes?: Record<string, NpcHomeDTO>;
+  /** Authoritative effective NPC positions (home, roaming, or relocated) with active duties. */
+  npc_runtime?: Record<string, NpcRuntimeLocationDTO>;
+  /** Per-player sequential castle room construction progress and material warehouse stock. */
+  castle: CastleConstructionStateDTO;
   recent_log: RpgLogEntryDTO[];
   idle_report: IdleSummaryReportDTO | null;
   server_time_ms: number;
@@ -871,4 +1135,67 @@ export interface EldoriaAudioUploadResponseDTO {
   content_type: string;
   size_bytes: number;
 }
+
+export type BlackjackSuit = 'spades' | 'hearts' | 'diamonds' | 'clubs';
+export type BlackjackRank =
+  | 'A'
+  | '2'
+  | '3'
+  | '4'
+  | '5'
+  | '6'
+  | '7'
+  | '8'
+  | '9'
+  | '10'
+  | 'J'
+  | 'Q'
+  | 'K';
+
+export interface BlackjackCardDTO {
+  id: string;
+  suit: BlackjackSuit;
+  rank: BlackjackRank;
+  hidden?: boolean;
+}
+
+export type BlackjackRoundStatus = 'idle' | 'player_turn' | 'resolved';
+export type BlackjackOutcome =
+  | 'blackjack'
+  | 'win'
+  | 'dealer_bust'
+  | 'bust'
+  | 'lose'
+  | 'push'
+  | null;
+export type CastleBlackjackAction = 'hit' | 'stand' | 'double';
+
+export interface CastleBlackjackHandDTO {
+  hand_id: string | null;
+  status: BlackjackRoundStatus;
+  bet: number;
+  player_cards: BlackjackCardDTO[];
+  dealer_cards: BlackjackCardDTO[];
+  player_total: number;
+  player_soft: boolean;
+  dealer_total: number;
+  dealer_soft: boolean;
+  can_hit: boolean;
+  can_stand: boolean;
+  can_double: boolean;
+  outcome: BlackjackOutcome;
+  payout: number;
+  net_delta: number;
+  min_bet: number;
+  max_bet: number;
+  hands_played: number;
+  hands_won: number;
+  net_session_gold: number;
+}
+
+export interface CastleBlackjackResponseDTO {
+  hand: CastleBlackjackHandDTO;
+  state: IdleRpgStateDTO;
+}
+
 

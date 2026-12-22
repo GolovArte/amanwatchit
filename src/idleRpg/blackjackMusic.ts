@@ -1,0 +1,184 @@
+import { isRpgSfxMuted } from './soundEffects.ts';
+
+export interface BlackjackBgmTrack {
+  id: string;
+  title: string;
+  vibe: string;
+  url: string;
+}
+
+/**
+ * Background music for the Castle Blackjack table with Snezhok.
+ * Session flow: when the player places their first bet, "Golden Bet" plays once;
+ * as soon as it ends, "High Stakes" takes over on an infinite loop.
+ */
+export const BLACKJACK_INTRO_TRACK: BlackjackBgmTrack = {
+  id: 'golden_bet',
+  title: 'Golden Bet',
+  vibe: 'Electro-Swing Vocals',
+  url: '/assets/aistudio/Golden_Bet_a7b79626.mp3',
+};
+
+export const BLACKJACK_LOOP_TRACK: BlackjackBgmTrack = {
+  id: 'high_stakes',
+  title: 'High Stakes',
+  vibe: 'Jazz-Funk Instrumental',
+  url: '/assets/aistudio/High_Stakes_04eec28d.mp3',
+};
+
+export const BLACKJACK_BGM_TRACKS: readonly BlackjackBgmTrack[] = [
+  BLACKJACK_INTRO_TRACK,
+  BLACKJACK_LOOP_TRACK,
+];
+
+const BLACKJACK_BGM_MUTE_STORAGE_KEY = 'eldoria_blackjack_bgm_muted';
+const DEFAULT_BLACKJACK_BGM_VOLUME = 0.34;
+
+let activeAudio: HTMLAudioElement | null = null;
+let activeTrack: BlackjackBgmTrack | null = null;
+let playToken = 0;
+let cachedMutedOverride: boolean | null = null;
+let pendingGestureUnlock: (() => void) | null = null;
+
+export interface BlackjackBgmOptions {
+  volume?: number;
+  onTrackChange?: (track: BlackjackBgmTrack | null) => void;
+}
+
+function clearGestureUnlock(): void {
+  if (!pendingGestureUnlock || typeof window === 'undefined') return;
+  window.removeEventListener('pointerdown', pendingGestureUnlock, true);
+  window.removeEventListener('keydown', pendingGestureUnlock, true);
+  pendingGestureUnlock = null;
+}
+
+function readStoredMutePreference(): boolean | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(BLACKJACK_BGM_MUTE_STORAGE_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+export function isBlackjackBgmMuted(): boolean {
+  if (cachedMutedOverride !== null) return cachedMutedOverride;
+  const stored = readStoredMutePreference();
+  if (stored !== null) {
+    cachedMutedOverride = stored;
+    return stored;
+  }
+  return isRpgSfxMuted();
+}
+
+export function setBlackjackBgmMuted(muted: boolean): void {
+  cachedMutedOverride = muted;
+  clearGestureUnlock();
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(BLACKJACK_BGM_MUTE_STORAGE_KEY, muted ? '1' : '0');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+  if (!activeAudio) return;
+  if (muted) {
+    try {
+      activeAudio.pause();
+    } catch {
+      // Ignore pause errors
+    }
+  } else {
+    activeAudio.play().catch(() => {});
+  }
+}
+
+export function stopBlackjackBgm(): void {
+  playToken += 1;
+  clearGestureUnlock();
+  if (activeAudio) {
+    try {
+      activeAudio.onended = null;
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeAudio.src = '';
+    activeAudio = null;
+  }
+  activeTrack = null;
+}
+
+function playSingleTrack(
+  track: BlackjackBgmTrack,
+  loop: boolean,
+  options?: BlackjackBgmOptions,
+  onFinished?: () => void
+): void {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+    return;
+  }
+
+  stopBlackjackBgm();
+  const token = playToken;
+  activeTrack = track;
+  options?.onTrackChange?.(track);
+
+  const el = new Audio(track.url);
+  el.loop = loop;
+  el.preload = 'auto';
+  el.volume = Math.max(0, Math.min(1, options?.volume ?? DEFAULT_BLACKJACK_BGM_VOLUME));
+  if (!loop && onFinished) {
+    el.onended = () => {
+      if (token !== playToken || activeAudio !== el) return;
+      onFinished();
+    };
+  }
+  activeAudio = el;
+
+  if (isBlackjackBgmMuted()) {
+    return;
+  }
+
+  const p = el.play();
+  if (p && typeof p.catch === 'function') {
+    p.catch(() => {
+      if (token !== playToken || activeAudio !== el || isBlackjackBgmMuted()) return;
+      clearGestureUnlock();
+      const unlock = () => {
+        clearGestureUnlock();
+        if (token !== playToken || activeAudio !== el || isBlackjackBgmMuted()) return;
+        el.play().catch(() => {});
+      };
+      pendingGestureUnlock = unlock;
+      window.addEventListener('pointerdown', unlock, true);
+      window.addEventListener('keydown', unlock, true);
+    });
+  }
+}
+
+/**
+ * Starts the blackjack table soundtrack sequence on the player's first bet:
+ * 1) Plays "Golden Bet" once.
+ * 2) When "Golden Bet" ends, seamlessly switches to "High Stakes" on an infinite loop.
+ * Safe to call repeatedly — if the session soundtrack has already started, this is a no-op.
+ */
+export function startBlackjackBetMusicSequence(
+  options?: BlackjackBgmOptions
+): BlackjackBgmTrack | null {
+  if (activeAudio) {
+    return activeTrack;
+  }
+  playSingleTrack(BLACKJACK_INTRO_TRACK, false, options, () => {
+    playSingleTrack(BLACKJACK_LOOP_TRACK, true, options);
+  });
+  return activeTrack;
+}
+
+export function getActiveBlackjackBgmTrack(): BlackjackBgmTrack | null {
+  return activeTrack;
+}

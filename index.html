@@ -31,11 +31,175 @@
       body {
         background-color: #0b0b0e;
         color: #f5f3ee;
+        margin: 0;
+      }
+      #ww-boot-fallback {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+        font-family: "Manrope", system-ui, -apple-system, sans-serif;
+        color: #f5f3ee;
+        background: #0b0b0e;
+      }
+      #ww-boot-card {
+        width: 100%;
+        max-width: 420px;
+        text-align: center;
+        padding: 24px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(20, 20, 25, 0.9);
+      }
+      #ww-boot-spinner {
+        width: 34px;
+        height: 34px;
+        margin: 0 auto 14px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(212, 168, 83, 0.22);
+        border-top-color: #d4a853;
+        animation: ww-spin 0.9s linear infinite;
+      }
+      #ww-boot-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: #f5f3ee;
+        margin: 0 0 6px;
+      }
+      #ww-boot-msg {
+        font-size: 13px;
+        line-height: 1.5;
+        color: #9a968e;
+        margin: 0;
+        word-break: break-word;
+      }
+      #ww-boot-btn {
+        display: none;
+        margin: 16px auto 0;
+        padding: 9px 18px;
+        border: 0;
+        border-radius: 8px;
+        background: #d4a853;
+        color: #0b0b0e;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #ww-boot-btn:hover {
+        background: #e5bc6b;
+      }
+      @keyframes ww-spin {
+        to {
+          transform: rotate(360deg);
+        }
       }
     </style>
   </head>
   <body class="bg-[#0B0B0E] text-[#F5F3EE] antialiased selection:bg-[#D4A853]/30 selection:text-[#F5F3EE]">
-    <div id="root"></div>
+    <div id="root">
+      <div id="ww-boot-fallback" role="status" aria-live="polite">
+        <div id="ww-boot-card">
+          <div id="ww-boot-spinner" aria-hidden="true"></div>
+          <p id="ww-boot-title">Загрузка Watchlist Wheel…</p>
+          <p id="ww-boot-msg">Подключение к серверу и загрузка модулей.</p>
+          <button id="ww-boot-btn" type="button">Перезагрузить страницу</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var RETRY_KEY = 'ww_boot_retry_ts';
+        var RETRY_WINDOW_MS = 20000;
+        var shown = false;
+
+        function canAutoRetry() {
+          try {
+            var last = Number(window.sessionStorage.getItem(RETRY_KEY) || '0');
+            return !last || Date.now() - last > RETRY_WINDOW_MS;
+          } catch (e) {
+            return false;
+          }
+        }
+
+        function markRetry() {
+          try {
+            window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
+          } catch (e) {}
+        }
+
+        function showBootError(title, detail) {
+          if (window.__WW_BOOTED__ || shown) return;
+          shown = true;
+          var spinner = document.getElementById('ww-boot-spinner');
+          var titleEl = document.getElementById('ww-boot-title');
+          var msgEl = document.getElementById('ww-boot-msg');
+          var btn = document.getElementById('ww-boot-btn');
+          if (spinner) spinner.style.display = 'none';
+          if (titleEl) titleEl.textContent = title;
+          if (msgEl) msgEl.textContent = detail;
+          if (btn) {
+            btn.style.display = 'inline-block';
+            btn.onclick = function () {
+              markRetry();
+              window.location.reload();
+            };
+          }
+        }
+
+        function handleFailure(detail, allowAutoRetry) {
+          if (window.__WW_BOOTED__) return;
+          if (allowAutoRetry && canAutoRetry()) {
+            markRetry();
+            window.setTimeout(function () {
+              if (!window.__WW_BOOTED__) {
+                window.location.reload();
+              }
+            }, 900);
+            return;
+          }
+          showBootError(
+            'Не удалось запустить приложение',
+            detail || 'Сервер мог перезапускаться. Нажмите кнопку ниже, чтобы повторить загрузку.'
+          );
+        }
+
+        window.__WW_SHOW_BOOT_ERROR__ = showBootError;
+
+        window.addEventListener('error', function (ev) {
+          if (window.__WW_BOOTED__) return;
+          var target = ev && ev.target;
+          var isScriptError =
+            target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK');
+          var msg = (ev && ev.message) || '';
+          if (isScriptError) {
+            var src = target.src || target.href || '';
+            handleFailure('Ошибка загрузки модуля: ' + src, true);
+          } else if (msg) {
+            handleFailure(msg, false);
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__WW_BOOTED__) return;
+          var reason = ev && ev.reason;
+          var msg = reason && reason.message ? reason.message : String(reason || '');
+          if (msg) {
+            handleFailure(msg, /fetch|module|import|load/i.test(msg));
+          }
+        });
+
+        window.setTimeout(function () {
+          if (!window.__WW_BOOTED__) {
+            showBootError(
+              'Загрузка занимает больше времени, чем обычно',
+              'Сервер мог перезагружаться или соединение временно недоступно. Попробуйте обновить страницу.'
+            );
+          }
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

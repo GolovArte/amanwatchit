@@ -36,9 +36,11 @@ import {
 } from '../../components/WatchedRewardHint';
 import {
   CATEGORY_LABELS,
+  getMediaDomainForEntry,
   getWatchStatusLabel,
   hasActivePremiumPrivileges,
   isGameEntry,
+  isReadingEntry,
   normalizeTitleCategory,
   type TitleCategory,
   type TitleDTO,
@@ -53,6 +55,8 @@ const CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: string }> =
   { value: 'series', label: 'Сериалы' },
   { value: 'cartoon', label: 'Мультфильмы / Аниме' },
   { value: 'game', label: 'Игры' },
+  { value: 'manga', label: 'Манга' },
+  { value: 'comic', label: 'Комиксы' },
 ];
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
@@ -545,6 +549,10 @@ export function WinnersPage() {
                           selectedEntry.winner.category,
                           selectedEntry.winner.title
                         )}
+                        isReading={isReadingEntry(
+                          selectedEntry.winner.category,
+                          selectedEntry.winner.title
+                        )}
                       />
                     </div>
 
@@ -681,6 +689,31 @@ export function WinnersPage() {
                       </div>
                     )}
 
+                    {selectedEntry.winner.title.publisher && (
+                      <div className="mt-3 text-xs text-[#9A968E]">
+                        Издатель:{' '}
+                        <span className="text-[#F5F3EE]">
+                          {selectedEntry.winner.title.publisher}
+                        </span>
+                      </div>
+                    )}
+                    {selectedEntry.winner.title.total_issues != null && (
+                      <div className="mt-2 text-xs text-[#9A968E]">
+                        Выпусков:{' '}
+                        <span className="font-mono tabular-nums text-[#F5F3EE]">
+                          {selectedEntry.winner.title.total_issues}
+                        </span>
+                      </div>
+                    )}
+                    {(selectedEntry.winner.title.authors?.length ?? 0) > 0 && (
+                      <div className="mt-2 text-xs text-[#9A968E]">
+                        Авторы:{' '}
+                        <span className="text-[#F5F3EE]">
+                          {selectedEntry.winner.title.authors!.join(', ')}
+                        </span>
+                      </div>
+                    )}
+
                     {selectedEntry.winner.title.genres.length > 0 && (
                       <div className="mt-2 text-xs text-[#9A968E]">
                         Жанры:{' '}
@@ -708,12 +741,17 @@ export function WinnersPage() {
                         <hr className="border-0 h-px bg-white/12 my-5" />
                         <div className="space-y-1.5">
                           <h3 className="text-xs font-semibold text-[#D4A853]">
-                            {isGameEntry(
+                            {getMediaDomainForEntry(
                               selectedEntry.winner.category,
                               selectedEntry.winner.title
-                            )
+                            ) === 'game'
                               ? 'Почему стоит сыграть'
-                              : 'Почему стоит посмотреть'}
+                              : getMediaDomainForEntry(
+                                    selectedEntry.winner.category,
+                                    selectedEntry.winner.title
+                                  ) === 'reading'
+                                ? 'Почему стоит прочитать'
+                                : 'Почему стоит посмотреть'}
                           </h3>
                           <p className="text-sm text-[#F5F3EE] leading-relaxed whitespace-pre-line">
                             {selectedEntry.winner.title.why_watch}
@@ -782,8 +820,10 @@ function WinnerPremiumReviewPanel({
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
-  const isGame = isGameEntry(category, title);
-  const watchedLabel = getWatchStatusLabel('watched', isGame);
+  const mediaDomain = getMediaDomainForEntry(category, title);
+  const isGame = mediaDomain === 'game';
+  const isReading = mediaDomain === 'reading';
+  const watchedLabel = getWatchStatusLabel('watched', mediaDomain);
   const isAlreadyWatched = existingEntry?.watch_status === 'watched';
 
   const [rating, setRating] = useState<number | null>(existingEntry?.rating ?? null);
@@ -836,7 +876,13 @@ function WinnerPremiumReviewPanel({
       }
       const baseMsg = isAlreadyWatched
         ? `Оценка и отзыв для «${title.name}» обновлены.`
-        : `«${title.name}» ${isGame ? 'отмечена пройденной' : 'отмечен просмотренным'}.`;
+        : `«${title.name}» ${
+            isGame
+              ? 'отмечена пройденной'
+              : isReading
+                ? 'отмечен прочитанным'
+                : 'отмечен просмотренным'
+          }.`;
       notify(formatWatchedRewardToast(baseMsg, saved.reward), 'success');
     },
     onError: (err) => {
@@ -854,7 +900,9 @@ function WinnerPremiumReviewPanel({
       notify(
         isGame
           ? 'Поставьте оценку от 0.5 до 5 звёзд для пройденной игры.'
-          : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
+          : isReading
+            ? 'Поставьте оценку от 0.5 до 5 звёзд для прочитанного тайтла.'
+            : 'Поставьте оценку от 0.5 до 5 звёзд для просмотренного тайтла.',
         'error'
       );
       return;
@@ -865,7 +913,13 @@ function WinnerPremiumReviewPanel({
 
   return (
     <section
-      aria-label={isGame ? 'Отметка о прохождении и отзыв' : 'Отметка о просмотре и отзыв'}
+      aria-label={
+        isGame
+          ? 'Отметка о прохождении и отзыв'
+          : isReading
+            ? 'Отметка о прочтении и отзыв'
+            : 'Отметка о просмотре и отзыв'
+      }
       className="rounded-xl border border-[#D4A853]/30 bg-[#0B0B0E]/55 backdrop-blur-sm p-4 space-y-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -873,12 +927,12 @@ function WinnerPremiumReviewPanel({
           <Crown className="w-4 h-4 text-[#D4A853] shrink-0" />
           <h3 className="text-xs font-semibold text-[#F5F3EE]">
             {isAlreadyWatched
-              ? isGame
-                ? 'Ваша оценка и отзыв · Пройдено'
-                : 'Ваша оценка и отзыв · Просмотрено'
+              ? `Ваша оценка и отзыв · ${watchedLabel}`
               : isGame
                 ? 'Отметить пройденной и оставить отзыв'
-                : 'Отметить просмотренным и оставить отзыв'}
+                : isReading
+                  ? 'Отметить прочитанным и оставить отзыв'
+                  : 'Отметить просмотренным и оставить отзыв'}
           </h3>
         </div>
 
@@ -895,13 +949,13 @@ function WinnerPremiumReviewPanel({
           </span>
         ) : existingEntry ? (
           <span className="text-[11px] text-[#9A968E]">
-            Сейчас в «{getWatchStatusLabel(existingEntry.watch_status, isGame)}»
+            Сейчас в «{getWatchStatusLabel(existingEntry.watch_status, mediaDomain)}»
           </span>
         ) : null}
       </div>
 
       {isLoadingEntry ? (
-        <p className="text-xs text-[#9A968E] py-2">Проверяем ваш статус просмотра...</p>
+        <p className="text-xs text-[#9A968E] py-2">Проверяем ваш статус...</p>
       ) : (
         <form onSubmit={handleSubmit} noValidate className="space-y-3">
           <div>
@@ -953,7 +1007,9 @@ function WinnerPremiumReviewPanel({
               placeholder={
                 isGame
                   ? 'Поделитесь впечатлениями после прохождения...'
-                  : 'Поделитесь впечатлениями после просмотра...'
+                  : isReading
+                    ? 'Поделитесь впечатлениями после прочтения...'
+                    : 'Поделитесь впечатлениями после просмотра...'
               }
               className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
             />
@@ -981,7 +1037,9 @@ function WinnerPremiumReviewPanel({
                     ? 'Сохранить оценку и отзыв'
                     : isGame
                       ? 'Отметить пройденной'
-                      : 'Отметить просмотренным'}
+                      : isReading
+                        ? 'Отметить прочитанным'
+                        : 'Отметить просмотренным'}
               </span>
             </button>
           </div>

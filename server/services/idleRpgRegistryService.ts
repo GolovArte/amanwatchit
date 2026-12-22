@@ -415,11 +415,13 @@ function sanitizeQuestNpcMoves(raw: unknown, maxMoves = 16): QuestNpcMoveAction[
       }
     }
     const greeting = normalizeOptionalString(obj.greeting, 600);
+    const setAsHome = locationId !== null && Boolean(obj.setAsHome);
     result.push({
       npcId,
       locationId,
       ...(zoneId !== undefined ? { zoneId } : {}),
       ...(greeting ? { greeting } : {}),
+      ...(setAsHome ? { setAsHome: true } : {}),
     });
   }
   return result;
@@ -554,6 +556,12 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
           width: assertBoundedFloat(hs.width, 'hotspot.width', 5, 100, 25),
           height: assertBoundedFloat(hs.height, 'hotspot.height', 5, 100, 25),
         },
+        ...(typeof z.entryX === 'number'
+          ? { entryX: assertBoundedFloat(z.entryX, 'entryX', 0, 100, 50) }
+          : {}),
+        ...(typeof z.entryY === 'number'
+          ? { entryY: assertBoundedFloat(z.entryY, 'entryY', 0, 100, 50) }
+          : {}),
         npcIds: normalizeStringIdArray(z.npcIds, 16),
         ...(Array.isArray(z.enemyIds) && z.enemyIds.length > 0
           ? { enemyIds: normalizeStringIdArray(z.enemyIds, 16) }
@@ -572,6 +580,69 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
         )
       : undefined;
 
+  const rawScrollable = src.scrollableWorld;
+  const scrollableWorld =
+    rawScrollable &&
+    typeof rawScrollable === 'object' &&
+    typeof (rawScrollable as Record<string, unknown>).widthScale === 'number' &&
+    typeof (rawScrollable as Record<string, unknown>).heightScale === 'number'
+      ? {
+          widthScale: Math.max(1, Math.min(4, (rawScrollable as Record<string, number>).widthScale)),
+          heightScale: Math.max(1, Math.min(4, (rawScrollable as Record<string, number>).heightScale)),
+          ...(typeof (rawScrollable as Record<string, unknown>).spawnX === 'number'
+            ? { spawnX: Math.max(2, Math.min(98, (rawScrollable as Record<string, number>).spawnX)) }
+            : {}),
+          ...(typeof (rawScrollable as Record<string, unknown>).spawnY === 'number'
+            ? { spawnY: Math.max(2, Math.min(98, (rawScrollable as Record<string, number>).spawnY)) }
+            : {}),
+          ...(typeof (rawScrollable as Record<string, unknown>).leftExitY === 'number'
+            ? { leftExitY: Math.max(5, Math.min(95, (rawScrollable as Record<string, number>).leftExitY)) }
+            : {}),
+          ...(Array.isArray((rawScrollable as Record<string, unknown>).landmarks)
+            ? {
+                landmarks: ((rawScrollable as Record<string, unknown>).landmarks as unknown[])
+                  .filter(
+                    (lm): lm is Record<string, unknown> =>
+                      Boolean(lm) &&
+                      typeof lm === 'object' &&
+                      typeof (lm as Record<string, unknown>).id === 'string' &&
+                      typeof (lm as Record<string, unknown>).name === 'string' &&
+                      typeof (lm as Record<string, unknown>).x === 'number' &&
+                      typeof (lm as Record<string, unknown>).y === 'number'
+                  )
+                  .slice(0, 20)
+                  .map((lm) => ({
+                    id: String(lm.id).slice(0, 48),
+                    name: String(lm.name).slice(0, 80),
+                    x: Math.max(0, Math.min(100, Number(lm.x))),
+                    y: Math.max(0, Math.min(100, Number(lm.y))),
+                  })),
+              }
+            : {}),
+          ...(Array.isArray((rawScrollable as Record<string, unknown>).obstacles)
+            ? {
+                obstacles: ((rawScrollable as Record<string, unknown>).obstacles as unknown[])
+                  .filter(
+                    (ob): ob is Record<string, unknown> =>
+                      Boolean(ob) &&
+                      typeof ob === 'object' &&
+                      typeof (ob as Record<string, unknown>).minX === 'number' &&
+                      typeof (ob as Record<string, unknown>).maxX === 'number' &&
+                      typeof (ob as Record<string, unknown>).minY === 'number' &&
+                      typeof (ob as Record<string, unknown>).maxY === 'number'
+                  )
+                  .slice(0, 64)
+                  .map((ob) => ({
+                    minX: Math.max(0, Math.min(100, Number(ob.minX))),
+                    maxX: Math.max(0, Math.min(100, Number(ob.maxX))),
+                    minY: Math.max(0, Math.min(100, Number(ob.minY))),
+                    maxY: Math.max(0, Math.min(100, Number(ob.maxY))),
+                  })),
+              }
+            : {}),
+        }
+      : undefined;
+
   return {
     id,
     name,
@@ -585,6 +656,7 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
     minLevel,
     backdropUrl,
     ...(walkableBounds ? { walkableBounds } : {}),
+    ...(scrollableWorld ? { scrollableWorld } : {}),
     accentHex,
     enemyIds,
     npcIds,
@@ -602,11 +674,27 @@ function validateNpcPayload(raw: unknown): NpcDefinition {
   const id = assertEntityId(src.id, 'id');
   const name = assertRequiredString(src.name, 'Имя NPC', 80);
   const roleTitle = assertRequiredString(src.roleTitle, 'Титул / роль', 100);
-  const locationId = assertEntityId(src.locationId, 'locationId');
+  const description =
+    typeof src.description === 'string' && src.description.trim()
+      ? src.description.trim().slice(0, 600)
+      : undefined;
+  const locationId =
+    typeof src.locationId === 'string' && src.locationId.trim()
+      ? assertEntityId(src.locationId, 'locationId')
+      : '';
   const zoneId =
     typeof src.zoneId === 'string' && src.zoneId.trim()
       ? assertEntityId(src.zoneId, 'zoneId')
       : undefined;
+  const homeLocationId =
+    typeof src.homeLocationId === 'string' && src.homeLocationId.trim()
+      ? assertEntityId(src.homeLocationId, 'homeLocationId')
+      : undefined;
+  const homeZoneId =
+    typeof src.homeZoneId === 'string' && src.homeZoneId.trim()
+      ? assertEntityId(src.homeZoneId, 'homeZoneId')
+      : undefined;
+  const canRoam = typeof src.canRoam === 'boolean' ? src.canRoam : undefined;
   const spriteKey = assertRequiredString(src.spriteKey ?? 'npc_roland', 'Спрайт', 60);
   const greeting = assertRequiredString(src.greeting, 'Приветствие', 600);
   const greetingAudioUrl = assertSafeAudioUrl(src.greetingAudioUrl);
@@ -637,9 +725,13 @@ function validateNpcPayload(raw: unknown): NpcDefinition {
     id,
     name,
     roleTitle,
+    ...(description ? { description } : {}),
     gender,
     locationId,
     ...(zoneId ? { zoneId } : {}),
+    ...(homeLocationId ? { homeLocationId } : {}),
+    ...(homeZoneId ? { homeZoneId } : {}),
+    ...(canRoam === false ? { canRoam: false } : {}),
     spriteKey,
     greeting,
     ...(greetingAudioUrl ? { greetingAudioUrl } : {}),
@@ -659,9 +751,14 @@ function validateEnemyPayload(raw: unknown): EnemyDefinition {
   const src = raw as Record<string, unknown>;
   const id = assertEntityId(src.id, 'id');
   const name = assertRequiredString(src.name, 'Имя врага', 80);
-  const level = assertBoundedInt(src.level, 'Уровень', 1, 99, 1);
+  const level = assertBoundedInt(src.level, 'Уровень', 1, 100, 1);
   const spriteKey = assertRequiredString(src.spriteKey ?? 'goblin', 'Спрайт врага', 60);
   const isBoss = Boolean(src.isBoss);
+  const rawSkillCount = Number(src.skirmishSkillCount);
+  const skirmishSkillCount =
+    rawSkillCount === 2 || rawSkillCount === 3 || rawSkillCount === 4
+      ? (rawSkillCount as 2 | 3 | 4)
+      : undefined;
   const maxHp = assertBoundedInt(src.maxHp, 'Макс. HP', 10, 50000, 60);
   const damage = assertBoundedInt(src.damage, 'Урон', 1, 5000, 8);
   const defense = assertBoundedInt(src.defense, 'Защита', 0, 2000, 2);
@@ -683,6 +780,7 @@ function validateEnemyPayload(raw: unknown): EnemyDefinition {
     level,
     spriteKey,
     ...(isBoss ? { isBoss: true } : {}),
+    ...(skirmishSkillCount ? { skirmishSkillCount } : {}),
     maxHp,
     damage,
     defense,
@@ -713,7 +811,7 @@ function validateEquipmentPayload(raw: unknown): EquipmentTemplate {
   }
   const rarity = rarityRaw as RpgRarity;
 
-  const levelReq = assertBoundedInt(src.levelReq, 'Требуемый уровень', 1, 99, 1);
+  const levelReq = assertBoundedInt(src.levelReq, 'Требуемый уровень', 1, 100, 1);
   const iconKey = assertRequiredString(src.iconKey ?? 'sword', 'Иконка', 60);
   const description = assertRequiredString(src.description, 'Описание предмета', 400);
   const stats = parseStatsBlock(src.stats);
@@ -764,7 +862,7 @@ function validateConsumablePayload(raw: unknown): RpgConsumableTemplate {
   const rarity: RpgRarity = VALID_RARITIES.has(rarityRaw as RpgRarity)
     ? (rarityRaw as RpgRarity)
     : 'common';
-  const levelReq = assertBoundedInt(src.levelReq, 'Требуемый уровень', 1, 99, 1);
+  const levelReq = assertBoundedInt(src.levelReq, 'Требуемый уровень', 1, 100, 1);
   const iconKey = assertRequiredString(src.iconKey ?? 'food_bread', 'Иконка', 60);
   const description = assertRequiredString(src.description, 'Описание', 400);
   const restoreFatigue = assertBoundedInt(src.restoreFatigue, 'Восстановление усталости', 0, 500, 0);
@@ -1232,7 +1330,7 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
               zList.splice(existingIdx, 1);
             }
           }
-        } else if (!targetLoc.zones.some((z) => z.npcIds.includes(npc.id))) {
+        } else if (!targetLoc.scrollableWorld && !targetLoc.zones.some((z) => z.npcIds.includes(npc.id))) {
           (targetLoc.zones[0].npcIds as string[]).push(npc.id);
         }
       }

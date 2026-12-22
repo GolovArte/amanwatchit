@@ -10,7 +10,9 @@ import {
   verifyCsrfProtection,
 } from './core/security.ts';
 import type { AppDatabase } from './db/database.ts';
+import { ComicVineClient } from './integrations/comicvineClient.ts';
 import { IgdbClient } from './integrations/igdbClient.ts';
+import { MangaDexClient } from './integrations/mangadexClient.ts';
 import { TmdbClient } from './integrations/tmdbClient.ts';
 import {
   addAllMandatoryLots,
@@ -166,12 +168,16 @@ import {
 } from './services/denService.ts';
 import {
   acceptQuest,
+  completeQuestSkirmish,
   buyNpcShopItem,
   createIdleRpgCharacter,
   dismissCompanion,
   enterBattleArena,
   equipCompanionItem,
   equipRpgItem,
+  actCastleBlackjackHand,
+  dealCastleBlackjackHand,
+  getCastleBlackjackState,
   getIdleRpgFatigueSettings,
   getIdleRpgState,
   getTavernPatrons,
@@ -183,6 +189,8 @@ import {
   resolveQuestChoice,
   restAtPeacefulLocation,
   sellRpgItem,
+  startCastleRoomConstruction,
+  syncCastleConstruction,
   talkToNpc,
   tickIdleRpg,
   travelToLocation,
@@ -211,6 +219,8 @@ export interface AuthenticatedRequest extends Request {
 export interface CreateAppOptions {
   tmdbClient?: TmdbClient;
   igdbClient?: IgdbClient;
+  mangadexClient?: MangaDexClient;
+  comicvineClient?: ComicVineClient;
   shopImageFetcher?: ShopImageFetcher;
   realtimeHub?: RealtimeHub;
   getVersion?: () => AppVersionInfo;
@@ -225,6 +235,41 @@ function parsePositiveIntParam(raw: string | string[] | undefined, label: string
   return num;
 }
 
+const PROXY_MANGADEX_UUID_RE =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const PROXY_SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,140}$/;
+const PROXY_SAFE_COMICVINE_PATH_RE = /^[a-zA-Z0-9._/-]{1,256}$/;
+const PROXY_USER_AGENT = 'WatchlistWheelClub/1.0 (+https://watchlistwheel.local)';
+const MAX_PROXY_IMAGE_BYTES = 8 * 1024 * 1024;
+
+async function fetchProxiedImage(url: string): Promise<{ contentType: string; buffer: Buffer } | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const upstream = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'image/*',
+        'User-Agent': PROXY_USER_AGENT,
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!upstream.ok) return null;
+    const contentType = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!contentType.startsWith('image/')) return null;
+    const contentLength = Number(upstream.headers.get('content-length') ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > MAX_PROXY_IMAGE_BYTES) return null;
+    const arrayBuf = await upstream.arrayBuffer();
+    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_PROXY_IMAGE_BYTES) return null;
+    return { contentType, buffer: Buffer.from(arrayBuf) };
+  } catch {
+    clearTimeout(timeoutId);
+    return null;
+  }
+}
+
 /**
  * Builds the Express API application with `/api/v1` endpoints, RBAC guards,
  * strict origin/CSRF checks, and unified `{ detail }` error responses.
@@ -233,6 +278,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const app = express();
   const tmdbClient = options.tmdbClient ?? new TmdbClient();
   const igdbClient = options.igdbClient ?? new IgdbClient();
+  const mangadexClient = options.mangadexClient ?? new MangaDexClient();
+  const comicvineClient = options.comicvineClient ?? new ComicVineClient();
   const getVersion = options.getVersion ?? getCurrentAppVersion;
   const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
 
@@ -398,6 +445,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       status: 'ok',
       tmdb_configured: tmdbClient.isConfigured(),
       igdb_configured: igdbClient.isConfigured(),
+      mangadex_configured: mangadexClient.isConfigured(),
+      comicvine_configured: comicvineClient.isConfigured(),
       daily_coins_amount: getDailyCoinsAmount(),
     });
   });
@@ -421,6 +470,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       needs_admin_setup: needsAdminSetup,
       tmdb_configured: tmdbClient.isConfigured(),
       igdb_configured: igdbClient.isConfigured(),
+      mangadex_configured: mangadexClient.isConfigured(),
+      comicvine_configured: comicvineClient.isConfigured(),
       daily_coins_amount: getDailyCoinsAmount(),
     });
   });
@@ -611,6 +662,50 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  // MangaDex Metadata proxy (server-side proxy with RU->EN fallback and cover art rewriting)
+  router.get('/metadata/mangadex/search', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const results = await mangadexClient.searchManga(q);
+      res.json({ results });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/metadata/mangadex/:mangadexId', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const mangadexId = Array.isArray(req.params.mangadexId)
+        ? req.params.mangadexId[0]
+        : String(req.params.mangadexId ?? '');
+      const details = await mangadexClient.fetchMangaDetails(mangadexId);
+      res.json(details);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Comic Vine Metadata proxy (keeps COMICVINE_API_KEY strictly on server)
+  router.get('/metadata/comicvine/search', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const results = await comicvineClient.searchVolumes(q);
+      res.json({ results });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/metadata/comicvine/:comicvineId', metadataRateLimiter, async (req, res, next) => {
+    try {
+      const comicvineId = parsePositiveIntParam(req.params.comicvineId, 'comicvine_id');
+      const details = await comicvineClient.fetchVolumeDetails(comicvineId);
+      res.json(details);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/metadata/titles/:titleId', requireAuth, (req, res, next) => {
     try {
       const titleId = parsePositiveIntParam(req.params.titleId, 'title_id');
@@ -639,7 +734,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         tmdbClient,
         req.currentUser!.id,
         req.body ?? {},
-        igdbClient
+        igdbClient,
+        mangadexClient,
+        comicvineClient
       );
       res.status(201).json(created);
     } catch (err) {
@@ -682,7 +779,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         tmdbClient,
         req.currentUser!.id,
         req.body ?? {},
-        igdbClient
+        igdbClient,
+        mangadexClient,
+        comicvineClient
       );
       res.status(201).json(created);
     } catch (err) {
@@ -914,7 +1013,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
             title_id: titleId,
             category: req.body?.category,
           },
-          igdbClient
+          igdbClient,
+          mangadexClient,
+          comicvineClient
         );
         res.status(201).json(created);
       } catch (err) {
@@ -1017,7 +1118,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         tmdbClient,
         req.currentUser!.id,
         req.body ?? {},
-        igdbClient
+        igdbClient,
+        mangadexClient,
+        comicvineClient
       );
       res.status(201).json(created);
     } catch (err) {
@@ -1070,6 +1173,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const created = await createCalendarEvent(db, req.currentUser!.id, req.body ?? {}, {
         tmdbClient,
         igdbClient,
+        mangadexClient,
+        comicvineClient,
         actorRole: req.currentUser!.role,
         actorPremiumActive: req.currentUser!.premium_active,
       });
@@ -1874,6 +1979,78 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.post(
+    '/idle-rpg/quests/skirmish-complete',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(completeQuestSkirmish(db, req.currentUser!.id, req.body?.quest_id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/idle-rpg/castle/blackjack/state',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getCastleBlackjackState(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/blackjack/deal',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(dealCastleBlackjackHand(db, req.currentUser!.id, req.body?.bet));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/blackjack/action',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(actCastleBlackjackHand(db, req.currentUser!.id, req.body?.action));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/construction/start',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(startCastleRoomConstruction(db, req.currentUser!.id, req.body?.room_id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/construction/sync',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(syncCastleConstruction(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/admin/idle-rpg/quests', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
     try {
       res.json(listIdleRpgQuestRewardsForAdmin(db));
@@ -2272,6 +2449,66 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   app.use('/api/v1', router);
+
+  // SSRF-hardened cover image proxies for MangaDex & Comic Vine (strict host + path allowlists)
+  app.get('/img/mangadex/:mangaId/:fileName', async (req: Request, res: Response) => {
+    const mangaId = Array.isArray(req.params.mangaId) ? req.params.mangaId[0] : req.params.mangaId;
+    const fileName = Array.isArray(req.params.fileName) ? req.params.fileName[0] : req.params.fileName;
+    if (
+      !mangaId ||
+      !fileName ||
+      !PROXY_MANGADEX_UUID_RE.test(mangaId) ||
+      !PROXY_SAFE_FILENAME_RE.test(fileName) ||
+      fileName.includes('..')
+    ) {
+      res.status(400).end();
+      return;
+    }
+
+    let img = await fetchProxiedImage(`https://uploads.mangadex.org/covers/${mangaId}/${fileName}`);
+    if (!img && fileName.endsWith('.512.jpg')) {
+      const originalFileName = fileName.slice(0, -'.512.jpg'.length);
+      if (PROXY_SAFE_FILENAME_RE.test(originalFileName) && !originalFileName.includes('..')) {
+        img = await fetchProxiedImage(
+          `https://uploads.mangadex.org/covers/${mangaId}/${originalFileName}`
+        );
+      }
+    }
+    if (!img) {
+      res.status(404).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', img.contentType);
+    res.setHeader('Content-Length', String(img.buffer.byteLength));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(img.buffer);
+  });
+
+  app.use('/img/comicvine', async (req: Request, res: Response) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.status(405).end();
+      return;
+    }
+    const rawRel = req.path.replace(/^\/+/, '');
+    if (!rawRel || rawRel.includes('..') || !PROXY_SAFE_COMICVINE_PATH_RE.test(rawRel)) {
+      res.status(400).end();
+      return;
+    }
+
+    const img = await fetchProxiedImage(`https://comicvine.gamespot.com/a/uploads/${rawRel}`);
+    if (!img) {
+      res.status(404).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', img.contentType);
+    res.setHeader('Content-Length', String(img.buffer.byteLength));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(img.buffer);
+  });
 
   // Fallback for unknown API routes
   app.use('/api/v1', (_req, res) => {

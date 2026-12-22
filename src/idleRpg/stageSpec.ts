@@ -103,8 +103,16 @@ export function computeStageBackdropLayout(params: {
 
 export const MAX_PARTY_COMPANIONS = 3;
 
-export function isNpcRecruitable(npc: Pick<NpcDefinition, 'id' | 'recruitable'>): boolean {
-  return npc.recruitable === true;
+export function isNpcRecruitable(
+  npc: Pick<NpcDefinition, 'id' | 'recruitable' | 'recruitUnlockQuestId'>,
+  completedQuestIds?: ReadonlySet<string> | readonly string[]
+): boolean {
+  if (npc.recruitable === true) return true;
+  if (!npc.recruitUnlockQuestId || !completedQuestIds) return false;
+  if (completedQuestIds instanceof Set) {
+    return completedQuestIds.has(npc.recruitUnlockQuestId);
+  }
+  return (completedQuestIds as readonly string[]).includes(npc.recruitUnlockQuestId);
 }
 
 /** Fallback road/floor walkable zone for expanded 3:2 outdoor panoramas. */

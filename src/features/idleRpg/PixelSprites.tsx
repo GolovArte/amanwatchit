@@ -10,7 +10,7 @@ export const HERO_SPRITE_URLS: Record<RpgClassId, Record<RpgHeroGender, string>>
     female: '/assets/heroes/wanderer_female.png',
   },
   warrior: {
-    male: '/assets/heroes/warrior_male.png',
+    male: '/assets/heroes/warrior_male.png?v=2',
     female: '/assets/heroes/warrior_female.png',
   },
   barbarian: {
@@ -39,32 +39,185 @@ export const HERO_SPRITE_URLS: Record<RpgClassId, Record<RpgHeroGender, string>>
   },
 };
 
+function buildEightWalkUrls(heroKey: string, version = 1): readonly string[] {
+  return [1, 2, 3, 4, 5, 6, 7, 8].map(
+    (n) => `/assets/heroes/${heroKey}_walk_${n}.png?v=${version}`
+  );
+}
+
+export const HERO_WALK_FRAME_URLS: Readonly<
+  Partial<Record<RpgClassId, Partial<Record<RpgHeroGender, readonly string[]>>>>
+> = {
+  wanderer: {
+    male: buildEightWalkUrls('wanderer_male'),
+    female: buildEightWalkUrls('wanderer_female'),
+  },
+  warrior: {
+    male: [
+      '/assets/heroes/warrior_male_walk_1.png?v=2', // 1: wide stride, sword UP
+      '/assets/heroes/warrior_male_walk_5.png?v=2', // 2: planted recoil, sword MID
+      '/assets/heroes/warrior_male_walk_7.png?v=2', // 3: planted low, sword LOW
+      '/assets/heroes/warrior_male_walk_3.png?v=2', // 4: wide stride, sword LOW
+      '/assets/heroes/warrior_male_walk_4.png?v=2', // 5: bent-knee pass, sword UP
+      '/assets/heroes/warrior_male_walk_6.png?v=2', // 6: high knee lift, sword UP
+      '/assets/heroes/warrior_male_walk_8.png?v=2', // 7: push-off swing, sword UP
+      '/assets/heroes/warrior_male_walk_2.png?v=2', // 8: neutral recover, sword UP
+    ],
+    female: buildEightWalkUrls('warrior_female'),
+  },
+  barbarian: {
+    male: buildEightWalkUrls('barbarian_male'),
+    female: buildEightWalkUrls('barbarian_female'),
+  },
+  mage: {
+    male: buildEightWalkUrls('mage_male'),
+    female: buildEightWalkUrls('mage_female'),
+  },
+  ranger: {
+    male: buildEightWalkUrls('ranger_male'),
+    female: buildEightWalkUrls('ranger_female'),
+  },
+  paladin: {
+    male: buildEightWalkUrls('paladin_male'),
+    female: buildEightWalkUrls('paladin_female'),
+  },
+  rogue: {
+    male: buildEightWalkUrls('rogue_male'),
+    female: buildEightWalkUrls('rogue_female'),
+  },
+  necromancer: {
+    male: buildEightWalkUrls('necromancer_male'),
+    female: buildEightWalkUrls('necromancer_female'),
+  },
+};
+
+const WARRIOR_MALE_WALK_BOB_CLASSES = [
+  'translate-y-0',
+  'translate-y-[1.5%]',
+  'translate-y-[1.5%]',
+  'translate-y-0',
+  '-translate-y-[1%]',
+  '-translate-y-[2%]',
+  '-translate-y-[1%]',
+  'translate-y-0',
+] as const;
+
+export function hasHeroWalkFrames(
+  classId: RpgClassId,
+  gender: RpgHeroGender = 'male'
+): boolean {
+  const frames = HERO_WALK_FRAME_URLS[classId]?.[gender];
+  return Boolean(frames && frames.length > 0);
+}
+
 /**
  * Crisp 16-bit pixel-art hero sprite adapting to equipment-derived class and gender.
- * Uses transparent PNG character artwork with automatic fallback to inline pixel SVG.
+ * Uses transparent PNG character artwork with optional frame-by-frame walk cycle
+ * and automatic fallback to inline pixel SVG.
  */
 export function PixelHeroSprite({
   classId,
   gender = 'male',
   className = 'w-20 h-20',
+  isWalking = false,
 }: {
   classId: RpgClassId;
   gender?: RpgHeroGender;
   className?: string;
+  isWalking?: boolean;
 }) {
   const spriteUrl = HERO_SPRITE_URLS[classId]?.[gender] ?? HERO_SPRITE_URLS.wanderer.male;
+  const walkFrames = HERO_WALK_FRAME_URLS[classId]?.[gender];
   const [imgFailed, setImgFailed] = useState(false);
+  const [walkFrameFailed, setWalkFrameFailed] = useState(false);
+  const [walkFrameIdx, setWalkFrameIdx] = useState(0);
+  const [prefersReduced, setPrefersReduced] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
+    setWalkFrameFailed(false);
+    setWalkFrameIdx(0);
   }, [spriteUrl]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setPrefersReduced(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    return undefined;
+  }, []);
+
+  const hasWalkCycle = Boolean(walkFrames && walkFrames.length > 0) && !walkFrameFailed;
+  const showWalkCycle = isWalking && hasWalkCycle && !prefersReduced;
+
+  useEffect(() => {
+    if (!showWalkCycle || !walkFrames || walkFrames.length === 0) {
+      setWalkFrameIdx(0);
+      return;
+    }
+    setWalkFrameIdx(0);
+    const frameIntervalMs = walkFrames.length >= 8 ? 90 : 145;
+    const timer = window.setInterval(() => {
+      setWalkFrameIdx((prev) => (prev + 1) % walkFrames.length);
+    }, frameIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [showWalkCycle, walkFrames]);
+
+  const altLabel = `Персонаж класса ${classId} (${gender === 'female' ? 'женский' : 'мужской'})`;
+
   if (!imgFailed) {
+    if (walkFrames && walkFrames.length > 0 && !walkFrameFailed) {
+      const activeFrameIdx = walkFrameIdx % walkFrames.length;
+      // Only warrior_male uses bespoke baseline-locked frames needing CSS vertical bob;
+      // procedural 8-frame cycles already bake smooth stride bobbing into each PNG.
+      const useWarriorMaleBob =
+        classId === 'warrior' &&
+        gender === 'male' &&
+        walkFrames.length === WARRIOR_MALE_WALK_BOB_CLASSES.length;
+      return (
+        <span className={`relative inline-block ${className} select-none`}>
+          <img
+            src={spriteUrl}
+            alt={altLabel}
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full object-contain object-bottom select-none pointer-events-none ${
+              showWalkCycle ? 'opacity-0' : 'opacity-100'
+            }`}
+            style={{ imageRendering: 'pixelated' }}
+          />
+          {walkFrames.map((frameUrl, idx) => (
+            <img
+              key={frameUrl}
+              src={frameUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setWalkFrameFailed(true)}
+              className={`absolute inset-0 w-full h-full object-contain object-bottom select-none pointer-events-none ${
+                useWarriorMaleBob ? WARRIOR_MALE_WALK_BOB_CLASSES[idx] : ''
+              } ${
+                showWalkCycle && activeFrameIdx === idx ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{ imageRendering: 'pixelated' }}
+            />
+          ))}
+        </span>
+      );
+    }
+
     return (
       <img
         src={spriteUrl}
-        alt={`Персонаж класса ${classId} (${gender === 'female' ? 'женский' : 'мужской'})`}
+        alt={altLabel}
         draggable={false}
+        referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className={`${className} object-contain object-bottom select-none`}
         style={{ imageRendering: 'pixelated' }}
@@ -308,6 +461,13 @@ export const ENEMY_SPRITE_URLS: Record<string, string> = {
   ember_knight: '/assets/enemies/ember_knight.png',
   elemental: '/assets/enemies/elemental.png',
   dragon: '/assets/enemies/dragon.png',
+  bandit_cutthroat: '/assets/enemies/bandit_cutthroat.png',
+  bandit_brute: '/assets/enemies/bandit_brute.png',
+  bandit_crossbow: '/assets/enemies/bandit_crossbow.png',
+  gnome_brawler: '/assets/enemies/gnome_brawler.png',
+  gnome_pitchfork: '/assets/enemies/gnome_pitchfork.png',
+  gnome_elder: '/assets/enemies/gnome_elder.png',
+  aman_radiant_boss: '/assets/npcs/aman.png',
 };
 
 /**
@@ -340,11 +500,41 @@ export const NPC_SPRITE_URLS: Record<string, string> = {
   sir_super_moose: '/assets/npcs/sir_super_moose.png',
   windmill_watchman: '/assets/npcs/windmill_watchman.png',
   black_hand_mercenary: '/assets/npcs/black_hand_mercenary.png',
+  astrologer_selena: '/assets/npcs/astrologer_selena.png',
+  registrar_helga: '/assets/npcs/registrar_helga.png',
+  horologist_gideon: '/assets/npcs/horologist_gideon.png',
+  treasurer_clara: '/assets/npcs/treasurer_clara.png',
+  bathkeeper_nerissa: '/assets/npcs/bathkeeper_nerissa.png',
+  gladiator_marcus: '/assets/npcs/gladiator_marcus.png',
+  virtuosa_amelia: '/assets/npcs/virtuosa_amelia.png',
+  gatekeeper_kaelen: '/assets/npcs/gatekeeper_kaelen.png',
+  herald_bramwell: '/assets/npcs/herald_bramwell.png',
+  courier_iris: '/assets/npcs/courier_iris.png',
+  gardener_fiona: '/assets/npcs/gardener_fiona.png',
+  lamplighter_tobias: '/assets/npcs/lamplighter_tobias.png',
+  hidden_cat_npc: '/assets/npcs/hidden_cat_npc.png',
+  rogue_detective: '/assets/npcs/rogue_detective.png',
+  maid_snezhok: '/assets/npcs/maid_snezhok.png',
+  captive_gnome: '/assets/npcs/captive_gnome_npc.png',
 };
+
+export const NPC_WALK_FRAME_URLS: Readonly<Record<string, readonly string[]>> = {
+  maid_snezhok: [
+    '/assets/npcs/maid_snezhok_walk_1.png?v=2',
+    '/assets/npcs/maid_snezhok_walk_2.png?v=2',
+    '/assets/npcs/maid_snezhok_walk_3.png?v=2',
+    '/assets/npcs/maid_snezhok_walk_4.png?v=2',
+  ],
+};
+
+export function hasNpcWalkFrames(spriteKey: string): boolean {
+  const frames = NPC_WALK_FRAME_URLS[spriteKey];
+  return Boolean(frames && frames.length > 0);
+}
 
 /**
  * Crisp 16-bit pixel-art NPC sprite using dedicated transparent PNG artwork
- * with automatic fallback to PixelHeroSprite.
+ * with optional frame-by-frame walk cycle and automatic fallback to PixelHeroSprite.
  */
 export function PixelNpcSprite({
   spriteKey,
@@ -352,26 +542,98 @@ export function PixelNpcSprite({
   fallbackClassId = 'wanderer',
   fallbackGender = 'male',
   className = 'w-20 h-20',
+  isWalking = false,
 }: {
   spriteKey: string;
   name?: string;
   fallbackClassId?: RpgClassId;
   fallbackGender?: RpgHeroGender;
   className?: string;
+  isWalking?: boolean;
 }) {
   const spriteUrl = NPC_SPRITE_URLS[spriteKey];
+  const walkFrames = NPC_WALK_FRAME_URLS[spriteKey];
   const [imgFailed, setImgFailed] = useState(false);
+  const [walkFrameFailed, setWalkFrameFailed] = useState(false);
+  const [walkFrameIdx, setWalkFrameIdx] = useState(0);
+  const [prefersReduced, setPrefersReduced] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
+    setWalkFrameFailed(false);
+    setWalkFrameIdx(0);
   }, [spriteUrl]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setPrefersReduced(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    return undefined;
+  }, []);
+
+  const hasWalkCycle = Boolean(walkFrames && walkFrames.length > 0) && !walkFrameFailed;
+  const showWalkCycle = isWalking && hasWalkCycle && !prefersReduced;
+
+  useEffect(() => {
+    if (!showWalkCycle || !walkFrames || walkFrames.length === 0) {
+      setWalkFrameIdx(0);
+      return;
+    }
+    setWalkFrameIdx(0);
+    const timer = window.setInterval(() => {
+      setWalkFrameIdx((prev) => (prev + 1) % walkFrames.length);
+    }, 145);
+    return () => window.clearInterval(timer);
+  }, [showWalkCycle, walkFrames]);
+
+  const altLabel = name ? `NPC ${name}` : `NPC ${spriteKey}`;
+
   if (spriteUrl && !imgFailed) {
+    if (walkFrames && walkFrames.length > 0 && !walkFrameFailed) {
+      const activeFrameIdx = walkFrameIdx % walkFrames.length;
+      return (
+        <span className={`relative inline-block ${className} select-none`}>
+          <img
+            src={spriteUrl}
+            alt={altLabel}
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full object-contain object-bottom select-none pointer-events-none ${
+              showWalkCycle ? 'opacity-0' : 'opacity-100'
+            }`}
+            style={{ imageRendering: 'pixelated' }}
+          />
+          {walkFrames.map((frameUrl, idx) => (
+            <img
+              key={frameUrl}
+              src={frameUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setWalkFrameFailed(true)}
+              className={`absolute inset-0 w-full h-full object-contain object-bottom select-none pointer-events-none ${
+                showWalkCycle && activeFrameIdx === idx ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{ imageRendering: 'pixelated' }}
+            />
+          ))}
+        </span>
+      );
+    }
+
     return (
       <img
         src={spriteUrl}
-        alt={name ? `NPC ${name}` : `NPC ${spriteKey}`}
+        alt={altLabel}
         draggable={false}
+        referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className={`${className} object-contain object-bottom select-none`}
         style={{ imageRendering: 'pixelated' }}
@@ -405,14 +667,25 @@ export function PixelEnemySprite({
   }, [spriteUrl]);
 
   if (spriteUrl && !imgFailed) {
+    const isRadiantBoss = spriteKey === 'aman_radiant_boss';
     return (
       <img
         src={spriteUrl}
         alt={name ? `Враг ${name}` : `Враг ${spriteKey}`}
         draggable={false}
         onError={() => setImgFailed(true)}
-        className={`${className} object-contain object-bottom select-none`}
-        style={{ imageRendering: 'pixelated' }}
+        className={`${className} object-contain object-bottom select-none ${
+          isRadiantBoss ? 'animate-pulse' : ''
+        }`}
+        style={{
+          imageRendering: 'pixelated',
+          ...(isRadiantBoss
+            ? {
+                filter:
+                  'brightness(1.22) contrast(1.08) drop-shadow(0 0 12px rgba(251, 191, 36, 0.95)) drop-shadow(0 0 26px rgba(167, 139, 250, 0.85))',
+              }
+            : undefined),
+        }}
       />
     );
   }
@@ -520,6 +793,54 @@ export function PixelEnemySprite({
   }
 }
 
+/**
+ * High-detail 32-bit transparent Eldoria pixel-art icons for all equipment & consumables.
+ */
+export const ITEM_ICON_URLS: Readonly<Record<string, string>> = {
+  // Weapons
+  sword: '/assets/items/sword.png',
+  sword_holy: '/assets/items/sword_holy.png',
+  sword_legendary: '/assets/items/sword_legendary.png',
+  axe: '/assets/items/axe.png',
+  axe_epic: '/assets/items/axe_epic.png',
+  dagger: '/assets/items/dagger.png',
+  dagger_shadow: '/assets/items/dagger_shadow.png',
+  staff: '/assets/items/staff.png',
+  staff_dark: '/assets/items/staff_dark.png',
+  staff_legendary: '/assets/items/staff_legendary.png',
+  bow: '/assets/items/bow.png',
+  bow_epic: '/assets/items/bow_epic.png',
+  // Offhand
+  shield: '/assets/items/shield.png',
+  shield_holy: '/assets/items/shield_holy.png',
+  shield_legendary: '/assets/items/shield_legendary.png',
+  tome: '/assets/items/tome.png',
+  tome_dark: '/assets/items/tome_dark.png',
+  // Armor
+  armor_leather: '/assets/items/armor_leather.png',
+  armor_fur: '/assets/items/armor_fur.png',
+  armor_robe: '/assets/items/armor_robe.png',
+  armor_plate: '/assets/items/armor_plate.png',
+  armor_shadow: '/assets/items/armor_shadow.png',
+  armor_dark_robe: '/assets/items/armor_dark_robe.png',
+  // Helms
+  helm_hood: '/assets/items/helm_hood.png',
+  helm_iron: '/assets/items/helm_iron.png',
+  helm_crown: '/assets/items/helm_crown.png',
+  helm_horned: '/assets/items/helm_horned.png',
+  // Accessories
+  amulet_amber: '/assets/items/amulet_amber.png',
+  ring_holy: '/assets/items/ring_holy.png',
+  amulet_dragon: '/assets/items/amulet_dragon.png',
+  // Consumables
+  food_bread: '/assets/items/food_bread.png',
+  potion_cleanse: '/assets/items/potion_cleanse.png',
+  potion_ale: '/assets/items/potion_ale.png',
+  potion_power: '/assets/items/potion_power.png',
+  potion_vigor: '/assets/items/potion_vigor.png',
+  potion_sun: '/assets/items/potion_sun.png',
+};
+
 export function PixelEquipIcon({
   iconKey,
   className = 'w-8 h-8',
@@ -527,6 +848,27 @@ export function PixelEquipIcon({
   iconKey: string;
   className?: string;
 }) {
+  const spriteUrl = ITEM_ICON_URLS[iconKey];
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [spriteUrl]);
+
+  if (spriteUrl && !imgFailed) {
+    return (
+      <img
+        src={spriteUrl}
+        alt=""
+        aria-hidden="true"
+        referrerPolicy="no-referrer"
+        draggable={false}
+        onError={() => setImgFailed(true)}
+        className={`${className} object-contain select-none [image-rendering:pixelated] drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]`}
+      />
+    );
+  }
+
   if (iconKey.startsWith('sword')) {
     const blade =
       iconKey === 'sword_legendary'
@@ -685,13 +1027,21 @@ export function PixelEquipIcon({
         ? '#FBBF24'
         : iconKey === 'potion_vigor'
           ? '#38BDF8'
-          : '#F97316';
+          : iconKey === 'potion_cleanse'
+            ? '#10B981'
+            : iconKey === 'potion_power'
+              ? '#EF4444'
+              : '#F97316';
     const highlight =
       iconKey === 'potion_sun'
         ? '#FEF9C3'
         : iconKey === 'potion_vigor'
           ? '#BAE6FD'
-          : '#FED7AA';
+          : iconKey === 'potion_cleanse'
+            ? '#A7F3D0'
+            : iconKey === 'potion_power'
+              ? '#FECACA'
+              : '#FED7AA';
     return (
       <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
         <rect x="6" y="2" width="4" height="2" fill="#92400E" />

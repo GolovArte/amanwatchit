@@ -221,10 +221,42 @@ const AMAN_GREETING_AUDIO_URL =
 
 let activeCustomAudioEl: HTMLAudioElement | null = null;
 let activeCustomAudioUrl = '';
+let activePlayingCustomAudioUrl: string | null = null;
 let activeCustomAudioToken = 0;
+let activeCustomAudioSequenceId = 0;
+const customAudioStateListeners = new Set<(url: string | null) => void>();
+
+function notifyCustomAudioState(url: string | null): void {
+  activePlayingCustomAudioUrl = url;
+  customAudioStateListeners.forEach((listener) => {
+    try {
+      listener(url);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function isCustomAudioTrackPlaying(url?: string | null): boolean {
+  const cleanUrl = typeof url === 'string' ? url.trim() : '';
+  if (!cleanUrl || !activePlayingCustomAudioUrl) return false;
+  if (activeCustomAudioEl && activeCustomAudioEl.ended) return false;
+  return activePlayingCustomAudioUrl === cleanUrl;
+}
+
+export function subscribeCustomAudioState(
+  listener: (activeUrl: string | null) => void
+): () => void {
+  customAudioStateListeners.add(listener);
+  listener(activePlayingCustomAudioUrl);
+  return () => {
+    customAudioStateListeners.delete(listener);
+  };
+}
 
 export function stopCustomAudioTrack(): void {
   activeCustomAudioToken += 1;
+  activeCustomAudioSequenceId += 1;
   if (activeCustomAudioEl) {
     activeCustomAudioEl.onended = null;
     activeCustomAudioEl.onerror = null;
@@ -234,7 +266,10 @@ export function stopCustomAudioTrack(): void {
     } catch {
       // Ignore if audio metadata is not yet loaded
     }
+    activeCustomAudioEl = null;
+    activeCustomAudioUrl = '';
   }
+  notifyCustomAudioState(null);
 }
 
 export function stopDialogueAudio(): void {
@@ -245,12 +280,35 @@ export function stopDialogueAudio(): void {
 function playSingleCustomAudioInternal(
   url: string,
   token: number,
-  options?: { forceUnmuted?: boolean; volume?: number; onEnded?: () => void }
+  options?: {
+    forceUnmuted?: boolean;
+    volume?: number;
+    onEnded?: () => void;
+    onFailed?: () => void;
+  }
 ): boolean {
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
   if (!cleanUrl) return false;
   if (!options?.forceUnmuted && isRpgSfxMuted()) return false;
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
+
+  let settled = false;
+  const finishOnce = (el: HTMLAudioElement | null, failed: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (token !== activeCustomAudioToken) return;
+    if (el && activeCustomAudioEl !== el) return;
+    notifyCustomAudioState(null);
+    if (failed) {
+      if (options?.onFailed) {
+        options.onFailed();
+      } else {
+        options?.onEnded?.();
+      }
+      return;
+    }
+    options?.onEnded?.();
+  };
 
   try {
     if (activeCustomAudioEl) {
@@ -258,31 +316,21 @@ function playSingleCustomAudioInternal(
       activeCustomAudioEl.onerror = null;
       activeCustomAudioEl.pause();
     }
-    if (!activeCustomAudioEl || activeCustomAudioUrl !== cleanUrl) {
-      activeCustomAudioEl = new Audio(cleanUrl);
-      activeCustomAudioUrl = cleanUrl;
-    }
-    const el = activeCustomAudioEl;
-    el.currentTime = 0;
+    const el = new Audio(cleanUrl);
+    activeCustomAudioEl = el;
+    activeCustomAudioUrl = cleanUrl;
+    el.preload = 'auto';
     el.volume = options?.volume ?? 0.85;
-    el.onended = () => {
-      if (token !== activeCustomAudioToken) return;
-      options?.onEnded?.();
-    };
-    el.onerror = () => {
-      if (token !== activeCustomAudioToken) return;
-      options?.onEnded?.();
-    };
+    el.onended = () => finishOnce(el, false);
+    el.onerror = () => finishOnce(el, true);
+    notifyCustomAudioState(cleanUrl);
     const playPromise = el.play();
     if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        if (token === activeCustomAudioToken) {
-          options?.onEnded?.();
-        }
-      });
+      playPromise.catch(() => finishOnce(el, true));
     }
     return true;
   } catch {
+    finishOnce(null, true);
     return false;
   }
 }
@@ -296,6 +344,7 @@ export function playCustomAudioTrack(
   options?: { forceUnmuted?: boolean; volume?: number; onEnded?: () => void }
 ): boolean {
   stopDialogueWebAudio();
+  activeCustomAudioSequenceId += 1;
   activeCustomAudioToken += 1;
   const token = activeCustomAudioToken;
   return playSingleCustomAudioInternal(url, token, options);
@@ -303,6 +352,8 @@ export function playCustomAudioTrack(
 
 /**
  * Plays an ordered list of dialogue audio URLs sequentially without overlapping.
+ * Advances to the next track only on natural completion so autoplay blocks or load errors
+ * never fast-forward past unread dialogue lines.
  */
 export function playCustomAudioSequence(
   urls: readonly string[],
@@ -317,23 +368,29 @@ export function playCustomAudioSequence(
   if (!options?.forceUnmuted && isRpgSfxMuted()) return false;
 
   stopDialogueWebAudio();
-  activeCustomAudioToken += 1;
-  const token = activeCustomAudioToken;
+  activeCustomAudioSequenceId += 1;
+  const sequenceId = activeCustomAudioSequenceId;
 
   const playAt = (index: number): boolean => {
-    if (token !== activeCustomAudioToken) return false;
+    if (sequenceId !== activeCustomAudioSequenceId) return false;
     if (index >= cleanUrls.length) {
       options?.onTrackChange?.(null, -1);
       return false;
     }
     const url = cleanUrls[index];
+    activeCustomAudioToken += 1;
+    const trackToken = activeCustomAudioToken;
     options?.onTrackChange?.(url, index);
-    return playSingleCustomAudioInternal(url, token, {
+    return playSingleCustomAudioInternal(url, trackToken, {
       forceUnmuted: options?.forceUnmuted,
       volume: options?.volume,
       onEnded: () => {
-        if (token !== activeCustomAudioToken) return;
+        if (sequenceId !== activeCustomAudioSequenceId) return;
         playAt(index + 1);
+      },
+      onFailed: () => {
+        if (sequenceId !== activeCustomAudioSequenceId) return;
+        options?.onTrackChange?.(null, -1);
       },
     });
   };
@@ -1185,5 +1242,506 @@ export function playCombatVfxSfx(kind: CombatSfxKind, isCrit = false): void {
       });
       break;
     }
+  }
+}
+
+/**
+ * Crisp subtle tick for each correct English letter typed in Skirmish combat.
+ */
+export function playSkirmishKeyTickSfx(stepIndex = 0): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const baseFreq = 560 + Math.min(12, stepIndex) * 26;
+    scheduleTone(ctx, {
+      freq: baseFreq,
+      endFreq: baseFreq * 1.08,
+      startOffset: 0,
+      duration: 0.045,
+      volume: 0.055,
+      type: 'triangle',
+      attack: 0.003,
+      filterFreq: 2800,
+    });
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+/**
+ * Bright confirmation chime when the full English word/phrase is typed cleanly (100% power).
+ */
+export function playSkirmishTypingSuccessSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    [659.25, 880.0, 1046.5].forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        startOffset: idx * 0.04,
+        duration: 0.16,
+        volume: 0.075,
+        type: 'triangle',
+        attack: 0.004,
+        filterFreq: 3200,
+      });
+    });
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+/**
+ * Sharp descending fail clank on first typo (strict mode) or timer expiry (-70% effectiveness).
+ */
+export function playSkirmishTypingFailSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    scheduleNoiseBurst(ctx, 0, 0.08, 900, 0.07);
+    scheduleTone(ctx, {
+      freq: 250,
+      endFreq: 135,
+      startOffset: 0,
+      duration: 0.22,
+      volume: 0.11,
+      type: 'sawtooth',
+      attack: 0.004,
+      filterFreq: 850,
+    });
+    scheduleTone(ctx, {
+      freq: 195,
+      endFreq: 110,
+      startOffset: 0.09,
+      duration: 0.24,
+      volume: 0.09,
+      type: 'triangle',
+      attack: 0.005,
+      filterFreq: 680,
+    });
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+/**
+ * Quick tactical dice rattle + heraldic chord when rolling round initiative.
+ */
+export function playSkirmishInitiativeRollSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    [0, 0.055, 0.11, 0.165].forEach((offset, idx) => {
+      scheduleNoiseBurst(ctx, offset, 0.028, 1750 + idx * 240, 0.055);
+    });
+    scheduleTone(ctx, {
+      freq: 392.0,
+      startOffset: 0.19,
+      duration: 0.2,
+      volume: 0.07,
+      type: 'triangle',
+      filterFreq: 2400,
+    });
+    scheduleTone(ctx, {
+      freq: 587.33,
+      startOffset: 0.25,
+      duration: 0.28,
+      volume: 0.075,
+      type: 'triangle',
+      filterFreq: 2600,
+    });
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+export type SkirmishCritSfxStyle =
+  | 'slash'
+  | 'meteor'
+  | 'flurry'
+  | 'lightning'
+  | 'dragon'
+  | 'beam'
+  | 'shadow'
+  | 'quake'
+  | 'frost'
+  | 'solar';
+
+/**
+ * Dramatic anime cut-in chime + wind-up tension sweep when a 2D Critical Hit Cutscene starts.
+ */
+export function playSkirmishCritIntroSfx(style: SkirmishCritSfxStyle = 'slash'): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    // Sharp metallic cut-in flash "SHING!"
+    scheduleTone(ctx, {
+      freq: 1180,
+      endFreq: 2360,
+      startOffset: 0,
+      duration: 0.14,
+      volume: 0.11,
+      type: 'triangle',
+      attack: 0.004,
+      filterFreq: 4800,
+    });
+    scheduleTone(ctx, {
+      freq: 1760,
+      endFreq: 1320,
+      startOffset: 0.03,
+      duration: 0.22,
+      volume: 0.075,
+      type: 'sine',
+      attack: 0.005,
+    });
+    // Sub-bass cinematic lock-in
+    scheduleTone(ctx, {
+      freq: 110,
+      endFreq: 52,
+      startOffset: 0,
+      duration: 0.34,
+      volume: 0.14,
+      type: 'sine',
+      attack: 0.006,
+    });
+    // Rising charge whoosh before impact
+    const chargeFreq =
+      style === 'lightning' || style === 'beam'
+        ? 440
+        : style === 'frost' || style === 'solar'
+          ? 520
+          : style === 'quake' || style === 'meteor'
+            ? 190
+            : 320;
+    scheduleNoiseBurst(ctx, 0.28, 0.32, chargeFreq * 3.5, 0.075);
+    scheduleTone(ctx, {
+      freq: chargeFreq,
+      endFreq: chargeFreq * 2.1,
+      startOffset: 0.25,
+      duration: 0.42,
+      volume: 0.085,
+      type: style === 'beam' || style === 'lightning' ? 'sawtooth' : 'triangle',
+      attack: 0.05,
+      filterFreq: 2600,
+    });
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+/**
+ * Heavy critical impact burst synced to the exact hit-stop frame of the 2D cutscene.
+ */
+export function playSkirmishCritImpactSfx(
+  style: SkirmishCritSfxStyle = 'slash',
+  isFatal = false
+): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const boost = isFatal ? 1.18 : 1.0;
+
+    // Deep cinematic sub-bass drop
+    scheduleTone(ctx, {
+      freq: 155,
+      endFreq: 34,
+      startOffset: 0,
+      duration: 0.42,
+      volume: Math.min(0.24, 0.19 * boost),
+      type: 'sine',
+      attack: 0.004,
+    });
+
+    // Crisp transient impact crunch
+    scheduleNoiseBurst(ctx, 0, 0.22, style === 'frost' ? 4200 : style === 'quake' ? 760 : 1850, 0.13 * boost);
+
+    if (style === 'slash' || style === 'flurry' || style === 'shadow') {
+      scheduleTone(ctx, {
+        freq: 1480,
+        endFreq: 420,
+        startOffset: 0.01,
+        duration: 0.24,
+        volume: 0.12 * boost,
+        type: 'sawtooth',
+        attack: 0.003,
+        filterFreq: 3800,
+      });
+      if (style === 'flurry') {
+        [0.06, 0.12].forEach((offset, idx) => {
+          scheduleNoiseBurst(ctx, offset, 0.08, 2800 + idx * 450, 0.09);
+        });
+      }
+    } else if (style === 'lightning' || style === 'beam') {
+      scheduleNoiseBurst(ctx, 0.02, 0.36, 3600, 0.12 * boost);
+      scheduleTone(ctx, {
+        freq: 880,
+        endFreq: 220,
+        startOffset: 0.01,
+        duration: 0.35,
+        volume: 0.12 * boost,
+        type: 'sawtooth',
+        attack: 0.004,
+        filterFreq: 3200,
+      });
+    } else if (style === 'frost') {
+      [1567.98, 2093.0, 2637.02].forEach((freq, idx) => {
+        scheduleTone(ctx, {
+          freq,
+          endFreq: freq * 0.94,
+          startOffset: idx * 0.03,
+          duration: 0.28,
+          volume: 0.085 * boost,
+          type: 'triangle',
+          attack: 0.003,
+          filterFreq: 5200,
+        });
+      });
+    } else if (style === 'meteor' || style === 'quake' || style === 'dragon') {
+      scheduleTone(ctx, {
+        freq: 210,
+        endFreq: 46,
+        startOffset: 0.02,
+        duration: 0.45,
+        volume: 0.16 * boost,
+        type: 'sawtooth',
+        attack: 0.005,
+        filterFreq: 640,
+      });
+      scheduleNoiseBurst(ctx, 0.04, 0.34, 920, 0.14 * boost);
+    } else {
+      // Solar / sovereign golden chord impact
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+        scheduleTone(ctx, {
+          freq,
+          startOffset: idx * 0.02,
+          duration: 0.38,
+          volume: 0.085 * boost,
+          type: 'triangle',
+          attack: 0.004,
+          filterFreq: 3800,
+        });
+      });
+    }
+
+    // Fatal blow extra resonant bell toll
+    if (isFatal) {
+      scheduleTone(ctx, {
+        freq: 587.33,
+        endFreq: 580,
+        startOffset: 0.14,
+        duration: 0.55,
+        volume: 0.09,
+        type: 'sine',
+        attack: 0.006,
+      });
+    }
+  } catch {
+    // Ignore Web Audio scheduling errors
+  }
+}
+
+/** Crisp felt slide + snap when a playing card is dealt onto the blackjack table. */
+export function playCardDealSfx(cardIndex = 0): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const pitchBoost = Math.min(240, cardIndex * 35);
+    scheduleNoiseBurst(ctx, 0, 0.075, 2400 + pitchBoost, 0.08);
+    scheduleTone(ctx, {
+      freq: 290 + pitchBoost * 0.4,
+      endFreq: 170,
+      startOffset: 0.025,
+      duration: 0.065,
+      volume: 0.055,
+      type: 'triangle',
+      attack: 0.003,
+      filterFreq: 1600,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Quick snap when Snezhok flips her face-down hole card. */
+export function playCardFlipSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    scheduleNoiseBurst(ctx, 0, 0.055, 3200, 0.09);
+    scheduleTone(ctx, {
+      freq: 420,
+      endFreq: 640,
+      startOffset: 0.015,
+      duration: 0.08,
+      volume: 0.07,
+      type: 'triangle',
+      attack: 0.004,
+      filterFreq: 2600,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Clinking gold coin stack sound when placing or adjusting a blackjack bet. */
+export function playChipBetSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    scheduleTone(ctx, {
+      freq: 1480,
+      endFreq: 1620,
+      startOffset: 0,
+      duration: 0.07,
+      volume: 0.065,
+      type: 'sine',
+      attack: 0.002,
+    });
+    scheduleTone(ctx, {
+      freq: 2217,
+      endFreq: 2093,
+      startOffset: 0.032,
+      duration: 0.085,
+      volume: 0.05,
+      type: 'triangle',
+      attack: 0.002,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Celebratory golden coin fanfare on Blackjack win or natural 21. */
+export function playBlackjackWinSfx(isNatural = false): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const notes = isNatural
+      ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+      : [440, 554.37, 659.25, 880];
+    notes.forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        startOffset: idx * 0.065,
+        duration: idx === notes.length - 1 ? 0.36 : 0.16,
+        volume: 0.09,
+        type: 'triangle',
+        attack: 0.005,
+        filterFreq: 3600,
+      });
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Gentle playful descending chord when the dealer wins or player busts. */
+export function playBlackjackLoseSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    [349.23, 311.13, 261.63].forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        endFreq: freq * 0.96,
+        startOffset: idx * 0.09,
+        duration: 0.2,
+        volume: 0.075,
+        type: 'triangle',
+        attack: 0.006,
+        filterFreq: 1400,
+      });
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+/** Gentle cozy harp & music-box Fmaj9 chime for stepping into the player's castle (no fire). */
+export function playCastleCozyEntrySfx(reducedMotion = false): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    // Soft low velvet swell chord (warm F3 + C4 pad)
+    [174.61, 261.63].forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        startOffset: idx * 0.04,
+        duration: reducedMotion ? 0.65 : 1.5,
+        volume: 0.042,
+        type: 'sine',
+        attack: 0.18,
+        filterFreq: 850,
+      });
+    });
+
+    // Delicate music-box / harp arpeggio (Fmaj9)
+    const notes = reducedMotion
+      ? [349.23, 440.0, 523.25]
+      : [349.23, 440.0, 523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        startOffset: 0.16 + idx * 0.115,
+        duration: idx === notes.length - 1 ? 1.1 : 0.72,
+        volume: idx === notes.length - 1 ? 0.07 : 0.058,
+        type: 'triangle',
+        attack: 0.015,
+        filterFreq: 2600,
+      });
+      // Soft crystal overtone sparkle
+      if (!reducedMotion) {
+        scheduleTone(ctx, {
+          freq: freq * 2,
+          startOffset: 0.16 + idx * 0.115,
+          duration: 0.42,
+          volume: 0.016,
+          type: 'sine',
+          attack: 0.01,
+          filterFreq: 4200,
+        });
+      }
+    });
+
+    // Final welcoming bell settle as the archway opens
+    if (!reducedMotion) {
+      scheduleTone(ctx, {
+        freq: 659.25,
+        startOffset: 1.52,
+        duration: 1.05,
+        volume: 0.045,
+        type: 'sine',
+        attack: 0.03,
+        filterFreq: 2200,
+      });
+      scheduleTone(ctx, {
+        freq: 880.0,
+        startOffset: 1.66,
+        duration: 0.95,
+        volume: 0.036,
+        type: 'sine',
+        attack: 0.03,
+        filterFreq: 2400,
+      });
+    }
+  } catch {
+    // Ignore Web Audio errors
   }
 }

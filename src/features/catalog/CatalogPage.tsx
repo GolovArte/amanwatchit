@@ -30,18 +30,23 @@ import { computeDynamicBetPresets } from '../../utils/betPresets';
 import { unlockWheelAudio } from '../../utils/wheelAudio';
 import {
   CATEGORY_LABELS,
+  getMediaDomainForEntry,
   isGameEntry,
+  isReadingEntry,
   normalizeTitleCategory,
   type CatalogItemDTO,
   type PlaceBetResponseDTO,
   type TitleCategory,
 } from '../../types';
 
-const CATEGORY_COLUMNS: Array<{ key: TitleCategory; label: string }> = [
+type CatalogColumnKey = 'movie' | 'series' | 'cartoon' | 'game' | 'reading';
+
+const CATEGORY_COLUMNS: Array<{ key: CatalogColumnKey; label: string }> = [
   { key: 'movie', label: 'Фильмы' },
   { key: 'series', label: 'Сериалы' },
   { key: 'cartoon', label: 'Мультфильмы / Аниме' },
   { key: 'game', label: 'Игры' },
+  { key: 'reading', label: 'Манга и комиксы' },
 ];
 
 const CATALOG_PAGE_BG_URL = '/assets/aistudio/orig_38d20f6d.webp';
@@ -54,7 +59,7 @@ export function CatalogPage() {
   const [searchText, setSearchText] = useState('');
   const [sortBy, setSortBy] = useState<'coins' | 'newest' | 'title'>('coins');
   const [expandedMobileCategories, setExpandedMobileCategories] = useState<
-    Partial<Record<TitleCategory, boolean>>
+    Partial<Record<CatalogColumnKey, boolean>>
   >({});
   const [selectedDetailItemId, setSelectedDetailItemId] = useState<number | null>(null);
   const [compactBackdropUrl, setCompactBackdropUrl] = useState<string | null>(null);
@@ -229,18 +234,26 @@ export function CatalogPage() {
       return b.id - a.id;
     };
 
-    const grouped: Record<TitleCategory, CatalogItemDTO[]> = {
+    const grouped: Record<CatalogColumnKey, CatalogItemDTO[]> = {
       movie: [],
       series: [],
       cartoon: [],
-      anime: [],
       game: [],
-      other: [],
+      reading: [],
     };
 
     for (const item of filtered) {
-      const bucket = normalizeTitleCategory(item.category);
-      grouped[bucket]?.push(item);
+      const normalized = normalizeTitleCategory(item.category);
+      const bucket: CatalogColumnKey =
+        normalized === 'manga' || normalized === 'comic'
+          ? 'reading'
+          : normalized === 'movie' ||
+              normalized === 'series' ||
+              normalized === 'cartoon' ||
+              normalized === 'game'
+            ? normalized
+            : 'movie';
+      grouped[bucket].push(item);
     }
 
     for (const col of CATEGORY_COLUMNS) {
@@ -271,6 +284,12 @@ export function CatalogPage() {
       if (entry.title_id !== null && entry.title_id === targetTitle.id) return true;
       if (targetTitle.tmdb_id && entry.title?.tmdb_id === targetTitle.tmdb_id) return true;
       if (targetTitle.igdb_id && entry.title?.igdb_id === targetTitle.igdb_id) return true;
+      if (targetTitle.mangadex_id && entry.title?.mangadex_id === targetTitle.mangadex_id) {
+        return true;
+      }
+      if (targetTitle.comicvine_id && entry.title?.comicvine_id === targetTitle.comicvine_id) {
+        return true;
+      }
       if (entry.title_id === null && entry.name.trim().toLowerCase() === normalizedName) {
         return true;
       }
@@ -457,9 +476,9 @@ export function CatalogPage() {
         </div>
       </div>
 
-      {/* 4 Category Columns */}
+      {/* 5 Category Columns */}
       {catalogQuery.isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
           {CATEGORY_COLUMNS.map((col) => (
             <div key={col.key} className="space-y-3">
               <div className="h-7 w-28 rounded bg-[#141419] animate-pulse" />
@@ -476,7 +495,8 @@ export function CatalogPage() {
         <div className="p-12 rounded-xl border border-white/[0.08] bg-[#141419] text-center space-y-3">
           <p className="font-display text-xl text-[#F5F3EE]">Лотов пока нет</p>
           <p className="text-sm text-[#9A968E] max-w-md mx-auto">
-            Добавьте первый фильм или игру вручную, через поиск TMDB / IGDB или со страницы «Просмотр».
+            Добавьте первый фильм, игру, мангу или комикс вручную, через поиск TMDB / IGDB /
+            MangaDex / Comic Vine или со страницы «Просмотр».
           </p>
           <div className="pt-2">
             <Link
@@ -488,7 +508,7 @@ export function CatalogPage() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 md:gap-4 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3 md:gap-4 items-start">
           {CATEGORY_COLUMNS.map((col) => {
             const items = columnsData.grouped[col.key];
             const columnCoinsSum = items.reduce((sum, item) => sum + item.coins_total, 0);
@@ -568,9 +588,13 @@ export function CatalogPage() {
                       const isLocked = Boolean(item.locked_in_auction_id);
                       const isLeader = sortBy === 'coins' && idx === 0 && item.coins_total > 0;
                       const isGame = isGameEntry(item.category, item.title);
+                      const isReading = isReadingEntry(item.category, item.title);
                       const normalizedOriginalName = item.title.original_name?.trim() ?? '';
                       const showOriginalName =
-                        (col.key === 'movie' || col.key === 'series' || col.key === 'cartoon') &&
+                        (col.key === 'movie' ||
+                          col.key === 'series' ||
+                          col.key === 'cartoon' ||
+                          col.key === 'reading') &&
                         !isGame &&
                         normalizedOriginalName.length > 0 &&
                         normalizedOriginalName.toLowerCase() !== item.title.name.trim().toLowerCase();
@@ -602,6 +626,14 @@ export function CatalogPage() {
                               >
                                 #{idx + 1}
                               </span>
+                              {col.key === 'reading' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#D4A853]/90 font-medium">
+                                    {CATEGORY_LABELS[item.category]}
+                                  </span>
+                                </>
+                              )}
                               {year && (
                                 <>
                                   <span aria-hidden="true">·</span>
@@ -644,6 +676,7 @@ export function CatalogPage() {
                                 src={item.title.poster_url}
                                 alt={item.title.name}
                                 isGame={isGame}
+                                isReading={isReading}
                                 compact
                               />
                             </div>
@@ -668,6 +701,19 @@ export function CatalogPage() {
                                   (item.title.platforms?.length ?? 0) > 0 && (
                                     <p className="mt-0.5 text-[10px] text-[#9A968E] truncate">
                                       {item.title.platforms!.slice(0, 3).join(' · ')}
+                                    </p>
+                                  )}
+                                {isReading &&
+                                  (item.title.publisher || item.title.total_issues != null) && (
+                                    <p className="mt-0.5 text-[10px] text-[#9A968E] truncate">
+                                      {[
+                                        item.title.publisher,
+                                        item.title.total_issues != null
+                                          ? `${item.title.total_issues} вып.`
+                                          : null,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
                                     </p>
                                   )}
                               </div>
@@ -802,6 +848,10 @@ export function CatalogPage() {
                         src={selectedDetailItem.title.poster_url}
                         alt={selectedDetailItem.title.name}
                         isGame={isGameEntry(selectedDetailItem.category, selectedDetailItem.title)}
+                        isReading={isReadingEntry(
+                          selectedDetailItem.category,
+                          selectedDetailItem.title
+                        )}
                       />
                     </div>
 
@@ -818,9 +868,17 @@ export function CatalogPage() {
                         <p className="text-xs text-[#68655F]">Нет оценок</p>
                       )}
                       <p className="text-xs text-[#9A968E] font-mono tabular-nums">
-                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                        {getMediaDomainForEntry(
+                          selectedDetailItem.category,
+                          selectedDetailItem.title
+                        ) === 'game'
                           ? 'Прошли'
-                          : 'Посмотрели'}
+                          : getMediaDomainForEntry(
+                                selectedDetailItem.category,
+                                selectedDetailItem.title
+                              ) === 'reading'
+                            ? 'Прочитали'
+                            : 'Посмотрели'}
                         : {allWatchedReviewsQuery.isLoading ? '...' : detailTitleReviews.length}
                       </p>
                     </div>
@@ -854,9 +912,17 @@ export function CatalogPage() {
                       </p>
                     ) : detailTitleReviews.length === 0 ? (
                       <p className="text-xs text-[#68655F] leading-relaxed">
-                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                        {getMediaDomainForEntry(
+                          selectedDetailItem.category,
+                          selectedDetailItem.title
+                        ) === 'game'
                           ? 'Пока никто из участников не отметил эту игру пройденной.'
-                          : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
+                          : getMediaDomainForEntry(
+                                selectedDetailItem.category,
+                                selectedDetailItem.title
+                              ) === 'reading'
+                            ? 'Пока никто из участников не отметил этот тайтл прочитанным.'
+                            : 'Пока никто из участников не отметил этот тайтл просмотренным.'}
                       </p>
                     ) : (
                       <div className="space-y-2 max-h-[280px] overflow-y-auto pr-0.5">
@@ -939,7 +1005,14 @@ export function CatalogPage() {
                           ★ {selectedDetailItem.title.tmdb_rating.toFixed(1)}{' '}
                           {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
                             ? 'IGDB'
-                            : 'TMDB'}
+                            : isReadingEntry(
+                                  selectedDetailItem.category,
+                                  selectedDetailItem.title
+                                )
+                              ? selectedDetailItem.title.mangadex_id
+                                ? 'MangaDex'
+                                : 'Comic Vine'
+                              : 'TMDB'}
                         </span>
                       </>
                     )}
@@ -991,6 +1064,30 @@ export function CatalogPage() {
                     </div>
                   )}
 
+                  {/* Reading metadata (publisher, total issues, authors) */}
+                  {selectedDetailItem.title.publisher && (
+                    <div className="mt-3 text-xs text-[#9A968E]">
+                      Издатель:{' '}
+                      <span className="text-[#F5F3EE]">{selectedDetailItem.title.publisher}</span>
+                    </div>
+                  )}
+                  {selectedDetailItem.title.total_issues != null && (
+                    <div className="mt-2 text-xs text-[#9A968E]">
+                      Выпусков:{' '}
+                      <span className="font-mono tabular-nums text-[#F5F3EE]">
+                        {selectedDetailItem.title.total_issues}
+                      </span>
+                    </div>
+                  )}
+                  {(selectedDetailItem.title.authors?.length ?? 0) > 0 && (
+                    <div className="mt-2 text-xs text-[#9A968E]">
+                      Авторы:{' '}
+                      <span className="text-[#F5F3EE]">
+                        {selectedDetailItem.title.authors!.join(', ')}
+                      </span>
+                    </div>
+                  )}
+
                   {/* Genres */}
                   {selectedDetailItem.title.genres.length > 0 && (
                     <div className="mt-2 text-xs text-[#9A968E]">
@@ -1023,9 +1120,17 @@ export function CatalogPage() {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
-                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                        {getMediaDomainForEntry(
+                          selectedDetailItem.category,
+                          selectedDetailItem.title
+                        ) === 'game'
                           ? 'Почему стоит сыграть'
-                          : 'Почему стоит посмотреть'}
+                          : getMediaDomainForEntry(
+                                selectedDetailItem.category,
+                                selectedDetailItem.title
+                              ) === 'reading'
+                            ? 'Почему стоит прочитать'
+                            : 'Почему стоит посмотреть'}
                       </h3>
                       {(user?.role === 'admin' ||
                         user?.id === selectedDetailItem.added_by_user_id) &&
@@ -1056,9 +1161,17 @@ export function CatalogPage() {
                           value={whyWatchDraft}
                           onChange={(e) => setWhyWatchDraft(e.target.value)}
                           placeholder={
-                            isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                            getMediaDomainForEntry(
+                              selectedDetailItem.category,
+                              selectedDetailItem.title
+                            ) === 'game'
                               ? 'Напишите пару слов о том, чем интересна эта игра...'
-                              : 'Напишите пару слов о том, чем интересен этот тайтл...'
+                              : getMediaDomainForEntry(
+                                    selectedDetailItem.category,
+                                    selectedDetailItem.title
+                                  ) === 'reading'
+                                ? 'Напишите пару слов о том, чем интересна эта манга или комикс...'
+                                : 'Напишите пару слов о том, чем интересен этот тайтл...'
                           }
                           className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                         />
@@ -1100,9 +1213,17 @@ export function CatalogPage() {
                       </p>
                     ) : (
                       <p className="text-sm text-[#68655F]">
-                        {isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                        {getMediaDomainForEntry(
+                          selectedDetailItem.category,
+                          selectedDetailItem.title
+                        ) === 'game'
                           ? 'Участник не добавил комментарий, почему стоит сыграть в эту игру.'
-                          : 'Участник не добавил комментарий, почему стоит посмотреть этот тайтл.'}
+                          : getMediaDomainForEntry(
+                                selectedDetailItem.category,
+                                selectedDetailItem.title
+                              ) === 'reading'
+                            ? 'Участник не добавил комментарий, почему стоит прочитать этот тайтл.'
+                            : 'Участник не добавил комментарий, почему стоит посмотреть этот тайтл.'}
                       </p>
                     )}
                   </div>
@@ -1160,12 +1281,28 @@ export function CatalogPage() {
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                           <span>
                             {existingWatchedEntryForDetail
-                              ? isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                              ? getMediaDomainForEntry(
+                                  selectedDetailItem.category,
+                                  selectedDetailItem.title
+                                ) === 'game'
                                 ? 'В «Пройдено» · Изменить'
-                                : 'В «Просмотрено» · Изменить'
-                              : isGameEntry(selectedDetailItem.category, selectedDetailItem.title)
+                                : getMediaDomainForEntry(
+                                      selectedDetailItem.category,
+                                      selectedDetailItem.title
+                                    ) === 'reading'
+                                  ? 'В «Прочитано» · Изменить'
+                                  : 'В «Просмотрено» · Изменить'
+                              : getMediaDomainForEntry(
+                                    selectedDetailItem.category,
+                                    selectedDetailItem.title
+                                  ) === 'game'
                                 ? 'Добавить в пройдено'
-                                : 'Добавить в просмотрено'}
+                                : getMediaDomainForEntry(
+                                      selectedDetailItem.category,
+                                      selectedDetailItem.title
+                                    ) === 'reading'
+                                  ? 'Добавить в прочитано'
+                                  : 'Добавить в просмотрено'}
                           </span>
                         </button>
                       )}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Film, Gamepad2 } from 'lucide-react';
+import { BookOpen, Film, Gamepad2 } from 'lucide-react';
 
 const FALLBACK_POSTER = '/src/assets/images/poster_cinema_placeholder_1796507281057.jpg';
 
@@ -9,6 +9,7 @@ interface PosterImageProps {
   className?: string;
   compact?: boolean;
   isGame?: boolean;
+  isReading?: boolean;
 }
 
 export function PosterImage({
@@ -17,6 +18,7 @@ export function PosterImage({
   className = '',
   compact = false,
   isGame = false,
+  isReading = false,
 }: PosterImageProps) {
   const [failed, setFailed] = useState(false);
   const [fallbackFailed, setFallbackFailed] = useState(false);
@@ -36,7 +38,7 @@ export function PosterImage({
     );
   }
 
-  const PlaceholderIcon = isGame ? Gamepad2 : Film;
+  const PlaceholderIcon = isGame ? Gamepad2 : isReading ? BookOpen : Film;
 
   return (
     <div

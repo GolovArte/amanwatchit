@@ -33,18 +33,47 @@ import {
 } from '../../src/idleRpg/stageSpec.ts';
 import { resolveStickyBattleArena } from '../../src/idleRpg/battleArenas.ts';
 import {
+  computeNpcRuntimeMap,
+  resolveNpcHome,
+} from '../../src/idleRpg/npcMobility.ts';
+import { getQuestPrerequisiteIds } from '../../src/idleRpg/quests.ts';
+import {
+  CASTLE_CONSTRUCTION_BLUEPRINTS,
+  CASTLE_INITIAL_UNLOCKED_ROOM_IDS,
+  CASTLE_MATERIAL_IDS,
+  CASTLE_MATERIAL_META,
+  formatCastleDurationLabel,
+  getCastleRoomBlueprint,
+  isCastleBuildableRoomId,
+} from '../../src/idleRpg/castleConstruction.ts';
+import {
   EQUIPMENT_SLOT_ORDER,
   type ActiveQuestProgressDTO,
   type AdminRpgQuestRewardDTO,
   type AdminRpgQuestRewardsResponseDTO,
   type AdminRpgRewardEligibleItemDTO,
+  type BlackjackCardDTO,
+  type BlackjackOutcome,
+  type BlackjackRank,
+  type BlackjackSuit,
+  type CastleActiveBuildDTO,
+  type CastleBlackjackAction,
+  type CastleBlackjackHandDTO,
+  type CastleBlackjackResponseDTO,
+  type CastleConstructionStateDTO,
+  type CastleMaterialsStockDTO,
+  type CastleRoomConstructionStatus,
+  type CastleRoomProgressDTO,
   type EnemyDefinition,
   type EquipmentSlot,
   type EquipmentTemplate,
   type IdleRpgFatigueSettingsDTO,
   type IdleRpgStateDTO,
   type IdleSummaryReportDTO,
+  type NpcHomeDTO,
+  type NpcJourneyDTO,
   type NpcPlacementDTO,
+  type NpcRuntimeLocationDTO,
   type QuestCheckOutcomeDTO,
   type QuestCompletionRewardDTO,
   type QuestDefinition,
@@ -459,6 +488,7 @@ interface HeroRow {
   sleep_start_fatigue: number | null;
   sleep_start_hp: number | null;
   fatigue_buffs_json: string;
+  castle_visited?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -521,10 +551,19 @@ interface QuestRow {
 interface StoredQuestProgress {
   visited_location_ids: string[];
   talked_npc_ids: string[];
+  skirmish_completed?: boolean;
+  rested_to_zero?: boolean;
 }
 
 function parseQuestProgress(raw: string | null | undefined): StoredQuestProgress {
-  if (!raw) return { visited_location_ids: [], talked_npc_ids: [] };
+  if (!raw) {
+    return {
+      visited_location_ids: [],
+      talked_npc_ids: [],
+      skirmish_completed: false,
+      rested_to_zero: false,
+    };
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<StoredQuestProgress>;
     const visited = Array.isArray(parsed.visited_location_ids)
@@ -536,10 +575,112 @@ function parseQuestProgress(raw: string | null | undefined): StoredQuestProgress
     return {
       visited_location_ids: Array.from(new Set(visited)),
       talked_npc_ids: Array.from(new Set(talked)),
+      skirmish_completed: Boolean(parsed.skirmish_completed),
+      rested_to_zero: Boolean(parsed.rested_to_zero),
     };
   } catch {
-    return { visited_location_ids: [], talked_npc_ids: [] };
+    return {
+      visited_location_ids: [],
+      talked_npc_ids: [],
+      skirmish_completed: false,
+      rested_to_zero: false,
+    };
   }
+}
+
+function isCompanionInParty(db: AppDatabase, userId: number, npcId: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 AS ok FROM idle_rpg_companions WHERE user_id = ? AND npc_id = ? LIMIT 1`)
+    .get(userId, npcId) as { ok: number } | undefined;
+  return Boolean(row);
+}
+
+function syncFatigueZeroQuestProgressInTx(
+  db: AppDatabase,
+  userId: number,
+  world: EldoriaWorldRegistry,
+  currentFatigue: number
+): void {
+  if (currentFatigue > 0) return;
+  const activeRows = db
+    .prepare(
+      `SELECT quest_id, stage_id, progress_json FROM idle_rpg_quests WHERE user_id = ? AND status = 'active'`
+    )
+    .all(userId) as Array<{ quest_id: string; stage_id: string; progress_json?: string | null }>;
+  for (const qRow of activeRows) {
+    const qDef = world.getQuestById(qRow.quest_id);
+    const stage = qDef?.stages[qRow.stage_id];
+    if (!stage?.requiredFatigueZero) continue;
+    const progress = parseQuestProgress(qRow.progress_json);
+    if (!progress.rested_to_zero) {
+      progress.rested_to_zero = true;
+      db.prepare(
+        `UPDATE idle_rpg_quests SET progress_json = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ? AND status = 'active'`
+      ).run(JSON.stringify(progress), userId, qRow.quest_id);
+    }
+  }
+}
+
+function syncAutoAcceptedQuestsInTx(
+  db: AppDatabase,
+  userId: number,
+  world: EldoriaWorldRegistry,
+  heroLocationId: string,
+  logs: RpgLogEntryDTO[],
+  nowMs: number
+): { logs: RpgLogEntryDTO[]; activatedCount: number } {
+  const existingRows = db
+    .prepare(`SELECT quest_id, status FROM idle_rpg_quests WHERE user_id = ?`)
+    .all(userId) as Array<{ quest_id: string; status: string }>;
+  const existingById = new Map<string, string>(existingRows.map((r) => [r.quest_id, r.status]));
+  const completedIds = new Set<string>(
+    existingRows.filter((r) => r.status === 'completed').map((r) => r.quest_id)
+  );
+
+  let nextLogs = logs;
+  let activatedCount = 0;
+
+  for (const qDef of world.quests) {
+    if (!qDef.autoAcceptNextQuestId) continue;
+    if (!completedIds.has(qDef.id)) continue;
+    const nextQuest = world.getQuestById(qDef.autoAcceptNextQuestId);
+    if (!nextQuest) continue;
+    if (existingById.has(nextQuest.id)) continue;
+
+    const initialProgress: StoredQuestProgress = {
+      visited_location_ids:
+        nextQuest.requiredVisitLocationId && heroLocationId === nextQuest.requiredVisitLocationId
+          ? [heroLocationId]
+          : [],
+      talked_npc_ids: [],
+      skirmish_completed: false,
+      rested_to_zero: false,
+    };
+
+    db.prepare(
+      `INSERT INTO idle_rpg_quests (user_id, quest_id, status, stage_id, kills_done, progress_json)
+       VALUES (?, ?, 'active', ?, 0, ?)`
+    ).run(userId, nextQuest.id, nextQuest.initialStageId, JSON.stringify(initialProgress));
+
+    existingById.set(nextQuest.id, 'active');
+    activatedCount += 1;
+    nextLogs = appendLog(nextLogs, 'quest', `Новое сюжетное задание: «${nextQuest.title}»!`);
+
+    if (nextQuest.npcMovesOnAccept?.length) {
+      nextLogs = applyQuestNpcMovesInTx(
+        db,
+        userId,
+        world,
+        nextQuest.npcMovesOnAccept,
+        nextQuest.id,
+        nextLogs,
+        nowMs
+      );
+    }
+  }
+
+  return { logs: nextLogs, activatedCount };
 }
 
 function randomIntInclusive(min: number, max: number): number {
@@ -1977,10 +2118,193 @@ function getUserNpcPlacements(
   return map;
 }
 
+interface NpcHomeRow {
+  npc_id: string;
+  home_location_id: string;
+  home_zone_id: string | null;
+  greeting_override: string | null;
+  source_quest_id: string | null;
+  updated_at: string;
+}
+
+function getUserNpcHomes(
+  db: AppDatabase,
+  userId: number
+): Record<string, NpcHomeDTO> {
+  const rows = db
+    .prepare(
+      `SELECT npc_id, home_location_id, home_zone_id, greeting_override, source_quest_id, updated_at
+       FROM idle_rpg_npc_homes
+       WHERE user_id = ?`
+    )
+    .all(userId) as NpcHomeRow[];
+
+  const map: Record<string, NpcHomeDTO> = {};
+  for (const row of rows) {
+    map[row.npc_id] = {
+      npc_id: row.npc_id,
+      home_location_id: row.home_location_id,
+      home_zone_id: row.home_zone_id ?? null,
+      greeting_override: row.greeting_override ?? null,
+      source_quest_id: row.source_quest_id ?? null,
+      updated_at: row.updated_at,
+    };
+  }
+  return map;
+}
+
+interface NpcJourneyRow {
+  npc_id: string;
+  from_location_id: string;
+  from_zone_id: string | null;
+  to_location_id: string;
+  to_zone_id: string | null;
+  started_at_ms: number;
+}
+
+function getUserNpcJourneys(
+  db: AppDatabase,
+  userId: number
+): Record<string, NpcJourneyDTO> {
+  const rows = db
+    .prepare(
+      `SELECT npc_id, from_location_id, from_zone_id, to_location_id, to_zone_id, started_at_ms
+       FROM idle_rpg_npc_journeys
+       WHERE user_id = ?`
+    )
+    .all(userId) as NpcJourneyRow[];
+
+  const map: Record<string, NpcJourneyDTO> = {};
+  for (const row of rows) {
+    map[row.npc_id] = {
+      npc_id: row.npc_id,
+      from_location_id: row.from_location_id,
+      from_zone_id: row.from_zone_id ?? null,
+      to_location_id: row.to_location_id,
+      to_zone_id: row.to_zone_id ?? null,
+      started_at_ms: row.started_at_ms,
+    };
+  }
+  return map;
+}
+
+function upsertNpcJourneyInTx(
+  db: AppDatabase,
+  userId: number,
+  npcId: string,
+  fromLocationId: string,
+  fromZoneId: string | null,
+  toLocationId: string,
+  toZoneId: string | null,
+  startedAtMs: number
+): void {
+  if (fromLocationId === toLocationId && (fromZoneId ?? null) === (toZoneId ?? null)) {
+    db.prepare('DELETE FROM idle_rpg_npc_journeys WHERE user_id = ? AND npc_id = ?').run(
+      userId,
+      npcId
+    );
+    return;
+  }
+  db.prepare(
+    `INSERT INTO idle_rpg_npc_journeys (
+       user_id, npc_id, from_location_id, from_zone_id, to_location_id, to_zone_id, started_at_ms, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(user_id, npc_id) DO UPDATE SET
+       from_location_id = excluded.from_location_id,
+       from_zone_id = excluded.from_zone_id,
+       to_location_id = excluded.to_location_id,
+       to_zone_id = excluded.to_zone_id,
+       started_at_ms = excluded.started_at_ms,
+       updated_at = datetime('now')`
+  ).run(userId, npcId, fromLocationId, fromZoneId ?? null, toLocationId, toZoneId ?? null, startedAtMs);
+}
+
+function buildUserNpcRuntimeMap(
+  db: AppDatabase,
+  userId: number,
+  world: EldoriaWorldRegistry,
+  heroLevel: number,
+  nowMs: number,
+  placements?: Record<string, NpcPlacementDTO>,
+  homes?: Record<string, NpcHomeDTO>,
+  journeys?: Record<string, NpcJourneyDTO>
+): Record<string, NpcRuntimeLocationDTO> {
+  const resolvedPlacements = placements ?? getUserNpcPlacements(db, userId);
+  const resolvedHomes = homes ?? getUserNpcHomes(db, userId);
+  const resolvedJourneys = journeys ?? getUserNpcJourneys(db, userId);
+  const todayKey = getTodayDateKey();
+
+  const questRows = db
+    .prepare('SELECT quest_id, status, stage_id, kills_done, progress_json, accepted_at, completed_date FROM idle_rpg_quests WHERE user_id = ?')
+    .all(userId) as Array<{
+      quest_id: string;
+      status: string;
+      stage_id: string;
+      kills_done: number;
+      progress_json?: string | null;
+      accepted_at: string;
+      completed_date?: string | null;
+    }>;
+
+  const activeQuests: ActiveQuestProgressDTO[] = [];
+  const completedQuestIds: string[] = [];
+  const dailyCompletedQuestIds: string[] = [];
+
+  for (const qRow of questRows) {
+    const qDef = world.getQuestById(qRow.quest_id);
+    if (!qDef) continue;
+    if (qRow.status === 'active') {
+      const progress = parseQuestProgress(qRow.progress_json);
+      activeQuests.push({
+        quest_id: qRow.quest_id,
+        stage_id: qRow.stage_id,
+        kills_done: qRow.kills_done,
+        kills_required: qDef.requiredKills ?? 0,
+        visited_location_ids: progress.visited_location_ids,
+        talked_npc_ids: progress.talked_npc_ids,
+        skirmish_completed: Boolean(progress.skirmish_completed),
+        rested_to_zero: Boolean(progress.rested_to_zero),
+        accepted_at: qRow.accepted_at,
+        last_outcome: null,
+      });
+    } else if (qRow.status === 'completed') {
+      if (qDef.repeatableDaily) {
+        if (qRow.completed_date === todayKey) {
+          dailyCompletedQuestIds.push(qRow.quest_id);
+        }
+      } else {
+        completedQuestIds.push(qRow.quest_id);
+      }
+    }
+  }
+
+  const companionRows = db
+    .prepare('SELECT npc_id FROM idle_rpg_companions WHERE user_id = ?')
+    .all(userId) as Array<{ npc_id: string }>;
+
+  return computeNpcRuntimeMap({
+    npcs: world.npcs,
+    locations: world.locations,
+    locationMap: world.locationMap,
+    quests: world.quests,
+    heroLevel,
+    activeQuests,
+    completedQuestIds,
+    dailyCompletedQuestIds,
+    placements: resolvedPlacements,
+    homes: resolvedHomes,
+    journeys: resolvedJourneys,
+    companionIds: companionRows.map((c) => c.npc_id),
+    nowMs,
+    userId,
+  });
+}
+
 function resolveEffectiveNpcLocation(
   world: EldoriaWorldRegistry,
   placements: Record<string, NpcPlacementDTO>,
-  npcId: string
+  npcId: string,
+  npcRuntime?: Record<string, NpcRuntimeLocationDTO>
 ): { locationId: string; zoneId: string | null } | null {
   const npc = world.npcMap[npcId];
   if (!npc) return null;
@@ -1991,9 +2315,16 @@ function resolveEffectiveNpcLocation(
       zoneId: placement.zone_id ?? null,
     };
   }
+  const rt = npcRuntime?.[npcId];
+  if (rt && world.getLocationByIdStrict(rt.location_id)) {
+    return {
+      locationId: rt.location_id,
+      zoneId: rt.zone_id ?? null,
+    };
+  }
   return {
-    locationId: npc.locationId,
-    zoneId: npc.zoneId ?? null,
+    locationId: npc.homeLocationId ?? npc.locationId,
+    zoneId: npc.homeZoneId ?? npc.zoneId ?? null,
   };
 }
 
@@ -2003,25 +2334,58 @@ function applyQuestNpcMovesInTx(
   world: EldoriaWorldRegistry,
   moves: readonly QuestNpcMoveAction[] | undefined,
   questId: string,
-  logs: RpgLogEntryDTO[]
+  logs: RpgLogEntryDTO[],
+  nowMs = Date.now()
 ): RpgLogEntryDTO[] {
   if (!moves || moves.length === 0) return logs;
   let nextLogs = logs;
+  const homes = getUserNpcHomes(db, userId);
+  const placements = getUserNpcPlacements(db, userId);
+  const heroRow = db
+    .prepare('SELECT level FROM idle_rpg_heroes WHERE user_id = ?')
+    .get(userId) as { level: number } | undefined;
+  const currentRuntime = buildUserNpcRuntimeMap(
+    db,
+    userId,
+    world,
+    heroRow?.level ?? 1,
+    nowMs,
+    placements,
+    homes
+  );
 
   for (const move of moves) {
     const npc = world.npcMap[move.npcId];
     if (!npc) continue;
+    const curLocId = currentRuntime[npc.id]?.location_id ?? npc.homeLocationId ?? npc.locationId;
+    const curZoneId = currentRuntime[npc.id]?.zone_id ?? npc.homeZoneId ?? npc.zoneId ?? null;
 
     if (move.locationId === null) {
       const deleted = db
         .prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?')
         .run(userId, npc.id);
       if (deleted.changes > 0) {
-        const homeLocName = world.getLocationByIdStrict(npc.locationId)?.name ?? npc.locationId;
+        const home = resolveNpcHome(npc, homes, world.locationMap);
+        upsertNpcJourneyInTx(
+          db,
+          userId,
+          npc.id,
+          curLocId,
+          curZoneId,
+          home.locationId,
+          home.zoneId,
+          nowMs
+        );
+        const homeLoc = world.getLocationByIdStrict(home.locationId);
+        const homeLocName = homeLoc?.name ?? home.locationId;
+        const homeZoneObj = home.zoneId
+          ? homeLoc?.zones?.find((z) => z.id === home.zoneId)
+          : undefined;
+        const homeZoneLabel = homeZoneObj ? ` (${homeZoneObj.name})` : '';
         nextLogs = appendLog(
           nextLogs,
           'travel',
-          `«${npc.name}» вернулся в локацию «${homeLocName}».`
+          `«${npc.name}» отправился обратно в базовую локацию «${homeLocName}»${homeZoneLabel}.`
         );
       }
       continue;
@@ -2043,6 +2407,49 @@ function applyQuestNpcMovesInTx(
         ? move.greeting.trim().slice(0, 600)
         : null;
 
+    // Quest scenes teleport summoned NPCs directly into the target location/zone
+    // instead of making them walk across intermediate locations mid-dialogue.
+    db.prepare('DELETE FROM idle_rpg_npc_journeys WHERE user_id = ? AND npc_id = ?').run(
+      userId,
+      npc.id
+    );
+
+    if (move.setAsHome) {
+      db.prepare(
+        `INSERT INTO idle_rpg_npc_homes (
+           user_id, npc_id, home_location_id, home_zone_id, greeting_override, source_quest_id, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id, npc_id) DO UPDATE SET
+           home_location_id = excluded.home_location_id,
+           home_zone_id = excluded.home_zone_id,
+           greeting_override = excluded.greeting_override,
+           source_quest_id = excluded.source_quest_id,
+           updated_at = datetime('now')`
+      ).run(userId, npc.id, destLoc.id, resolvedZoneId, greetingOverride, questId);
+
+      // Clear temporary placement since this is now the NPC's persistent base home
+      db.prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?').run(
+        userId,
+        npc.id
+      );
+
+      homes[npc.id] = {
+        npc_id: npc.id,
+        home_location_id: destLoc.id,
+        home_zone_id: resolvedZoneId,
+        greeting_override: greetingOverride,
+        source_quest_id: questId,
+        updated_at: new Date().toISOString(),
+      };
+
+      nextLogs = appendLog(
+        nextLogs,
+        'travel',
+        `«${npc.name}» сменил базовую локацию и появился в «${destLoc.name}»${zoneLabel}.`
+      );
+      continue;
+    }
+
     db.prepare(
       `INSERT INTO idle_rpg_npc_placements (
          user_id, npc_id, location_id, zone_id, greeting_override, source, source_quest_id, updated_at
@@ -2059,7 +2466,7 @@ function applyQuestNpcMovesInTx(
     nextLogs = appendLog(
       nextLogs,
       'travel',
-      `«${npc.name}» отправился в локацию «${destLoc.name}»${zoneLabel}.`
+      `«${npc.name}» появился в локации «${destLoc.name}»${zoneLabel}.`
     );
   }
 
@@ -2076,6 +2483,8 @@ function buildStateDto(
   const settings = getIdleRpgFatigueSettings(db);
   const inventory = listRawInventory(db, hero.user_id, world);
   const npcPlacements = getUserNpcPlacements(db, hero.user_id);
+  const npcHomes = getUserNpcHomes(db, hero.user_id);
+  const npcJourneys = getUserNpcJourneys(db, hero.user_id);
   const normalizedGender: RpgHeroGender = hero.gender === 'female' ? 'female' : 'male';
   const backstory = resolveBackstoryForGender(hero.backstory_id, normalizedGender);
   const heldTalismanIds = parseTalismanIds(hero.held_talismans_json);
@@ -2123,6 +2532,8 @@ function buildStateDto(
         kills_required: qDef.requiredKills ?? 0,
         visited_location_ids: progress.visited_location_ids,
         talked_npc_ids: progress.talked_npc_ids,
+        skirmish_completed: Boolean(progress.skirmish_completed),
+        rested_to_zero: Boolean(progress.rested_to_zero) || (!sleeping && displayedFatigue <= 0),
         accepted_at: qRow.accepted_at,
         last_outcome: parsedOutcome,
       });
@@ -2140,6 +2551,31 @@ function buildStateDto(
   const currentLocDef = world.getLocationById(hero.location_id);
   const inBattleArena =
     currentLocDef.type === 'hostile' && Boolean(hero.in_battle_arena) && !sleeping;
+
+  const companions = buildCompanionList(
+    db,
+    hero.user_id,
+    hero.level,
+    inventory,
+    world,
+    settings.base_fatigue
+  );
+  const npcRuntime = computeNpcRuntimeMap({
+    npcs: world.npcs,
+    locations: world.locations,
+    locationMap: world.locationMap,
+    quests: world.quests,
+    heroLevel: hero.level,
+    activeQuests,
+    completedQuestIds,
+    dailyCompletedQuestIds,
+    placements: npcPlacements,
+    homes: npcHomes,
+    journeys: npcJourneys,
+    companionIds: companions.map((c) => c.npc_id),
+    nowMs,
+    userId: hero.user_id,
+  });
 
   return {
     hero: {
@@ -2175,15 +2611,9 @@ function buildStateDto(
       coins_balance: getUserCoinsBalance(db, hero.user_id),
       held_talisman_ids: heldTalismanIds,
       vaulted_talisman_ids: vaultedTalismanIds,
+      castle_visited: Boolean(hero.castle_visited),
     },
-    companions: buildCompanionList(
-      db,
-      hero.user_id,
-      hero.level,
-      inventory,
-      world,
-      settings.base_fatigue
-    ),
+    companions,
     max_companions: MAX_PARTY_COMPANIONS,
     fatigue_settings: settings,
     active_combat: inBattleArena ? parseActiveCombat(hero.active_combat_json, world) : null,
@@ -2193,6 +2623,9 @@ function buildStateDto(
     daily_completed_quest_ids: dailyCompletedQuestIds,
     quest_rewards: buildAllQuestEffectiveSiteRewards(db, world),
     npc_placements: npcPlacements,
+    npc_homes: npcHomes,
+    npc_runtime: npcRuntime,
+    castle: syncAndBuildCastleState(db, hero.user_id, nowMs),
     recent_log: parseLog(hero.log_json),
     idle_report: idleReport,
     server_time_ms: nowMs,
@@ -2207,7 +2640,30 @@ export function getIdleRpgState(db: AppDatabase, userId: number, nowMs = Date.no
       return buildStateDto(db, hero, nowMs, null);
     }
     const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
-    return buildStateDto(db, updated, nowMs, report && report.ticks_processed >= 2 ? report : null);
+    const world = getEldoriaWorldRegistry(db);
+    const syncedAuto = syncAutoAcceptedQuestsInTx(
+      db,
+      userId,
+      world,
+      updated.location_id,
+      parseLog(updated.log_json),
+      nowMs
+    );
+    let finalHero = updated;
+    if (syncedAuto.activatedCount > 0) {
+      db.prepare(`UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`).run(
+        JSON.stringify(syncedAuto.logs),
+        userId
+      );
+      finalHero = { ...updated, log_json: JSON.stringify(syncedAuto.logs) };
+    }
+    if (!isHeroSleeping(finalHero, nowMs)) {
+      const settings = getIdleRpgFatigueSettings(db);
+      const inventory = listRawInventory(db, userId, world);
+      const fatState = resolveHeroFatigueState(finalHero, inventory, settings, nowMs);
+      syncFatigueZeroQuestProgressInTx(db, userId, world, fatState.currentFatigue);
+    }
+    return buildStateDto(db, finalHero, nowMs, report && report.ticks_processed >= 2 ? report : null);
   });
   return tx.immediate();
 }
@@ -2388,6 +2844,30 @@ export function travelToLocation(
       );
     }
 
+    if (loc.requiredCompletedQuestId) {
+      const doneRow = db
+        .prepare(
+          `SELECT 1 FROM idle_rpg_quests
+           WHERE user_id = ? AND quest_id = ? AND status = 'completed'
+           LIMIT 1`
+        )
+        .get(userId, loc.requiredCompletedQuestId);
+      if (!doneRow) {
+        const lockMessage =
+          loc.requiredCompletedQuestId === 'newyear_gnomes_07_observatory_finale'
+            ? `Локация «${loc.name}» откроется после завершения финала новогодней сюжетной цепочки.`
+            : `Локация «${loc.name}» пока закрыта — завершите требуемое сюжетное задание.`;
+        throw new AppError(403, lockMessage);
+      }
+    }
+
+    if (loc.requiresCastleVisited && !hero.castle_visited) {
+      throw new AppError(
+        403,
+        `Локация «${loc.name}» откроется после первого попадания в Замок в финале новогодней сюжетной цепочки.`
+      );
+    }
+
     // Track visit-location quest objectives
     const activeQuestRows = db
       .prepare(`SELECT quest_id, progress_json FROM idle_rpg_quests WHERE user_id = ? AND status = 'active'`)
@@ -2420,9 +2900,10 @@ export function travelToLocation(
        SET location_id = ?, last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
            in_battle_arena = 0,
            location_arena_id = CASE WHEN ? = 1 THEN NULL ELSE location_arena_id END,
+           castle_visited = CASE WHEN ? = 'player_castle' THEN 1 ELSE castle_visited END,
            updated_at = datetime('now')
        WHERE user_id = ?`
-    ).run(loc.id, nowMs, JSON.stringify(logs), changedLocation ? 1 : 0, userId);
+    ).run(loc.id, nowMs, JSON.stringify(logs), changedLocation ? 1 : 0, loc.id, userId);
 
     const updated = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -2686,7 +3167,11 @@ export function recruitCompanion(
     if (!npc) {
       throw new AppError(404, 'Персонаж не найден в Элдории.');
     }
-    if (!isNpcRecruitable(npc)) {
+    const completedQuestRows = db
+      .prepare(`SELECT quest_id FROM idle_rpg_quests WHERE user_id = ? AND status = 'completed'`)
+      .all(userId) as { quest_id: string }[];
+    const completedQuestIds = new Set(completedQuestRows.map((r) => r.quest_id));
+    if (!isNpcRecruitable(npc, completedQuestIds)) {
       throw new AppError(400, `«${npc.name}» не может присоединиться к отряду героя.`);
     }
 
@@ -3155,12 +3640,14 @@ export function talkToNpc(
     requireNotExhausted(currentFatigue, stats.maxFatigue);
 
     const world = getEldoriaWorldRegistry(db);
+    syncFatigueZeroQuestProgressInTx(db, userId, world, currentFatigue);
     const loc = world.getLocationByIdStrict(hero.location_id);
     if (!loc) {
       throw new AppError(404, 'Текущая локация не найдена.');
     }
 
     const placements = getUserNpcPlacements(db, userId);
+    const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
     let speakerName: string | null = null;
     if (isAmbient) {
       for (const zone of loc.zones ?? []) {
@@ -3172,8 +3659,12 @@ export function talkToNpc(
       }
     } else {
       const npc = world.npcMap[cleanNpcId];
-      const effectiveLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId);
-      if (npc && effectiveLoc && effectiveLoc.locationId === hero.location_id) {
+      const effectiveLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId, npcRuntime);
+      if (
+        npc &&
+        (isCompanionInParty(db, userId, cleanNpcId) ||
+          (effectiveLoc && effectiveLoc.locationId === hero.location_id))
+      ) {
         speakerName = npc.name;
       }
     }
@@ -3183,6 +3674,7 @@ export function talkToNpc(
     }
 
     // Track talk-to-NPC quest objectives
+    let didAdvanceQuestDialogue = false;
     if (!isAmbient) {
       const activeQuestRows = db
         .prepare(`SELECT quest_id, progress_json FROM idle_rpg_quests WHERE user_id = ? AND status = 'active'`)
@@ -3193,6 +3685,7 @@ export function talkToNpc(
           const progress = parseQuestProgress(qRow.progress_json);
           if (!progress.talked_npc_ids.includes(cleanNpcId)) {
             progress.talked_npc_ids.push(cleanNpcId);
+            didAdvanceQuestDialogue = true;
             db.prepare(
               `UPDATE idle_rpg_quests SET progress_json = ?, updated_at = datetime('now')
                WHERE user_id = ? AND quest_id = ?`
@@ -3202,18 +3695,20 @@ export function talkToNpc(
       }
     }
 
-    const nextFatigue = addFatigue(currentFatigue, settings.dialogue_cost, stats.maxFatigue);
-    const logs = appendLog(
-      parseLog(hero.log_json),
-      'system',
-      `Разговор с «${speakerName}»${settings.dialogue_cost > 0 ? ` (+${settings.dialogue_cost} уст.)` : ''}.`
-    );
+    if (didAdvanceQuestDialogue) {
+      const nextFatigue = addFatigue(currentFatigue, settings.dialogue_cost, stats.maxFatigue);
+      const logs = appendLog(
+        parseLog(hero.log_json),
+        'system',
+        `Разговор с «${speakerName}»${settings.dialogue_cost > 0 ? ` (+${settings.dialogue_cost} уст.)` : ''}.`
+      );
 
-    db.prepare(
-      `UPDATE idle_rpg_heroes
-       SET fatigue = ?, log_json = ?, updated_at = datetime('now')
-       WHERE user_id = ?`
-    ).run(nextFatigue, JSON.stringify(logs), userId);
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET fatigue = ?, log_json = ?, updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(nextFatigue, JSON.stringify(logs), userId);
+    }
 
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -3256,17 +3751,41 @@ export function relocateNpcForPlayer(
       (typeof rawLoc === 'string' && rawLoc.trim() === '');
 
     let logs = parseLog(hero.log_json);
+    const homes = getUserNpcHomes(db, userId);
+    const currentPlacements = getUserNpcPlacements(db, userId);
+    const currentRuntime = buildUserNpcRuntimeMap(
+      db,
+      userId,
+      world,
+      hero.level,
+      nowMs,
+      currentPlacements,
+      homes
+    );
+    const curLocId = currentRuntime[npc.id]?.location_id ?? npc.homeLocationId ?? npc.locationId;
+    const curZoneId = currentRuntime[npc.id]?.zone_id ?? npc.homeZoneId ?? npc.zoneId ?? null;
 
     if (isResetHome) {
       db.prepare('DELETE FROM idle_rpg_npc_placements WHERE user_id = ? AND npc_id = ?').run(
         userId,
         npc.id
       );
-      const homeLocName = world.getLocationByIdStrict(npc.locationId)?.name ?? npc.locationId;
+      const home = resolveNpcHome(npc, homes, world.locationMap);
+      upsertNpcJourneyInTx(
+        db,
+        userId,
+        npc.id,
+        curLocId,
+        curZoneId,
+        home.locationId,
+        home.zoneId,
+        nowMs
+      );
+      const homeLocName = world.getLocationByIdStrict(home.locationId)?.name ?? home.locationId;
       logs = appendLog(
         logs,
         'travel',
-        `«${npc.name}» вернулся в родную локацию «${homeLocName}».`
+        `«${npc.name}» отправился обратно в базовую локацию «${homeLocName}».`
       );
     } else {
       if (typeof rawLoc !== 'string') {
@@ -3297,6 +3816,17 @@ export function relocateNpcForPlayer(
           ? payload.greeting.trim().slice(0, 600)
           : null;
 
+      upsertNpcJourneyInTx(
+        db,
+        userId,
+        npc.id,
+        curLocId,
+        curZoneId,
+        destLoc.id,
+        resolvedZoneId,
+        nowMs
+      );
+
       // If moved back to native location & native zone with no custom greeting, clean up override row
       const nativeZone = npc.zoneId ?? null;
       if (
@@ -3326,7 +3856,7 @@ export function relocateNpcForPlayer(
       logs = appendLog(
         logs,
         'travel',
-        `«${npc.name}» перемещён в локацию «${destLoc.name}»${zoneLabel}.`
+        `«${npc.name}» отправился в локацию «${destLoc.name}»${zoneLabel}.`
       );
     }
 
@@ -3454,7 +3984,8 @@ export function buyNpcShopItem(
     requireNotExhausted(currentFatigue, stats.maxFatigue);
 
     const placements = getUserNpcPlacements(db, userId);
-    const effectiveNpcLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId);
+    const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
+    const effectiveNpcLoc = resolveEffectiveNpcLocation(world, placements, cleanNpcId, npcRuntime);
     if (!effectiveNpcLoc || hero.location_id !== effectiveNpcLoc.locationId) {
       throw new AppError(400, 'Перейдите в локацию торговца, чтобы совершить покупку.');
     }
@@ -3645,12 +4176,14 @@ export function acceptQuest(
     requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
 
     const placements = getUserNpcPlacements(db, userId);
-    const giverEffectiveLoc = resolveEffectiveNpcLocation(world, placements, quest.npcId);
+    const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
+    const giverEffectiveLoc = resolveEffectiveNpcLocation(world, placements, quest.npcId, npcRuntime);
     const allowedLocationIds = new Set<string>([quest.locationId]);
     if (giverEffectiveLoc) {
       allowedLocationIds.add(giverEffectiveLoc.locationId);
     }
-    if (!allowedLocationIds.has(hero.location_id)) {
+    const isGiverCompanion = isCompanionInParty(db, userId, quest.npcId);
+    if (!isGiverCompanion && !allowedLocationIds.has(hero.location_id)) {
       throw new AppError(400, 'Чтобы взять это задание, перейдите в локацию NPC.');
     }
     if (hero.level < quest.minLevel) {
@@ -3660,20 +4193,27 @@ export function acceptQuest(
       );
     }
 
-    if (quest.prerequisiteQuestId) {
-      const prereqDone = db
-        .prepare(
-          `SELECT status FROM idle_rpg_quests
-           WHERE user_id = ? AND quest_id = ? AND status = 'completed'`
-        )
-        .get(userId, quest.prerequisiteQuestId) as { status: string } | undefined;
-      if (!prereqDone) {
-        const prereqQuest = world.getQuestById(quest.prerequisiteQuestId);
+    const requiredPrereqIds = getQuestPrerequisiteIds(quest);
+    if (requiredPrereqIds.length > 0) {
+      const missingTitles: string[] = [];
+      for (const prereqId of requiredPrereqIds) {
+        const prereqDone = db
+          .prepare(
+            `SELECT status FROM idle_rpg_quests
+             WHERE user_id = ? AND quest_id = ? AND status = 'completed'`
+          )
+          .get(userId, prereqId) as { status: string } | undefined;
+        if (!prereqDone) {
+          const prereqQuest = world.getQuestById(prereqId);
+          missingTitles.push(prereqQuest ? `«${prereqQuest.title}»` : `«${prereqId}»`);
+        }
+      }
+      if (missingTitles.length > 0) {
         throw new AppError(
           400,
-          prereqQuest
-            ? `Сначала завершите предыдущую главу сюжета: «${prereqQuest.title}».`
-            : 'Сначала завершите предыдущую главу сюжета.'
+          missingTitles.length === 1
+            ? `Сначала завершите обязательное задание: ${missingTitles[0]}.`
+            : `Сначала завершите обязательные задания: ${missingTitles.join(' и ')}.`
         );
       }
     }
@@ -3684,6 +4224,7 @@ export function acceptQuest(
           ? [hero.location_id]
           : [],
       talked_npc_ids: [],
+      skirmish_completed: false,
     };
     const initialProgressJson = JSON.stringify(initialProgress);
 
@@ -3722,10 +4263,10 @@ export function acceptQuest(
       `Принято задание: «${quest.title}».`
     );
 
-    logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnAccept, quest.id, logs);
+    logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnAccept, quest.id, logs, nowMs);
     const initialStage = quest.stages[quest.initialStageId];
     if (initialStage?.npcMovesOnEnter?.length) {
-      logs = applyQuestNpcMovesInTx(db, userId, world, initialStage.npcMovesOnEnter, quest.id, logs);
+      logs = applyQuestNpcMovesInTx(db, userId, world, initialStage.npcMovesOnEnter, quest.id, logs, nowMs);
     }
 
     if (quest.equipsAllTalismansOnAccept) {
@@ -3759,6 +4300,76 @@ export function acceptQuest(
       db.prepare(
         `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
       ).run(JSON.stringify(logs), userId);
+    }
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function completeQuestSkirmish(
+  db: AppDatabase,
+  userId: number,
+  questId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (typeof questId !== 'string' || !questId.trim()) {
+    throw new AppError(400, 'Укажите идентификатор задания.');
+  }
+  const world = getEldoriaWorldRegistry(db);
+  const quest = world.getQuestById(questId.trim());
+  if (!quest || !quest.skirmishChallenge) {
+    throw new AppError(404, 'Задание со стычкой не найдено.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const qRow = db
+      .prepare(`SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? AND status = 'active'`)
+      .get(userId, quest.id) as QuestRow | undefined;
+
+    if (!qRow) {
+      throw new AppError(404, 'Задание не активно.');
+    }
+
+    const progress = parseQuestProgress(qRow.progress_json);
+    if (!progress.skirmish_completed) {
+      const nextProgress: StoredQuestProgress = {
+        ...progress,
+        skirmish_completed: true,
+      };
+      db.prepare(
+        `UPDATE idle_rpg_quests
+         SET progress_json = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ?`
+      ).run(JSON.stringify(nextProgress), userId, quest.id);
+
+      let nextLogs = appendLog(
+        parseLog(hero.log_json),
+        'quest',
+        quest.skirmishChallenge!.victoryNotice ??
+          `Победа в стычке «${quest.skirmishChallenge!.title}»! Вернитесь к NPC, чтобы завершить задание «${quest.title}».`
+      );
+      if (quest.skirmishChallenge!.npcMovesOnSkirmishComplete?.length) {
+        nextLogs = applyQuestNpcMovesInTx(
+          db,
+          userId,
+          world,
+          quest.skirmishChallenge!.npcMovesOnSkirmishComplete,
+          quest.id,
+          nextLogs,
+          nowMs
+        );
+      }
+      db.prepare(
+        `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+      ).run(JSON.stringify(nextLogs), userId);
     }
 
     const updatedHero = db
@@ -3847,26 +4458,43 @@ export function resolveQuestChoice(
       throw new AppError(500, 'Этап задания не найден.');
     }
 
-    if (stage.requiredLocationId && hero.location_id !== stage.requiredLocationId) {
+    if (stage.requiredSkirmishComplete && !progress.skirmish_completed) {
+      throw new AppError(
+        400,
+        quest.skirmishChallenge
+          ? `Сначала одержите победу в стычке «${quest.skirmishChallenge.title}».`
+          : 'Сначала одержите победу в сюжетной стычке.'
+      );
+    }
+
+    const placements = getUserNpcPlacements(db, userId);
+    const effectiveNpcId =
+      stage.requiredNpcId ?? (!stage.requiredLocationId ? quest.npcId : undefined);
+    const effectiveLocId =
+      stage.requiredLocationId ?? (!effectiveNpcId ? quest.locationId : undefined);
+
+    if (effectiveLocId && hero.location_id !== effectiveLocId) {
       const stageLocName =
-        world.getLocationByIdStrict(stage.requiredLocationId)?.name ?? stage.requiredLocationId;
+        world.getLocationByIdStrict(effectiveLocId)?.name ?? effectiveLocId;
       throw new AppError(
         400,
         `Чтобы сделать этот выбор, перейдите в локацию «${stageLocName}».`
       );
     }
 
-    const placements = getUserNpcPlacements(db, userId);
-    if (stage.requiredNpcId) {
-      const reqNpc = world.npcMap[stage.requiredNpcId];
-      const reqNpcLoc = resolveEffectiveNpcLocation(world, placements, stage.requiredNpcId);
-      const expectedLocId = reqNpcLoc?.locationId ?? reqNpc?.locationId;
-      if (reqNpc && expectedLocId && hero.location_id !== expectedLocId) {
+    if (effectiveNpcId && !isCompanionInParty(db, userId, effectiveNpcId)) {
+      const reqNpc = world.npcMap[effectiveNpcId];
+      const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
+      const reqNpcLoc = resolveEffectiveNpcLocation(world, placements, effectiveNpcId, npcRuntime);
+      const expectedLocId = reqNpcLoc?.locationId ?? reqNpc?.locationId ?? quest.locationId;
+      if (expectedLocId && hero.location_id !== expectedLocId) {
         const npcLocName =
           world.getLocationByIdStrict(expectedLocId)?.name ?? expectedLocId;
         throw new AppError(
           400,
-          `Этот выбор делается у «${reqNpc.name}» в локации «${npcLocName}».`
+          reqNpc
+            ? `Этот выбор делается у «${reqNpc.name}» в локации «${npcLocName}».`
+            : `Чтобы сделать этот выбор, перейдите в локацию «${npcLocName}».`
         );
       }
     }
@@ -3887,6 +4515,12 @@ export function resolveQuestChoice(
       hero.level,
       currentHeldTalismans
     );
+    if (stage.requiredFatigueZero && !progress.rested_to_zero && beforeState.currentFatigue > 0) {
+      throw new AppError(
+        400,
+        `Сначала полностью отдохните до 0 усталости (сейчас ${beforeState.currentFatigue}/${beforeState.stats.maxFatigue}). Поспите в городе или замке либо используйте припасы.`
+      );
+    }
     requireNotExhausted(beforeState.currentFatigue, beforeState.stats.maxFatigue);
     const { classInfo, stats } = beforeState;
     const spentFatigue = addFatigue(beforeState.currentFatigue, settings.quest_cost, stats.maxFatigue);
@@ -3943,7 +4577,7 @@ export function resolveQuestChoice(
 
     const choiceNpcMoves = passed ? choice.npcMovesOnSuccess : choice.npcMovesOnFailure;
     if (choiceNpcMoves?.length) {
-      logs = applyQuestNpcMovesInTx(db, userId, world, choiceNpcMoves, quest.id, logs);
+      logs = applyQuestNpcMovesInTx(db, userId, world, choiceNpcMoves, quest.id, logs, nowMs);
     }
 
     if (nextStageId && quest.stages[nextStageId]) {
@@ -3962,7 +4596,8 @@ export function resolveQuestChoice(
           world,
           nextStageDef.npcMovesOnEnter,
           quest.id,
-          logs
+          logs,
+          nowMs
         );
       }
 
@@ -3979,15 +4614,23 @@ export function resolveQuestChoice(
         );
       }
 
+      const teleportLocationId =
+        passed &&
+        choice.teleportHeroLocationIdOnSuccess &&
+        world.getLocationByIdStrict(choice.teleportHeroLocationIdOnSuccess)
+          ? choice.teleportHeroLocationIdOnSuccess
+          : hero.location_id;
+
       db.prepare(
         `UPDATE idle_rpg_heroes
-         SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, updated_at = datetime('now')
+         SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
         nextHp,
         spentFatigue,
         serializeFatigueBuffs(beforeState.activeBuffs),
         JSON.stringify(logs),
+        teleportLocationId,
         userId
       );
     } else {
@@ -4193,23 +4836,143 @@ export function resolveQuestChoice(
       }
 
       if (quest.npcMovesOnComplete?.length) {
-        logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnComplete, quest.id, logs);
+        logs = applyQuestNpcMovesInTx(db, userId, world, quest.npcMovesOnComplete, quest.id, logs, nowMs);
+      }
+
+      const autoRecruitedCompanions: { npc_id: string; name: string }[] = [];
+      const unlockedRecruitCompanions: { npc_id: string; name: string }[] = [];
+      if (quest.autoRecruitNpcIdsOnComplete?.length) {
+        const existingCompanions = db
+          .prepare(
+            `SELECT user_id, npc_id, slot_index, hp, recruited_at, updated_at
+             FROM idle_rpg_companions
+             WHERE user_id = ?
+             ORDER BY slot_index ASC`
+          )
+          .all(userId) as CompanionRow[];
+        const usedSlots = new Set(existingCompanions.map((c) => c.slot_index));
+
+        for (const recruitNpcId of quest.autoRecruitNpcIdsOnComplete) {
+          const targetNpc = world.npcMap[recruitNpcId];
+          if (!targetNpc) continue;
+          if (existingCompanions.some((c) => c.npc_id === targetNpc.id)) continue;
+
+          if (existingCompanions.length < MAX_PARTY_COMPANIONS) {
+            let freeSlot = 0;
+            while (usedSlots.has(freeSlot) && freeSlot < MAX_PARTY_COMPANIONS) {
+              freeSlot += 1;
+            }
+            const defaultTemplates = targetNpc.equippedIds
+              .map((id) => world.getEquipmentById(id))
+              .filter((t): t is EquipmentTemplate => Boolean(t));
+            const rawCompComputed = computeHeroStats(
+              lv.level,
+              defaultTemplates,
+              null,
+              [],
+              settings.base_fatigue,
+              0
+            );
+            const initialCompHp = Math.max(40, Math.round(rawCompComputed.stats.maxHp * 0.85));
+
+            db.prepare(
+              `INSERT INTO idle_rpg_companions (user_id, npc_id, slot_index, hp)
+               VALUES (?, ?, ?, ?)`
+            ).run(userId, targetNpc.id, freeSlot, initialCompHp);
+
+            usedSlots.add(freeSlot);
+            existingCompanions.push({
+              user_id: userId,
+              npc_id: targetNpc.id,
+              slot_index: freeSlot,
+              hp: initialCompHp,
+              recruited_at: '',
+              updated_at: '',
+            });
+            autoRecruitedCompanions.push({ npc_id: targetNpc.id, name: targetNpc.name });
+            logs = appendLog(
+              logs,
+              'buff',
+              `«${targetNpc.name}» присоединился к вашему отряду! Теперь он путешествует и сражается рядом с вами.`
+            );
+          } else {
+            unlockedRecruitCompanions.push({ npc_id: targetNpc.id, name: targetNpc.name });
+            logs = appendLog(
+              logs,
+              'quest',
+              `«${targetNpc.name}» готов присоединиться к отряду! Освободите место и пригласите его через «Взять в отряд».`
+            );
+          }
+        }
+      }
+
+      const autoNext = syncAutoAcceptedQuestsInTx(
+        db,
+        userId,
+        world,
+        hero.location_id,
+        logs,
+        nowMs
+      );
+      logs = autoNext.logs;
+
+      let finalLevel = lv.level;
+      let finalXp = lv.xp;
+      let finalGoldValue = hero.gold + goldGained;
+      let finalHp = nextHp;
+      let finalFatigue = nextFatigue;
+      let finalLeveledUp = leveledUp;
+      const finalRpgItemsAwarded = quest.postCompleteHeroReset?.clearUnequippedInventory
+        ? []
+        : rpgItemsAwarded;
+
+      if (quest.postCompleteHeroReset) {
+        const resetCfg = quest.postCompleteHeroReset;
+        if (resetCfg.clearUnequippedInventory) {
+          db.prepare(
+            `DELETE FROM idle_rpg_inventory
+             WHERE user_id = ? AND equipped_slot IS NULL AND companion_npc_id IS NULL`
+          ).run(userId);
+        }
+        if (typeof resetCfg.setLevel === 'number') {
+          finalLevel = Math.max(1, Math.floor(resetCfg.setLevel));
+          finalXp = 0;
+          finalLeveledUp = finalLevel > hero.level;
+          const resetComputed = computeHeroStats(
+            finalLevel,
+            getEquippedTemplates(inventory),
+            activeBackstoryId,
+            nextHeldTalismans,
+            settings.base_fatigue,
+            beforeState.buffBonus
+          );
+          finalHp = resetComputed.stats.maxHp;
+          finalFatigue = Math.min(spentFatigue, resetComputed.stats.maxFatigue);
+        }
+        if (typeof resetCfg.setGold === 'number') {
+          finalGoldValue = Math.max(0, Math.floor(resetCfg.setGold));
+        }
+        logs = appendLog(
+          logs,
+          'system',
+          `После пробуждения: инвентарь очищен (надетая экипировка сохранена), уровень установлен на ${finalLevel}, золото — ${finalGoldValue} з.`
+        );
       }
 
       db.prepare(
         `UPDATE idle_rpg_heroes
-         SET level = ?, xp = ?, hp = ?, fatigue = ?, fatigue_buffs_json = ?, gold = gold + ?,
+         SET level = ?, xp = ?, hp = ?, fatigue = ?, fatigue_buffs_json = ?, gold = ?,
              quests_completed_count = quests_completed_count + 1,
              held_talismans_json = ?, vaulted_talismans_json = ?,
              log_json = ?, updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
-        lv.level,
-        lv.xp,
-        nextHp,
-        nextFatigue,
+        finalLevel,
+        finalXp,
+        finalHp,
+        finalFatigue,
         serializeFatigueBuffs(beforeState.activeBuffs),
-        goldGained,
+        finalGoldValue,
         JSON.stringify(nextHeldTalismans),
         JSON.stringify(nextVaultedTalismans),
         JSON.stringify(logs),
@@ -4223,13 +4986,19 @@ export function resolveQuestChoice(
         gold_gained: goldGained,
         site_coins_awarded: siteCoinsAwarded,
         site_coins_capped: siteCoinsCapped,
-        leveled_up: leveledUp,
-        new_level: lv.level,
-        rpg_items_awarded: rpgItemsAwarded,
+        leveled_up: finalLeveledUp,
+        new_level: finalLevel,
+        rpg_items_awarded: finalRpgItemsAwarded,
         site_item_awarded: siteItemAwarded,
         outcome,
         talisman_granted: talismanGranted,
         talisman_submitted: talismanSubmitted,
+        ...(autoRecruitedCompanions.length > 0
+          ? { auto_recruited_companions: autoRecruitedCompanions }
+          : {}),
+        ...(unlockedRecruitCompanions.length > 0
+          ? { unlocked_recruit_companions: unlockedRecruitCompanions }
+          : {}),
       };
     }
 
@@ -4574,5 +5343,769 @@ export function getTavernPatrons(
     total_other_players: rows.length,
   };
 }
+
+// ============================================================================
+// CASTLE GAMBLING — SERVER-AUTHORITATIVE BLACKJACK VS. CROUPIER "СНЕЖОК"
+// ============================================================================
+
+const CASTLE_BLACKJACK_MIN_BET = 10;
+const CASTLE_BLACKJACK_MAX_BET = 5000;
+const BLACKJACK_SUITS: readonly BlackjackSuit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
+const BLACKJACK_RANKS: readonly BlackjackRank[] = [
+  'A',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  'J',
+  'Q',
+  'K',
+];
+
+interface ServerBlackjackSession {
+  shoe: BlackjackCardDTO[];
+  handId: string | null;
+  status: 'idle' | 'player_turn' | 'resolved';
+  bet: number;
+  playerCards: BlackjackCardDTO[];
+  dealerCards: BlackjackCardDTO[];
+  outcome: BlackjackOutcome;
+  payout: number;
+  netDelta: number;
+  handsPlayed: number;
+  handsWon: number;
+  netSessionGold: number;
+  cardSeq: number;
+}
+
+const castleBlackjackSessions = new Map<number, ServerBlackjackSession>();
+
+function buildShuffledBlackjackShoe(decks = 6, startSeq = 1): {
+  cards: BlackjackCardDTO[];
+  nextSeq: number;
+} {
+  const cards: BlackjackCardDTO[] = [];
+  let seq = startSeq;
+  for (let d = 0; d < decks; d += 1) {
+    for (const suit of BLACKJACK_SUITS) {
+      for (const rank of BLACKJACK_RANKS) {
+        cards.push({ id: `bj_${seq}`, suit, rank });
+        seq += 1;
+      }
+    }
+  }
+  for (let i = cards.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(i + 1);
+    const tmp = cards[i];
+    cards[i] = cards[j];
+    cards[j] = tmp;
+  }
+  return { cards, nextSeq: seq };
+}
+
+function getOrCreateBlackjackSession(userId: number): ServerBlackjackSession {
+  let session = castleBlackjackSessions.get(userId);
+  if (!session) {
+    const built = buildShuffledBlackjackShoe(6, 1);
+    session = {
+      shoe: built.cards,
+      handId: null,
+      status: 'idle',
+      bet: 0,
+      playerCards: [],
+      dealerCards: [],
+      outcome: null,
+      payout: 0,
+      netDelta: 0,
+      handsPlayed: 0,
+      handsWon: 0,
+      netSessionGold: 0,
+      cardSeq: built.nextSeq,
+    };
+    castleBlackjackSessions.set(userId, session);
+  }
+  return session;
+}
+
+function drawShoeCard(session: ServerBlackjackSession): BlackjackCardDTO {
+  if (session.shoe.length < 30) {
+    const rebuilt = buildShuffledBlackjackShoe(6, session.cardSeq);
+    session.shoe = rebuilt.cards;
+    session.cardSeq = rebuilt.nextSeq;
+  }
+  const card = session.shoe.pop();
+  if (!card) {
+    const rebuilt = buildShuffledBlackjackShoe(6, session.cardSeq);
+    session.shoe = rebuilt.cards;
+    session.cardSeq = rebuilt.nextSeq;
+    return session.shoe.pop()!;
+  }
+  return card;
+}
+
+function evaluateBlackjackHand(cards: readonly BlackjackCardDTO[]): {
+  total: number;
+  soft: boolean;
+  isNatural: boolean;
+} {
+  let total = 0;
+  let aces = 0;
+  for (const c of cards) {
+    if (c.rank === 'A') {
+      total += 11;
+      aces += 1;
+    } else if (c.rank === 'K' || c.rank === 'Q' || c.rank === 'J') {
+      total += 10;
+    } else {
+      total += Number(c.rank);
+    }
+  }
+  while (total > 21 && aces > 0) {
+    total -= 10;
+    aces -= 1;
+  }
+  return {
+    total,
+    soft: aces > 0,
+    isNatural: cards.length === 2 && total === 21,
+  };
+}
+
+function toBlackjackHandDto(
+  session: ServerBlackjackSession,
+  heroGold: number
+): CastleBlackjackHandDTO {
+  const playerEval = evaluateBlackjackHand(session.playerCards);
+  const hideHoleCard = session.status === 'player_turn' && session.dealerCards.length >= 2;
+  const visibleDealerCards: BlackjackCardDTO[] = session.dealerCards.map((card, idx) =>
+    hideHoleCard && idx === 1
+      ? { id: card.id, suit: 'spades', rank: 'A', hidden: true }
+      : { id: card.id, suit: card.suit, rank: card.rank, hidden: false }
+  );
+  const dealerEval = hideHoleCard
+    ? evaluateBlackjackHand(session.dealerCards.slice(0, 1))
+    : evaluateBlackjackHand(session.dealerCards);
+
+  const isPlayerTurn = session.status === 'player_turn';
+  return {
+    hand_id: session.handId,
+    status: session.status,
+    bet: session.bet,
+    player_cards: session.playerCards.map((c) => ({ ...c, hidden: false })),
+    dealer_cards: visibleDealerCards,
+    player_total: playerEval.total,
+    player_soft: playerEval.soft,
+    dealer_total: dealerEval.total,
+    dealer_soft: dealerEval.soft,
+    can_hit: isPlayerTurn && playerEval.total < 21,
+    can_stand: isPlayerTurn,
+    can_double:
+      isPlayerTurn &&
+      session.playerCards.length === 2 &&
+      session.bet > 0 &&
+      heroGold >= session.bet,
+    outcome: session.outcome,
+    payout: session.payout,
+    net_delta: session.netDelta,
+    min_bet: CASTLE_BLACKJACK_MIN_BET,
+    max_bet: CASTLE_BLACKJACK_MAX_BET,
+    hands_played: session.handsPlayed,
+    hands_won: session.handsWon,
+    net_session_gold: session.netSessionGold,
+  };
+}
+
+function finalizeBlackjackRoundInTx(
+  db: AppDatabase,
+  userId: number,
+  hero: HeroRow,
+  session: ServerBlackjackSession,
+  nowMs: number
+): HeroRow {
+  const playerEval = evaluateBlackjackHand(session.playerCards);
+  let dealerEval = evaluateBlackjackHand(session.dealerCards);
+
+  // If player hasn't busted and doesn't already have a settled natural blackjack, dealer draws to 17
+  if (playerEval.total <= 21 && !(playerEval.isNatural && session.playerCards.length === 2)) {
+    while (dealerEval.total < 17) {
+      session.dealerCards.push(drawShoeCard(session));
+      dealerEval = evaluateBlackjackHand(session.dealerCards);
+    }
+  }
+
+  let outcome: Exclude<BlackjackOutcome, null>;
+  let payout = 0;
+
+  if (playerEval.total > 21) {
+    outcome = 'bust';
+    payout = 0;
+  } else if (playerEval.isNatural && !dealerEval.isNatural) {
+    outcome = 'blackjack';
+    payout = Math.floor(session.bet * 2.5);
+  } else if (dealerEval.isNatural && !playerEval.isNatural) {
+    outcome = 'lose';
+    payout = 0;
+  } else if (dealerEval.total > 21) {
+    outcome = 'dealer_bust';
+    payout = session.bet * 2;
+  } else if (playerEval.total > dealerEval.total) {
+    outcome = 'win';
+    payout = session.bet * 2;
+  } else if (playerEval.total < dealerEval.total) {
+    outcome = 'lose';
+    payout = 0;
+  } else {
+    outcome = 'push';
+    payout = session.bet;
+  }
+
+  const netDelta = payout - session.bet;
+  session.status = 'resolved';
+  session.outcome = outcome;
+  session.payout = payout;
+  session.netDelta = netDelta;
+  session.handsPlayed += 1;
+  if (outcome === 'blackjack' || outcome === 'win' || outcome === 'dealer_bust') {
+    session.handsWon += 1;
+  }
+  session.netSessionGold += netDelta;
+
+  let nextGold = hero.gold;
+  const nowIso = new Date(nowMs).toISOString();
+  if (payout > 0) {
+    nextGold = hero.gold + payout;
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET gold = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(nextGold, userId);
+  }
+
+  return {
+    ...hero,
+    gold: nextGold,
+    updated_at: nowIso,
+  };
+}
+
+export function getCastleBlackjackState(
+  db: AppDatabase,
+  userId: number,
+  nowMs = Date.now()
+): CastleBlackjackResponseDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    const session = getOrCreateBlackjackSession(userId);
+    return {
+      hand: toBlackjackHandDto(session, hero.gold),
+      state: buildStateDto(db, hero, nowMs, null),
+    };
+  });
+  return tx.immediate();
+}
+
+export function dealCastleBlackjackHand(
+  db: AppDatabase,
+  userId: number,
+  rawBet: unknown,
+  nowMs = Date.now()
+): CastleBlackjackResponseDTO {
+  const bet = typeof rawBet === 'number' ? rawBet : Number(rawBet);
+  if (
+    !Number.isFinite(bet) ||
+    !Number.isInteger(bet) ||
+    bet < CASTLE_BLACKJACK_MIN_BET ||
+    bet > CASTLE_BLACKJACK_MAX_BET
+  ) {
+    throw new AppError(
+      400,
+      `Ставка должна быть целым числом от ${CASTLE_BLACKJACK_MIN_BET} до ${CASTLE_BLACKJACK_MAX_BET} золота.`
+    );
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    if (hero.location_id !== 'player_castle') {
+      throw new AppError(400, 'Сыграть в блэкджек со Снежком можно только в вашем замке.');
+    }
+    if (hero.active_combat_json) {
+      throw new AppError(400, 'Завершите бой, прежде чем садиться за карточный стол.');
+    }
+
+    const session = getOrCreateBlackjackSession(userId);
+    if (session.status === 'player_turn') {
+      throw new AppError(400, 'Сначала завершите текущую раздачу.');
+    }
+    if (hero.gold < bet) {
+      throw new AppError(400, 'Недостаточно золота для этой ставки.');
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    let updatedHero: HeroRow = {
+      ...hero,
+      gold: hero.gold - bet,
+      updated_at: nowIso,
+    };
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET gold = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(updatedHero.gold, userId);
+
+    session.handId = `hand_${nowMs}_${crypto.randomInt(100000)}`;
+    session.status = 'player_turn';
+    session.bet = bet;
+    session.outcome = null;
+    session.payout = 0;
+    session.netDelta = -bet;
+    session.playerCards = [drawShoeCard(session), drawShoeCard(session)];
+    session.dealerCards = [drawShoeCard(session), drawShoeCard(session)];
+
+    const playerEval = evaluateBlackjackHand(session.playerCards);
+    const dealerEval = evaluateBlackjackHand(session.dealerCards);
+
+    // Resolve natural 21 immediately
+    if (playerEval.isNatural || dealerEval.isNatural) {
+      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+    }
+
+    return {
+      hand: toBlackjackHandDto(session, updatedHero.gold),
+      state: buildStateDto(db, updatedHero, nowMs, null),
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function actCastleBlackjackHand(
+  db: AppDatabase,
+  userId: number,
+  rawAction: unknown,
+  nowMs = Date.now()
+): CastleBlackjackResponseDTO {
+  if (rawAction !== 'hit' && rawAction !== 'stand' && rawAction !== 'double') {
+    throw new AppError(400, 'Неизвестное действие за карточным столом.');
+  }
+  const action: CastleBlackjackAction = rawAction;
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    if (hero.location_id !== 'player_castle') {
+      throw new AppError(400, 'Карточный стол доступен только в вашем замке.');
+    }
+
+    const session = getOrCreateBlackjackSession(userId);
+    if (session.status !== 'player_turn') {
+      throw new AppError(400, 'Сейчас нет активной раздачи — сделайте ставку.');
+    }
+
+    let updatedHero = hero;
+
+    if (action === 'hit') {
+      session.playerCards.push(drawShoeCard(session));
+      const evalNow = evaluateBlackjackHand(session.playerCards);
+      if (evalNow.total >= 21) {
+        updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      }
+    } else if (action === 'double') {
+      if (session.playerCards.length !== 2) {
+        throw new AppError(400, 'Удвоить ставку можно только при первых двух картах.');
+      }
+      if (updatedHero.gold < session.bet) {
+        throw new AppError(400, 'Недостаточно золота для удвоения ставки.');
+      }
+      const extraBet = session.bet;
+      updatedHero = {
+        ...updatedHero,
+        gold: updatedHero.gold - extraBet,
+        updated_at: new Date(nowMs).toISOString(),
+      };
+      db.prepare(
+        `UPDATE idle_rpg_heroes SET gold = ?, updated_at = datetime('now') WHERE user_id = ?`
+      ).run(updatedHero.gold, userId);
+      session.bet += extraBet;
+      session.netDelta = -session.bet;
+      session.playerCards.push(drawShoeCard(session));
+      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+    } else {
+      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+    }
+
+    return {
+      hand: toBlackjackHandDto(session, updatedHero.gold),
+      state: buildStateDto(db, updatedHero, nowMs, null),
+    };
+  });
+
+  return tx.immediate();
+}
+
+// ============================================================================
+// Castle Sequential Room Construction & Materials Warehouse
+// ============================================================================
+
+interface CastleMaterialsRow {
+  user_id: number;
+  wood: number;
+  metal: number;
+  stone: number;
+  luxury: number;
+  updated_at: string;
+}
+
+interface CastleRoomRow {
+  user_id: number;
+  room_id: string;
+  status: 'building' | 'built';
+  started_at_ms: number | null;
+  completes_at_ms: number | null;
+  built_at: string | null;
+  updated_at: string;
+}
+
+function getOrCreateCastleMaterialsStock(
+  db: AppDatabase,
+  userId: number
+): CastleMaterialsStockDTO {
+  db.prepare(
+    `INSERT OR IGNORE INTO idle_rpg_castle_materials (user_id, wood, metal, stone, luxury, updated_at)
+     VALUES (?, 0, 0, 0, 0, datetime('now'))`
+  ).run(userId);
+
+  const row = db
+    .prepare(
+      'SELECT user_id, wood, metal, stone, luxury, updated_at FROM idle_rpg_castle_materials WHERE user_id = ?'
+    )
+    .get(userId) as CastleMaterialsRow | undefined;
+
+  return {
+    wood: Math.max(0, Number(row?.wood ?? 0)),
+    metal: Math.max(0, Number(row?.metal ?? 0)),
+    stone: Math.max(0, Number(row?.stone ?? 0)),
+    luxury: Math.max(0, Number(row?.luxury ?? 0)),
+  };
+}
+
+function finalizeCompletedCastleRooms(
+  db: AppDatabase,
+  userId: number,
+  nowMs: number
+): string[] {
+  const readyRows = db
+    .prepare(
+      `SELECT room_id FROM idle_rpg_castle_rooms
+       WHERE user_id = ? AND status = 'building' AND completes_at_ms IS NOT NULL AND completes_at_ms <= ?`
+    )
+    .all(userId, nowMs) as Array<{ room_id: string }>;
+
+  if (readyRows.length === 0) return [];
+
+  const updateStmt = db.prepare(
+    `UPDATE idle_rpg_castle_rooms
+     SET status = 'built', built_at = COALESCE(built_at, datetime('now')), updated_at = datetime('now')
+     WHERE user_id = ? AND room_id = ? AND status = 'building'`
+  );
+
+  const newlyCompleted: string[] = [];
+  for (const row of readyRows) {
+    if (!isCastleBuildableRoomId(row.room_id)) continue;
+    const result = updateStmt.run(userId, row.room_id);
+    if (result.changes > 0) {
+      newlyCompleted.push(row.room_id);
+    }
+  }
+  return newlyCompleted;
+}
+
+function syncAndBuildCastleState(
+  db: AppDatabase,
+  userId: number,
+  nowMs: number
+): CastleConstructionStateDTO {
+  const materials = getOrCreateCastleMaterialsStock(db, userId);
+  finalizeCompletedCastleRooms(db, userId, nowMs);
+
+  const roomRows = db
+    .prepare(
+      `SELECT user_id, room_id, status, started_at_ms, completes_at_ms, built_at, updated_at
+       FROM idle_rpg_castle_rooms
+       WHERE user_id = ?`
+    )
+    .all(userId) as CastleRoomRow[];
+
+  const rowMap = new Map<string, CastleRoomRow>();
+  for (const r of roomRows) {
+    if (isCastleBuildableRoomId(r.room_id)) {
+      rowMap.set(r.room_id, r);
+    }
+  }
+
+  const builtRoomIds: string[] = [];
+  let activeBuild: CastleActiveBuildDTO | null = null;
+
+  for (const bp of CASTLE_CONSTRUCTION_BLUEPRINTS) {
+    const row = rowMap.get(bp.roomId);
+    if (row?.status === 'built') {
+      builtRoomIds.push(bp.roomId);
+    } else if (row?.status === 'building' && row.started_at_ms != null && row.completes_at_ms != null) {
+      const remainingMs = Math.max(0, row.completes_at_ms - nowMs);
+      const durationMs = Math.max(1000, row.completes_at_ms - row.started_at_ms);
+      if (!activeBuild) {
+        activeBuild = {
+          room_id: bp.roomId,
+          started_at_ms: row.started_at_ms,
+          completes_at_ms: row.completes_at_ms,
+          remaining_ms: remainingMs,
+          duration_ms: durationMs,
+        };
+      }
+    }
+  }
+
+  const builtSet = new Set<string>(builtRoomIds);
+  const rooms: CastleRoomProgressDTO[] = CASTLE_CONSTRUCTION_BLUEPRINTS.map((bp) => {
+    const row = rowMap.get(bp.roomId);
+    let status: CastleRoomConstructionStatus;
+    let startedAtMs: number | null = null;
+    let completesAtMs: number | null = null;
+    let remainingMs = 0;
+    let builtAt: string | null = null;
+
+    if (row?.status === 'built') {
+      status = 'built';
+      startedAtMs = row.started_at_ms;
+      completesAtMs = row.completes_at_ms;
+      builtAt = row.built_at;
+    } else if (row?.status === 'building' && row.completes_at_ms != null) {
+      status = 'building';
+      startedAtMs = row.started_at_ms;
+      completesAtMs = row.completes_at_ms;
+      remainingMs = Math.max(0, row.completes_at_ms - nowMs);
+    } else if (!bp.prerequisiteRoomId || builtSet.has(bp.prerequisiteRoomId)) {
+      status = 'available';
+    } else {
+      status = 'locked';
+    }
+
+    return {
+      room_id: bp.roomId,
+      status,
+      started_at_ms: startedAtMs,
+      completes_at_ms: completesAtMs,
+      remaining_ms: remainingMs,
+      built_at: builtAt,
+    };
+  });
+
+  const unlockedRoomIds = [...CASTLE_INITIAL_UNLOCKED_ROOM_IDS, ...builtRoomIds];
+
+  return {
+    materials,
+    unlocked_room_ids: unlockedRoomIds,
+    built_room_ids: builtRoomIds,
+    rooms,
+    active_build: activeBuild,
+  };
+}
+
+export function startCastleRoomConstruction(
+  db: AppDatabase,
+  userId: number,
+  rawRoomId: unknown,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  if (!isCastleBuildableRoomId(rawRoomId)) {
+    throw new AppError(400, 'Неизвестная комната замка для строительства.');
+  }
+  const blueprint = getCastleRoomBlueprint(rawRoomId);
+  if (!blueprint) {
+    throw new AppError(400, 'Неизвестная комната замка для строительства.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    if (hero.location_id !== 'player_castle') {
+      throw new AppError(400, 'Начинать строительство можно только находясь в своём замке.');
+    }
+
+    const justCompleted = finalizeCompletedCastleRooms(db, userId, nowMs);
+    let logs = parseLog(hero.log_json);
+    for (const doneId of justCompleted) {
+      const doneBp = getCastleRoomBlueprint(doneId);
+      if (doneBp) {
+        logs = appendLog(
+          logs,
+          'quest',
+          `Строительство завершено! Комната «${doneBp.name}» в замке теперь открыта.`
+        );
+      }
+    }
+
+    const materials = getOrCreateCastleMaterialsStock(db, userId);
+
+    const existingRows = db
+      .prepare('SELECT room_id, status, completes_at_ms FROM idle_rpg_castle_rooms WHERE user_id = ?')
+      .all(userId) as Array<{ room_id: string; status: string; completes_at_ms: number | null }>;
+
+    const targetRow = existingRows.find((r) => r.room_id === blueprint.roomId);
+    if (targetRow?.status === 'built') {
+      throw new AppError(400, `Комната «${blueprint.name}» уже построена.`);
+    }
+    if (targetRow?.status === 'building') {
+      throw new AppError(400, `Комната «${blueprint.name}» уже строится.`);
+    }
+
+    const otherBuilding = existingRows.find((r) => r.status === 'building');
+    if (otherBuilding) {
+      const otherBp = getCastleRoomBlueprint(otherBuilding.room_id);
+      throw new AppError(
+        400,
+        otherBp
+          ? `Сначала дождитесь завершения строительства комнаты «${otherBp.name}».`
+          : 'Сейчас в замке уже идёт строительство другой комнаты.'
+      );
+    }
+
+    if (blueprint.prerequisiteRoomId) {
+      const prereqDone = existingRows.some(
+        (r) => r.room_id === blueprint.prerequisiteRoomId && r.status === 'built'
+      );
+      if (!prereqDone) {
+        const prereqBp = getCastleRoomBlueprint(blueprint.prerequisiteRoomId);
+        throw new AppError(
+          400,
+          prereqBp
+            ? `Сначала необходимо построить комнату «${prereqBp.name}».`
+            : 'Не выполнены требования по предыдущей комнате.'
+        );
+      }
+    }
+
+    if (hero.level < blueprint.minHeroLevel) {
+      throw new AppError(
+        400,
+        `Для строительства комнаты «${blueprint.name}» требуется ${blueprint.minHeroLevel}-й уровень героя.`
+      );
+    }
+
+    if (hero.gold < blueprint.goldCost) {
+      throw new AppError(
+        400,
+        `Недостаточно золота: нужно ${blueprint.goldCost} зол., в наличии ${hero.gold} зол.`
+      );
+    }
+
+    for (const matId of CASTLE_MATERIAL_IDS) {
+      const required = blueprint.materials[matId];
+      if (required > 0 && materials[matId] < required) {
+        const meta = CASTLE_MATERIAL_META[matId];
+        throw new AppError(
+          400,
+          `Недостаточно ресурса «${meta.name}»: нужно ${required}, на складе замка ${materials[matId]}.`
+        );
+      }
+    }
+
+    const nextGold = hero.gold - blueprint.goldCost;
+    const nextWood = materials.wood - blueprint.materials.wood;
+    const nextMetal = materials.metal - blueprint.materials.metal;
+    const nextStone = materials.stone - blueprint.materials.stone;
+    const nextLuxury = materials.luxury - blueprint.materials.luxury;
+
+    db.prepare(
+      `UPDATE idle_rpg_castle_materials
+       SET wood = ?, metal = ?, stone = ?, luxury = ?, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(nextWood, nextMetal, nextStone, nextLuxury, userId);
+
+    const startedAtMs = nowMs;
+    const completesAtMs = nowMs + blueprint.buildDurationSeconds * 1000;
+
+    db.prepare(
+      `INSERT INTO idle_rpg_castle_rooms (user_id, room_id, status, started_at_ms, completes_at_ms, built_at, updated_at)
+       VALUES (?, ?, 'building', ?, ?, NULL, datetime('now'))
+       ON CONFLICT(user_id, room_id) DO UPDATE SET
+         status = 'building',
+         started_at_ms = excluded.started_at_ms,
+         completes_at_ms = excluded.completes_at_ms,
+         built_at = NULL,
+         updated_at = datetime('now')`
+    ).run(userId, blueprint.roomId, startedAtMs, completesAtMs);
+
+    logs = appendLog(
+      logs,
+      'quest',
+      `Начато строительство комнаты «${blueprint.name}» (${formatCastleDurationLabel(blueprint.buildDurationSeconds)}).`
+    );
+
+    const updatedHero: HeroRow = {
+      ...hero,
+      gold: nextGold,
+      log_json: JSON.stringify(logs),
+      updated_at: new Date(nowMs).toISOString(),
+    };
+
+    db.prepare(
+      `UPDATE idle_rpg_heroes SET gold = ?, log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+    ).run(updatedHero.gold, updatedHero.log_json, userId);
+
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
+export function syncCastleConstruction(
+  db: AppDatabase,
+  userId: number,
+  nowMs = Date.now()
+): IdleRpgStateDTO {
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+
+    const newlyCompleted = finalizeCompletedCastleRooms(db, userId, nowMs);
+    let updatedHero = hero;
+
+    if (newlyCompleted.length > 0) {
+      let logs = parseLog(hero.log_json);
+      for (const doneId of newlyCompleted) {
+        const doneBp = getCastleRoomBlueprint(doneId);
+        if (doneBp) {
+          logs = appendLog(
+            logs,
+            'quest',
+            `Строительство завершено! Комната «${doneBp.name}» в замке теперь открыта.`
+          );
+        }
+      }
+      updatedHero = {
+        ...hero,
+        log_json: JSON.stringify(logs),
+        updated_at: new Date(nowMs).toISOString(),
+      };
+      db.prepare(
+        `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
+      ).run(updatedHero.log_json, userId);
+    }
+
+    return buildStateDto(db, updatedHero, nowMs, null);
+  });
+
+  return tx.immediate();
+}
+
 
 

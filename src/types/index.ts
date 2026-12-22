@@ -8,7 +8,15 @@ export * from './idleRpg';
 
 export type UserRole = 'user' | 'premium' | 'admin';
 
-export type TitleCategory = 'movie' | 'series' | 'cartoon' | 'anime' | 'game' | 'other';
+export type TitleCategory =
+  | 'movie'
+  | 'series'
+  | 'cartoon'
+  | 'anime'
+  | 'game'
+  | 'manga'
+  | 'comic'
+  | 'other';
 
 export type RequestStatus = 'pending' | 'approved' | 'rejected';
 
@@ -69,6 +77,8 @@ export interface TitleDTO {
   id: number;
   tmdb_id: number | null;
   igdb_id?: number | null;
+  mangadex_id?: string | null;
+  comicvine_id?: number | null;
   media_type: string;
   name: string;
   original_name: string | null;
@@ -81,6 +91,14 @@ export interface TitleDTO {
   imdb_id: string | null;
   igdb_url?: string | null;
   steam_url?: string | null;
+  mangadex_url?: string | null;
+  comicvine_url?: string | null;
+  publisher?: string | null;
+  total_issues?: number | null;
+  authors?: string[];
+  last_volume?: string | null;
+  last_chapter?: string | null;
+  publication_status?: string | null;
   genres: string[];
   platforms?: string[];
   seasons: TitleSeasonDTO[];
@@ -118,6 +136,38 @@ export interface IgdbSearchResultDTO {
   steam_url: string | null;
 }
 
+export interface MangaDexSearchResultDTO {
+  mangadex_id: string;
+  media_type: 'manga';
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  genres: string[];
+  authors: string[];
+  publication_status: string | null;
+  content_rating: string | null;
+  last_volume: string | null;
+  last_chapter: string | null;
+  mangadex_url: string;
+}
+
+export interface ComicVineSearchResultDTO {
+  comicvine_id: number;
+  media_type: 'comic';
+  name: string;
+  original_name: string | null;
+  overview: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  release_date: string | null;
+  publisher: string | null;
+  total_issues: number | null;
+  comicvine_url: string | null;
+}
+
 export function isGameEntry(
   category?: TitleCategory | string | null,
   title?: Pick<TitleDTO, 'media_type' | 'igdb_id'> | null
@@ -126,6 +176,42 @@ export function isGameEntry(
   if (title?.media_type === 'game') return true;
   if (typeof title?.igdb_id === 'number' && title.igdb_id > 0) return true;
   return false;
+}
+
+export function isMangaEntry(
+  category?: TitleCategory | string | null,
+  title?: Pick<TitleDTO, 'media_type' | 'mangadex_id'> | null
+): boolean {
+  if (category === 'manga') return true;
+  if (title?.media_type === 'manga') return true;
+  if (typeof title?.mangadex_id === 'string' && title.mangadex_id.trim().length > 0) return true;
+  return false;
+}
+
+export function isComicEntry(
+  category?: TitleCategory | string | null,
+  title?: Pick<TitleDTO, 'media_type' | 'comicvine_id'> | null
+): boolean {
+  if (category === 'comic') return true;
+  if (title?.media_type === 'comic') return true;
+  if (typeof title?.comicvine_id === 'number' && title.comicvine_id > 0) return true;
+  return false;
+}
+
+export function isReadingEntry(
+  category?: TitleCategory | string | null,
+  title?: Pick<TitleDTO, 'media_type' | 'mangadex_id' | 'comicvine_id'> | null
+): boolean {
+  return isMangaEntry(category, title) || isComicEntry(category, title);
+}
+
+export function getMediaDomainForEntry(
+  category?: TitleCategory | string | null,
+  title?: Pick<TitleDTO, 'media_type' | 'igdb_id' | 'mangadex_id' | 'comicvine_id'> | null
+): WatchedMediaDomain {
+  if (isGameEntry(category, title)) return 'game';
+  if (isReadingEntry(category, title)) return 'reading';
+  return 'video';
 }
 
 export interface TitleRequestDTO {
@@ -200,8 +286,23 @@ export const GAME_STATUS_LABELS: Record<WatchStatus, string> = {
   plan_to_watch: 'Запланировано',
 };
 
-export function getWatchStatusLabel(status: WatchStatus, isGame = false): string {
-  return isGame ? GAME_STATUS_LABELS[status] : WATCH_STATUS_LABELS[status];
+export const READING_STATUS_LABELS: Record<WatchStatus, string> = {
+  watched: 'Прочитано',
+  watching: 'Читаю',
+  plan_to_watch: 'Запланировано',
+};
+
+export function getWatchStatusLabel(
+  status: WatchStatus,
+  domainOrIsGame: boolean | WatchedMediaDomain = false
+): string {
+  if (domainOrIsGame === true || domainOrIsGame === 'game') {
+    return GAME_STATUS_LABELS[status];
+  }
+  if (domainOrIsGame === 'reading') {
+    return READING_STATUS_LABELS[status];
+  }
+  return WATCH_STATUS_LABELS[status];
 }
 
 export interface WatchedReviewRewardSettingsDTO {
@@ -259,7 +360,7 @@ export interface WatchedEntryDTO {
   reward?: WatchedReviewRewardAwardDTO | null;
 }
 
-export type WatchedMediaDomain = 'video' | 'game';
+export type WatchedMediaDomain = 'video' | 'game' | 'reading';
 
 export type WatchedCollectionSortOrder = 'release_asc' | 'release_desc';
 
@@ -569,6 +670,8 @@ export const CATEGORY_LABELS: Record<TitleCategory, string> = {
   cartoon: 'Мультфильмы / Аниме',
   anime: 'Мультфильмы / Аниме',
   game: 'Игры',
+  manga: 'Манга',
+  comic: 'Комиксы',
   other: 'Другое',
 };
 
@@ -607,25 +710,41 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
 
 export const VIDEO_AUCTION_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'anime'];
 export const GAME_AUCTION_CATEGORIES: TitleCategory[] = ['game'];
-export const ALL_AUCTION_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'anime', 'game'];
+export const READING_AUCTION_CATEGORIES: TitleCategory[] = ['manga', 'comic'];
+export const ALL_AUCTION_CATEGORIES: TitleCategory[] = [
+  'movie',
+  'series',
+  'cartoon',
+  'anime',
+  'game',
+  'manga',
+  'comic',
+];
 
 export function getAuctionContentFlags(categories: TitleCategory[]): {
   video: boolean;
   games: boolean;
+  reading: boolean;
 } {
   if (!Array.isArray(categories) || categories.length === 0) {
-    return { video: true, games: true };
+    return { video: true, games: true, reading: true };
   }
   const set = new Set(categories);
   const video = VIDEO_AUCTION_CATEGORIES.some((c) => set.has(c));
   const games = set.has('game');
-  return { video, games };
+  const reading = READING_AUCTION_CATEGORIES.some((c) => set.has(c));
+  return { video, games, reading };
 }
 
-export function buildAuctionCategoriesFromFlags(video: boolean, games: boolean): TitleCategory[] {
+export function buildAuctionCategoriesFromFlags(
+  video: boolean,
+  games: boolean,
+  reading = false
+): TitleCategory[] {
   const result: TitleCategory[] = [];
   if (video) result.push(...VIDEO_AUCTION_CATEGORIES);
   if (games) result.push(...GAME_AUCTION_CATEGORIES);
+  if (reading) result.push(...READING_AUCTION_CATEGORIES);
   return result;
 }
 
@@ -637,7 +756,7 @@ export function isCategoryAllowedInAuction(
     return true;
   }
   const flags = getAuctionContentFlags(auctionCategories);
-  if (flags.video && flags.games) {
+  if (flags.video && flags.games && flags.reading) {
     return true;
   }
   return auctionCategories.includes(category);
@@ -645,17 +764,40 @@ export function isCategoryAllowedInAuction(
 
 export function formatAuctionCategoriesLabel(categories: TitleCategory[]): string {
   if (!Array.isArray(categories) || categories.length === 0) {
-    return 'Видео и Игры';
+    return 'Видео · Игры · Манга и комиксы';
   }
   const set = new Set(categories);
   const hasAllVideo = VIDEO_AUCTION_CATEGORIES.every((c) => set.has(c));
   const hasGames = set.has('game');
+  const hasAllReading = READING_AUCTION_CATEGORIES.every((c) => set.has(c));
 
-  if (hasAllVideo && hasGames) return 'Видео и Игры';
-  if (hasAllVideo && !hasGames && set.size === VIDEO_AUCTION_CATEGORIES.length) {
-    return 'Видео (Фильмы · Сериалы · Мультфильмы / Аниме)';
+  if (hasAllVideo && hasGames && hasAllReading) {
+    return 'Видео · Игры · Манга и комиксы';
   }
-  if (hasGames && set.size === 1) return 'Игры';
+
+  const parts: string[] = [];
+  let accountedCount = 0;
+
+  if (hasAllVideo) {
+    parts.push('Видео');
+    accountedCount += VIDEO_AUCTION_CATEGORIES.length;
+  }
+  if (hasGames) {
+    parts.push('Игры');
+    accountedCount += 1;
+  }
+  if (hasAllReading) {
+    parts.push('Манга и комиксы');
+    accountedCount += READING_AUCTION_CATEGORIES.length;
+  }
+
+  if (parts.length > 0 && accountedCount === set.size) {
+    if (parts.length === 1 && hasAllVideo) {
+      return 'Видео (Фильмы · Сериалы · Мультфильмы / Аниме)';
+    }
+    return parts.join(' · ');
+  }
+
   return Array.from(new Set(categories.map((c) => CATEGORY_LABELS[c]))).join(' · ');
 }
 

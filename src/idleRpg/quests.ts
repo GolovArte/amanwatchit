@@ -1,4 +1,5 @@
 import type { QuestDefinition } from '../types/idleRpg.ts';
+import { NEW_YEAR_GNOME_QUESTS } from './newYearGnomeQuests.ts';
 import { TALISMAN_STORY_QUESTS } from './talismanQuests.ts';
 
 export { TALISMAN_STORY_QUESTS };
@@ -464,6 +465,151 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
   },
 
   {
+    id: 'aman_skirmish_tutorial',
+    title: 'Первая стычка на заднем дворе',
+    summary:
+      'Aman хочет доверить вам важное дело, но сперва желает проверить вас в настоящей тактической стычке на заднем дворе таверны.',
+    npcId: 'aman',
+    locationId: 'oakshield_citadel',
+    minLevel: 1,
+    prerequisiteQuestIds: ['talisman_25_dragon_finale', 'aman_erudition_quiz'],
+    skirmishChallenge: {
+      id: 'aman_backyard_tutorial',
+      title: 'Обучающая стычка · Задний двор таверны',
+      arenaId: 'test_training_courtyard',
+      mode: 'sandbox',
+      showTutorial: true,
+      resetFatigueToZero: true,
+      waveEnemyIds: [
+        ['goblin_scout', 'timber_wolf', 'timber_wolf'],
+        ['goblin_scout', 'timber_wolf', 'moss_ent'],
+        ['goblin_scout', 'timber_wolf', 'ember_knight'],
+      ],
+    },
+    introDialogue: [
+      {
+        speaker: 'Aman',
+        npcId: 'aman',
+        speakerRole: 'npc',
+        text: 'О, как вовремя ты зашёл! Победитель Пепельного Дракона и обладатель Кубка эрудиции — прямо тот, кто мне сейчас нужен. Подойди поближе, есть разговор.',
+        audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/intro_01_aman.wav',
+      },
+    ],
+    initialStageId: 'aman_important_matter',
+    stages: {
+      aman_important_matter: {
+        id: 'aman_important_matter',
+        title: 'Важный вопрос за золотой стойкой',
+        participantNpcIds: ['aman'],
+        narrative:
+          'Aman оглядывает зал таверны «Золотой Кубок», отставляет хрустальный бокал в сторону и склоняется к вам через стойку, понизив голос.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            npcId: 'aman',
+            speakerRole: 'npc',
+            text: 'Слушай, у меня назрел один очень важный вопрос. Дело серьёзное, первому встречному его не доверишь. Скажи честно — ты сможешь мне помочь?',
+            audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/stage1_01_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'agree_to_help',
+            label: 'Конечно, Aman. Рассказывай, в чём дело!',
+            description: 'Откликнуться на просьбу и выслушать, что задумал Aman',
+            successNextStageId: 'aman_wants_test',
+            successNarrative:
+              'Aman одобрительно усмехается, но взгляд его остаётся внимательным и оценивающим.',
+          },
+          {
+            id: 'ask_whats_at_stake',
+            label: 'Зависит от того, что на кону. Я слушаю.',
+            description: 'Спокойно уточнить, с чем именно нужна помощь',
+            successNextStageId: 'aman_wants_test',
+            successNarrative:
+              '«Осторожность мне нравится», — кивает Aman и постукивает пальцами по стойке.',
+          },
+        ],
+      },
+      aman_wants_test: {
+        id: 'aman_wants_test',
+        title: 'Проверка на заднем дворе',
+        participantNpcIds: ['aman'],
+        narrative:
+          'Aman скрещивает руки на груди и с хитрой, но серьёзной улыбкой окидывает вас взглядом с головы до ног.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            npcId: 'aman',
+            speakerRole: 'npc',
+            text: 'Умом ты блеснул на Кубке эрудиции, да и дракона на Пепельном Хребте усмирил. Но в этом деле на одном автобое не выедешь — тут нужна холодная голова, реакция и тактика.',
+            audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/stage2_01_aman.wav',
+          },
+          {
+            speaker: 'Aman',
+            npcId: 'aman',
+            speakerRole: 'npc',
+            text: 'Если честно, я пока не уверен, что ты справишься. Хочу сначала посмотреть на тебя в деле! Выходим на задний двор — проведём твою первую стычку. Не волнуйся, правила объясню прямо перед началом, а здоровье в Элдории не пострадает.',
+            audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/stage2_02_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'go_to_backyard_skirmish',
+            label: 'Выйти на задний двор на первую стычку',
+            description:
+              'Перейти в обучающую тестовую стычку: правила перед боем и 3 фиксированных раунда',
+            successNextStageId: 'backyard_skirmish_debrief',
+            successNarrative:
+              'Aman распахивает тяжёлую дверь на тренировочный задний двор таверны и жестом приглашает вас в круг.',
+            triggersSkirmishOnSuccess: true,
+          },
+        ],
+      },
+      backyard_skirmish_debrief: {
+        id: 'backyard_skirmish_debrief',
+        title: 'После первой стычки',
+        participantNpcIds: ['aman'],
+        requiredSkirmishComplete: true,
+        narrative:
+          'Пыль на тренировочном дворе оседает. Aman медленно хлопает в ладоши, искренне впечатлённый тем, как уверенно вы справились со всеми тремя раундами — от гоблина и волков до древнего энта и Рыцаря Пепла.',
+        dialogue: [
+          {
+            speaker: 'Aman',
+            npcId: 'aman',
+            speakerRole: 'npc',
+            text: 'Браво! Вот теперь я вижу, что не зря к тебе обратился. Инициатива, точный ввод приёмов, защита в ход врага и контроль усталости — ты всё схватываешь на лету!',
+            audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/stage3_01_aman.wav',
+          },
+          {
+            speaker: 'Aman',
+            npcId: 'aman',
+            speakerRole: 'npc',
+            text: 'Теперь ты готов к настоящим стычкам в Элдории — и я точно знаю, что могу положиться на тебя в том самом деле. Держи награду за отличную разминку!',
+            audioUrl: '/assets/audio/quests/aman_skirmish_tutorial/stage3_02_aman.wav',
+          },
+        ],
+        choices: [
+          {
+            id: 'finish_skirmish_tutorial',
+            label: 'Принять похвалу и забрать награду',
+            description: 'Завершить обучающее задание по стычке',
+            successNextStageId: null,
+            successNarrative:
+              'Aman жмёт вам руку и отсыпает заслуженную награду. Вы освоили все основы пошаговых стычек!',
+            successRewardMultiplier: 1.0,
+          },
+        ],
+      },
+    },
+    rewards: {
+      xp: 160,
+      gold: 120,
+      siteCoins: 6,
+    },
+  },
+
+  {
     id: 'torin_daily_forge_contract',
     title: 'Заказ кузнеца Торина',
     summary:
@@ -771,6 +917,7 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
       siteInventoryItemId: 'idle_relic_dragon_scale',
     },
   },
+  ...NEW_YEAR_GNOME_QUESTS,
   ...TALISMAN_STORY_QUESTS,
 ];
 
@@ -781,3 +928,36 @@ export const RPG_QUEST_MAP: Readonly<Record<string, QuestDefinition>> = Object.f
 export function getQuestById(id: string): QuestDefinition | undefined {
   return RPG_QUEST_MAP[id];
 }
+
+/** Returns all prerequisite quest IDs (combining legacy single `prerequisiteQuestId` and `prerequisiteQuestIds`). */
+export function getQuestPrerequisiteIds(
+  quest: Pick<QuestDefinition, 'prerequisiteQuestId' | 'prerequisiteQuestIds'>
+): string[] {
+  const result: string[] = [];
+  if (quest.prerequisiteQuestId) {
+    result.push(quest.prerequisiteQuestId);
+  }
+  if (quest.prerequisiteQuestIds?.length) {
+    for (const id of quest.prerequisiteQuestIds) {
+      if (id && !result.includes(id)) {
+        result.push(id);
+      }
+    }
+  }
+  return result;
+}
+
+/** Checks whether all prerequisite quests for `quest` are present in `completedIds`. */
+export function areQuestPrerequisitesMet(
+  quest: Pick<QuestDefinition, 'prerequisiteQuestId' | 'prerequisiteQuestIds'>,
+  completedIds: ReadonlySet<string> | readonly string[]
+): boolean {
+  const prereqs = getQuestPrerequisiteIds(quest);
+  if (prereqs.length === 0) return true;
+  if (Array.isArray(completedIds)) {
+    return prereqs.every((id) => completedIds.includes(id));
+  }
+  const set = completedIds as ReadonlySet<string>;
+  return prereqs.every((id) => set.has(id));
+}
+

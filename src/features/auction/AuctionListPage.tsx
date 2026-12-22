@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   ChevronDown,
   Coins,
   Film,
@@ -362,18 +363,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
-  const handleToggleContentType = (kind: 'video' | 'games', checked: boolean) => {
+  const handleToggleContentType = (kind: 'video' | 'games' | 'reading', checked: boolean) => {
     if (!template || !canManageAuction || template.status !== 'draft' || activeSpinResult) return;
     const nextVideo = kind === 'video' ? checked : contentFlags.video;
     const nextGames = kind === 'games' ? checked : contentFlags.games;
-    if (!nextVideo && !nextGames) {
+    const nextReading = kind === 'reading' ? checked : contentFlags.reading;
+    if (!nextVideo && !nextGames && !nextReading) {
       notify(
-        'В аукционе должен быть выбран хотя бы один тип контента: «Видео» или «Игры».',
+        'В аукционе должен быть выбран хотя бы один тип контента: «Видео», «Игры» или «Манга и комиксы».',
         'error'
       );
       return;
     }
-    const nextCategories = buildAuctionCategoriesFromFlags(nextVideo, nextGames);
+    const nextCategories = buildAuctionCategoriesFromFlags(nextVideo, nextGames, nextReading);
     updateCategoriesMutation.mutate({ auctionId: template.id, categories: nextCategories });
   };
 
@@ -548,21 +550,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                 }
               />
 
-              {/* Content Type Checkboxes: Video & Games (editable by Premium & Admin) */}
+              {/* Content Type Checkboxes: Video, Games, Manga & Comics (editable by Premium & Admin) */}
               <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-white/12 bg-[#0B0B0E]/30 backdrop-blur-sm">
                 <div className="space-y-0.5">
                   <span className="text-xs font-medium text-[#F5F3EE]">
                     Допуск к аукциону
                   </span>
                   <p className="text-[11px] text-[#9A968E]">
-                    {contentFlags.video && contentFlags.games
-                      ? 'Участвуют все лоты: видео и игры'
-                      : contentFlags.video
-                        ? 'Только фильмы, сериалы, мультфильмы и аниме'
-                        : 'Только лоты из категории «Игры»'}
+                    {contentFlags.video && contentFlags.games && contentFlags.reading
+                      ? 'Участвуют все лоты: видео, игры, манга и комиксы'
+                      : `Допущено: ${formatAuctionCategoriesLabel(template.categories)}`}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <label
                     title={
                       canManageAuction
@@ -628,6 +628,39 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                     <Gamepad2 className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
                     <span>Игры</span>
                   </label>
+
+                  <label
+                    title={
+                      canManageAuction
+                        ? 'Разрешить участие лотов из категорий «Манга» и «Комиксы»'
+                        : 'Изменять допуск категорий могут премиум-пользователи и администратор'
+                    }
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors select-none ${
+                      contentFlags.reading
+                        ? 'border-[#D4A853]/55 bg-[#D4A853]/12 text-[#F5F3EE]'
+                        : 'border-white/10 bg-[#141419] text-[#9A968E]'
+                    } ${
+                      canManageAuction && template.status === 'draft' && !activeSpinResult
+                        ? 'cursor-pointer hover:border-[#D4A853]/80'
+                        : 'opacity-75 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="Разрешить мангу и комиксы в аукционе"
+                      checked={contentFlags.reading}
+                      disabled={
+                        !canManageAuction ||
+                        template.status !== 'draft' ||
+                        Boolean(activeSpinResult) ||
+                        updateCategoriesMutation.isPending
+                      }
+                      onChange={(e) => handleToggleContentType('reading', e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-white/25 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <BookOpen className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span className="whitespace-nowrap">Манга и комиксы</span>
+                  </label>
                 </div>
               </div>
 
@@ -638,11 +671,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                     <AlertTriangle className="w-4 h-4 text-[#EAB308] shrink-0 mt-0.5" />
                     <span>
                       Для запуска нужно включить все лоты с инвестированными е-баллами{' '}
-                      {contentFlags.video && !contentFlags.games
-                        ? '(видео)'
-                        : !contentFlags.video && contentFlags.games
-                          ? '(игры)'
-                          : ''}{' '}
+                      {!(contentFlags.video && contentFlags.games && contentFlags.reading)
+                        ? `(${formatAuctionCategoriesLabel(template.categories).toLowerCase()})`
+                        : ''}{' '}
                       — не хватает{' '}
                       <strong className="font-mono tabular-nums">{missingMandatoryCount}</strong>.
                       Лоты без е-баллов добавляются по желанию (базовый вес 10).

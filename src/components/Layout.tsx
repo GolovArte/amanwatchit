@@ -13,7 +13,6 @@ import {
   SantaHatLogoAccent,
 } from './NewYearDecorations';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
-import { UpdateNoticeBanner } from './UpdateNoticeBanner';
 import { USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
@@ -346,55 +345,55 @@ export function Layout() {
         <NotificationMarqueeBar />
       </div>
 
-      <UpdateNoticeBanner />
-
       <main
         className={`relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${
-          isEldoriaRoute ? 'py-6 md:pt-5 md:pb-8' : 'py-8'
+          isEldoriaRoute ? 'py-4 md:pt-4 md:pb-5' : 'py-8'
         }`}
       >
         <Outlet />
       </main>
 
-      <footer
-        className={`relative z-10 border-t mt-12 transition-colors ${
-          newYearThemeEnabled
-            ? 'border-[#D4A853]/20 bg-gradient-to-t from-[#0D1320]/60 to-transparent'
-            : 'border-white/[0.08]'
-        }`}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col md:flex-row items-center justify-between gap-3 md:gap-6 text-xs text-[#9A968E] text-center md:text-left">
-          <div className="flex flex-col sm:flex-row items-center justify-center md:justify-start gap-1.5 sm:gap-3 min-w-0">
-            <span className="inline-flex items-center gap-1.5 font-display text-sm leading-none text-[#F5F3EE] whitespace-nowrap shrink-0">
-              {newYearThemeEnabled && (
-                <NewYearSnowflakeIcon className="w-3.5 h-3.5 text-[#93C5FD]/85 shrink-0" />
-              )}
-              <span>Aman Watch It</span>
-            </span>
-            <span aria-hidden="true" className="hidden sm:inline text-[#68655F] leading-none">
-              ·
-            </span>
-            <span className="leading-snug">
-              Данные и изображения предоставлены TMDB и IGDB. Идея Admin, Дизайн и реализация Gemini
-              Neon and Hydrogen
-            </span>
+      {!isEldoriaRoute && (
+        <footer
+          className={`relative z-10 border-t mt-12 transition-colors ${
+            newYearThemeEnabled
+              ? 'border-[#D4A853]/20 bg-gradient-to-t from-[#0D1320]/60 to-transparent'
+              : 'border-white/[0.08]'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col md:flex-row items-center justify-between gap-3 md:gap-6 text-xs text-[#9A968E] text-center md:text-left">
+            <div className="flex flex-col sm:flex-row items-center justify-center md:justify-start gap-1.5 sm:gap-3 min-w-0">
+              <span className="inline-flex items-center gap-1.5 font-display text-sm leading-none text-[#F5F3EE] whitespace-nowrap shrink-0">
+                {newYearThemeEnabled && (
+                  <NewYearSnowflakeIcon className="w-3.5 h-3.5 text-[#93C5FD]/85 shrink-0" />
+                )}
+                <span>Aman Watch It</span>
+              </span>
+              <span aria-hidden="true" className="hidden sm:inline text-[#68655F] leading-none">
+                ·
+              </span>
+              <span className="leading-snug">
+                Данные и изображения предоставлены TMDB и IGDB. Идея Admin, Дизайн и реализация Gemini
+                Neon and Hydrogen
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center md:justify-end gap-x-5 gap-y-2 shrink-0">
+              <Link
+                to="/terms"
+                className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
+              >
+                Пользовательское соглашение
+              </Link>
+              <Link
+                to="/about"
+                className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
+              >
+                О проекте и TMDB
+              </Link>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center md:justify-end gap-x-5 gap-y-2 shrink-0">
-            <Link
-              to="/terms"
-              className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
-            >
-              Пользовательское соглашение
-            </Link>
-            <Link
-              to="/about"
-              className="leading-snug hover:text-[#F5F3EE] transition-colors whitespace-nowrap"
-            >
-              О проекте и TMDB
-            </Link>
-          </div>
-        </div>
-      </footer>
+        </footer>
+      )}
     </div>
   );
 }

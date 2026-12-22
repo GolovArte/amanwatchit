@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Backpack,
   Coins,
@@ -16,8 +16,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { RPG_CLASS_LIST, resolveCharacterClass } from '../../idleRpg/classes';
+import {
+  getEquipmentClasses,
+  RPG_CLASS_LIST,
+  RPG_CLASS_REGISTRY,
+  resolveCharacterClass,
+} from '../../idleRpg/classes';
 import { RPG_GENDER_LABELS } from '../../idleRpg/characterCreation';
+import { getSkirmishSkillsGrantedByItem } from '../../idleRpg/skirmishSkills';
 import { isNpcRecruitable } from '../../idleRpg/stageSpec';
 import { RPG_TALISMAN_LIST, getTalismanById } from '../../idleRpg/talismans';
 import {
@@ -33,6 +39,15 @@ import {
   type RpgStatKey,
   type RpgTalismanDefinition,
 } from '../../types/idleRpg';
+import {
+  ClassIcon,
+  EquipmentClassCornerBadges,
+  groupInventoryByClass,
+  INVENTORY_CLASS_ORDER,
+  matchesInventoryClassFilter,
+  type InventoryClassFilter,
+} from './ClassIcon';
+import { EquipmentStatComparison } from './EquipmentStatComparison';
 import { PixelEquipIcon, PixelHeroSprite, PixelNpcSprite } from './PixelSprites';
 import type { EldoriaWorldView } from './useEldoriaWorld';
 
@@ -112,9 +127,17 @@ export function HeroAndCompanionsPanel({
   const { hero, companions, max_companions: maxCompanions, inventory } = state;
   const [selectedTab, setSelectedTab] = useState<SelectedTab>('hero');
   const [bagFilter, setBagFilter] = useState<BagFilter>('all');
+  const [bagClassFilter, setBagClassFilter] = useState<InventoryClassFilter>('all');
   const [heroGearSubTab, setHeroGearSubTab] = useState<HeroGearSubTab>('equipment');
   const [showClassGuide, setShowClassGuide] = useState(false);
   const [recruitSearch, setRecruitSearch] = useState('');
+  const bagSectionRef = useRef<HTMLElement | null>(null);
+
+  const handleSelectSlotFromInventory = (slot: EquipmentSlot) => {
+    setBagFilter(slot);
+    setBagClassFilter('all');
+    bagSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const activeCompanion: RpgCompanionDTO | null = useMemo(() => {
     if (!selectedTab.startsWith('companion:')) return null;
@@ -146,14 +169,42 @@ export function HeroAndCompanionsPanel({
     return map;
   }, [inventory]);
 
+  const bagClassCounts = useMemo(() => {
+    const counts: Partial<Record<InventoryClassFilter, number>> = {};
+    for (const item of inventory) {
+      if (item.item_kind !== 'equipment' || !item.template) continue;
+      const classes = getEquipmentClasses(item.template);
+      if (classes.length === 0) {
+        counts.universal = (counts.universal ?? 0) + 1;
+      } else {
+        for (const cls of classes) {
+          counts[cls.id] = (counts[cls.id] ?? 0) + 1;
+        }
+      }
+    }
+    return counts;
+  }, [inventory]);
+
   const filteredBagItems = useMemo(() => {
     return inventory.filter((item) => {
-      if (bagFilter === 'all') return true;
-      if (bagFilter === 'equipment') return item.item_kind === 'equipment';
-      if (bagFilter === 'consumable') return item.item_kind === 'consumable';
-      return item.item_kind === 'equipment' && item.template?.slot === bagFilter;
+      if (bagFilter === 'equipment' && item.item_kind !== 'equipment') return false;
+      if (bagFilter === 'consumable' && item.item_kind !== 'consumable') return false;
+      if (
+        bagFilter !== 'all' &&
+        bagFilter !== 'equipment' &&
+        bagFilter !== 'consumable' &&
+        (item.item_kind !== 'equipment' || item.template?.slot !== bagFilter)
+      ) {
+        return false;
+      }
+      if (bagFilter !== 'consumable' && bagClassFilter !== 'all') {
+        if (!matchesInventoryClassFilter(item, bagClassFilter)) return false;
+      }
+      return true;
     });
-  }, [bagFilter, inventory]);
+  }, [bagClassFilter, bagFilter, inventory]);
+
+  const groupedBag = useMemo(() => groupInventoryByClass(filteredBagItems), [filteredBagItems]);
 
   const heldTalismans = useMemo(() => {
     return hero.held_talisman_ids
@@ -178,8 +229,8 @@ export function HeroAndCompanionsPanel({
   const allTwelveTalismansHeld = heldTalismans.length >= RPG_TALISMAN_LIST.length;
 
   const allRecruitableNpcs = useMemo(
-    () => world.npcs.filter((npc) => isNpcRecruitable(npc)),
-    [world.npcs]
+    () => world.npcs.filter((npc) => isNpcRecruitable(npc, state.completed_quest_ids)),
+    [world.npcs, state.completed_quest_ids]
   );
 
   const recruitableNpcs = useMemo(() => {
@@ -239,18 +290,35 @@ export function HeroAndCompanionsPanel({
     const targetName = target.kind === 'hero' ? heroDisplayName : target.companion.name;
 
     return (
-      <section className="rounded-xl border border-white/[0.08] bg-[#121218] p-4 space-y-3">
+      <section
+        ref={bagSectionRef}
+        className="rounded-xl border border-white/[0.08] bg-[#141419]/45 p-4 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#F5F3EE]">
             <Backpack className="w-4 h-4 text-[#D4A853]" />
-            <span>Общий рюкзак отряда</span>
+            <span>Общий инвентарь отряда</span>
             <span className="font-mono text-xs text-[#9A968E] tabular-nums">
               ({inventory.length}/48)
             </span>
           </div>
-          <span className="text-xs text-[#9A968E]">
-            Экипировка для: <strong className="text-[#E5BC6B]">{targetName}</strong>
-          </span>
+          <div className="flex items-center gap-2 text-xs text-[#9A968E]">
+            <span>
+              Надеть на: <strong className="text-[#E5BC6B]">{targetName}</strong>
+            </span>
+            {bagFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBagFilter('all');
+                  setBagClassFilter('all');
+                }}
+                className="px-2 py-0.5 rounded-md border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-[10px] text-[#E5E2DC] cursor-pointer"
+              >
+                Сбросить фильтр
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Bag Filter Strip */}
@@ -266,11 +334,14 @@ export function HeroAndCompanionsPanel({
             <button
               key={id}
               type="button"
-              onClick={() => setBagFilter(id)}
+              onClick={() => {
+                setBagFilter(id);
+                if (id === 'consumable') setBagClassFilter('all');
+              }}
               className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
                 bagFilter === id
                   ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#FDE68A]'
-                  : 'border-white/[0.08] bg-[#0B0B0E] text-[#9A968E] hover:text-[#F5F3EE]'
+                  : 'border-white/[0.08] bg-[#0B0B0E]/50 text-[#9A968E] hover:text-[#F5F3EE]'
               }`}
             >
               {label}
@@ -278,148 +349,296 @@ export function HeroAndCompanionsPanel({
           ))}
         </div>
 
-        {/* Full-Width Bag Items Grid (scrolls with the entire inner page) */}
+        {/* Class Filter Strip */}
+        {bagFilter !== 'consumable' &&
+          inventory.some((i) => i.item_kind === 'equipment' && i.template) && (
+            <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-white/[0.05]">
+              <span className="text-[10px] text-[#7E7B74] mr-1">Классы:</span>
+              <button
+                type="button"
+                onClick={() => setBagClassFilter('all')}
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors cursor-pointer ${
+                  bagClassFilter === 'all'
+                    ? 'border-[#D4A853]/70 bg-[#D4A853]/16 text-[#FDE68A]'
+                    : 'border-transparent text-[#8E8A82] hover:bg-white/[0.04] hover:text-[#E5E2DC]'
+                }`}
+              >
+                Все классы
+              </button>
+              {INVENTORY_CLASS_ORDER.map((classId) => {
+                const count = bagClassCounts[classId] ?? 0;
+                if (count === 0 && bagClassFilter !== classId) return null;
+                const def = RPG_CLASS_REGISTRY[classId];
+                const active = bagClassFilter === classId;
+                return (
+                  <button
+                    key={classId}
+                    type="button"
+                    onClick={() => setBagClassFilter(classId)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white/[0.08]'
+                        : 'border-transparent text-[#9A968E] hover:bg-white/[0.04] hover:text-[#E5E2DC]'
+                    }`}
+                    style={
+                      active
+                        ? { borderColor: `${def.accentHex}88`, color: def.accentHex }
+                        : undefined
+                    }
+                  >
+                    <ClassIcon classId={classId} className="w-3 h-3" color={def.accentHex} />
+                    <span>{def.name}</span>
+                    <span className="font-mono text-[9px] opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+              {((bagClassCounts.universal ?? 0) > 0 || bagClassFilter === 'universal') && (
+                <button
+                  type="button"
+                  onClick={() => setBagClassFilter('universal')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-medium transition-colors cursor-pointer ${
+                    bagClassFilter === 'universal'
+                      ? 'border-[#94A3B8]/60 bg-white/[0.08] text-[#E2E8F0]'
+                      : 'border-transparent text-[#9A968E] hover:bg-white/[0.04] hover:text-[#E5E2DC]'
+                  }`}
+                >
+                  <span>Универсальные</span>
+                  <span className="font-mono text-[9px] opacity-75">
+                    {bagClassCounts.universal ?? 0}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
+        {/* Full-Width Bag Items Grouped by Class (scrolls with the entire inner page) */}
         {filteredBagItems.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0B0B0E]/60 py-6 px-4 text-center text-xs text-[#8E8A82]">
+          <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0B0B0E]/45 py-6 px-4 text-center text-xs text-[#8E8A82]">
             {inventory.length === 0
               ? 'Рюкзак пуст. Трофеи падают в бою, а снаряжение и припасы можно купить у торговцев.'
               : 'В выбранной категории предметов нет.'}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
-            {filteredBagItems.map((item) => {
-              const rarity = item.template?.rarity ?? item.consumable?.rarity ?? 'common';
-              const meta = RPG_RARITY_META[rarity];
-              const isWornByHero = Boolean(item.equipped_slot && !item.companion_npc_id);
-              const isWornByCompanionId = item.companion_npc_id;
-              const isWornByThisTarget =
-                target.kind === 'hero'
-                  ? isWornByHero
-                  : isWornByCompanionId === target.companion.npc_id;
-              const isEquippedAnywhere = Boolean(item.equipped_slot);
-              const levelReq = item.template?.levelReq ?? item.consumable?.levelReq ?? 1;
-              const levelOk = hero.level >= levelReq;
-              const heroEquipDisabled = target.kind === 'hero' && actionsBlockedByFatigue;
+          <div className="space-y-4">
+            {(() => {
+              const renderBagCard = (item: RpgInventoryItemDTO) => {
+                const rarity = item.template?.rarity ?? item.consumable?.rarity ?? 'common';
+                const meta = RPG_RARITY_META[rarity];
+                const isWornByHero = Boolean(item.equipped_slot && !item.companion_npc_id);
+                const isWornByCompanionId = item.companion_npc_id;
+                const isWornByThisTarget =
+                  target.kind === 'hero'
+                    ? isWornByHero
+                    : isWornByCompanionId === target.companion.npc_id;
+                const isEquippedAnywhere = Boolean(item.equipped_slot);
+                const equippedForTarget = item.template
+                  ? target.kind === 'hero'
+                    ? heroEquippedBySlot[item.template.slot]?.template ?? null
+                    : target.companion.equipped[item.template.slot]?.template ?? null
+                  : null;
+                const levelReq = item.template?.levelReq ?? item.consumable?.levelReq ?? 1;
+                const levelOk = hero.level >= levelReq;
+                const equipDisabled =
+                  target.kind === 'hero' ? actionsBlockedByFatigue : hero.is_sleeping;
 
-              return (
-                <div
-                  key={item.instance_id}
-                  className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 bg-[#0F1016]/90 ${meta.borderClass}`}
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-start gap-2">
-                      {item.template && (
-                        <div className="w-8 h-8 rounded-lg bg-[#0B0B0E] border border-white/[0.08] flex items-center justify-center shrink-0">
-                          <PixelEquipIcon iconKey={item.template.iconKey} className="w-6 h-6" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-1.5">
-                          <div className={`text-xs font-semibold leading-snug truncate ${meta.textClass}`}>
-                            {item.template?.name ?? item.consumable?.name}
+                return (
+                  <div
+                    key={item.instance_id}
+                    className={`relative rounded-xl border p-2.5 flex flex-col justify-between gap-2 bg-[#0F1016]/90 ${meta.borderClass}`}
+                  >
+                    {item.template && (
+                      <EquipmentClassCornerBadges template={item.template} size="sm" />
+                    )}
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-start gap-2">
+                        {item.template && (
+                          <div className="w-8 h-8 rounded-lg bg-[#0B0B0E]/50 border border-white/[0.08] flex items-center justify-center shrink-0">
+                            <PixelEquipIcon iconKey={item.template.iconKey} className="w-6 h-6" />
                           </div>
-                          {isWornByHero ? (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#D4A853]/20 text-[#FDE68A] text-[9px] font-semibold">
-                              На герое
-                            </span>
-                          ) : isWornByCompanionId ? (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#38BDF8]/18 text-[#7DD3FC] text-[9px] font-semibold max-w-[92px] truncate">
-                              {companionNameMap[isWornByCompanionId] ?? 'Спутник'}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="text-[10px] text-[#8E8A82]">
-                          {item.template
-                            ? `${EQUIPMENT_SLOT_LABELS[item.template.slot]} · Ур. ${item.template.levelReq}+`
-                            : `Припас · Ур. ${item.consumable?.levelReq ?? 1}+`}
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <div className={`text-xs font-semibold leading-snug truncate ${meta.textClass}`}>
+                              {item.template?.name ?? item.consumable?.name}
+                            </div>
+                            {isWornByHero ? (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#D4A853]/20 text-[#FDE68A] text-[9px] font-semibold">
+                                На герое
+                              </span>
+                            ) : isWornByCompanionId ? (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#38BDF8]/18 text-[#7DD3FC] text-[9px] font-semibold max-w-[92px] truncate">
+                                {companionNameMap[isWornByCompanionId] ?? 'Спутник'}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[10px] text-[#8E8A82]">
+                            {item.template
+                              ? `${EQUIPMENT_SLOT_LABELS[item.template.slot]} · Ур. ${item.template.levelReq}+`
+                              : `Припас · Ур. ${item.consumable?.levelReq ?? 1}+`}
+                          </div>
                         </div>
                       </div>
+
+                      {item.template ? (
+                        <>
+                          {isWornByThisTarget ? (
+                            <div className="text-[10px] font-mono tabular-nums text-[#C7C2B8] leading-snug">
+                              {formatStatBadges(item.template.stats).join(' · ') || item.template.description}
+                            </div>
+                          ) : (
+                            <EquipmentStatComparison
+                              itemStats={item.template.stats}
+                              equippedItem={equippedForTarget}
+                              className="text-[10px]"
+                              emptyFallback={item.template.description}
+                            />
+                          )}
+                          {(() => {
+                            const grantedSkills = getSkirmishSkillsGrantedByItem(item.template.id);
+                            if (grantedSkills.length === 0) return null;
+                            const firstSkill = grantedSkills[0];
+                            return (
+                              <div className="text-[10px] text-[#F5C563] leading-snug">
+                                {firstSkill.category === 'attack' ? 'Атака в стычке' : 'Защита в стычке'}: «{firstSkill.name}»
+                              </div>
+                            );
+                          })()}
+                        </>
+                      ) : item.consumable ? (
+                        <div className="text-[10px] font-mono tabular-nums text-[#7DD3FC] leading-snug">
+                          {item.consumable.restoreFatigue > 0
+                            ? `−${item.consumable.restoreFatigue} уст.`
+                            : ''}
+                          {item.consumable.restoreHp
+                            ? `${item.consumable.restoreFatigue > 0 ? ' · ' : ''}+${item.consumable.restoreHp} HP`
+                            : ''}
+                          {item.consumable.buffName ? ` · ${item.consumable.buffName}` : ''}
+                        </div>
+                      ) : null}
                     </div>
 
-                    {item.template ? (
-                      <div className="text-[10px] font-mono tabular-nums text-[#C7C2B8] leading-snug">
-                        {formatStatBadges(item.template.stats).join(' · ') || item.template.description}
-                      </div>
-                    ) : item.consumable ? (
-                      <div className="text-[10px] font-mono tabular-nums text-[#7DD3FC] leading-snug">
-                        {item.consumable.restoreFatigue > 0
-                          ? `−${item.consumable.restoreFatigue} уст.`
-                          : ''}
-                        {item.consumable.restoreHp
-                          ? `${item.consumable.restoreFatigue > 0 ? ' · ' : ''}+${item.consumable.restoreHp} HP`
-                          : ''}
-                        {item.consumable.buffName ? ` · ${item.consumable.buffName}` : ''}
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-white/[0.06]">
-                    {item.template ? (
-                      isWornByThisTarget ? (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-white/[0.06]">
+                      {item.template ? (
+                        isWornByThisTarget ? (
+                          <button
+                            type="button"
+                            disabled={isBusy || equipDisabled}
+                            onClick={() =>
+                              target.kind === 'hero'
+                                ? onUnequipHero(item.template!.slot)
+                                : onUnequipCompanion(target.companion.npc_id, item.template!.slot)
+                            }
+                            className="flex-1 px-2 py-1 rounded-md border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-medium text-[#E5E2DC] cursor-pointer disabled:opacity-45"
+                          >
+                            Снять
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy || !levelOk || equipDisabled}
+                            onClick={() =>
+                              target.kind === 'hero'
+                                ? onEquipHero(item.instance_id)
+                                : onEquipCompanion(target.companion.npc_id, item.instance_id)
+                            }
+                            className="flex-1 px-2 py-1 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-[10px] font-semibold cursor-pointer"
+                          >
+                            {levelOk ? 'Надеть' : `Нужен ур. ${levelReq}`}
+                          </button>
+                        )
+                      ) : item.consumable ? (
                         <button
                           type="button"
-                          disabled={isBusy || heroEquipDisabled}
+                          disabled={isBusy || !levelOk || hero.is_sleeping}
                           onClick={() =>
-                            target.kind === 'hero'
-                              ? onUnequipHero(item.template!.slot)
-                              : onUnequipCompanion(target.companion.npc_id, item.template!.slot)
+                            onUseConsumable(
+                              item.instance_id,
+                              target.kind === 'companion' ? target.companion.npc_id : null
+                            )
                           }
-                          className="flex-1 px-2 py-1 rounded-md border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-medium text-[#E5E2DC] cursor-pointer disabled:opacity-45"
+                          className="flex-1 px-2 py-1 rounded-md bg-[#38BDF8] hover:bg-[#7DD3FC] disabled:opacity-45 text-[#08121E] text-[10px] font-semibold cursor-pointer"
                         >
-                          Снять
+                          {target.kind === 'companion' && item.consumable.restoreHp
+                            ? 'Вылечить спутника'
+                            : 'Использовать'}
                         </button>
-                      ) : (
+                      ) : null}
+
+                      {!isEquippedAnywhere && (
                         <button
                           type="button"
-                          disabled={isBusy || !levelOk || heroEquipDisabled}
-                          onClick={() =>
-                            target.kind === 'hero'
-                              ? onEquipHero(item.instance_id)
-                              : onEquipCompanion(target.companion.npc_id, item.instance_id)
-                          }
-                          className="flex-1 px-2 py-1 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-[10px] font-semibold cursor-pointer"
+                          disabled={isBusy || actionsBlockedByFatigue}
+                          onClick={() => onSellItem(item.instance_id)}
+                          title="Продать за золото"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-[#0B0B0E]/50 hover:border-[#FBBF24]/50 text-[10px] font-mono text-[#FBBF24] cursor-pointer disabled:opacity-45"
                         >
-                          {levelOk
-                            ? target.kind === 'hero'
-                              ? 'Надеть'
-                              : 'Выдать спутнику'
-                            : `Нужен ур. ${levelReq}`}
+                          <Coins className="w-3 h-3" />
+                          <span>+{item.template?.sellGold ?? item.consumable?.sellGold ?? 0}</span>
                         </button>
-                      )
-                    ) : item.consumable ? (
-                      <button
-                        type="button"
-                        disabled={isBusy || !levelOk || hero.is_sleeping}
-                        onClick={() =>
-                          onUseConsumable(
-                            item.instance_id,
-                            target.kind === 'companion' ? target.companion.npc_id : null
-                          )
-                        }
-                        className="flex-1 px-2 py-1 rounded-md bg-[#38BDF8] hover:bg-[#7DD3FC] disabled:opacity-45 text-[#08121E] text-[10px] font-semibold cursor-pointer"
-                      >
-                        {target.kind === 'companion' && item.consumable.restoreHp
-                          ? 'Вылечить спутника'
-                          : 'Использовать'}
-                      </button>
-                    ) : null}
-
-                    {!isEquippedAnywhere && (
-                      <button
-                        type="button"
-                        disabled={isBusy || actionsBlockedByFatigue}
-                        onClick={() => onSellItem(item.instance_id)}
-                        title="Продать за золото"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-[#0B0B0E] hover:border-[#FBBF24]/50 text-[10px] font-mono text-[#FBBF24] cursor-pointer disabled:opacity-45"
-                      >
-                        <Coins className="w-3 h-3" />
-                        <span>+{item.template?.sellGold ?? item.consumable?.sellGold ?? 0}</span>
-                      </button>
-                    )}
+                      )}
+                    </div>
                   </div>
-                </div>
+                );
+              };
+
+              return (
+                <>
+                  {groupedBag.equipmentGroups.map((group) => (
+                    <div key={group.key} className="space-y-2">
+                      <div className="flex items-center gap-2 pb-1 border-b border-white/[0.06]">
+                        {group.classDef ? (
+                          <span
+                            className="w-4.5 h-4.5 rounded flex items-center justify-center bg-[#0B0C12]/90 border"
+                            style={{ borderColor: `${group.accentHex}70` }}
+                          >
+                            <ClassIcon
+                              classId={group.classDef.id}
+                              className="w-2.5 h-2.5"
+                              color={group.accentHex}
+                            />
+                          </span>
+                        ) : (
+                          <span className="w-4.5 h-4.5 rounded flex items-center justify-center bg-[#0B0C12]/90 border border-white/15">
+                            <Shield className="w-2.5 h-2.5 text-[#94A3B8]" />
+                          </span>
+                        )}
+                        <h4
+                          className="text-[11px] font-semibold tracking-wide"
+                          style={{ color: group.accentHex }}
+                        >
+                          {group.label}
+                        </h4>
+                        <span className="font-mono text-[10px] tabular-nums text-[#7E7B74]">
+                          {group.items.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 pt-0.5">
+                        {group.items.map(renderBagCard)}
+                      </div>
+                    </div>
+                  ))}
+
+                  {groupedBag.consumables.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 pb-1 border-b border-white/[0.06]">
+                        <span className="w-4.5 h-4.5 rounded flex items-center justify-center bg-[#0B0C12]/90 border border-[#38BDF8]/40">
+                          <Package className="w-2.5 h-2.5 text-[#38BDF8]" />
+                        </span>
+                        <h4 className="text-[11px] font-semibold tracking-wide text-[#7DD3FC]">
+                          Припасы и расходники
+                        </h4>
+                        <span className="font-mono text-[10px] tabular-nums text-[#7E7B74]">
+                          {groupedBag.consumables.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 pt-0.5">
+                        {groupedBag.consumables.map(renderBagCard)}
+                      </div>
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
         )}
       </section>
@@ -473,10 +692,10 @@ export function HeroAndCompanionsPanel({
           className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
             effectiveTab === 'hero'
               ? 'border-[#D4A853] bg-[#D4A853]/14 shadow-[0_0_16px_rgba(212,168,83,0.16)]'
-              : 'border-white/[0.08] bg-[#121218] hover:border-white/20'
+              : 'border-white/[0.08] bg-[#141419]/45 hover:border-white/20'
           }`}
         >
-          <div className="w-10 h-10 rounded-lg bg-[#0B0B0E] border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
+          <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/50 border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
             <PixelHeroSprite classId={hero.class_id} gender={hero.gender} className="w-9 h-9" />
           </div>
           <div className="min-w-0 flex-1">
@@ -505,10 +724,10 @@ export function HeroAndCompanionsPanel({
               className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
                 selected
                   ? 'border-[#38BDF8] bg-[#38BDF8]/14 shadow-[0_0_16px_rgba(56,189,248,0.16)]'
-                  : 'border-white/[0.08] bg-[#121218] hover:border-white/20'
+                  : 'border-white/[0.08] bg-[#141419]/45 hover:border-white/20'
               }`}
             >
-              <div className="w-10 h-10 rounded-lg bg-[#0B0B0E] border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
+              <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/50 border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
                 <PixelNpcSprite
                   spriteKey={comp.sprite_key}
                   name={comp.name}
@@ -577,7 +796,7 @@ export function HeroAndCompanionsPanel({
                     value={recruitSearch}
                     onChange={(e) => setRecruitSearch(e.target.value)}
                     placeholder="Поиск спутника..."
-                    className="w-full rounded-lg bg-[#0B0B0E] border border-white/[0.1] pl-8 pr-3 py-1.5 text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                    className="w-full rounded-lg bg-[#0B0B0E]/50 border border-white/[0.1] pl-8 pr-3 py-1.5 text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
               )}
@@ -612,10 +831,10 @@ export function HeroAndCompanionsPanel({
                       className={`rounded-xl border p-3 flex items-center gap-3 ${
                         inParty
                           ? 'border-[#38BDF8]/45 bg-[#101C28]/70'
-                          : 'border-white/[0.08] bg-[#121218]'
+                          : 'border-white/[0.08] bg-[#141419]/45'
                       }`}
                     >
-                      <div className="w-14 h-14 rounded-xl bg-[#0B0B0E] border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
+                      <div className="w-14 h-14 rounded-xl bg-[#0B0B0E]/50 border border-white/[0.1] flex items-center justify-center shrink-0 overflow-hidden">
                         <PixelNpcSprite
                           spriteKey={npc.spriteKey}
                           name={npc.name}
@@ -686,12 +905,12 @@ export function HeroAndCompanionsPanel({
           /* HERO FULL-WIDTH HORIZONTAL INFO -> EQUIPMENT -> FULL-WIDTH INVENTORY */
           <div className="space-y-4">
             {/* 1. Horizontal Hero Info Strip (sequential side-by-side blocks) */}
-            <section className="rounded-xl border border-white/[0.08] bg-[#121218] p-4 space-y-3">
+            <section className="rounded-xl border border-white/[0.08] bg-[#141419]/45 p-4 space-y-3">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
                 {/* Block 1: Portrait, Class, Backstory & Quick Meta */}
                 <div className="lg:col-span-4 flex flex-col justify-between gap-2.5 lg:pr-4 lg:border-r lg:border-white/[0.07]">
                   <div className="flex items-start gap-3">
-                    <div className="w-16 h-16 rounded-xl bg-[#0B0B0E] border border-[#D4A853]/35 flex items-center justify-center shrink-0">
+                    <div className="w-16 h-16 rounded-xl bg-[#0B0B0E]/50 border border-[#D4A853]/35 flex items-center justify-center shrink-0">
                       <PixelHeroSprite
                         classId={hero.class_id}
                         gender={hero.gender}
@@ -820,7 +1039,7 @@ export function HeroAndCompanionsPanel({
                   ).map(([key, val, cls]) => (
                     <div
                       key={key}
-                      className="rounded-lg border border-white/[0.07] bg-[#0B0B0E] px-2 py-1.5"
+                      className="rounded-lg border border-white/[0.07] bg-[#0B0B0E]/50 px-2 py-1.5"
                     >
                       <div className="text-[10px] text-[#8E8A82] truncate">
                         {RPG_STAT_LABELS[key]}
@@ -834,7 +1053,7 @@ export function HeroAndCompanionsPanel({
               </div>
 
               {showClassGuide && (
-                <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E] p-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/50 p-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
                   {RPG_CLASS_LIST.map((cls) => (
                     <div
                       key={cls.id}
@@ -859,7 +1078,7 @@ export function HeroAndCompanionsPanel({
             {(hero.active_fatigue_buffs.length > 0 || heldTalismans.length > 0) && (
               <section
                 aria-label="Активные баффы героя"
-                className="rounded-xl border border-white/[0.08] bg-[#121218] overflow-hidden"
+                className="rounded-xl border border-white/[0.08] bg-[#141419]/45 overflow-hidden"
               >
                 {hero.active_fatigue_buffs.length > 0 && (
                   <div className="px-4 py-2.5 bg-[#0F1722] flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -949,7 +1168,7 @@ export function HeroAndCompanionsPanel({
             )}
 
             {/* 2. Full-Width Hero Equipment (5 slots horizontally) & Zodiac Seals Tab */}
-            <section className="rounded-xl border border-white/[0.08] bg-[#121218] p-4 space-y-3">
+            <section className="rounded-xl border border-white/[0.08] bg-[#141419]/45 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#F5F3EE]">
                   {heroGearSubTab === 'seals' ? (
@@ -967,7 +1186,7 @@ export function HeroAndCompanionsPanel({
                 <div
                   role="tablist"
                   aria-label="Экипировка или Печати"
-                  className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-white/[0.1] bg-[#0B0B0E]"
+                  className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-white/[0.1] bg-[#0B0B0E]/50"
                 >
                   <button
                     type="button"
@@ -1074,14 +1293,15 @@ export function HeroAndCompanionsPanel({
                     return (
                       <div
                         key={slot}
-                        className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 ${
+                        className={`relative rounded-xl border p-2.5 flex flex-col justify-between gap-2 ${
                           meta
                             ? `${meta.borderClass} bg-[#0F1016]`
-                            : 'border-dashed border-white/[0.1] bg-[#0B0B0E]/60'
+                            : 'border-dashed border-white/[0.1] bg-[#0B0B0E]/45'
                         }`}
                       >
+                        {tpl && <EquipmentClassCornerBadges template={tpl} size="sm" />}
                         <div className="flex items-start gap-2 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-[#0B0B0E] border border-white/[0.08] flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 rounded-lg bg-[#0B0B0E]/50 border border-white/[0.08] flex items-center justify-center shrink-0">
                             {tpl ? (
                               <PixelEquipIcon iconKey={tpl.iconKey} className="w-6 h-6" />
                             ) : (
@@ -1108,24 +1328,29 @@ export function HeroAndCompanionsPanel({
                           </div>
                         )}
 
-                        {tpl ? (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={isBusy || actionsBlockedByFatigue}
-                            onClick={() => onUnequipHero(slot)}
-                            className="w-full px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] text-[10px] text-[#D8D3C8] cursor-pointer disabled:opacity-45"
+                            onClick={() => handleSelectSlotFromInventory(slot)}
+                            className={`flex-1 px-2 py-1 rounded-md border text-[10px] transition-colors cursor-pointer ${
+                              bagFilter === slot
+                                ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#FDE68A] font-semibold'
+                                : 'border-[#D4A853]/35 text-[#E5BC6B] hover:bg-[#D4A853]/12'
+                            }`}
                           >
-                            Снять
+                            Выбрать из инвентаря
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setBagFilter(slot)}
-                            className="w-full px-2 py-1 rounded-md border border-[#D4A853]/35 text-[10px] text-[#E5BC6B] hover:bg-[#D4A853]/12 cursor-pointer"
-                          >
-                            Выбрать из рюкзака
-                          </button>
-                        )}
+                          {tpl && (
+                            <button
+                              type="button"
+                              disabled={isBusy || actionsBlockedByFatigue}
+                              onClick={() => onUnequipHero(slot)}
+                              className="px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] text-[10px] text-[#D8D3C8] cursor-pointer disabled:opacity-45 shrink-0"
+                            >
+                              Снять
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1145,7 +1370,7 @@ export function HeroAndCompanionsPanel({
                 {/* Block 1: Companion Portrait & Identity */}
                 <div className="lg:col-span-4 flex flex-col justify-between gap-2.5 lg:pr-4 lg:border-r lg:border-white/[0.07]">
                   <div className="flex items-start gap-3">
-                    <div className="w-16 h-16 rounded-xl bg-[#0B0B0E] border border-[#38BDF8]/40 flex items-center justify-center shrink-0 overflow-hidden">
+                    <div className="w-16 h-16 rounded-xl bg-[#0B0B0E]/50 border border-[#38BDF8]/40 flex items-center justify-center shrink-0 overflow-hidden">
                       <PixelNpcSprite
                         spriteKey={activeCompanion.sprite_key}
                         name={activeCompanion.name}
@@ -1249,7 +1474,7 @@ export function HeroAndCompanionsPanel({
                   ).map(([key, val, cls]) => (
                     <div
                       key={key}
-                      className="rounded-lg border border-white/[0.07] bg-[#0B0B0E] px-2 py-1.5"
+                      className="rounded-lg border border-white/[0.07] bg-[#0B0B0E]/50 px-2 py-1.5"
                     >
                       <div className="text-[10px] text-[#8E8A82] truncate">
                         {RPG_STAT_LABELS[key]}
@@ -1264,7 +1489,7 @@ export function HeroAndCompanionsPanel({
             </section>
 
             {/* 2. Full-Width Companion Equipment (5 slots horizontally) */}
-            <section className="rounded-xl border border-white/[0.08] bg-[#121218] p-4 space-y-3">
+            <section className="rounded-xl border border-white/[0.08] bg-[#141419]/45 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#F5F3EE]">
                   <Package className="w-4 h-4 text-[#38BDF8]" />
@@ -1283,14 +1508,15 @@ export function HeroAndCompanionsPanel({
                   return (
                     <div
                       key={slot}
-                      className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 ${
+                      className={`relative rounded-xl border p-2.5 flex flex-col justify-between gap-2 ${
                         meta
                           ? `${meta.borderClass} bg-[#0F1016]`
-                          : 'border-dashed border-white/[0.1] bg-[#0B0B0E]/60'
+                          : 'border-dashed border-white/[0.1] bg-[#0B0B0E]/45'
                       }`}
                     >
+                      {tpl && <EquipmentClassCornerBadges template={tpl} size="sm" />}
                       <div className="flex items-start gap-2 min-w-0">
-                        <div className="w-8 h-8 rounded-lg bg-[#0B0B0E] border border-white/[0.08] flex items-center justify-center shrink-0">
+                        <div className="w-8 h-8 rounded-lg bg-[#0B0B0E]/50 border border-white/[0.08] flex items-center justify-center shrink-0">
                           {tpl ? (
                             <PixelEquipIcon iconKey={tpl.iconKey} className="w-6 h-6" />
                           ) : (
@@ -1328,24 +1554,29 @@ export function HeroAndCompanionsPanel({
                         </div>
                       )}
 
-                      {slotInfo && !slotInfo.is_default ? (
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={isBusy}
-                          onClick={() => onUnequipCompanion(activeCompanion.npc_id, slot)}
-                          className="w-full px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] text-[10px] text-[#D8D3C8] cursor-pointer disabled:opacity-50"
+                          onClick={() => handleSelectSlotFromInventory(slot)}
+                          className={`flex-1 px-2 py-1 rounded-md border text-[10px] transition-colors cursor-pointer ${
+                            bagFilter === slot
+                              ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#E0F2FE] font-semibold'
+                              : 'border-[#38BDF8]/35 text-[#7DD3FC] hover:bg-[#38BDF8]/12'
+                          }`}
                         >
-                          Вернуть в рюкзак
+                          Выбрать из инвентаря
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setBagFilter(slot)}
-                          className="w-full px-2 py-1 rounded-md border border-[#38BDF8]/35 text-[10px] text-[#7DD3FC] hover:bg-[#38BDF8]/12 cursor-pointer"
-                        >
-                          Выбрать из рюкзака
-                        </button>
-                      )}
+                        {slotInfo && !slotInfo.is_default && (
+                          <button
+                            type="button"
+                            disabled={isBusy || hero.is_sleeping}
+                            onClick={() => onUnequipCompanion(activeCompanion.npc_id, slot)}
+                            className="px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] text-[10px] text-[#D8D3C8] cursor-pointer disabled:opacity-45 shrink-0"
+                          >
+                            Снять
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
