@@ -29,6 +29,7 @@ export function AdminEldoriaQuestsPanel() {
   const [filterMode, setFilterMode] = useState<QuestFilterMode>('all');
   const [drafts, setDrafts] = useState<Record<string, QuestRewardDraft>>({});
   const [busyQuestId, setBusyQuestId] = useState<string | null>(null);
+  const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
 
   const questsQuery = useQuery({
     queryKey: ['admin-rpg-quests'],
@@ -96,8 +97,39 @@ export function AdminEldoriaQuestsPanel() {
     },
   });
 
+  const saveDailyLimitMutation = useMutation({
+    mutationFn: (dailyLimit: number) =>
+      api.updateAdminIdleRpgSiteCoinsLimit({ daily_limit: dailyLimit }),
+    onSuccess: (updated) => {
+      setDailyLimitDraft(null);
+      invalidateQuestQueries();
+      notify(`Дневной лимит е-баллов в Элдории обновлён: ${updated.daily_limit} Е/день.`, 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить дневной лимит е-баллов.',
+        'error'
+      );
+    },
+  });
+
   const quests = questsQuery.data?.quests ?? [];
   const eligibleItems = questsQuery.data?.eligible_items ?? [];
+  const limitSettings = questsQuery.data?.site_coins_limit_settings;
+  const currentDailyLimit = limitSettings?.daily_limit ?? 30;
+  const defaultDailyLimit = limitSettings?.default_daily_limit ?? 30;
+  const effectiveDailyLimitDraft = dailyLimitDraft ?? String(currentDailyLimit);
+  const isDailyLimitDirty = effectiveDailyLimitDraft.trim() !== String(currentDailyLimit);
+
+  const handleSaveDailyLimit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number(effectiveDailyLimitDraft.trim());
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100_000) {
+      notify('Дневной лимит е-баллов должен быть целым числом от 0 до 100 000.', 'error');
+      return;
+    }
+    saveDailyLimitMutation.mutate(parsed);
+  };
   const eligibleIdSet = useMemo(() => new Set(eligibleItems.map((i) => i.id)), [eligibleItems]);
 
   const customizedCount = useMemo(
@@ -227,15 +259,79 @@ export function AdminEldoriaQuestsPanel() {
           </p>
         </div>
 
-        <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-4">
-          <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
-            Лимит начисления
+        <form
+          onSubmit={handleSaveDailyLimit}
+          className="rounded-xl border border-white/[0.08] bg-[#141419] p-4 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="eldoria-site-coins-daily-limit"
+              className="text-[11px] uppercase tracking-wider text-[#9A968E]"
+            >
+              Лимит начисления е-баллов
+            </label>
+            <span className="font-mono text-xs tabular-nums text-[#D4A853]">
+              {currentDailyLimit} Е/день
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="eldoria-site-coins-daily-limit"
+              type="number"
+              min={0}
+              max={100000}
+              step={1}
+              value={effectiveDailyLimitDraft}
+              onChange={(e) => setDailyLimitDraft(e.target.value)}
+              disabled={saveDailyLimitMutation.isPending || !limitSettings}
+              className="w-28 rounded-lg border border-white/[0.12] bg-[#0B0B0E] px-2.5 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853] disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={saveDailyLimitMutation.isPending || !limitSettings || !isDailyLimitDirty}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#e1b866] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{saveDailyLimitMutation.isPending ? 'Сохранение…' : 'Сохранить'}</span>
+            </button>
+            {currentDailyLimit !== defaultDailyLimit && (
+              <button
+                type="button"
+                disabled={saveDailyLimitMutation.isPending}
+                onClick={() => setDailyLimitDraft(String(defaultDailyLimit))}
+                title={`Подставить значение по умолчанию (${defaultDailyLimit})`}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/[0.1] bg-[#0B0B0E] text-[11px] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{defaultDailyLimit}</span>
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[0, 30, 50, 100, 250].map((preset) => {
+              const active = Number(effectiveDailyLimitDraft) === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setDailyLimitDraft(String(preset))}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono tabular-nums border transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-[#D4A853]/20 border-[#D4A853]/50 text-[#FDE68A]'
+                      : 'bg-[#0B0B0E] border-white/[0.08] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2]'
+                  }`}
+                >
+                  {preset}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-[#68655F] leading-snug">
+            {limitSettings?.updated_by_username
+              ? `Обновил: ${limitSettings.updated_by_username}`
+              : '0 — отключить выдачу е-баллов в Элдории. Предметы учитывают отдельный лимит.'}
           </p>
-          <p className="mt-1 text-xs text-[#D4D0C8] leading-relaxed">
-            Е-баллы учитывают общий дневной лимит Элдории (<span className="font-mono text-[#D4A853]">30 Е/день</span>).
-            Предметы зачисляются в инвентарь сайта с учётом их лимита на игрока.
-          </p>
-        </div>
+        </form>
       </div>
 
       {eligibleItems.length === 0 && !questsQuery.isLoading && (

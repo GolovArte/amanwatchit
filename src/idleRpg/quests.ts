@@ -482,8 +482,6 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
       resetFatigueToZero: true,
       waveEnemyIds: [
         ['goblin_scout', 'timber_wolf', 'timber_wolf'],
-        ['goblin_scout', 'timber_wolf', 'moss_ent'],
-        ['goblin_scout', 'timber_wolf', 'ember_knight'],
       ],
     },
     introDialogue: [
@@ -558,7 +556,7 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
             id: 'go_to_backyard_skirmish',
             label: 'Выйти на задний двор на первую стычку',
             description:
-              'Перейти в обучающую тестовую стычку: правила перед боем и 3 фиксированных раунда',
+              'Перейти в обучающую тестовую стычку: правила перед боем и 1 фиксированный раунд',
             successNextStageId: 'backyard_skirmish_debrief',
             successNarrative:
               'Aman распахивает тяжёлую дверь на тренировочный задний двор таверны и жестом приглашает вас в круг.',
@@ -572,7 +570,7 @@ export const RPG_QUEST_LIST: readonly QuestDefinition[] = [
         participantNpcIds: ['aman'],
         requiredSkirmishComplete: true,
         narrative:
-          'Пыль на тренировочном дворе оседает. Aman медленно хлопает в ладоши, искренне впечатлённый тем, как уверенно вы справились со всеми тремя раундами — от гоблина и волков до древнего энта и Рыцаря Пепла.',
+          'Пыль на тренировочном дворе оседает. Aman медленно хлопает в ладоши, искренне впечатлённый тем, как уверенно вы справились с гоблином и волками.',
         dialogue: [
           {
             speaker: 'Aman',

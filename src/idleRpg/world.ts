@@ -242,19 +242,19 @@ export const RPG_ENEMY_LIST: readonly EnemyDefinition[] = [
     ],
   },
 
-  // Enchanted Garden Gnome Figurines (Lv 7-10)
+  // Enchanted Garden Gnome Figurines (Lv 4-8)
   {
     id: 'garden_gnome_brawler',
     name: 'Гном с лопатой',
-    level: 7,
+    level: 5,
     spriteKey: 'gnome_brawler',
     skirmishSkillCount: 3,
-    maxHp: 225,
-    damage: 35,
-    defense: 16,
-    xpReward: 175,
-    goldMin: 68,
-    goldMax: 105,
+    maxHp: 140,
+    damage: 22,
+    defense: 11,
+    xpReward: 95,
+    goldMin: 36,
+    goldMax: 56,
     dropChance: 0.34,
     lootPoolIds: [
       'ironhide_berserker_harness',
@@ -266,15 +266,15 @@ export const RPG_ENEMY_LIST: readonly EnemyDefinition[] = [
   {
     id: 'observatory_gnome_brawler',
     name: 'Гном с лопатой',
-    level: 6,
+    level: 4,
     spriteKey: 'gnome_brawler',
     skirmishSkillCount: 2,
-    maxHp: 165,
-    damage: 25,
-    defense: 12,
-    xpReward: 120,
-    goldMin: 48,
-    goldMax: 72,
+    maxHp: 105,
+    damage: 18,
+    defense: 8,
+    xpReward: 74,
+    goldMin: 28,
+    goldMax: 45,
     dropChance: 0.3,
     lootPoolIds: [
       'ironhide_berserker_harness',
@@ -285,15 +285,15 @@ export const RPG_ENEMY_LIST: readonly EnemyDefinition[] = [
   {
     id: 'garden_gnome_pitchfork',
     name: 'Гном с вилами',
-    level: 8,
+    level: 6,
     spriteKey: 'gnome_pitchfork',
     skirmishSkillCount: 2,
-    maxHp: 260,
-    damage: 40,
-    defense: 18,
-    xpReward: 210,
-    goldMin: 82,
-    goldMax: 125,
+    maxHp: 170,
+    damage: 27,
+    defense: 13,
+    xpReward: 125,
+    goldMin: 48,
+    goldMax: 76,
     dropChance: 0.38,
     lootPoolIds: [
       'nightglass_daggers',
@@ -305,16 +305,16 @@ export const RPG_ENEMY_LIST: readonly EnemyDefinition[] = [
   {
     id: 'royal_garden_gnome',
     name: 'Гном-король',
-    level: 10,
+    level: 8,
     spriteKey: 'gnome_elder',
     isBoss: true,
     skirmishSkillCount: 4,
-    maxHp: 395,
-    damage: 53,
-    defense: 25,
-    xpReward: 360,
-    goldMin: 145,
-    goldMax: 215,
+    maxHp: 285,
+    damage: 41,
+    defense: 19,
+    xpReward: 245,
+    goldMin: 95,
+    goldMax: 145,
     dropChance: 0.52,
     lootPoolIds: [
       'champion_greatsword',
@@ -1191,9 +1191,9 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
   {
     id: 'player_castle',
     name: 'Замок',
-    subtitle: 'Дом героя · 14 залов, башен и мастерских',
+    subtitle: 'Дом героя · 15 залов, башен и мастерских',
     description:
-      'Личный замок героя над Крепостью Дубовый Щит. Из Большого зала лестница ведёт в спальню, библиотеку, зал карты и обсерваторию; налево — бани в саду, оружейная, кузница и тренировочный зал; направо — гостиная с камином, кухня, грибница и алхимическая лаборатория; под лестницей — сокровищница.',
+      'Личный замок героя над Крепостью Дубовый Щит. Из Большого зала лестница ведёт в спальню, библиотеку, зал карты и обсерваторию; налево — бани в саду, оружейная, кузница и тренировочный зал; направо — гостиная с камином, кухня, грибница и алхимическая лаборатория; под лестницей слева — сокровищница, справа — командная комната.',
     type: 'peaceful',
     locationKind: 'town',
     isPrivateHome: true,
@@ -1292,6 +1292,21 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
         entryX: 30.5,
         entryY: 84,
         exitCorner: 'right',
+        npcIds: [],
+      },
+      {
+        id: 'castle_command_room',
+        name: 'Командная комната',
+        subtitle: '1-й этаж, дверь справа под лестницей · стол с фигурками и тактическими картами',
+        focusX: 69.5,
+        focusY: 62,
+        zoom: 2.15,
+        backdropUrl: '/src/assets/images/castle_command_room_1797969538713.jpg',
+        walkableBounds: { minX: 10, maxX: 90, minY: 79, maxY: 93 },
+        hotspot: { left: 65, top: 48, width: 9, height: 29 },
+        entryX: 69.5,
+        entryY: 84,
+        exitCorner: 'left',
         npcIds: [],
       },
       {
@@ -1684,16 +1699,17 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
   {
     id: 'oakshield_sewers',
     name: 'Канализация Дубового Щита',
-    subtitle: 'Подземные коллекторы · Ур. 7–10 · Логово гномиков и зала Вальмонта',
+    subtitle: 'Подземные коллекторы · Ур. 5–8 · Логово гномиков и зала Вальмонта',
     description:
       'Сырые сводчатые тоннели под Крепостью Дубовый Щит. За ржавыми решётками и изумрудным стоком гномики-трусокрады под присмотром Вальмонта готовят масштабную городскую провокацию.',
     type: 'hostile',
     locationKind: 'dungeon',
     arenaBiome: 'dungeon',
     requiredCompletedQuestId: 'newyear_gnomes_04_grove_burrow',
+    raidRequiredCompletedQuestId: 'newyear_gnomes_07_observatory_finale',
     mapPosition: { x: 16.5, y: 76.5 },
     connectedLocationIds: ['oakshield_citadel'],
-    recommendedLevel: 7,
+    recommendedLevel: 5,
     minLevel: 1,
     backdropUrl: '/src/assets/images/oakshield_sewers_panorama_1797859368281.jpg',
     walkableBounds: { minX: 6, maxX: 94, minY: 75, maxY: 94 },
@@ -2017,6 +2033,18 @@ export function isLocationUnlocked(
     return false;
   }
   return true;
+}
+
+export function isLocationRaidUnlocked(
+  loc: Pick<LocationDefinition, 'type' | 'raidRequiredCompletedQuestId'>,
+  completedQuestIds: ReadonlySet<string> | readonly string[]
+): boolean {
+  if (loc.type !== 'hostile') return false;
+  if (!loc.raidRequiredCompletedQuestId) return true;
+  if (completedQuestIds instanceof Set) {
+    return completedQuestIds.has(loc.raidRequiredCompletedQuestId);
+  }
+  return (completedQuestIds as readonly string[]).includes(loc.raidRequiredCompletedQuestId);
 }
 
 export function isZoneUnlocked(

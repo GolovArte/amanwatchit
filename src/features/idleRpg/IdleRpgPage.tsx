@@ -73,9 +73,9 @@ import {
   stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
 import { getTalismanById, RPG_TALISMAN_LIST } from '../../idleRpg/talismans';
-import { isLocationUnlocked, isZoneUnlocked } from '../../idleRpg/world';
+import { isLocationRaidUnlocked, isLocationUnlocked, isZoneUnlocked } from '../../idleRpg/world';
 import { areQuestPrerequisitesMet } from '../../idleRpg/quests';
-import { getBattleArenaById, resolveStickyBattleArena } from '../../idleRpg/battleArenas';
+import { getBattleArenaById, pickRandomBattleArena } from '../../idleRpg/battleArenas';
 import {
   advanceNpcRuntimeAtTime,
   formatNpcDutyLabel,
@@ -2285,18 +2285,20 @@ export function IdleRpgPage() {
     [currentLocation.zones, state?.completed_quest_ids]
   );
   const hasPanoramicZones = locationZones.length > 0;
+  const isCurrentLocationRaidUnlocked = useMemo(
+    () => isLocationRaidUnlocked(currentLocation, state?.completed_quest_ids ?? []),
+    [currentLocation, state?.completed_quest_ids]
+  );
   const inBattleArena = Boolean(
     state?.hero.in_battle_arena &&
       currentLocation.type === 'hostile' &&
+      isCurrentLocationRaidUnlocked &&
       !state?.hero.is_sleeping
   );
   const activeBattleArena = useMemo(() => {
-    if (currentLocation.type !== 'hostile') return null;
-    return (
-      getBattleArenaById(state?.hero.location_arena_id) ??
-      resolveStickyBattleArena(currentLocation, state?.hero.location_arena_id)
-    );
-  }, [currentLocation, state?.hero.location_arena_id]);
+    if (currentLocation.type !== 'hostile' || !inBattleArena) return null;
+    return getBattleArenaById(state?.hero.location_arena_id) ?? pickRandomBattleArena();
+  }, [currentLocation.type, inBattleArena, state?.hero.location_arena_id]);
 
   const scrollToStage = useCallback(() => {
     if (typeof window === 'undefined' || !stageSectionRef.current) return;
@@ -4305,6 +4307,15 @@ export function IdleRpgPage() {
       );
       return;
     }
+    if (!isCurrentLocationRaidUnlocked) {
+      notify(
+        currentLocation.raidRequiredCompletedQuestId === 'newyear_gnomes_07_observatory_finale'
+          ? 'Рейд в канализацию откроется после прохождения новогоднего сюжета.'
+          : 'Рейд в этой локации пока закрыт.',
+        'info'
+      );
+      return;
+    }
     if (availableRaidEnemies.length === 0) {
       notify('В этой локации нет врагов для рейда.', 'info');
       return;
@@ -4322,6 +4333,8 @@ export function IdleRpgPage() {
     leaveArenaMutation.isPending,
     state?.hero.is_sleeping,
     state?.hero.is_exhausted,
+    isCurrentLocationRaidUnlocked,
+    currentLocation.raidRequiredCompletedQuestId,
     availableRaidEnemies,
     beginEnterBattleArena,
     notify,
@@ -6316,24 +6329,36 @@ export function IdleRpgPage() {
                   <span>Усталость {hero.fatigue}/{hero.max_fatigue} · нужен отдых в мирном городе или припас</span>
                 </div>
               ) : currentLocation.type === 'hostile' ? (
-                <button
-                  type="button"
-                  disabled={
-                    isBusy ||
-                    arenaTransition !== 'idle' ||
-                    availableRaidEnemies.length === 0
-                  }
-                  onClick={handleStartRaid}
-                  className="pointer-events-auto inline-flex items-center gap-2 px-4 py-1.5 rounded-lg border border-[#FDBA74]/60 bg-gradient-to-r from-[#EA580C] to-[#F97316] hover:from-[#F97316] hover:to-[#FB923C] active:scale-[0.98] disabled:opacity-45 text-xs font-semibold text-[#0B0B0E] shadow-[0_6px_22px_rgba(249,115,22,0.45)] transition-all cursor-pointer"
-                >
-                  <Swords className="w-3.5 h-3.5 shrink-0" />
-                  <span>Рейд</span>
-                  {fatigueSettings.battle_cost > 0 && (
-                    <span className="font-mono text-[10px] font-medium opacity-85">
-                      +{fatigueSettings.battle_cost} уст.
+                isCurrentLocationRaidUnlocked ? (
+                  <button
+                    type="button"
+                    disabled={
+                      isBusy ||
+                      arenaTransition !== 'idle' ||
+                      availableRaidEnemies.length === 0
+                    }
+                    onClick={handleStartRaid}
+                    className="pointer-events-auto inline-flex items-center gap-2 px-4 py-1.5 rounded-lg border border-[#FDBA74]/60 bg-gradient-to-r from-[#EA580C] to-[#F97316] hover:from-[#F97316] hover:to-[#FB923C] active:scale-[0.98] disabled:opacity-45 text-xs font-semibold text-[#0B0B0E] shadow-[0_6px_22px_rgba(249,115,22,0.45)] transition-all cursor-pointer"
+                  >
+                    <Swords className="w-3.5 h-3.5 shrink-0" />
+                    <span>Рейд</span>
+                    {fatigueSettings.battle_cost > 0 && (
+                      <span className="font-mono text-[10px] font-medium opacity-85">
+                        +{fatigueSettings.battle_cost} уст.
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/86 border border-white/15 text-xs text-[#C7C2B8] flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>
+                      {currentLocation.raidRequiredCompletedQuestId ===
+                      'newyear_gnomes_07_observatory_finale'
+                        ? 'Рейд откроется после новогоднего сюжета'
+                        : 'Рейд пока закрыт'}
                     </span>
-                  )}
-                </button>
+                  </div>
+                )
               ) : hasPanoramicZones && !activeZone ? (
                 <div className="px-3.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#D4A853]/40 text-xs text-[#F5E0A8] flex items-center gap-2">
                   <Compass className="w-3.5 h-3.5 text-[#D4A853]" />
@@ -7558,21 +7583,34 @@ export function IdleRpgPage() {
           {/* Mobile Compact Status & Next-Turn Progress Bar (visible below md when outside Battle Arena) */}
           {!inBattleArena && (
             <div className="pointer-events-none md:hidden absolute top-2.5 inset-x-3 z-20 flex flex-col items-center gap-1">
-              {currentLocation.type === 'hostile' && !hero.is_sleeping && !hero.is_exhausted && (
-                <button
-                  type="button"
-                  disabled={
-                    isBusy ||
-                    arenaTransition !== 'idle' ||
-                    availableRaidEnemies.length === 0
-                  }
-                  onClick={handleStartRaid}
-                  className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#FDBA74]/60 bg-gradient-to-r from-[#EA580C] to-[#F97316] hover:from-[#F97316] hover:to-[#FB923C] disabled:opacity-45 text-xs font-semibold text-[#0B0B0E] shadow-[0_6px_20px_rgba(249,115,22,0.45)] cursor-pointer"
-                >
-                  <Swords className="w-3.5 h-3.5 shrink-0" />
-                  <span>Рейд</span>
-                </button>
-              )}
+              {currentLocation.type === 'hostile' &&
+                !hero.is_sleeping &&
+                !hero.is_exhausted &&
+                (isCurrentLocationRaidUnlocked ? (
+                  <button
+                    type="button"
+                    disabled={
+                      isBusy ||
+                      arenaTransition !== 'idle' ||
+                      availableRaidEnemies.length === 0
+                    }
+                    onClick={handleStartRaid}
+                    className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#FDBA74]/60 bg-gradient-to-r from-[#EA580C] to-[#F97316] hover:from-[#F97316] hover:to-[#FB923C] disabled:opacity-45 text-xs font-semibold text-[#0B0B0E] shadow-[0_6px_20px_rgba(249,115,22,0.45)] cursor-pointer"
+                  >
+                    <Swords className="w-3.5 h-3.5 shrink-0" />
+                    <span>Рейд</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#0B0B0E]/86 border border-white/15 text-[11px] text-[#C7C2B8]">
+                    <Lock className="w-3 h-3 text-[#D4A853] shrink-0" />
+                    <span>
+                      {currentLocation.raidRequiredCompletedQuestId ===
+                      'newyear_gnomes_07_observatory_finale'
+                        ? 'Рейд после новогоднего сюжета'
+                        : 'Рейд закрыт'}
+                    </span>
+                  </div>
+                ))}
               {currentLocation.type === 'peaceful' && (
                 <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#D4A853]/35">
                   <span className="text-[10px] font-medium text-[#E5E0D6]">Ход</span>

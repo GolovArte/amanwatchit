@@ -16,7 +16,8 @@ export type CastleRoomKey =
   | 'castle_armory'
   | 'castle_training_hall'
   | 'castle_forge'
-  | 'castle_treasury';
+  | 'castle_treasury'
+  | 'castle_command_room';
 
 export const CASTLE_ROOM_KEYS: readonly CastleRoomKey[] = [
   'overview',
@@ -33,6 +34,7 @@ export const CASTLE_ROOM_KEYS: readonly CastleRoomKey[] = [
   'castle_training_hall',
   'castle_forge',
   'castle_treasury',
+  'castle_command_room',
 ];
 
 export const CASTLE_ROOM_LABELS: Readonly<Record<CastleRoomKey, string>> = {
@@ -50,6 +52,7 @@ export const CASTLE_ROOM_LABELS: Readonly<Record<CastleRoomKey, string>> = {
   castle_training_hall: 'Тренировочный зал',
   castle_forge: 'Кузница',
   castle_treasury: 'Сокровищница',
+  castle_command_room: 'Командная комната',
 };
 
 export function normalizeCastleRoomKey(zoneId: string | null | undefined): CastleRoomKey {
@@ -66,7 +69,8 @@ export function normalizeCastleRoomKey(zoneId: string | null | undefined): Castl
     zoneId === 'castle_armory' ||
     zoneId === 'castle_training_hall' ||
     zoneId === 'castle_forge' ||
-    zoneId === 'castle_treasury'
+    zoneId === 'castle_treasury' ||
+    zoneId === 'castle_command_room'
   ) {
     return zoneId;
   }
@@ -96,7 +100,13 @@ export function pickInitialCastleCompanionRooms(
 }
 
 const CASTLE_ROOM_GRAPH: Readonly<Record<CastleRoomKey, readonly CastleRoomKey[]>> = {
-  overview: ['castle_garden_baths', 'castle_treasury', 'castle_bedroom', 'castle_living_room'],
+  overview: [
+    'castle_garden_baths',
+    'castle_treasury',
+    'castle_command_room',
+    'castle_bedroom',
+    'castle_living_room',
+  ],
   castle_living_room: ['overview', 'castle_kitchen'],
   castle_kitchen: ['castle_living_room', 'castle_mushroom_cellar'],
   castle_mushroom_cellar: ['castle_kitchen', 'castle_alchemy_lab'],
@@ -110,6 +120,7 @@ const CASTLE_ROOM_GRAPH: Readonly<Record<CastleRoomKey, readonly CastleRoomKey[]
   castle_map_room: ['castle_library'],
   castle_observatory: ['castle_library'],
   castle_treasury: ['overview'],
+  castle_command_room: ['overview'],
 };
 
 export function pickNextCastleCompanionRoom(
@@ -220,6 +231,11 @@ export const SNEZHOK_ROOM_COMMENTS: Readonly<Record<CastleRoomKey, readonly stri
     'Здесь так спокойно и высоко, что даже швабра кажется волшебной метлой!',
     'Я посчитала все звёзды над башней. Получилось ровно столько, сколько монет ты должен мне за уборку!',
   ],
+  castle_command_room: [
+    'Ого, вот это штаб! Сколько солдатиков и карт на одном столе — только не вздумай сказать, что я нечаянно сдула половину твоей армии пылью!',
+    'Я тут переставила одного всадника на фланг, чтобы композиция смотрелась наряднее. Если что — скажешь, это гениальный манёвр!',
+    'Сидишь за столом, двигаешь фигурки, строишь планы… главное, не забудь про главный поход — к ужину в гостиной!',
+  ],
 };
 
 export const SNEZHOK_ROOM_COMMENT_AUDIO_URLS: Readonly<
@@ -288,6 +304,7 @@ export const SNEZHOK_ROOM_COMMENT_AUDIO_URLS: Readonly<
   castle_library: [null, null, null],
   castle_map_room: [null, null, null],
   castle_observatory: [null, null, null],
+  castle_command_room: [null, null, null],
 };
 
 export function getSnezhokRoomCommentAudioUrl(
@@ -479,6 +496,13 @@ const ROOM_COMPANION_CASTLE_STATUSES: Readonly<Record<CastleRoomKey, readonly st
     'Пытается поймать падающую звезду',
     'Крутит латунную модель планет',
     'Придумывает новое название для луны',
+  ],
+  castle_command_room: [
+    'Переставляет фигурки рыцарей на большом столе',
+    'Разыгрывает победную битву солдатиками',
+    'Изучает тактические карты с умным видом',
+    'Прячет лишнего кавалериста в рукав',
+    'Спорит с картой, откуда лучше зайти на врага',
   ],
 };
 

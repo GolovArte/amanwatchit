@@ -196,8 +196,10 @@ import {
   travelToLocation,
   unequipCompanionSlot,
   unequipRpgSlot,
+  getIdleRpgSiteCoinsLimitSettings,
   updateIdleRpgFatigueSettings,
   updateIdleRpgQuestRewardsForAdmin,
+  updateIdleRpgSiteCoinsLimitSettings,
   useRpgConsumable,
   wakeUpFromSleep,
 } from './services/idleRpgService.ts';
@@ -2111,6 +2113,34 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         const updated = updateIdleRpgFatigueSettings(db, req.body ?? {}, {
+          id: req.currentUser!.id,
+          username: req.currentUser!.username,
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/admin/idle-rpg/site-coins-limit',
+    requireAdmin,
+    (_req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getIdleRpgSiteCoinsLimitSettings(db));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/idle-rpg/site-coins-limit',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = updateIdleRpgSiteCoinsLimitSettings(db, req.body ?? {}, {
           id: req.currentUser!.id,
           username: req.currentUser!.username,
         });

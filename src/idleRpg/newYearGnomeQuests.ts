@@ -2478,7 +2478,7 @@ export const NEW_YEAR_GNOME_QUESTS: readonly QuestDefinition[] = [
           {
             id: 'start_aman_boss_skirmish',
             label: 'Вступить в финальную стычку с Третьей личностью (Босс 15 ур.)',
-            description: 'Финальный бой · 1 раунд · Третья личность (15 ур.) и 2 гнома с лопатой (6 ур.)',
+            description: 'Финальный бой · 1 раунд · Третья личность (15 ур.) и 2 гнома с лопатой (4 ур.)',
             triggersSkirmishOnSuccess: true,
             successNextStageId: 'observatory_second_personality_whiteout',
             successNarrative:

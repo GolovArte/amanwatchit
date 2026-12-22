@@ -83,6 +83,7 @@ export const CASTLE_INITIAL_UNLOCKED_ROOM_IDS = [
   'castle_garden_baths',
   'castle_bedroom',
   'castle_living_room',
+  'castle_command_room',
 ] as const;
 
 export const CASTLE_INITIAL_UNLOCKED_ROOMS_INFO: readonly {
@@ -104,6 +105,11 @@ export const CASTLE_INITIAL_UNLOCKED_ROOMS_INFO: readonly {
     roomId: 'castle_living_room',
     name: 'Гостиная с камином',
     locationHint: '1-й этаж, направо',
+  },
+  {
+    roomId: 'castle_command_room',
+    name: 'Командная комната',
+    locationHint: '1-й этаж, справа под лестницей',
   },
 ];
 

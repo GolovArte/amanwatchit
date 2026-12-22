@@ -31,7 +31,7 @@ import {
   isNpcRecruitable,
   MAX_PARTY_COMPANIONS,
 } from '../../src/idleRpg/stageSpec.ts';
-import { resolveStickyBattleArena } from '../../src/idleRpg/battleArenas.ts';
+import { pickRandomBattleArena } from '../../src/idleRpg/battleArenas.ts';
 import {
   computeNpcRuntimeMap,
   resolveNpcHome,
@@ -68,6 +68,7 @@ import {
   type EquipmentSlot,
   type EquipmentTemplate,
   type IdleRpgFatigueSettingsDTO,
+  type IdleRpgSiteCoinsLimitSettingsDTO,
   type IdleRpgStateDTO,
   type IdleSummaryReportDTO,
   type NpcHomeDTO,
@@ -101,6 +102,8 @@ export const IDLE_RPG_TICK_INTERVAL_MS = 6_000;
 export const IDLE_RPG_MAX_OFFLINE_TICKS = 180; // Up to 18 minutes of dense combat/idle bursts per catch-up (capped for balanced progression)
 export const IDLE_RPG_MAX_INVENTORY_SIZE = 48;
 export const IDLE_RPG_SITE_COINS_DAILY_LIMIT = 30;
+export const MAX_SITE_COINS_DAILY_LIMIT = 100_000;
+const IDLE_RPG_SITE_COINS_LIMIT_SETTINGS_KEY = 'idle_rpg_site_coins_limit_settings';
 export const IDLE_RPG_GAME_ID = 'idle_rpg';
 export const IDLE_RPG_MIN_BATTLE_TICKS = 2;
 export const IDLE_RPG_MAX_BATTLE_TICKS = 8;
@@ -263,6 +266,84 @@ export function updateIdleRpgFatigueSettings(
   ).run(IDLE_RPG_FATIGUE_SETTINGS_KEY, JSON.stringify(next), actor.id, safeUsername);
 
   return getIdleRpgFatigueSettings(db);
+}
+
+export function getIdleRpgSiteCoinsLimitSettings(
+  db: AppDatabase
+): IdleRpgSiteCoinsLimitSettingsDTO {
+  const row = db
+    .prepare(
+      `SELECT value, updated_by_username, updated_at
+       FROM site_settings
+       WHERE key = ?`
+    )
+    .get(IDLE_RPG_SITE_COINS_LIMIT_SETTINGS_KEY) as
+    | { value: string; updated_by_username: string | null; updated_at: string | null }
+    | undefined;
+
+  if (!row) {
+    return {
+      daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      default_daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      updated_by_username: null,
+      updated_at: null,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(row.value) as { daily_limit?: unknown };
+    const dailyLimit =
+      typeof parsed.daily_limit === 'number' &&
+      Number.isInteger(parsed.daily_limit) &&
+      parsed.daily_limit >= 0 &&
+      parsed.daily_limit <= MAX_SITE_COINS_DAILY_LIMIT
+        ? parsed.daily_limit
+        : IDLE_RPG_SITE_COINS_DAILY_LIMIT;
+    return {
+      daily_limit: dailyLimit,
+      default_daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      updated_by_username: row.updated_by_username ?? null,
+      updated_at: row.updated_at ?? null,
+    };
+  } catch {
+    return {
+      daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      default_daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      updated_by_username: row.updated_by_username ?? null,
+      updated_at: row.updated_at ?? null,
+    };
+  }
+}
+
+export function updateIdleRpgSiteCoinsLimitSettings(
+  db: AppDatabase,
+  payload: { daily_limit?: unknown },
+  actor: { id: number; username: string }
+): IdleRpgSiteCoinsLimitSettingsDTO {
+  const dailyLimit = parseBoundedIntSetting(
+    payload.daily_limit,
+    'Дневной лимит е-баллов в Элдории',
+    0,
+    MAX_SITE_COINS_DAILY_LIMIT
+  );
+
+  const safeUsername = actor.username.trim().slice(0, 64) || 'Admin';
+  db.prepare(
+    `INSERT INTO site_settings (key, value, updated_by_user_id, updated_by_username, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_by_user_id = excluded.updated_by_user_id,
+       updated_by_username = excluded.updated_by_username,
+       updated_at = datetime('now')`
+  ).run(
+    IDLE_RPG_SITE_COINS_LIMIT_SETTINGS_KEY,
+    JSON.stringify({ daily_limit: dailyLimit }),
+    actor.id,
+    safeUsername
+  );
+
+  return getIdleRpgSiteCoinsLimitSettings(db);
 }
 
 function parseActiveFatigueBuffs(
@@ -1735,6 +1816,18 @@ function settleIdleTicksInTx(
   let locationId = location.id;
   let logs = parseLog(hero.log_json);
   let inBattleArena = location.type === 'hostile' && Boolean(hero.in_battle_arena);
+  if (inBattleArena && location.raidRequiredCompletedQuestId) {
+    const raidUnlocked = db
+      .prepare(
+        `SELECT 1 FROM idle_rpg_quests
+         WHERE user_id = ? AND quest_id = ? AND status = 'completed'
+         LIMIT 1`
+      )
+      .get(hero.user_id, location.raidRequiredCompletedQuestId);
+    if (!raidUnlocked) {
+      inBattleArena = false;
+    }
+  }
   let locationArenaId = hero.location_arena_id ?? null;
   let activeCombat = inBattleArena ? parseActiveCombat(hero.active_combat_json, world) : null;
 
@@ -2549,8 +2642,14 @@ function buildStateDto(
   }
 
   const currentLocDef = world.getLocationById(hero.location_id);
+  const raidUnlockedForCurrentLoc =
+    !currentLocDef.raidRequiredCompletedQuestId ||
+    completedQuestIds.includes(currentLocDef.raidRequiredCompletedQuestId);
   const inBattleArena =
-    currentLocDef.type === 'hostile' && Boolean(hero.in_battle_arena) && !sleeping;
+    currentLocDef.type === 'hostile' &&
+    raidUnlockedForCurrentLoc &&
+    Boolean(hero.in_battle_arena) &&
+    !sleeping;
 
   const companions = buildCompanionList(
     db,
@@ -2607,7 +2706,7 @@ function buildStateDto(
       battles_won: hero.battles_won,
       quests_completed_count: hero.quests_completed_count,
       site_coins_earned_today: getSiteCoinsEarnedToday(db, hero.user_id, todayKey),
-      site_coins_daily_limit: IDLE_RPG_SITE_COINS_DAILY_LIMIT,
+      site_coins_daily_limit: getIdleRpgSiteCoinsLimitSettings(db).daily_limit,
       coins_balance: getUserCoinsBalance(db, hero.user_id),
       held_talisman_ids: heldTalismanIds,
       vaulted_talisman_ids: vaultedTalismanIds,
@@ -2931,6 +3030,23 @@ export function enterBattleArena(
       throw new AppError(400, 'В мирной локации нельзя начать бой.');
     }
 
+    if (loc.raidRequiredCompletedQuestId) {
+      const doneRow = db
+        .prepare(
+          `SELECT 1 FROM idle_rpg_quests
+           WHERE user_id = ? AND quest_id = ? AND status = 'completed'
+           LIMIT 1`
+        )
+        .get(userId, loc.raidRequiredCompletedQuestId);
+      if (!doneRow) {
+        const lockMessage =
+          loc.raidRequiredCompletedQuestId === 'newyear_gnomes_07_observatory_finale'
+            ? `Рейд в «${loc.name}» откроется после прохождения новогоднего сюжета.`
+            : `Рейд в «${loc.name}» пока закрыт — завершите требуемое сюжетное задание.`;
+        throw new AppError(403, lockMessage);
+      }
+    }
+
     const enemies = loc.enemyIds
       .map((id) => world.enemyMap[id])
       .filter((e): e is EnemyDefinition => Boolean(e));
@@ -2948,7 +3064,7 @@ export function enterBattleArena(
       (requestedEnemyId && enemies.find((e) => e.id === requestedEnemyId)) ||
       pickLocationEnemy(enemies);
 
-    const arena = resolveStickyBattleArena(loc, hero.location_arena_id);
+    const arena = pickRandomBattleArena(hero.location_arena_id);
     const nextCombat = createCombatEncounter(chosenEnemy);
     const nextFatigue = addFatigue(currentFatigue, settings.battle_cost, stats.maxFatigue);
 
@@ -3001,11 +3117,10 @@ export function leaveBattleArena(
         )
       : parseLog(hero.log_json);
 
-    // Keep location_arena_id intact so re-entering combat in the same location loads the exact same arena.
     db.prepare(
       `UPDATE idle_rpg_heroes
        SET last_tick_at_ms = ?, log_json = ?, active_combat_json = NULL,
-           in_battle_arena = 0, updated_at = datetime('now')
+           in_battle_arena = 0, location_arena_id = NULL, updated_at = datetime('now')
        WHERE user_id = ?`
     ).run(nowMs, JSON.stringify(logs), userId);
 
@@ -4715,7 +4830,8 @@ export function resolveQuestChoice(
 
       // 2. Grant real site е-баллы (subject to daily cap)
       const earnedToday = getSiteCoinsEarnedToday(db, userId, todayKey);
-      const remainingDaily = Math.max(0, IDLE_RPG_SITE_COINS_DAILY_LIMIT - earnedToday);
+      const dailyLimit = getIdleRpgSiteCoinsLimitSettings(db).daily_limit;
+      const remainingDaily = Math.max(0, dailyLimit - earnedToday);
       const rawSiteCoins =
         effectiveSiteCoins > 0
           ? Math.max(1, Math.round(effectiveSiteCoins * (passed ? 1 : 0.75)))
@@ -5080,6 +5196,7 @@ export function listIdleRpgQuestRewardsForAdmin(db: AppDatabase): AdminRpgQuestR
   return {
     quests,
     eligible_items: eligibleItems,
+    site_coins_limit_settings: getIdleRpgSiteCoinsLimitSettings(db),
   };
 }
 

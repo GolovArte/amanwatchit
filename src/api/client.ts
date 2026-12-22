@@ -1375,6 +1375,29 @@ export const api = {
     });
   },
 
+  getAdminIdleRpgSiteCoinsLimit(): Promise<{
+    daily_limit: number;
+    default_daily_limit: number;
+    updated_by_username: string | null;
+    updated_at: string | null;
+  }> {
+    return requestJson('/admin/idle-rpg/site-coins-limit');
+  },
+
+  updateAdminIdleRpgSiteCoinsLimit(payload: {
+    daily_limit: number;
+  }): Promise<{
+    daily_limit: number;
+    default_daily_limit: number;
+    updated_by_username: string | null;
+    updated_at: string | null;
+  }> {
+    return requestJson('/admin/idle-rpg/site-coins-limit', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
   upsertAdminIdleRpgEntity(
     entityType: IdleRpgEntityType,
     payload: unknown

@@ -354,6 +354,8 @@ export interface LocationDefinition {
   isPrivateHome?: boolean;
   /** Optional quest ID that must be completed before this location becomes visible and accessible. */
   requiredCompletedQuestId?: string;
+  /** Optional quest ID that must be completed before raiding (auto-combat arena) becomes unlocked in this location. */
+  raidRequiredCompletedQuestId?: string;
   /** When true, the location only unlocks after the player has entered their Castle at least once. */
   requiresCastleVisited?: boolean;
   /** Passive gold earned per idle tick in peaceful locations (guard duty / tavern errands). */
@@ -930,9 +932,17 @@ export interface AdminRpgRewardEligibleItemDTO {
   sell_price: number;
 }
 
+export interface IdleRpgSiteCoinsLimitSettingsDTO {
+  daily_limit: number;
+  default_daily_limit: number;
+  updated_by_username: string | null;
+  updated_at: string | null;
+}
+
 export interface AdminRpgQuestRewardsResponseDTO {
   quests: AdminRpgQuestRewardDTO[];
   eligible_items: AdminRpgRewardEligibleItemDTO[];
+  site_coins_limit_settings: IdleRpgSiteCoinsLimitSettingsDTO;
 }
 
 export type IdleRpgEntityType =

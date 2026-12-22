@@ -237,3 +237,21 @@ export function resolveStickyBattleArena(
   const idx = Math.floor(Math.max(0, Math.min(0.999999, randomFn())) * safePool.length);
   return safePool[idx] ?? safePool[0];
 }
+
+/**
+ * Picks a random battle arena from all available raid arenas across every biome,
+ * avoiding repeating `excludeArenaId` back-to-back when more than one arena exists.
+ */
+export function pickRandomBattleArena(
+  excludeArenaId?: string | null,
+  randomFn: () => number = Math.random
+): BattleArenaDefinition {
+  const candidates =
+    excludeArenaId && RPG_BATTLE_ARENAS.length > 1
+      ? RPG_BATTLE_ARENAS.filter((arena) => arena.id !== excludeArenaId)
+      : RPG_BATTLE_ARENAS;
+  const safePool = candidates.length > 0 ? candidates : RPG_BATTLE_ARENAS;
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, randomFn())) * safePool.length);
+  return safePool[idx] ?? safePool[0];
+}
+

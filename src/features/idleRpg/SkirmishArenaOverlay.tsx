@@ -400,13 +400,23 @@ export function SkirmishArenaOverlay({
     };
   }, [clearScheduledTimers]);
 
+  const isAmanFinalBossSkirmish = useMemo(
+    () =>
+      activeConfig.tutorialQuestId === 'newyear_gnomes_07_observatory_finale' ||
+      activeConfig.waves.some((w) =>
+        w.enemies.some((e) => e.id === 'aman_third_personality_boss')
+      ),
+    [activeConfig.tutorialQuestId, activeConfig.waves]
+  );
+
   const handleToggleBgmMute = useCallback(() => {
+    if (isAmanFinalBossSkirmish) return;
     setBgmMuted((prev) => {
       const next = !prev;
       setSkirmishBgmMuted(next);
       return next;
     });
-  }, []);
+  }, [isAmanFinalBossSkirmish]);
 
   const activeUnitUid = turnOrderUids[turnCursor] ?? null;
   const activeUnit = useMemo(
@@ -2865,7 +2875,7 @@ export function SkirmishArenaOverlay({
                 <span>Пройти стычку</span>
               </button>
             )}
-          {activeBgmTrack && (
+          {activeBgmTrack && !isAmanFinalBossSkirmish && (
             <button
               type="button"
               onClick={handleToggleBgmMute}
