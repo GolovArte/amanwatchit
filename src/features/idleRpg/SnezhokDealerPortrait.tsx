@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BlackjackOutcome, CastleBlackjackHandDTO } from '../../types';
+import {
+  SnezhokLiveSpriteCanvas,
+  type SnezhokLiveEnergyMode,
+} from './SnezhokLiveSpriteCanvas';
 
 /**
  * Semantic animation states for Snezhok at the castle blackjack table.
@@ -96,6 +100,26 @@ const ALL_DEALER_FRAME_IDS: readonly SnezhokDealerFrameId[] = [
   'smug',
   'shock',
 ];
+
+const ALL_DEALER_FRAME_URLS: readonly string[] = ALL_DEALER_FRAME_IDS.map(
+  (frameId) => SNEZHOK_DEALER_FRAME_URLS[frameId]
+);
+
+function mapDealerStateToLiveEnergy(state: SnezhokDealerAnimState): SnezhokLiveEnergyMode {
+  switch (state) {
+    case 'dealing':
+    case 'win':
+    case 'blackjack':
+    case 'dealer_bust':
+    case 'lose':
+    case 'bust':
+      return 'burst';
+    case 'revealing':
+      return 'lively';
+    default:
+      return 'calm';
+  }
+}
 
 function timelineToUrls(timeline: readonly SnezhokTimelineStep[]): readonly string[] {
   return timeline.map((step) => SNEZHOK_DEALER_FRAME_URLS[step.frame]);
@@ -724,28 +748,17 @@ export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
               : ''
           }`}
         >
-          {/* All 9 pixel-aligned frames pre-mounted on GPU; instant 0ms swaps eliminate dark alpha-dip flicker */}
-          <div
-            className="relative w-full h-full"
-            style={mirrored ? { transform: 'scaleX(-1)' } : undefined}
-          >
-            {ALL_DEALER_FRAME_IDS.map((frameId) => {
-              const isActive = frameId === activeFrameId;
-              return (
-                <img
-                  key={frameId}
-                  src={SNEZHOK_DEALER_FRAME_URLS[frameId]}
-                  alt={isActive ? 'Крупье Снежок' : ''}
-                  aria-hidden={!isActive}
-                  referrerPolicy="no-referrer"
-                  draggable={false}
-                  style={{ imageRendering: 'pixelated' }}
-                  className={`absolute inset-0 w-full h-full object-contain object-bottom transition-none drop-shadow-[0_12px_22px_rgba(0,0,0,0.8)] [filter:brightness(0.95)_contrast(1.03)_saturate(0.95)_sepia(0.10)] ${
-                    isActive ? 'opacity-100' : 'opacity-0'
-                  }`}
-                />
-              );
-            })}
+          {/* All 9 pixel-aligned frames pre-uploaded to WebGL for 0ms swaps + live hair & bust spring physics */}
+          <div className="relative w-full h-full">
+            <SnezhokLiveSpriteCanvas
+              activeFrameUrl={SNEZHOK_DEALER_FRAME_URLS[activeFrameId]}
+              allFrameUrls={ALL_DEALER_FRAME_URLS}
+              energyMode={mapDealerStateToLiveEnergy(effectiveState)}
+              impulseTrigger={actionTrigger + stateShiftKey + speakPulseKey}
+              mirrored={mirrored}
+              reducedMotion={prefersReducedMotion}
+              alt="Крупье Снежок"
+            />
           </div>
 
           {/* Crisp pixel-style comic reaction emote (giggle note / shock mark), fades out smoothly on settle */}

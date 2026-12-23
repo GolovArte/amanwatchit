@@ -496,6 +496,11 @@ export function NewsPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
   const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
+  const [autoOpenedPostId, setAutoOpenedPostId] = useState<number | null>(null);
+
+  const paramPostIdRaw = searchParams.get('post');
+  const paramPostId =
+    paramPostIdRaw && /^\d+$/.test(paramPostIdRaw) ? Number(paramPostIdRaw) : null;
 
   useBodyScrollLock(Boolean(lightbox));
 
@@ -545,6 +550,67 @@ export function NewsPage() {
     queryFn: api.getNewsUnreadStatus,
     enabled: Boolean(user),
   });
+
+  const siteNotificationsQuery = useQuery({
+    queryKey: ['site-notifications', user?.id ?? null],
+    queryFn: api.getNotifications,
+    enabled: Boolean(user),
+    staleTime: 30_000,
+  });
+
+  const unreadCommentPostIds = useMemo(
+    () => new Set(siteNotificationsQuery.data?.news_comment_notification?.unread_post_ids ?? []),
+    [siteNotificationsQuery.data?.news_comment_notification?.unread_post_ids]
+  );
+
+  const markPostCommentNotificationsSeen = useCallback(
+    (postId?: number) => {
+      if (!user) return;
+      api
+        .markNewsCommentsNotificationSeen(postId)
+        .then((updated) => {
+          queryClient.setQueryData(['site-notifications', user.id], updated);
+        })
+        .catch(() => {
+          // ignore transient network errors
+        });
+    },
+    [queryClient, user]
+  );
+
+  // When arriving from a comment notification link (/news?post=<id>), open that post's comments,
+  // scroll straight to it, and mark its comment notifications as seen.
+  useEffect(() => {
+    if (!paramPostId) return;
+    if (feedTab !== 'posts') {
+      setFeedTab('posts');
+    }
+    setAutoOpenedPostId(paramPostId);
+    if (user) {
+      markPostCommentNotificationsSeen(paramPostId);
+      void queryClient.invalidateQueries({ queryKey: ['news-post-comments', paramPostId] });
+    }
+  }, [paramPostId, user?.id]);
+
+  useEffect(() => {
+    if (!paramPostId || feedTab !== 'posts' || !newsQuery.data) return;
+    const targetExists = newsQuery.data.some((p) => p.id === paramPostId);
+    if (!targetExists) return;
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`news-post-${paramPostId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'center' });
+      }
+      const next = new URLSearchParams(searchParams);
+      if (next.has('post')) {
+        next.delete('post');
+        setSearchParams(next, { replace: true });
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [paramPostId, feedTab, newsQuery.data, prefersReducedMotion]);
 
   const hasUnreadPosts = Boolean(newsUnreadQuery.data?.has_unread);
   const markedPostIdsRef = useRef<Set<number>>(new Set());
@@ -1051,6 +1117,13 @@ export function NewsPage() {
                       isConfirmingDelete={confirmDeleteId === post.id}
                       isUpdating={updateMutation.isPending}
                       isDeleting={deleteMutation.isPending}
+                      hasUnreadCommentNotif={unreadCommentPostIds.has(post.id)}
+                      forceOpenComments={autoOpenedPostId === post.id}
+                      onCommentsOpened={(targetPostId) => {
+                        if (unreadCommentPostIds.has(targetPostId)) {
+                          markPostCommentNotificationsSeen(targetPostId);
+                        }
+                      }}
                       onToggleLike={(postId) => likeMutation.mutate(postId)}
                       onTogglePin={(target) =>
                         updateMutation.mutate({

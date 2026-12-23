@@ -5,17 +5,12 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
-  Backpack,
   BatteryCharging,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
   Coins,
   Compass,
   CornerDownLeft,
   CornerDownRight,
-  Crown,
   Dice5,
   Flame,
   Footprints,
@@ -23,7 +18,6 @@ import {
   Heart,
   Home,
   KeyRound,
-  List,
   Lock,
   Map as MapIcon,
   MapPin,
@@ -33,9 +27,7 @@ import {
   RefreshCw,
   Save,
   ScrollText,
-  Search,
   Shield,
-  ShoppingBag,
   Sparkles,
   Sun,
   Swords,
@@ -50,11 +42,7 @@ import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useToast } from '../../components/Layout';
-import {
-  getEquipmentClasses,
-  resolveCharacterClass,
-  RPG_CLASS_REGISTRY,
-} from '../../idleRpg/classes';
+import { resolveCharacterClass } from '../../idleRpg/classes';
 import {
   getNpcVoiceTone,
   isRpgSfxMuted,
@@ -72,38 +60,25 @@ import {
   setRpgSfxMuted,
   stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
-import { getTalismanById, RPG_TALISMAN_LIST } from '../../idleRpg/talismans';
+import { getTalismanById } from '../../idleRpg/talismans';
 import { isLocationRaidUnlocked, isLocationUnlocked, isZoneUnlocked } from '../../idleRpg/world';
 import { areQuestPrerequisitesMet } from '../../idleRpg/quests';
 import { getBattleArenaById, pickRandomBattleArena } from '../../idleRpg/battleArenas';
+import { advanceNpcRuntimeAtTime, getActiveTransitLeg } from '../../idleRpg/npcMobility';
 import {
-  advanceNpcRuntimeAtTime,
-  formatNpcDutyLabel,
-  getActiveTransitLeg,
-  getPrimaryStationDuty,
-} from '../../idleRpg/npcMobility';
-import {
-  EQUIPMENT_SLOT_LABELS,
   EQUIPMENT_SLOT_ORDER,
-  RPG_LOCATION_KIND_META,
-  RPG_RARITY_META,
   RPG_STAT_LABELS,
   type ActiveQuestProgressDTO,
   type EnemyDefinition,
   type EquipmentSlot,
   type EquipmentTemplate,
   type IdleRpgStateDTO,
-  type IdleSummaryReportDTO,
   type LocationAmbientNpc,
   type LocationZoneDefinition,
   type NpcTransitLegDTO,
   type QuestCheckOutcomeDTO,
   type QuestCompletionRewardDTO,
   type QuestDefinition,
-  type QuestStatCheck,
-  type RpgClassId,
-  type RpgRarity,
-  type RpgStatsBlock,
   type RpgWalkableBounds,
   type TavernPatronDTO,
 } from '../../types';
@@ -111,8 +86,6 @@ import {
   hasHeroWalkFrames,
   hasNpcWalkFrames,
   NPC_SPRITE_URLS,
-  PixelEnemySprite,
-  PixelEquipIcon,
   PixelHeroSprite,
   PixelNpcSprite,
 } from './PixelSprites';
@@ -120,7 +93,6 @@ import {
   CharacterCreationScreen,
   type CharacterCreationSubmitPayload,
 } from './CharacterCreationScreen';
-import { WorldMapPanel } from './WorldMapPanel';
 import { useEldoriaWorld, type EldoriaWorldView } from './useEldoriaWorld';
 import { AdminEldoriaStudioPanel } from './admin/AdminEldoriaStudioPanel';
 import { EldoriaOrnamentalFrame } from './EldoriaOrnamentalFrame';
@@ -135,7 +107,6 @@ import { RPG_LOCATION_MAP } from '../../idleRpg/world';
 import { useEldoriaPortal } from './EldoriaPortalTransition';
 import { CastleCozyTransition } from './CastleCozyTransition';
 import {
-  BattleVfxOverlay,
   buildAmbientSkirmishBeat,
   buildCombatAnimationSequence,
   type BattleShakeIntensity,
@@ -144,21 +115,18 @@ import {
   type PlannedCombatBeat,
   type SpriteCombatPose,
 } from './BattleVfxOverlay';
-import {
-  ClassIcon,
-  EquipmentClassCornerBadges,
-  groupInventoryByClass,
-  INVENTORY_CLASS_ORDER,
-  matchesInventoryClassFilter,
-  type InventoryClassFilter,
-} from './ClassIcon';
 import { EldoriaDialogueOverlay } from './EldoriaDialogueOverlay';
-import { EquipmentStatComparison } from './EquipmentStatComparison';
 import { HeroAndCompanionsPanel } from './HeroAndCompanionsPanel';
 import { WalkableBoundsControls, WalkableBoundsOverlay } from './WalkableBoundsEditor';
 import { useStageMovement } from './useStageMovement';
 import { SkirmishArenaOverlay } from './SkirmishArenaOverlay';
 import { CastleBlackjackOverlay } from './CastleBlackjackOverlay';
+import {
+  CastleGamesHubOverlay,
+  type CastleSnezhokGameId,
+} from './CastleGamesHubOverlay';
+import { CastleRunicSlotsOverlay } from './CastleRunicSlotsOverlay';
+import { CastleDicePokerOverlay } from './CastleDicePokerOverlay';
 import { SewerKeyholeMinigameOverlay } from './SewerKeyholeMinigameOverlay';
 import { MirroredDenBackdrop } from './MirroredDenBackdrop';
 import { ObservatoryFlybyCutscene } from './ObservatoryFlybyCutscene';
@@ -198,6 +166,17 @@ import {
   DEFAULT_SANDBOX_SKIRMISH_ARENA,
   getSkirmishArenaById,
 } from '../../idleRpg/skirmishArenaSpec';
+import {
+  computeCheckSuccessChance,
+  formatCountdownRu,
+  formatDurationMinutesShort,
+  type NpcConversationEntry,
+} from './idleRpgUiUtils';
+import { BattleArenaOverlay } from './overlays/BattleArenaOverlay';
+import { WorldMapOverlay } from './overlays/WorldMapOverlay';
+import { NpcAndShopOverlay } from './overlays/NpcAndShopOverlay';
+import { QuestsJournalOverlay } from './overlays/QuestsJournalOverlay';
+import { InventoryPickerModal } from './overlays/InventoryPickerModal';
 
 type OverlayPanelId = 'locations' | 'npcs' | 'quests' | 'party';
 
@@ -208,14 +187,6 @@ const OVERLAY_EXCLUSIVE_WITH: Record<OverlayPanelId, readonly OverlayPanelId[]> 
   party: ['locations', 'npcs', 'quests'],
 };
 
-interface NpcConversationEntry {
-  id: string;
-  speaker: string;
-  speakerRole: 'npc' | 'hero' | 'villain' | 'narrator';
-  text: string;
-  questTitle?: string;
-  timestamp: number;
-}
 
 const TAVERN_TABLE_SEATS: ReadonlyArray<{
   leftPct: number;
@@ -248,60 +219,6 @@ const TAVERN_TABLE_SEATS: ReadonlyArray<{
   },
 ];
 
-function computeCheckSuccessChance(
-  check: QuestStatCheck,
-  stats: RpgStatsBlock,
-  classId: RpgClassId
-): { chancePct: number; statBonus: number; classBonus: number } {
-  const statBonus = stats[check.stat] * 2;
-  const classBonus = check.favoredClasses?.includes(classId) ? 4 : 0;
-  // Natural 1 always fails, natural 20 always succeeds
-  let winningRolls = 0;
-  for (let d = 1; d <= 20; d++) {
-    if (d === 20 || (d !== 1 && d + statBonus + classBonus >= check.dc)) {
-      winningRolls += 1;
-    }
-  }
-  return {
-    chancePct: Math.round((winningRolls / 20) * 100),
-    statBonus,
-    classBonus,
-  };
-}
-
-function formatDurationMinutesShort(minutes: number): string {
-  const safe = Math.max(1, Math.round(minutes));
-  const hours = Math.floor(safe / 60);
-  const mins = safe % 60;
-  if (hours > 0 && mins > 0) return `${hours} ч ${mins} мин`;
-  if (hours > 0) return `${hours} ч`;
-  return `${mins} мин`;
-}
-
-function formatCountdownRu(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const hours = Math.floor(totalSec / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (hours > 0) return `${hours} ч ${pad(minutes)} мин ${pad(seconds)} сек`;
-  if (minutes > 0) return `${minutes} мин ${pad(seconds)} сек`;
-  return `${seconds} сек`;
-}
-
-function formatStatBadges(stats: Partial<RpgStatsBlock>): string[] {
-  const out: string[] = [];
-  if (stats.damage) out.push(`+${stats.damage} Урон`);
-  if (stats.defense) out.push(`+${stats.defense} Защ`);
-  if (stats.maxHp) out.push(`+${stats.maxHp} HP`);
-  if (stats.maxFatigue) out.push(`+${stats.maxFatigue} Уст`);
-  if (stats.critChance) out.push(`+${stats.critChance}% Крит`);
-  if (stats.strength) out.push(`+${stats.strength} Сил`);
-  if (stats.agility) out.push(`+${stats.agility} Лов`);
-  if (stats.intellect) out.push(`+${stats.intellect} Инт`);
-  if (stats.charisma) out.push(`+${stats.charisma} Хар`);
-  return out;
-}
 
 export function IdleRpgPage() {
   const { user, updateBalanceLocal } = useAuth();
@@ -329,14 +246,6 @@ export function IdleRpgPage() {
   const [inventoryModalMode, setInventoryModalMode] = useState<
     null | { kind: 'slot'; slot: EquipmentSlot } | { kind: 'all' }
   >(null);
-  const [invSearch, setInvSearch] = useState<string>('');
-  const [invKindFilter, setInvKindFilter] = useState<'all' | 'equipment' | 'consumable'>('all');
-  const [invSlotFilter, setInvSlotFilter] = useState<'all' | EquipmentSlot>('all');
-  const [invClassFilter, setInvClassFilter] = useState<InventoryClassFilter>('all');
-  const [invRarityFilter, setInvRarityFilter] = useState<'all' | RpgRarity>('all');
-  const [invLocationFilter, setInvLocationFilter] = useState<'all' | 'bag' | 'equipped'>('all');
-  const [invOnlyEquippable, setInvOnlyEquippable] = useState<boolean>(false);
-  const [invSort, setInvSort] = useState<'default' | 'rarity' | 'level' | 'price'>('default');
 
   const normalizeHistoryEntryKey = useCallback(
     (entry: { speaker: string; text: string; questTitle?: string }) =>
@@ -617,7 +526,8 @@ export function IdleRpgPage() {
   const [displayedZoneId, setDisplayedZoneId] = useState<string | null>(null);
   const [panoramaLocked, setPanoramaLocked] = useState<boolean>(false);
   const [activeAmbientNpc, setActiveAmbientNpc] = useState<LocationAmbientNpc | null>(null);
-  const [blackjackOpen, setBlackjackOpen] = useState<boolean>(false);
+  const [castleGameView, setCastleGameView] = useState<null | 'hub' | CastleSnezhokGameId>(null);
+  const isCastleGameOpen = castleGameView !== null;
   const [keyholeMinigameOpen, setKeyholeMinigameOpen] = useState<boolean>(false);
   const [observatoryFlybyOpen, setObservatoryFlybyOpen] = useState<boolean>(false);
   const [whiteoutAwakeningOpen, setWhiteoutAwakeningOpen] = useState<boolean>(false);
@@ -2165,7 +2075,12 @@ export function IdleRpgPage() {
           const castleLoc = world.locations.find((l) => l.id === 'player_castle');
           if (
             castleLoc &&
-            isLocationUnlocked(castleLoc, next.completed_quest_ids, next.hero.castle_visited)
+            isLocationUnlocked(
+              castleLoc,
+              next.completed_quest_ids,
+              next.hero.castle_visited,
+              next.hero.castle_unlocked
+            )
           ) {
             travelMutation.mutate('player_castle');
           }
@@ -3076,10 +2991,10 @@ export function IdleRpgPage() {
     isInPlayerCastle,
   ]);
 
-  // Close Blackjack table & Castle Management modal if player leaves castle or enters skirmish
+  // Close Castle Games & Castle Management modal if player leaves castle or enters skirmish
   useEffect(() => {
     if (!isInPlayerCastle || state?.hero.is_sleeping || Boolean(skirmishConfig)) {
-      setBlackjackOpen(false);
+      setCastleGameView(null);
     }
     if (!isInPlayerCastle || Boolean(skirmishConfig)) {
       setCastleModalTab(null);
@@ -3296,7 +3211,7 @@ export function IdleRpgPage() {
     isInPlayerCastle &&
     !castleTransitionActive &&
     !castleWelcomeOpen &&
-    !blackjackOpen &&
+    !isCastleGameOpen &&
     !skirmishConfig &&
     !stageDialogueNpcId &&
     !stageQuestId &&
@@ -3539,7 +3454,7 @@ export function IdleRpgPage() {
     [beginNpcTransitPause, commitActiveTransitPause, talkMutation]
   );
 
-  const handleOpenCastleBlackjack = useCallback(() => {
+  const handleOpenCastleGamesHub = useCallback(() => {
     if (!isInPlayerCastle || state?.hero.is_sleeping) return;
     ambientSnezhokAudioUrlRef.current = null;
     stopDialogueAudio();
@@ -3549,7 +3464,7 @@ export function IdleRpgPage() {
     setActiveAmbientNpc(null);
     setSelectedTavernPatron(null);
     setCastleModalTab(null);
-    setBlackjackOpen(true);
+    setCastleGameView('hub');
   }, [isInPlayerCastle, state?.hero.is_sleeping]);
 
   const handleOpenCastleManagement = useCallback(
@@ -3562,7 +3477,7 @@ export function IdleRpgPage() {
       setStageDialogueNpcId(null);
       setActiveAmbientNpc(null);
       setSelectedTavernPatron(null);
-      setBlackjackOpen(false);
+      setCastleGameView(null);
       setCastleModalTab(tab);
     },
     [isInPlayerCastle]
@@ -3738,7 +3653,7 @@ export function IdleRpgPage() {
       (activeAmbientNpc ? `ambient:${activeAmbientNpc.id}` : null),
     disableKeyboard:
       Boolean(skirmishConfig) ||
-      blackjackOpen ||
+      isCastleGameOpen ||
       boundsEditActive ||
       inBattleArena ||
       arenaTransition !== 'idle' ||
@@ -3875,12 +3790,13 @@ export function IdleRpgPage() {
     );
     const completedIds = state?.completed_quest_ids ?? [];
     const castleVisited = Boolean(state?.hero.castle_visited);
+    const castleUnlocked = Boolean(state?.hero.castle_unlocked);
     const connectedLocs = currentLocation.connectedLocationIds
       .filter((id) => !portalTargetIds.has(id))
       .map((id) => world.getLocationById(id))
       .filter(
         (loc): loc is NonNullable<typeof loc> =>
-          Boolean(loc) && isLocationUnlocked(loc, completedIds, castleVisited)
+          Boolean(loc) && isLocationUnlocked(loc, completedIds, castleVisited, castleUnlocked)
       );
     if (connectedLocs.length === 0) return [];
 
@@ -3986,6 +3902,7 @@ export function IdleRpgPage() {
     state?.hero.is_exhausted,
     state?.completed_quest_ids,
     state?.hero.castle_visited,
+    state?.hero.castle_unlocked,
   ]);
 
   const overviewPortalEntries = useMemo(() => {
@@ -3999,10 +3916,11 @@ export function IdleRpgPage() {
 
     const completedIds = state?.completed_quest_ids ?? [];
     const castleVisited = Boolean(state?.hero.castle_visited);
+    const castleUnlocked = Boolean(state?.hero.castle_unlocked);
     return portals
       .map((portal) => {
         const dest = world.getLocationByIdStrict(portal.targetLocationId);
-        if (!dest || !isLocationUnlocked(dest, completedIds, castleVisited)) return null;
+        if (!dest || !isLocationUnlocked(dest, completedIds, castleVisited, castleUnlocked)) return null;
         let blockReason: string | null = null;
         if (isSleeping) {
           blockReason = 'Герой спит — разбудите его, чтобы отправиться в путь.';
@@ -4038,6 +3956,7 @@ export function IdleRpgPage() {
     state?.hero.is_exhausted,
     state?.completed_quest_ids,
     state?.hero.castle_visited,
+    state?.hero.castle_unlocked,
   ]);
 
   const interiorCornerExits = useMemo(() => {
@@ -4816,6 +4735,73 @@ export function IdleRpgPage() {
     triggerCombatBeats,
   ]);
 
+  // Auto-open Chapters 6 & 7 story dialogues when entering the Spooky Castle Foyer, Fireplace Hall, or Grand Observatory
+  useEffect(() => {
+    if (
+      !state ||
+      !state.hero.character_created ||
+      currentLocation.id !== 'oakshield_sewers' ||
+      sceneCamera.isTransitioning ||
+      keyholeMinigameOpen ||
+      observatoryFlybyOpen ||
+      whiteoutAwakeningOpen ||
+      skirmishConfig ||
+      stageQuestId ||
+      stageCompletion
+    ) {
+      return;
+    }
+    const stageId = spookyCastleQuestEntry?.stage_id;
+    const obsStageId = observatoryQuestEntry?.stage_id;
+    if (
+      displayedZone?.id === 'spooky_castle_foyer' &&
+      stageId === 'spooky_castle_foyer_dialogue' &&
+      !spookyCastleAutoOpenedRef.current.spooky_castle_foyer_dialogue
+    ) {
+      spookyCastleAutoOpenedRef.current.spooky_castle_foyer_dialogue = true;
+      stopDialogueAudio();
+      playDialogueSceneSfx();
+      setStageDialogueNpcId(null);
+      setStageQuestId('newyear_gnomes_06_spooky_castle');
+      setLatestOutcome(null);
+    } else if (
+      displayedZone?.id === 'spooky_castle_mirrored_den' &&
+      stageId === 'mirrored_den_aman_reveal' &&
+      !spookyCastleAutoOpenedRef.current.mirrored_den_aman_reveal
+    ) {
+      spookyCastleAutoOpenedRef.current.mirrored_den_aman_reveal = true;
+      stopDialogueAudio();
+      playDialogueSceneSfx();
+      setStageDialogueNpcId(null);
+      setStageQuestId('newyear_gnomes_06_spooky_castle');
+      setLatestOutcome(null);
+    } else if (
+      displayedZone?.id === 'spooky_castle_observatory' &&
+      obsStageId === 'observatory_15_minutes_ago' &&
+      !spookyCastleAutoOpenedRef.current.observatory_15_minutes_ago
+    ) {
+      spookyCastleAutoOpenedRef.current.observatory_15_minutes_ago = true;
+      stopDialogueAudio();
+      playDialogueSceneSfx();
+      setStageDialogueNpcId(null);
+      setStageQuestId('newyear_gnomes_07_observatory_finale');
+      setLatestOutcome(null);
+    }
+  }, [
+    state,
+    currentLocation.id,
+    displayedZone?.id,
+    keyholeMinigameOpen,
+    observatoryFlybyOpen,
+    observatoryQuestEntry?.stage_id,
+    sceneCamera.isTransitioning,
+    skirmishConfig,
+    spookyCastleQuestEntry?.stage_id,
+    stageCompletion,
+    stageQuestId,
+    whiteoutAwakeningOpen,
+  ]);
+
   if (stateQuery.isLoading) {
     return (
       <div className="py-20 text-center text-sm text-[#9A968E]">
@@ -5031,70 +5017,6 @@ export function IdleRpgPage() {
         activeZone?.id === 'tavern')
   );
 
-  // Auto-open Chapters 6 & 7 story dialogues when entering the Spooky Castle Foyer, Fireplace Hall, or Grand Observatory
-  useEffect(() => {
-    if (
-      currentLocation.id !== 'oakshield_sewers' ||
-      sceneCamera.isTransitioning ||
-      keyholeMinigameOpen ||
-      observatoryFlybyOpen ||
-      whiteoutAwakeningOpen ||
-      skirmishConfig ||
-      stageQuestId ||
-      stageCompletion
-    ) {
-      return;
-    }
-    const stageId = spookyCastleQuestEntry?.stage_id;
-    const obsStageId = observatoryQuestEntry?.stage_id;
-    if (
-      displayedZone?.id === 'spooky_castle_foyer' &&
-      stageId === 'spooky_castle_foyer_dialogue' &&
-      !spookyCastleAutoOpenedRef.current.spooky_castle_foyer_dialogue
-    ) {
-      spookyCastleAutoOpenedRef.current.spooky_castle_foyer_dialogue = true;
-      stopDialogueAudio();
-      playDialogueSceneSfx();
-      setStageDialogueNpcId(null);
-      setStageQuestId('newyear_gnomes_06_spooky_castle');
-      setLatestOutcome(null);
-    } else if (
-      displayedZone?.id === 'spooky_castle_mirrored_den' &&
-      stageId === 'mirrored_den_aman_reveal' &&
-      !spookyCastleAutoOpenedRef.current.mirrored_den_aman_reveal
-    ) {
-      spookyCastleAutoOpenedRef.current.mirrored_den_aman_reveal = true;
-      stopDialogueAudio();
-      playDialogueSceneSfx();
-      setStageDialogueNpcId(null);
-      setStageQuestId('newyear_gnomes_06_spooky_castle');
-      setLatestOutcome(null);
-    } else if (
-      displayedZone?.id === 'spooky_castle_observatory' &&
-      obsStageId === 'observatory_15_minutes_ago' &&
-      !spookyCastleAutoOpenedRef.current.observatory_15_minutes_ago
-    ) {
-      spookyCastleAutoOpenedRef.current.observatory_15_minutes_ago = true;
-      stopDialogueAudio();
-      playDialogueSceneSfx();
-      setStageDialogueNpcId(null);
-      setStageQuestId('newyear_gnomes_07_observatory_finale');
-      setLatestOutcome(null);
-    }
-  }, [
-    currentLocation.id,
-    displayedZone?.id,
-    keyholeMinigameOpen,
-    observatoryFlybyOpen,
-    observatoryQuestEntry?.stage_id,
-    sceneCamera.isTransitioning,
-    skirmishConfig,
-    spookyCastleQuestEntry?.stage_id,
-    stageCompletion,
-    stageQuestId,
-    whiteoutAwakeningOpen,
-  ]);
-
   const isBusy =
     travelMutation.isPending ||
     enterArenaMutation.isPending ||
@@ -5240,7 +5162,7 @@ export function IdleRpgPage() {
                 <span>Проснуться</span>
               </button>
             )}
-            {!isOverlayOpen('locations') && !skirmishConfig && !blackjackOpen && (
+            {!isOverlayOpen('locations') && !skirmishConfig && !isCastleGameOpen && (
               <button
                 type="button"
                 onClick={() => {
@@ -5309,7 +5231,7 @@ export function IdleRpgPage() {
               onClick={() => {
                 stopDialogueAudio();
                 setSkirmishConfig(null);
-                setBlackjackOpen(false);
+                setCastleGameView(null);
                 startReturnToDenPortal();
               }}
               title="Вернуться в берлогу через очаг"
@@ -5361,12 +5283,36 @@ export function IdleRpgPage() {
               }
             }}
           />
-        ) : blackjackOpen && isInPlayerCastle ? (
+        ) : castleGameView === 'hub' && isInPlayerCastle ? (
+          <CastleGamesHubOverlay
+            heroDisplayName={heroDisplayName}
+            heroGold={hero.gold}
+            onSelectGame={(gameId) => setCastleGameView(gameId)}
+            onExit={() => setCastleGameView(null)}
+          />
+        ) : castleGameView === 'blackjack' && isInPlayerCastle ? (
           <CastleBlackjackOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
             onSyncIdleState={handleSyncBlackjackIdleState}
-            onExit={() => setBlackjackOpen(false)}
+            onBackToHub={() => setCastleGameView('hub')}
+            onExit={() => setCastleGameView(null)}
+          />
+        ) : castleGameView === 'slots' && isInPlayerCastle ? (
+          <CastleRunicSlotsOverlay
+            heroDisplayName={heroDisplayName}
+            heroGold={hero.gold}
+            onSyncIdleState={handleSyncBlackjackIdleState}
+            onBackToHub={() => setCastleGameView('hub')}
+            onExit={() => setCastleGameView(null)}
+          />
+        ) : castleGameView === 'dice_poker' && isInPlayerCastle ? (
+          <CastleDicePokerOverlay
+            heroDisplayName={heroDisplayName}
+            heroGold={hero.gold}
+            onSyncIdleState={handleSyncBlackjackIdleState}
+            onBackToHub={() => setCastleGameView('hub')}
+            onExit={() => setCastleGameView(null)}
           />
         ) : (
         <div className="relative">
@@ -5812,7 +5758,7 @@ export function IdleRpgPage() {
 
           {/* Snezhok Maid Icon & Live Phrases Dock inside the Enlarged Bottom Frame of the Player Castle */}
           {isInPlayerCastle &&
-            !blackjackOpen &&
+            !isCastleGameOpen &&
             !skirmishConfig &&
             !showStageDialogueBox &&
             stageBackdropLayout.needsOrnamentalFrame &&
@@ -6266,7 +6212,7 @@ export function IdleRpgPage() {
                   : null
               }
               onCycleSnezhokComment={isInPlayerCastle ? handleCycleSnezhokComment : undefined}
-              onOpenCastleBlackjack={isInPlayerCastle ? handleOpenCastleBlackjack : undefined}
+              onOpenCastleBlackjack={isInPlayerCastle ? handleOpenCastleGamesHub : undefined}
               onOpenCastleConstruction={
                 isInPlayerCastle ? handleOpenCastleConstruction : undefined
               }
@@ -6807,18 +6753,18 @@ export function IdleRpgPage() {
                   disabled={isBusy}
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleOpenCastleBlackjack();
+                    handleOpenCastleGamesHub();
                   }}
                   style={{
                     left: '74%',
                     top: '68%',
                     transform: 'translate(-50%, -50%)',
                   }}
-                  title="Сыграть в блэкджек на золото со Снежком"
+                  title="Открыть меню азартных игр на золото со Снежком"
                   className="pointer-events-auto absolute z-[1200] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#FBBF24]/75 bg-[#19130B]/92 hover:bg-[#2A1F0F]/96 hover:border-[#FEF08A] text-[11px] font-semibold text-[#FDE68A] shadow-[0_6px_18px_rgba(0,0,0,0.85)] transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Dice5 className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
-                  <span>Блэкджек со Снежком</span>
+                  <span>Игры со Снежком</span>
                 </button>
               )}
 
@@ -7626,393 +7572,26 @@ export function IdleRpgPage() {
           )}
 
           {/* DEDICATED FLAT BATTLE ARENA LAYER (Top 15% HUD / Clean Flat 70% Middle Battleground / Bottom 15% Frame) */}
-          {inBattleArena && activeBattleArena && (
-            <div
-              aria-label={`Боевая арена: ${activeBattleArena.name}`}
-              className="absolute inset-0 z-[32] overflow-hidden bg-[#090A0E]"
-            >
-              {/* Full-Bleed Pixel-Art Flat Battle Arena Backdrop */}
-              <div
-                className={`absolute inset-0 ${
-                  arenaTransition === 'entered'
-                    ? 'arena-backdrop-enter'
-                    : arenaTransition === 'exiting'
-                      ? 'arena-backdrop-exit'
-                      : ''
-                }`}
-              >
-                <img
-                  src={activeBattleArena.backdropUrl}
-                  alt={activeBattleArena.name}
-                  referrerPolicy="no-referrer"
-                  draggable={false}
-                  className="w-full h-full object-cover object-center select-none"
-                  style={{
-                    imageRendering: 'pixelated',
-                    filter: activeBattleArena.imageFilter,
-                  }}
-                />
-                {activeBattleArena.ambientOverlayCss && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0"
-                    style={{ background: activeBattleArena.ambientOverlayCss }}
-                  />
-                )}
-              </div>
-
-              {/* TOP 15% ARENA BAR: Exit Button, Arena Title & Combat Round / Next-Turn Progress */}
-              <div className="absolute top-0 inset-x-0 h-[15%] z-20 flex items-center justify-between gap-2 px-3 sm:px-5 bg-gradient-to-b from-[#090A0E]/82 via-[#090A0E]/45 to-transparent">
-                <div className="flex items-center gap-2 min-w-0">
-                  <button
-                    type="button"
-                    disabled={isBusy || arenaTransition !== 'idle'}
-                    onClick={handleLeaveBattleArena}
-                    title="Выйти с боевой арены обратно на общую локацию (бой остановится)"
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#0B0B0E]/90 hover:bg-[#1C1711] border border-[#D4A853]/55 hover:border-[#FBBF24] text-[11px] sm:text-xs font-semibold text-[#F5E0A8] shadow-[0_4px_14px_rgba(0,0,0,0.7)] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                    <span>Завершить рейд</span>
-                  </button>
-                  <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/78 border border-white/12 text-[11px] text-[#E5E2DC] truncate">
-                    <Swords className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
-                    <span className="truncate font-medium">Рейд · {activeBattleArena.name}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {hero.is_exhausted ? (
-                    <div className="px-2.5 py-1 rounded-lg bg-[#1F170E]/92 border border-[#F59E0B]/55 text-[11px] text-[#FDE68A] flex items-center gap-1.5">
-                      <BatteryCharging className="w-3.5 h-3.5 text-[#FBBF24]" />
-                      <span>Усталость 100%</span>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#FB923C]/45 text-[11px] text-[#FDBA74] font-mono tabular-nums">
-                        <span>
-                          {activeCombat
-                            ? `Раунд ${activeCombat.round}/8 · Побед: ${hero.battles_won}`
-                            : `Побед: ${hero.battles_won}`}
-                        </span>
-                      </div>
-                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#0B0B0E]/84 border border-[#FB923C]/40">
-                        <span className="text-[10px] sm:text-[11px] font-medium text-[#E5E0D6] whitespace-nowrap">
-                          Ход
-                        </span>
-                        <div className="w-16 sm:w-28 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                          <div
-                            className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#FDE047]"
-                            style={{ width: `${tickProgress}%` }}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* MIDDLE 70% FLAT CLEAN BATTLEGROUND: ONLY HERO PARTY (LEFT) & ENEMY (RIGHT) */}
-              <div className="absolute top-[15%] inset-x-0 h-[70%] z-10 pointer-events-none">
-                {/* LEFT FLANK: PLAYER HERO & COMPANIONS */}
-                <div
-                  className={`absolute inset-0 ${
-                    arenaTransition === 'entered'
-                      ? 'arena-party-enter'
-                      : arenaTransition === 'exiting'
-                        ? 'arena-party-exit'
-                        : ''
-                  }`}
-                >
-                  {/* Companions positioned cleanly behind/flanking the hero inside the middle 70% */}
-                  {companions.map((comp, idx) => {
-                    const slotMap =
-                      companions.length === 1
-                        ? [{ x: 18, y: 66 }]
-                        : companions.length === 2
-                          ? [
-                              { x: 19, y: 48 },
-                              { x: 19, y: 84 },
-                            ]
-                          : [
-                              { x: 18, y: 42 },
-                              { x: 13, y: 66 },
-                              { x: 20, y: 90 },
-                            ];
-                    const slot = slotMap[idx % slotMap.length];
-                    const compHpPct = Math.max(
-                      0,
-                      Math.min(100, Math.round((comp.hp / Math.max(1, comp.max_hp)) * 100))
-                    );
-                    const lastAction = activeCombat?.last_companion_actions?.find(
-                      (a) => a.npc_id === comp.npc_id
-                    );
-                    const isDown = comp.hp <= 0;
-                    return (
-                      <div
-                        key={`arena-comp-${comp.npc_id}`}
-                        style={{
-                          left: `${slot.x}%`,
-                          top: `${slot.y}%`,
-                          zIndex: 10 + Math.round(slot.y),
-                          transform: 'translate(-50%, -100%)',
-                        }}
-                        className="absolute flex flex-col items-center gap-0.5 select-none"
-                      >
-                        <div className="px-2 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#38BDF8]/55 text-[10px] font-medium text-[#E0F2FE] whitespace-nowrap flex items-center gap-1">
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: comp.class_info.accentHex }}
-                          />
-                          <span>{comp.name}</span>
-                          {lastAction && lastAction.kind !== 'heal' && lastAction.amount > 0 && (
-                            <span className="font-mono text-[#FBBF24]">
-                              {lastAction.kind === 'crit' ? '★' : '⚔'}
-                              {lastAction.amount}
-                            </span>
-                          )}
-                          {lastAction && lastAction.kind === 'heal' && lastAction.amount > 0 && (
-                            <span className="font-mono text-[#4ADE80]">+{lastAction.amount}</span>
-                          )}
-                        </div>
-                        <div className="w-16 sm:w-20 h-1.5 rounded-full bg-black/75 border border-white/15 overflow-hidden">
-                          <div
-                            className={`h-full transition-[width] duration-300 ${
-                              isDown ? 'bg-[#6B7280]' : 'bg-[#22C55E]'
-                            }`}
-                            style={{ width: `${compHpPct}%` }}
-                          />
-                        </div>
-                        <div className={isDown ? 'opacity-55 grayscale-[55%]' : ''}>
-                          <PixelNpcSprite
-                            spriteKey={comp.sprite_key}
-                            name={comp.name}
-                            fallbackClassId={comp.class_id}
-                            fallbackGender={comp.gender}
-                            className="w-20 h-20 sm:w-26 sm:h-26 drop-shadow-[0_6px_12px_rgba(0,0,0,0.85)]"
-                          />
-                        </div>
-                        <div
-                          aria-hidden="true"
-                          className="w-12 sm:w-16 h-2 rounded-full bg-black/55 blur-[2px] -mt-2"
-                        />
-                      </div>
-                    );
-                  })}
-
-                  {/* Player Hero in Front Left Combat Position */}
-                  <div
-                    style={{
-                      left: '34%',
-                      top: '72%',
-                      zIndex: 82,
-                      transform: 'translate(-50%, -100%)',
-                    }}
-                    className="absolute flex flex-col items-center gap-1 select-none"
-                  >
-                    <div className="px-2.5 py-0.5 rounded bg-[#0B0B0E]/88 border border-white/25 text-[10px] sm:text-[11px] font-medium text-[#F5F3EE] whitespace-nowrap">
-                      {heroDisplayName}
-                    </div>
-                    <div className="w-24 sm:w-32 h-1.5 rounded-full bg-black/75 border border-white/15 overflow-hidden">
-                      <div
-                        className="h-full bg-[#EF4444] transition-[width] duration-300"
-                        style={{ width: `${hpPercent}%` }}
-                      />
-                    </div>
-                    {activeCombat && activeCombat.hero_effects.length > 0 && (
-                      <div className="flex flex-wrap justify-center gap-1 max-w-[180px]">
-                        {activeCombat.hero_effects.map((eff) => (
-                          <span
-                            key={eff.id}
-                            title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border whitespace-nowrap ${
-                              eff.type === 'buff'
-                                ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
-                                : 'bg-[#2B1216]/90 border-[#EF4444]/55 text-[#FCA5A5]'
-                            }`}
-                          >
-                            {eff.name} ({eff.remaining_ticks})
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div
-                      ref={heroPoseRef}
-                      className={
-                        heroCombatPose.pose === 'lunge'
-                          ? 'battle-hero-lunge'
-                          : heroCombatPose.pose === 'hit'
-                            ? 'battle-hit-recoil-left'
-                            : heroCombatPose.pose === 'dodge'
-                              ? 'battle-hero-dodge'
-                              : ''
-                      }
-                    >
-                      <PixelHeroSprite
-                        classId={hero.class_id}
-                        gender={hero.gender}
-                        className={`w-26 h-26 sm:w-34 sm:h-34 drop-shadow-[0_8px_14px_rgba(0,0,0,0.85)] ${
-                          heroCombatPose.pose === 'idle'
-                            ? 'animate-bounce [animation-duration:2.6s]'
-                            : ''
-                        }`}
-                      />
-                    </div>
-                    <div
-                      aria-hidden="true"
-                      className="w-16 sm:w-20 h-2.5 rounded-full bg-black/60 blur-[2px] -mt-2.5"
-                    />
-                  </div>
-                </div>
-
-                {/* RIGHT FLANK: ACTIVE ENEMY */}
-                {stageEnemy && (
-                  <div
-                    className={`absolute inset-0 ${
-                      arenaTransition === 'entered'
-                        ? 'arena-enemy-enter'
-                        : arenaTransition === 'exiting'
-                          ? 'arena-enemy-exit'
-                          : ''
-                    }`}
-                  >
-                    <div
-                      style={{
-                        left: '70%',
-                        top: '72%',
-                        zIndex: 82,
-                        transform: 'translate(-50%, -100%)',
-                      }}
-                      className="absolute flex flex-col items-center gap-1 select-none"
-                    >
-                      <div className="px-2.5 py-0.5 rounded bg-[#0B0B0E]/88 border border-[#FB923C]/55 text-[10px] sm:text-[11px] font-medium text-[#FDBA74] whitespace-nowrap">
-                        {stageEnemy.name}
-                        <span className="mx-1 text-white/25">·</span>
-                        <span className="font-mono tabular-nums">Ур. {stageEnemy.level}</span>
-                      </div>
-                      {activeCombat && (
-                        <div className="w-28 sm:w-36 space-y-0.5 bg-[#0B0B0E]/85 px-2 py-0.5 rounded border border-white/10">
-                          <div className="flex items-center justify-between text-[9px] font-mono tabular-nums text-[#FDBA74]">
-                            <span>HP</span>
-                            <span>
-                              {activeCombat.enemy_hp}/{activeCombat.enemy_max_hp}
-                            </span>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                            <div
-                              className="h-full bg-[#FB923C] transition-[width] duration-300"
-                              style={{
-                                width: `${Math.max(
-                                  0,
-                                  Math.min(
-                                    100,
-                                    Math.round(
-                                      (activeCombat.enemy_hp /
-                                        Math.max(1, activeCombat.enemy_max_hp)) *
-                                        100
-                                    )
-                                  )
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      )}
-                      {activeCombat && activeCombat.enemy_effects.length > 0 && (
-                        <div className="flex flex-wrap justify-center gap-1 max-w-[180px]">
-                          {activeCombat.enemy_effects.map((eff) => (
-                            <span
-                              key={eff.id}
-                              title={`${eff.name}: ${eff.description} (${eff.remaining_ticks} тик.)`}
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-medium border whitespace-nowrap ${
-                                eff.type === 'debuff'
-                                  ? 'bg-[#0E261A]/90 border-[#22C55E]/55 text-[#4ADE80]'
-                                  : 'bg-[#2B1216]/90 border-[#FB923C]/55 text-[#FDBA74]'
-                              }`}
-                            >
-                              {eff.name} ({eff.remaining_ticks})
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <div
-                        ref={enemyPoseRef}
-                        className={
-                          enemyCombatPose.pose === 'lunge'
-                            ? 'battle-enemy-lunge'
-                            : enemyCombatPose.pose === 'hit'
-                              ? 'battle-hit-recoil-right'
-                              : enemyCombatPose.pose === 'defeat'
-                                ? 'battle-enemy-defeat'
-                                : ''
-                        }
-                      >
-                        <PixelEnemySprite
-                          spriteKey={stageEnemy.spriteKey}
-                          name={stageEnemy.name}
-                          className={`${
-                            stageEnemy.isBoss
-                              ? 'w-30 h-30 sm:w-40 sm:h-40'
-                              : 'w-26 h-26 sm:w-34 sm:h-34'
-                          } drop-shadow-[0_8px_14px_rgba(0,0,0,0.85)] ${
-                            enemyCombatPose.pose === 'idle'
-                              ? 'animate-pulse [animation-duration:2.4s]'
-                              : ''
-                          }`}
-                        />
-                      </div>
-                      <div
-                        aria-hidden="true"
-                        className="w-16 sm:w-22 h-2.5 rounded-full bg-black/60 blur-[2px] -mt-2.5"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Battle VFX & Floating Damage Layer (slashes, claws, jaws bite, thunder, fire) */}
-          <BattleVfxOverlay
-            events={battleVfxEvents}
-            floatingTexts={floatingCombatTexts}
+          <BattleArenaOverlay
+            inBattleArena={inBattleArena}
+            activeBattleArena={activeBattleArena}
+            arenaTransition={arenaTransition}
+            isBusy={isBusy}
+            hero={hero}
+            heroDisplayName={heroDisplayName}
+            hpPercent={hpPercent}
+            companions={companions}
+            activeCombat={activeCombat}
+            stageEnemy={stageEnemy}
+            tickProgress={tickProgress}
+            heroCombatPose={heroCombatPose}
+            enemyCombatPose={enemyCombatPose}
+            heroPoseRef={heroPoseRef}
+            enemyPoseRef={enemyPoseRef}
+            battleVfxEvents={battleVfxEvents}
+            floatingCombatTexts={floatingCombatTexts}
+            onLeaveBattleArena={handleLeaveBattleArena}
           />
-
-          {/* Arena Forward Entry / Reverse Exit Transition Curtain */}
-          {arenaTransition !== 'idle' && (
-            <div
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 z-[48] overflow-hidden flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(32,20,12,0.92)_0%,rgba(8,9,14,0.98)_74%)] ${
-                arenaTransition === 'entering' || arenaTransition === 'exiting'
-                  ? 'arena-curtain-in'
-                  : 'arena-curtain-out'
-              }`}
-            >
-              {(arenaTransition === 'entering' || arenaTransition === 'exiting') && (
-                <>
-                  <div
-                    className={`absolute inset-y-0 w-44 bg-gradient-to-r from-transparent via-[#FBBF24]/35 to-transparent blur-md ${
-                      arenaTransition === 'entering'
-                        ? 'arena-slash-beam'
-                        : 'arena-slash-beam-reverse'
-                    }`}
-                  />
-                  <div className="relative z-10 inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#D4A853]/55 bg-[#0B0B0E]/90 text-xs sm:text-sm font-semibold text-[#FDE68A] shadow-[0_8px_28px_rgba(0,0,0,0.8)]">
-                    {arenaTransition === 'entering' ? (
-                      <>
-                        <Swords className="w-4 h-4 text-[#FB923C]" />
-                        <span>Переход на боевую арену…</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowLeft className="w-4 h-4 text-[#D4A853]" />
-                        <span>Возврат на общую локацию…</span>
-                      </>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
           </div>
         </div>
 
@@ -8143,209 +7722,23 @@ export function IdleRpgPage() {
         )}
         {/* WORLD MAP OVERLAY — FITTED STRICTLY INSIDE THE GAME SCREEN BOUNDARIES */}
         {isOverlayOpen('locations') && (
-          <div
-            role="dialog"
-            aria-label="Карта мира Элдории"
-            onMouseDown={() => focusOverlay('locations')}
-            className="absolute inset-0 z-40 flex flex-col bg-[#141419]/60 backdrop-blur-xl overflow-hidden"
-          >
-            <div className="flex items-center justify-between gap-3 px-3 sm:px-4 py-1.5 bg-[#0B0C11]/45 border-b border-white/[0.08] shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <MapIcon className="w-4 h-4 text-[#D4A853] shrink-0" />
-                <h3 className="font-display text-sm sm:text-base font-semibold text-[#F5F3EE] truncate">
-                  Карта мира Элдории
-                </h3>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <div
-                  role="group"
-                  aria-label="Режим отображения локаций"
-                  className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-white/[0.1] bg-[#14141A]/50"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setLocationsView('map')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      locationsView === 'map'
-                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                        : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <MapIcon className="w-3.5 h-3.5" />
-                    <span>Карта</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLocationsView('list')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      locationsView === 'list'
-                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                        : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span>Список</span>
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => closeOverlay('locations')}
-                  className="p-1 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-                  aria-label="Закрыть карту мира"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {locationsView === 'map' ? (
-              <div className="flex-1 min-h-0 overflow-hidden">
-                <WorldMapPanel
-                  fitStage
-                  state={state}
-                  world={world}
-                  isBusy={isBusy}
-                  onTravel={(locationId) => {
-                    travelMutation.mutate(locationId);
-                    closeOverlay('locations');
-                  }}
-                  onRest={() => restMutation.mutate()}
-                  onWake={() => wakeMutation.mutate()}
-                  onOpenNpcs={() => openOverlay('npcs')}
-                  onOpenQuests={() => openOverlay('quests')}
-                />
-              </div>
-            ) : (
-              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3">
-                {currentLocation.type === 'peaceful' && !hero.is_sleeping && needsRest && (
-                  <div className="rounded-xl border border-[#818CF8]/35 bg-[#121324] px-4 py-2.5 flex items-center justify-between gap-3">
-                    <span className="text-xs text-[#C7D2FE]">
-                      Вы в мирном городе — можно лечь спать на {sleepDurationLabel}, чтобы снять
-                      усталость и восстановить здоровье (проснуться можно в любой момент).
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => restMutation.mutate()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#818CF8] hover:bg-[#6366F1] text-[#0B0B0E] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Moon className="w-3.5 h-3.5" />
-                      <span>Лечь спать ({sleepDurationLabel})</span>
-                    </button>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {world.locations
-                    .filter(
-                      (loc) =>
-                        loc.id === currentLocation.id ||
-                        isLocationUnlocked(
-                          loc,
-                          state.completed_quest_ids,
-                          state.hero.castle_visited
-                        )
-                    )
-                    .map((loc) => {
-                    const isHere = loc.id === currentLocation.id;
-                    const locked = hero.level < loc.minLevel;
-                    const kindMeta = RPG_LOCATION_KIND_META[loc.locationKind];
-                    const enemies = loc.enemyIds
-                      .map((id) => world.enemyMap[id]?.name)
-                      .filter(Boolean);
-                    const npcs = loc.npcIds
-                      .map((id) => world.npcMap[id]?.name)
-                      .filter(Boolean);
-
-                    return (
-                      <div
-                        key={loc.id}
-                        className={`rounded-xl border overflow-hidden bg-[#14141A] grid grid-cols-1 sm:grid-cols-12 ${
-                          isHere ? 'border-[#D4A853]/70' : 'border-white/[0.08]'
-                        }`}
-                      >
-                        <div className="sm:col-span-4 h-28 sm:h-auto relative bg-[#0B0B0E]">
-                          <img
-                            src={loc.backdropUrl}
-                            alt={loc.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                            style={{ imageRendering: 'pixelated' }}
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                          <span
-                            className={`absolute bottom-1.5 left-2 text-[10px] font-semibold ${kindMeta.textClass}`}
-                          >
-                            {kindMeta.label} · Ур. {loc.minLevel}+
-                          </span>
-                        </div>
-
-                        <div className="sm:col-span-8 p-3 flex flex-col justify-between gap-2">
-                          <div>
-                            <div className="flex items-start justify-between gap-2">
-                              <h4 className="font-display text-base font-semibold text-[#F5F3EE]">
-                                {loc.name}
-                              </h4>
-                              {isHere && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D4A853] whitespace-nowrap">
-                                  <MapPin className="w-3 h-3" />
-                                  Вы здесь
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-[#9A968E] mt-1 leading-relaxed">
-                              {loc.description}
-                            </p>
-                            <div className="mt-1.5 text-[11px] text-[#C7C2B8]">
-                              {loc.type === 'peaceful' ? (
-                                <span>NPC: {npcs.join(', ')}</span>
-                              ) : (
-                                <span>Враги: {enemies.join(', ')}</span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-end gap-2">
-                            {isHere && loc.type === 'peaceful' && (
-                              <button
-                                type="button"
-                                onClick={() => openOverlay('npcs')}
-                                className="px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-xs text-[#F5F3EE] whitespace-nowrap cursor-pointer"
-                              >
-                                К наставникам
-                              </button>
-                            )}
-                            {!isHere && (
-                              <button
-                                type="button"
-                                disabled={
-                                  isBusy ||
-                                  locked ||
-                                  hero.is_sleeping ||
-                                  (loc.type === 'hostile' && hero.is_exhausted)
-                                }
-                                onClick={() => {
-                                  travelMutation.mutate(loc.id);
-                                  closeOverlay('locations');
-                                }}
-                                className="px-3 py-1 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                {locked
-                                  ? `Откроется на ур. ${loc.minLevel}`
-                                  : loc.type === 'hostile' && hero.is_exhausted
-                                    ? 'Нужен сон'
-                                    : 'Отправиться'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+          <WorldMapOverlay
+            state={state}
+            world={world}
+            currentLocation={currentLocation}
+            locationsView={locationsView}
+            setLocationsView={setLocationsView}
+            isBusy={isBusy}
+            needsRest={needsRest}
+            sleepDurationLabel={sleepDurationLabel}
+            onFocus={() => focusOverlay('locations')}
+            onClose={() => closeOverlay('locations')}
+            onTravel={(locationId) => travelMutation.mutate(locationId)}
+            onRest={() => restMutation.mutate()}
+            onWake={() => wakeMutation.mutate()}
+            onOpenNpcs={() => openOverlay('npcs')}
+            onOpenQuests={() => openOverlay('quests')}
+          />
         )}
 
         {/* HERO & COMPANIONS OVERLAY — FITTED STRICTLY INSIDE THE GAME SCREEN BOUNDARIES */}
@@ -8389,3109 +7782,153 @@ export function IdleRpgPage() {
 
         {/* NPC & SHOP OVERLAY — FITTED STRICTLY INSIDE THE GAME SCREEN BOUNDARIES */}
         {isOverlayOpen('npcs') && (
-          <div
-            role="dialog"
-            aria-label="NPC и лавка"
-            onMouseDown={() => focusOverlay('npcs')}
-            className="absolute inset-0 z-40 flex flex-col bg-[#141419]/60 backdrop-blur-xl overflow-hidden"
-          >
-          {/* Window Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 bg-[#0B0C11]/45 border-b border-white/[0.08] shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Users className="w-4 h-4 text-[#D4A853] shrink-0" />
-              <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
-                {npcCatalogScope === 'all'
-                  ? `Каталог NPC Элдории · ${world.npcs.length}`
-                  : `NPC и лавка · ${currentLocation.name}`}
-              </h3>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="inline-flex rounded-lg border border-white/10 bg-[#14141A]/50 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNpcCatalogScope('location');
-                    setNpcShopOverlayOpen(false);
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                    npcCatalogScope === 'location'
-                      ? 'bg-[#D4A853] text-[#0B0B0E]'
-                      : 'text-[#9A968E] hover:text-[#F5F3EE]'
-                  }`}
-                >
-                  В локации ({locationNpcs.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNpcCatalogScope('all');
-                    setNpcShopOverlayOpen(false);
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                    npcCatalogScope === 'all'
-                      ? 'bg-[#D4A853] text-[#0B0B0E]'
-                      : 'text-[#9A968E] hover:text-[#F5F3EE]'
-                  }`}
-                >
-                  Все герои ({world.npcs.length})
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => closeOverlay('npcs')}
-                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-                aria-label="Закрыть NPC и лавку"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {(() => {
-            const overlayNpcList = npcCatalogScope === 'all' ? world.npcs : locationNpcs;
-            const overlayActiveNpc =
-              overlayNpcList.length === 0
-                ? null
-                : (selectedNpcId && overlayNpcList.find((n) => n.id === selectedNpcId)) ||
-                  overlayNpcList[0];
-
-            return overlayNpcList.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center p-6">
-              <div className="rounded-2xl border border-white/[0.08] bg-[#14141A] p-6 text-center space-y-3 max-w-md">
-                <p className="text-sm text-[#C7C2B8]">
-                  В локации «{currentLocation.name}» нет мирных NPC — здесь идёт охота на
-                  монстров.
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      travelMutation.mutate('oakshield_citadel');
-                      setNpcShopOverlayOpen(false);
-                    }}
-                    className="px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                  >
-                    Вернуться в Крепость Дубовый Щит
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNpcCatalogScope('all')}
-                    className="px-4 py-2 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-[#F5F3EE] text-xs font-medium cursor-pointer"
-                  >
-                    Весь каталог NPC ({world.npcs.length})
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
-              {/* LEFT SIDEBAR: Vertical NPC List with Independent Scroll */}
-              <aside
-                aria-label="Список персонажей"
-                className="w-full sm:w-[235px] shrink-0 max-h-[168px] sm:max-h-none border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#0D0E14]/38 flex flex-col overflow-hidden"
-              >
-                <div className="px-3.5 py-2 border-b border-white/[0.06] text-[11px] font-medium text-[#8E8A82] flex items-center justify-between shrink-0">
-                  <span>{npcCatalogScope === 'all' ? 'Все персонажи' : 'Персонажи'}</span>
-                  <span className="font-mono tabular-nums">{overlayNpcList.length}</span>
-                </div>
-                <div className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-1.5">
-                  {overlayNpcList.map((npc) => {
-                    const npcClass = resolveCharacterClass(world.getEquipmentByIds(npc.equippedIds));
-                    const isSel = overlayActiveNpc?.id === npc.id;
-                    const hasReady = npcHasReadyQuest(npc.id);
-                    const hasTurnIn = npcHasTurnInQuest(npc.id);
-                    const isNextStoryNpc = nextStoryQuestDef?.npcId === npc.id;
-                    const npcHasShop = Boolean(
-                      (npc.shopItemIds && npc.shopItemIds.length > 0) ||
-                        (npc.shopConsumableIds && npc.shopConsumableIds.length > 0)
-                    );
-
-                    return (
-                      <button
-                        key={npc.id}
-                        type="button"
-                        onClick={() => {
-                          setNpcShopOverlayOpen(false);
-                          if (npc.locationId === currentLocation.id) {
-                            handleFocusNpc(npc.id, false);
-                          } else {
-                            setSelectedNpcId(npc.id);
-                          }
-                        }}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                          isSel
-                            ? 'border-[#D4A853] bg-[#D4A853]/14 text-[#F5F3EE]'
-                            : isNextStoryNpc
-                              ? 'border-[#D4A853]/45 bg-[#1B1810]/55 text-[#F5F3EE] hover:border-[#D4A853]'
-                              : 'border-white/[0.07] bg-[#14141A]/45 text-[#B5B0A6] hover:border-white/25 hover:text-[#F5F3EE]'
-                        }`}
-                      >
-                        <div className="w-10 h-10 rounded-lg border border-white/10 bg-[#0A0B0F] flex items-end justify-center p-0.5 shrink-0">
-                          <PixelNpcSprite
-                            spriteKey={npc.spriteKey}
-                            name={npc.name}
-                            fallbackClassId={npcClass.id}
-                            fallbackGender={npc.gender}
-                            className="w-9 h-9"
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-semibold truncate">{npc.name}</span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {npcHasShop && (
-                                <ShoppingBag
-                                  className="w-3 h-3 text-[#E5BC6B]"
-                                  aria-label="Есть лавка"
-                                />
-                              )}
-                              {hasTurnIn ? (
-                                <span
-                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#4ADE80] text-[#052E16] text-[10px] font-bold"
-                                  title="Активное задание готово к диалогу"
-                                >
-                                  ?
-                                </span>
-                              ) : hasReady ? (
-                                <span
-                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#D4A853] text-[#0B0B0E] text-[10px] font-bold"
-                                  title={
-                                    isNextStoryNpc
-                                      ? 'Следующая глава «Хроники Двенадцати Печатей»'
-                                      : 'Есть доступное задание'
-                                  }
-                                >
-                                  !
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div
-                            className="text-[10px] truncate mt-0.5"
-                            style={{ color: npcClass.accentHex }}
-                          >
-                            {npcClass.name}
-                          </div>
-                          <div className="text-[10px] text-[#8E8A82] truncate">{npc.roleTitle}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </aside>
-
-              {/* RIGHT PANE: Dialogue Page (History + Quests + Shop Button) + In-Window Shop Overlay */}
-              <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[#12131A]/25">
-                {overlayActiveNpc && (() => {
-                  const activeNpc = overlayActiveNpc;
-                  const isNpcInCurrentLocation = activeNpc.locationId === currentLocation.id;
-                  const npcLocationName =
-                    world.locationMap[activeNpc.locationId]?.name ??
-                    (activeNpc.locationId || 'Не размещён');
-                  const npcEquip = world.getEquipmentByIds(activeNpc.equippedIds);
-                  const npcClass = resolveCharacterClass(npcEquip);
-                  const hasShop = Boolean(
-                    isNpcInCurrentLocation &&
-                      ((activeNpc.shopItemIds && activeNpc.shopItemIds.length > 0) ||
-                        (activeNpc.shopConsumableIds && activeNpc.shopConsumableIds.length > 0))
-                  );
-                  const npcQuests = world.quests.filter((q) => {
-                    if (q.npcId !== activeNpc.id) return false;
-                    return (
-                      areQuestPrerequisitesMet(q, state.completed_quest_ids) ||
-                      state.completed_quest_ids.includes(q.id) ||
-                      state.active_quests.some((aq) => aq.quest_id === q.id)
-                    );
-                  });
-
-                  // Gather recorded session/persisted dialogue history + past/active quest dialogues with this NPC
-                  const rawRecordedHistory = dedupeNpcHistoryList(
-                    npcHistoryMap[activeNpc.id] ?? []
-                  );
-                  const questDialogueArchive: {
-                    questId: string;
-                    questTitle: string;
-                    status: 'active' | 'completed';
-                    lines: { speaker: string; speakerRole: 'npc' | 'hero' | 'villain' | 'narrator'; text: string }[];
-                  }[] = [];
-                  const archivedLineKeys = new Set<string>();
-
-                  for (const q of npcQuests) {
-                    const activeAq = state.active_quests.find((aq) => aq.quest_id === q.id);
-                    const isDone =
-                      state.completed_quest_ids.includes(q.id) ||
-                      state.daily_completed_quest_ids.includes(q.id);
-                    if (!activeAq && !isDone) continue;
-
-                    const collectedLines: {
-                      speaker: string;
-                      speakerRole: 'npc' | 'hero' | 'villain' | 'narrator';
-                      text: string;
-                    }[] = [];
-                    const questSeenLines = new Set<string>();
-                    const pushUniqueLine = (ln: {
-                      speaker: string;
-                      speakerRole?: 'npc' | 'hero' | 'villain' | 'narrator';
-                      text: string;
-                    }) => {
-                      const normKey = `${ln.speaker.trim()}||${ln.text
-                        .trim()
-                        .replace(/\s+/g, ' ')}`;
-                      if (questSeenLines.has(normKey)) return;
-                      questSeenLines.add(normKey);
-                      archivedLineKeys.add(normKey);
-                      collectedLines.push({
-                        speaker: ln.speaker,
-                        speakerRole: ln.speakerRole ?? 'npc',
-                        text: ln.text,
-                      });
-                    };
-
-                    if (q.introDialogue && q.introDialogue.length > 0) {
-                      for (const ln of q.introDialogue) {
-                        pushUniqueLine(ln);
-                      }
-                    }
-
-                    const stageIdsToShow = activeAq
-                      ? Array.from(new Set([q.initialStageId, activeAq.stage_id]))
-                      : [q.initialStageId];
-
-                    for (const sid of stageIdsToShow) {
-                      const st = q.stages[sid];
-                      if (st?.dialogue && st.dialogue.length > 0) {
-                        for (const ln of st.dialogue) {
-                          pushUniqueLine(ln);
-                        }
-                      }
-                    }
-
-                    if (collectedLines.length > 0) {
-                      questDialogueArchive.push({
-                        questId: q.id,
-                        questTitle: q.title,
-                        status: activeAq ? 'active' : 'completed',
-                        lines: collectedLines,
-                      });
-                    }
-                  }
-
-                  const recordedHistory = rawRecordedHistory.filter((entry) => {
-                    const normKey = `${entry.speaker.trim()}||${entry.text
-                      .trim()
-                      .replace(/\s+/g, ' ')}`;
-                    return !archivedLineKeys.has(normKey);
-                  });
-
-                  const hasConversationHistory =
-                    recordedHistory.length > 0 || questDialogueArchive.length > 0;
-
-                  return (
-                    <>
-                      {/* Scrollable Dialogue & Quests Page */}
-                      <section className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
-                        {/* NPC Profile Header + Actions (Shop / Talk / Rest) */}
-                        <div className="rounded-xl border border-white/[0.08] bg-[#161720]/45 p-4 space-y-3">
-                          <div className="flex items-start gap-3.5">
-                            <div className="w-20 h-20 rounded-xl border border-white/12 bg-[#0B0C11]/55 flex items-end justify-center p-1 shrink-0">
-                              <PixelNpcSprite
-                                spriteKey={activeNpc.spriteKey}
-                                name={activeNpc.name}
-                                fallbackClassId={npcClass.id}
-                                fallbackGender={activeNpc.gender}
-                                className="w-16 h-16 drop-shadow-[0_4px_8px_rgba(0,0,0,0.8)]"
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <h4 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE]">
-                                  {activeNpc.name}
-                                </h4>
-                                <span
-                                  className="text-xs font-semibold"
-                                  style={{ color: npcClass.accentHex }}
-                                >
-                                  {npcClass.name}
-                                </span>
-                              </div>
-                                <p className="text-xs text-[#9A968E]">
-                                  {activeNpc.roleTitle}
-                                  {' · '}
-                                  <span className="text-[#CFCAC0]">{npcLocationName}</span>
-                                  {(() => {
-                                    const locObj = world.locationMap[activeNpc.locationId];
-                                    const zoneObj =
-                                      locObj?.zones?.find((z) => z.id === activeNpc.zoneId) ??
-                                      locObj?.zones?.find((z) => z.npcIds.includes(activeNpc.id));
-                                    return zoneObj ? ` (${zoneObj.name})` : '';
-                                  })()}
-                                </p>
-                                {(() => {
-                                  const rt = stableNpcRuntime?.[activeNpc.id] ?? state.npc_runtime?.[activeNpc.id];
-                                  const placement = state.npc_placements?.[activeNpc.id];
-                                  const homeLocId =
-                                    rt?.home_location_id ??
-                                    baseWorld.npcMap[activeNpc.id]?.homeLocationId ??
-                                    baseWorld.npcMap[activeNpc.id]?.locationId ??
-                                    activeNpc.locationId;
-                                  const homeZoneId =
-                                    rt?.home_zone_id ??
-                                    baseWorld.npcMap[activeNpc.id]?.homeZoneId ??
-                                    baseWorld.npcMap[activeNpc.id]?.zoneId ??
-                                    null;
-                                  const homeLocObj = baseWorld.locationMap[homeLocId];
-                                  const homeName =
-                                    homeLocObj?.name ?? (homeLocId || 'Не размещён');
-                                  const homeZoneObj = homeZoneId
-                                    ? homeLocObj?.zones?.find((z) => z.id === homeZoneId)
-                                    : undefined;
-                                  const homeLabel = `${homeName}${homeZoneObj ? ` (${homeZoneObj.name})` : ''}`;
-
-                                  if (rt?.mode === 'in_transit' && rt.transit) {
-                                    const fromLocObj = baseWorld.locationMap[rt.transit.from_location_id];
-                                    const fromZoneObj = rt.transit.from_zone_id
-                                      ? fromLocObj?.zones?.find((z) => z.id === rt.transit?.from_zone_id)
-                                      : undefined;
-                                    const fromLabel =
-                                      fromZoneObj?.name ??
-                                      fromLocObj?.name ??
-                                      rt.transit.from_location_id;
-
-                                    const toLocId = rt.destination_location_id ?? rt.transit.to_location_id;
-                                    const toZoneId =
-                                      rt.destination_zone_id !== undefined
-                                        ? rt.destination_zone_id
-                                        : rt.transit.to_zone_id;
-                                    const toLocObj = baseWorld.locationMap[toLocId];
-                                    const toZoneObj = toZoneId
-                                      ? toLocObj?.zones?.find((z) => z.id === toZoneId)
-                                      : undefined;
-                                    const toLabel =
-                                      toZoneObj?.name ?? toLocObj?.name ?? toLocId;
-
-                                    return (
-                                      <p className="text-[11px] text-sky-300/95">
-                                        В пути: «{fromLabel}» → «{toLabel}»
-                                      </p>
-                                    );
-                                  }
-
-                                  if (rt?.mode === 'roaming') {
-                                    return (
-                                      <p className="text-[11px] text-sky-300/90">
-                                        Прогуливается здесь · базовая локация: {homeLabel}
-                                      </p>
-                                    );
-                                  }
-
-                                  if (rt?.mode === 'quest_relocated' || rt?.mode === 'manual_relocated' || placement) {
-                                    const isQuest = rt
-                                      ? rt.mode === 'quest_relocated'
-                                      : placement?.source === 'quest';
-                                    const awayFromHome =
-                                      homeLocId !== activeNpc.locationId ||
-                                      (homeZoneId ?? null) !== (activeNpc.zoneId ?? null);
-                                    return (
-                                      <p className="text-[11px] text-[#E5BC6B]">
-                                        {isQuest ? 'Перемещён по сюжету' : 'Перемещён вручную'}
-                                        {awayFromHome ? ` · базовая локация: ${homeLabel}` : ''}
-                                      </p>
-                                    );
-                                  }
-
-                                  if (rt) {
-                                    const primaryDuty = getPrimaryStationDuty(rt.duties);
-                                    if (primaryDuty) {
-                                      return (
-                                        <p className="text-[11px] text-[#C8B992]">
-                                          {formatNpcDutyLabel(primaryDuty)}
-                                          {rt.home_is_overridden ? ' · дом изменён по сюжету' : ''}
-                                        </p>
-                                      );
-                                    }
-                                    if (rt.home_is_overridden) {
-                                      return (
-                                        <p className="text-[11px] text-[#C8B992]">
-                                          Новая базовая локация по сюжету
-                                        </p>
-                                      );
-                                    }
-                                  }
-
-                                  return null;
-                                })()}
-                                {npcEquip.length > 0 && (
-                                  <p className="text-[11px] text-[#7D7971] truncate">
-                                    Снаряжение: {npcEquip.map((e) => e.name).join(' · ')}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Current Greeting Speech Bubble */}
-                            <div className="rounded-r-lg border-l-2 border-[#D4A853]/65 bg-[#1B170F]/45 px-3.5 py-2.5 text-xs sm:text-sm text-[#EBE7DF] leading-relaxed">
-                              <span className="font-semibold text-[#E5BC6B]">{activeNpc.name}: </span>
-                              <span>«{activeNpc.greeting}»</span>
-                            </div>
-
-                            {/* Dialogue Page Action Strip */}
-                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                              {(() => {
-                                const isCompanionNpc = companions.some(
-                                  (c) => c.npc_id === activeNpc.id
-                                );
-                                const rt =
-                                  liveNpcRuntime?.[activeNpc.id] ??
-                                  stableNpcRuntime?.[activeNpc.id] ??
-                                  state.npc_runtime?.[activeNpc.id];
-
-                                const formatLivePlace = (
-                                  locId?: string | null,
-                                  zoneId?: string | null
-                                ) => {
-                                  if (!locId) return 'Не размещён';
-                                  const locObj =
-                                    baseWorld.locationMap[locId] ?? world.locationMap[locId];
-                                  const zoneObj = zoneId
-                                    ? locObj?.zones?.find((z) => z.id === zoneId)
-                                    : locObj?.zones?.find((z) =>
-                                        z.npcIds.includes(activeNpc.id)
-                                      );
-                                  const locName = locObj?.name ?? locId;
-                                  return zoneObj ? `${locName} · ${zoneObj.name}` : locName;
-                                };
-
-                                let dotClass = 'bg-[#D4A853]';
-                                let borderClass = 'border-[#D4A853]/35 bg-[#1B170F]/55 text-[#F5E6C4]';
-                                let label = formatLivePlace(
-                                  activeNpc.locationId,
-                                  activeNpc.zoneId
-                                );
-                                let subNote: string | null = null;
-
-                                if (isCompanionNpc && isInPlayerCastle) {
-                                  const roomKey =
-                                    castleCompanionRooms[activeNpc.id] ?? 'overview';
-                                  dotClass = 'bg-[#38BDF8] animate-pulse shadow-[0_0_6px_rgba(56,189,248,0.85)]';
-                                  borderClass = 'border-[#38BDF8]/45 bg-[#0C1826]/70 text-[#E0F2FE]';
-                                  label = `Ваш замок · ${CASTLE_ROOM_LABELS[roomKey]}`;
-                                  subNote = 'в отряде';
-                                } else if (isCompanionNpc) {
-                                  dotClass = 'bg-[#4ADE80] animate-pulse shadow-[0_0_6px_rgba(74,222,128,0.85)]';
-                                  borderClass = 'border-[#4ADE80]/40 bg-[#0B1F16]/70 text-[#DCFCE7]';
-                                  label = `${currentLocation.name}${
-                                    displayedZone ? ` · ${displayedZone.name}` : ''
-                                  }`;
-                                  subNote = 'рядом в отряде';
-                                } else if (activeNpc.id === 'maid_snezhok') {
-                                  dotClass = 'bg-[#4ADE80] animate-pulse shadow-[0_0_6px_rgba(74,222,128,0.85)]';
-                                  borderClass = 'border-[#4ADE80]/40 bg-[#0B1F16]/70 text-[#DCFCE7]';
-                                  label = isInPlayerCastle
-                                    ? `Ваш замок · ${CASTLE_ROOM_LABELS[castleRoomKey]}`
-                                    : 'Ваш замок';
-                                } else if (rt?.mode === 'in_transit' && rt.transit) {
-                                  const key = `${activeNpc.id}:${rt.transit.started_at_ms}`;
-                                  const shift = npcTransitShiftMs[key] ?? 0;
-                                  const isPausedHere =
-                                    activeTransitPause?.transitKey === key;
-                                  const evalNowMs = isPausedHere
-                                    ? activeTransitPause.startedAtMs + serverTimeOffsetMs
-                                    : nowMs + serverTimeOffsetMs;
-                                  const shiftedArriveMs = rt.transit.arrives_at_ms + shift;
-                                  const remainingMs = Math.max(0, shiftedArriveMs - evalNowMs);
-                                  const activeLeg = rt.transit.legs.find((leg) => {
-                                    const s = leg.start_ms + shift;
-                                    const e = leg.end_ms + shift;
-                                    return evalNowMs >= s && evalNowMs < e;
-                                  });
-                                  const fromLocId =
-                                    activeLeg?.location_id ?? rt.transit.from_location_id;
-                                  const fromZoneId =
-                                    activeLeg !== undefined
-                                      ? activeLeg.zone_id
-                                      : rt.transit.from_zone_id;
-                                  const toLocId =
-                                    rt.destination_location_id ?? rt.transit.to_location_id;
-                                  const toZoneId =
-                                    rt.destination_zone_id !== undefined
-                                      ? rt.destination_zone_id
-                                      : rt.transit.to_zone_id;
-                                  const fromLabel = formatLivePlace(fromLocId, fromZoneId);
-                                  const toLabel = formatLivePlace(toLocId, toZoneId);
-                                  dotClass = 'bg-[#38BDF8] animate-pulse shadow-[0_0_6px_rgba(56,189,248,0.85)]';
-                                  borderClass = 'border-[#38BDF8]/45 bg-[#0C1826]/70 text-[#E0F2FE]';
-                                  label =
-                                    fromLabel === toLabel
-                                      ? `В пути по «${toLabel}»`
-                                      : `${fromLabel} → ${toLabel}`;
-                                  subNote = isPausedHere
-                                    ? 'остановился'
-                                    : remainingMs > 0
-                                      ? formatCountdownRu(remainingMs)
-                                      : 'прибывает';
-                                } else if (rt?.mode === 'roaming') {
-                                  dotClass = 'bg-[#38BDF8] animate-pulse shadow-[0_0_6px_rgba(56,189,248,0.85)]';
-                                  borderClass = 'border-[#38BDF8]/45 bg-[#0C1826]/70 text-[#E0F2FE]';
-                                  subNote = 'прогуливается';
-                                } else if (isNpcInCurrentLocation) {
-                                  dotClass = 'bg-[#4ADE80] animate-pulse shadow-[0_0_6px_rgba(74,222,128,0.85)]';
-                                  borderClass = 'border-[#4ADE80]/40 bg-[#0B1F16]/70 text-[#DCFCE7]';
-                                }
-
-                                return (
-                                  <div
-                                    title="Текущее положение NPC в реальном времени"
-                                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs min-w-0 max-w-full ${borderClass}`}
-                                  >
-                                    <span
-                                      aria-hidden="true"
-                                      className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
-                                    />
-                                    <MapPin className="w-3.5 h-3.5 shrink-0 opacity-85" />
-                                    <span className="text-[11px] opacity-75 shrink-0">
-                                      Сейчас:
-                                    </span>
-                                    <span className="font-semibold truncate">{label}</span>
-                                    {subNote && (
-                                      <span className="text-[11px] font-mono tabular-nums opacity-80 shrink-0">
-                                        · {subNote}
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                              {!isNpcInCurrentLocation && activeNpc.locationId && (() => {
-                                const targetNpcLoc = world.locationMap[activeNpc.locationId];
-                                const targetLocLevelLocked = Boolean(
-                                  targetNpcLoc && hero.level < targetNpcLoc.minLevel
-                                );
-                                const targetLocHostileBlocked = Boolean(
-                                  targetNpcLoc &&
-                                    targetNpcLoc.type === 'hostile' &&
-                                    hero.is_exhausted
-                                );
-                                return (
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      isBusy ||
-                                      hero.is_sleeping ||
-                                      targetLocLevelLocked ||
-                                      targetLocHostileBlocked
-                                    }
-                                    title={`Отправиться в «${npcLocationName}»`}
-                                    onClick={() => {
-                                      pendingNpcAfterTravelRef.current = null;
-                                      pendingZoneOnlyNpcIdRef.current = activeNpc.id;
-                                      setSelectedNpcId(activeNpc.id);
-                                      setNpcShopOverlayOpen(false);
-                                      travelMutation.mutate(activeNpc.locationId);
-                                      closeOverlay('npcs');
-                                      scrollToStage();
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                  >
-                                    <MapPin className="w-3.5 h-3.5" />
-                                    <span>
-                                      {targetLocLevelLocked && targetNpcLoc
-                                        ? `Локация с ур. ${targetNpcLoc.minLevel}`
-                                        : 'Отправиться в локацию'}
-                                    </span>
-                                  </button>
-                                );
-                              })()}
-
-                              {hasShop && (
-                                <button
-                                  type="button"
-                                  onClick={() => setNpcShopOverlayOpen(true)}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <ShoppingBag className="w-3.5 h-3.5" />
-                                  <span>Открыть лавку</span>
-                                </button>
-                              )}
-
-                              {isNpcInCurrentLocation &&
-                                activeNpc.canRest &&
-                                !hero.is_sleeping &&
-                                needsRest && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => restMutation.mutate()}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#818CF8]/45 bg-[#161830] hover:bg-[#1E2140] disabled:opacity-40 text-xs font-medium text-[#C7D2FE] whitespace-nowrap cursor-pointer"
-                                >
-                                  <Moon className="w-3.5 h-3.5" />
-                                  <span>Лечь спать ({sleepDurationLabel})</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                        {/* Quests Offered by this NPC */}
-                        {(() => {
-                          const openNpcQuests: typeof npcQuests = [];
-                          const completedNpcQuests: typeof npcQuests = [];
-                          for (const q of npcQuests) {
-                            const isActiveQ = state.active_quests.some(
-                              (aq) => aq.quest_id === q.id
-                            );
-                            const isDoneQ =
-                              state.completed_quest_ids.includes(q.id) ||
-                              state.daily_completed_quest_ids.includes(q.id);
-                            if (!isActiveQ && isDoneQ) {
-                              completedNpcQuests.push(q);
-                            } else {
-                              openNpcQuests.push(q);
-                            }
-                          }
-
-                          const renderNpcOverlayQuestCard = (
-                            quest: (typeof npcQuests)[number]
-                          ) => {
-                            const activeEntry = state.active_quests.find(
-                              (aq) => aq.quest_id === quest.id
-                            );
-                            const isActive = Boolean(activeEntry);
-                            const isDonePermanent = state.completed_quest_ids.includes(quest.id);
-                            const isDoneToday = state.daily_completed_quest_ids.includes(quest.id);
-                            const targetNpcLoc = world.locationMap[activeNpc.locationId];
-                            const targetLocLevelLocked = Boolean(
-                              targetNpcLoc && hero.level < targetNpcLoc.minLevel
-                            );
-                            const targetLocHostileBlocked = Boolean(
-                              targetNpcLoc &&
-                                targetNpcLoc.type === 'hostile' &&
-                                hero.is_exhausted
-                            );
-                            const grantTal = quest.grantsTalismanId
-                              ? getTalismanById(quest.grantsTalismanId)
-                              : null;
-                            const submitTal = quest.submitsTalismanId
-                              ? getTalismanById(quest.submitsTalismanId)
-                              : null;
-                            const effSiteReward = state.quest_rewards?.[quest.id];
-                            const displaySiteCoins = effSiteReward
-                              ? effSiteReward.site_coins
-                              : quest.rewards.siteCoins;
-                            const displaySiteItemName = effSiteReward
-                              ? effSiteReward.site_inventory_item_name
-                              : quest.rewards.siteInventoryItemId
-                                ? 'Реликвия на сайт'
-                                : null;
-
-                            return (
-                              <div
-                                key={quest.id}
-                                className={`rounded-xl border p-3.5 space-y-2.5 ${
-                                  quest.storylineId === 'twelve_seals' && !isDonePermanent
-                                    ? 'border-[#D4A853]/40 bg-[#17150F]/50'
-                                    : isDonePermanent || isDoneToday
-                                      ? 'border-white/[0.06] bg-[#0D0E14]/40 opacity-85'
-                                      : 'border-white/[0.08] bg-[#0F1016]/45'
-                                }`}
-                              >
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    {quest.storylineId === 'twelve_seals' && (
-                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-[#E5BC6B] mb-1">
-                                        <span>Глава {quest.storylineStep}/25</span>
-                                        {grantTal && (
-                                          <span style={{ color: grantTal.accentHex }}>
-                                            · Бафф: {grantTal.name} ({grantTal.buffSummary})
-                                          </span>
-                                        )}
-                                        {submitTal && (
-                                          <span className="text-[#86EFAC]">
-                                            · Сдача: {submitTal.name}
-                                          </span>
-                                        )}
-                                        {quest.equipsAllTalismansOnAccept && (
-                                          <span className="text-[#FDE047] font-semibold">
-                                            · ВСЕ 12 Печатей!
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <h6 className="text-sm font-semibold text-[#F5F3EE]">
-                                        {quest.title}
-                                      </h6>
-                                      {quest.repeatableDaily && (
-                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[10px] font-semibold text-[#7DD3FC] whitespace-nowrap">
-                                          <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-                                          Повторяемое
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="text-xs text-[#9A968E] mt-0.5">
-                                      {quest.summary}
-                                    </p>
-                                  </div>
-                                  <span className="text-[11px] font-mono text-[#9A968E] whitespace-nowrap shrink-0">
-                                    Ур. {quest.minLevel}+
-                                  </span>
-                                </div>
-
-                                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-                                  <div className="text-xs text-[#C7C2B8] space-x-2">
-                                    {displaySiteCoins > 0 && (
-                                      <>
-                                        <span className="text-[#4ADE80] font-mono">
-                                          +{displaySiteCoins} Е
-                                        </span>
-                                        <span>·</span>
-                                      </>
-                                    )}
-                                    <span className="font-mono text-[#FBBF24]">
-                                      +{quest.rewards.gold} з.
-                                    </span>
-                                    <span>·</span>
-                                    <span className="font-mono">+{quest.rewards.xp} XP</span>
-                                    {displaySiteItemName && (
-                                      <>
-                                        <span>·</span>
-                                        <span className="text-[#E5BC6B]">
-                                          +{displaySiteItemName} (сайт)
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-
-                                  {isActive ? (
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedQuestJournalId(quest.id);
-                                          setQuestsJournalTab('quests');
-                                          openOverlay('quests');
-                                        }}
-                                        className="px-3 py-1.5 rounded-lg border border-[#D4A853]/50 hover:bg-[#D4A853]/12 text-xs font-medium text-[#E5BC6B] cursor-pointer"
-                                      >
-                                        К заданию
-                                      </button>
-                                    </div>
-                                  ) : isDonePermanent ? (
-                                    <span className="inline-flex items-center gap-1 text-xs text-[#4ADE80]">
-                                      <CheckCircle2 className="w-3.5 h-3.5" />
-                                      Выполнено
-                                    </span>
-                                  ) : isDoneToday ? (
-                                    <span className="text-xs text-[#9A968E]">
-                                      Выполнено сегодня
-                                    </span>
-                                  ) : isNpcInCurrentLocation ? null : activeNpc.locationId ? (
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        isBusy ||
-                                        hero.is_sleeping ||
-                                        targetLocLevelLocked ||
-                                        targetLocHostileBlocked
-                                      }
-                                      title={`Перейти в «${npcLocationName}»`}
-                                      onClick={() => {
-                                        pendingNpcAfterTravelRef.current = null;
-                                        pendingZoneOnlyNpcIdRef.current = activeNpc.id;
-                                        setSelectedNpcId(activeNpc.id);
-                                        setNpcShopOverlayOpen(false);
-                                        travelMutation.mutate(activeNpc.locationId);
-                                        closeOverlay('npcs');
-                                        scrollToStage();
-                                      }}
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      <MapPin className="w-3.5 h-3.5" />
-                                      <span>
-                                        {targetLocLevelLocked && targetNpcLoc
-                                          ? `Локация с ур. ${targetNpcLoc.minLevel}`
-                                          : 'Перейти на локацию'}
-                                      </span>
-                                    </button>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] text-[11px] text-[#8E8A82] whitespace-nowrap">
-                                      Не размещён
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          };
-
-                          return (
-                            <div className="space-y-3">
-                              <h5 className="text-xs font-semibold text-[#E5BC6B] flex items-center gap-1.5">
-                                <ScrollText className="w-3.5 h-3.5" />
-                                <span>
-                                  Задания персонажа ({openNpcQuests.length}
-                                  {completedNpcQuests.length > 0
-                                    ? ` · выполнено: ${completedNpcQuests.length}`
-                                    : ''}
-                                  )
-                                </span>
-                              </h5>
-
-                              {npcQuests.length === 0 ? (
-                                <p className="text-xs text-[#8E8A82] rounded-xl border border-dashed border-white/10 p-3.5">
-                                  У этого персонажа сейчас нет поручений.
-                                </p>
-                              ) : (
-                                <>
-                                  {openNpcQuests.length > 0 ? (
-                                    (() => {
-                                      const regularNpcQuests = openNpcQuests.filter(
-                                        (q) => !q.repeatableDaily
-                                      );
-                                      const repeatableNpcQuests = openNpcQuests.filter((q) =>
-                                        Boolean(q.repeatableDaily)
-                                      );
-                                      return (
-                                        <div className="space-y-3">
-                                          {regularNpcQuests.length > 0 && (
-                                            <div className="space-y-2.5">
-                                              {regularNpcQuests.map(renderNpcOverlayQuestCard)}
-                                            </div>
-                                          )}
-                                          {repeatableNpcQuests.length > 0 && (
-                                            <div
-                                              className={
-                                                regularNpcQuests.length > 0
-                                                  ? 'pt-2 border-t border-white/[0.08] space-y-2.5'
-                                                  : 'space-y-2.5'
-                                              }
-                                            >
-                                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#7DD3FC]">
-                                                <RefreshCw className="w-3 h-3 shrink-0" />
-                                                <span>
-                                                  Повторяемые и ежедневные (
-                                                  {repeatableNpcQuests.length})
-                                                </span>
-                                              </div>
-                                              {repeatableNpcQuests.map(renderNpcOverlayQuestCard)}
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })()
-                                  ) : (
-                                    <p className="text-xs text-[#8E8A82] rounded-xl border border-dashed border-white/10 p-3.5">
-                                      Все доступные поручения этого персонажа уже выполнены.
-                                    </p>
-                                  )}
-
-                                  {completedNpcQuests.length > 0 && (
-                                    <div className="pt-1 space-y-2.5">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setShowCompletedNpcOverlayQuests((prev) => !prev)
-                                        }
-                                        aria-expanded={showCompletedNpcOverlayQuests}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-white/[0.03] hover:bg-white/[0.07] hover:border-[#D4A853]/40 text-xs font-medium text-[#C7C2B8] hover:text-[#F5F3EE] transition-colors cursor-pointer"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5 text-[#4ADE80]" />
-                                        <span>
-                                          {showCompletedNpcOverlayQuests
-                                            ? 'Скрыть выполненные задания'
-                                            : 'Показать выполненные задания'}{' '}
-                                          ({completedNpcQuests.length})
-                                        </span>
-                                        {showCompletedNpcOverlayQuests ? (
-                                          <ChevronUp className="w-3.5 h-3.5 opacity-80" />
-                                        ) : (
-                                          <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-                                        )}
-                                      </button>
-                                      {showCompletedNpcOverlayQuests && (
-                                        <div className="space-y-2.5">
-                                          {completedNpcQuests.map(renderNpcOverlayQuestCard)}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {/* Conversation History (collapsible, collapsed by default) */}
-                        {hasConversationHistory && (() => {
-                          const isHistoryExpanded = Boolean(expandedNpcHistoryIds[activeNpc.id]);
-                          const totalHistoryLines =
-                            recordedHistory.length +
-                            questDialogueArchive.reduce((acc, q) => acc + q.lines.length, 0);
-                          return (
-                            <div className="rounded-xl border border-white/[0.08] bg-[#0E0F15]/45 overflow-hidden">
-                              <button
-                                type="button"
-                                aria-expanded={isHistoryExpanded}
-                                onClick={() =>
-                                  setExpandedNpcHistoryIds((prev) => ({
-                                    ...prev,
-                                    [activeNpc.id]: !prev[activeNpc.id],
-                                  }))
-                                }
-                                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.04] transition-colors cursor-pointer"
-                              >
-                                <span className="text-xs font-semibold text-[#E5BC6B] flex items-center gap-1.5">
-                                  <MessageSquare className="w-3.5 h-3.5" />
-                                  <span>История разговоров</span>
-                                </span>
-                                <span className="inline-flex items-center gap-2 text-[11px] text-[#7D7971] font-mono tabular-nums shrink-0">
-                                  <span>{totalHistoryLines} репл.</span>
-                                  {isHistoryExpanded ? (
-                                    <ChevronUp className="w-3.5 h-3.5 text-[#9A968E]" />
-                                  ) : (
-                                    <ChevronDown className="w-3.5 h-3.5 text-[#9A968E]" />
-                                  )}
-                                </span>
-                              </button>
-
-                              {isHistoryExpanded && (
-                                <div className="px-3.5 pb-3.5 pt-1 border-t border-white/[0.06] space-y-3.5 max-h-[290px] overflow-y-auto">
-                                  {questDialogueArchive.map((item) => (
-                                    <div key={item.questId} className="space-y-2">
-                                      <div className="flex items-center justify-between gap-2 text-xs text-[#ABA69C]">
-                                        <span className="font-semibold text-[#E8E3D9] truncate">
-                                          {item.questTitle}
-                                        </span>
-                                        <span
-                                          className={
-                                            item.status === 'completed'
-                                              ? 'text-[#4ADE80] shrink-0'
-                                              : 'text-[#FDE68A] shrink-0'
-                                          }
-                                        >
-                                          {item.status === 'completed' ? 'Завершено' : 'Активно'}
-                                        </span>
-                                      </div>
-                                      {item.lines.map((line, idx) => {
-                                        const speakerLabel =
-                                          line.speakerRole === 'hero' && line.speaker === 'Герой'
-                                            ? heroDisplayName
-                                            : line.speaker;
-                                        const roleCard =
-                                          line.speakerRole === 'hero'
-                                            ? 'border-[#4ADE80]/30 bg-[#102119]/50'
-                                            : line.speakerRole === 'villain'
-                                              ? 'border-[#FB923C]/35 bg-[#231512]/50'
-                                              : line.speakerRole === 'narrator'
-                                                ? 'border-white/10 bg-[#171923]/45'
-                                                : 'border-[#D4A853]/30 bg-[#1D1A12]/50';
-                                        const speakerColor =
-                                          line.speakerRole === 'hero'
-                                            ? 'text-[#6EE7B7]'
-                                            : line.speakerRole === 'villain'
-                                              ? 'text-[#FDBA74]'
-                                              : line.speakerRole === 'narrator'
-                                                ? 'text-[#B5B0A6]'
-                                                : 'text-[#FDE68A]';
-                                        return (
-                                          <div
-                                            key={`${item.questId}-hist-${idx}`}
-                                            className={`rounded-lg border px-3.5 py-2.5 space-y-1 ${roleCard}`}
-                                          >
-                                            <div className={`text-xs font-bold ${speakerColor}`}>
-                                              {speakerLabel}
-                                            </div>
-                                            <p
-                                              className={`text-sm leading-[1.6] ${
-                                                line.speakerRole === 'narrator'
-                                                  ? 'italic text-[#CFCAC0]'
-                                                  : 'text-[#F7F4EC]'
-                                              }`}
-                                            >
-                                              «{line.text}»
-                                            </p>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  ))}
-
-                                  {recordedHistory.length > 0 && (
-                                    <div className="space-y-2">
-                                      {questDialogueArchive.length > 0 && (
-                                        <div className="text-xs font-medium text-[#ABA69C] pt-1.5 border-t border-white/[0.08]">
-                                          Недавние реплики и выборы
-                                        </div>
-                                      )}
-                                      {recordedHistory.map((entry) => {
-                                        const speakerLabel =
-                                          entry.speakerRole === 'hero' && entry.speaker === 'Герой'
-                                            ? heroDisplayName
-                                            : entry.speaker;
-                                        const roleCard =
-                                          entry.speakerRole === 'hero'
-                                            ? 'border-[#4ADE80]/30 bg-[#102119]/50'
-                                            : entry.speakerRole === 'villain'
-                                              ? 'border-[#FB923C]/35 bg-[#231512]/50'
-                                              : entry.speakerRole === 'narrator'
-                                                ? 'border-white/10 bg-[#171923]/45'
-                                                : 'border-[#D4A853]/30 bg-[#1D1A12]/50';
-                                        const speakerColor =
-                                          entry.speakerRole === 'hero'
-                                            ? 'text-[#6EE7B7]'
-                                            : entry.speakerRole === 'villain'
-                                              ? 'text-[#FDBA74]'
-                                              : entry.speakerRole === 'narrator'
-                                                ? 'text-[#B5B0A6]'
-                                                : 'text-[#FDE68A]';
-                                        return (
-                                          <div
-                                            key={entry.id}
-                                            className={`rounded-lg border px-3.5 py-2.5 space-y-1 ${roleCard}`}
-                                          >
-                                            <div className="flex items-center justify-between gap-2 text-[11px] text-[#9A968E]">
-                                              <span className={`font-bold text-xs ${speakerColor}`}>
-                                                {speakerLabel}
-                                                {entry.questTitle ? ` · ${entry.questTitle}` : ''}
-                                              </span>
-                                              <span className="font-mono tabular-nums shrink-0">
-                                                {new Date(entry.timestamp).toLocaleTimeString('ru-RU', {
-                                                  hour: '2-digit',
-                                                  minute: '2-digit',
-                                                })}
-                                              </span>
-                                            </div>
-                                            <p
-                                              className={`text-sm leading-[1.6] ${
-                                                entry.speakerRole === 'narrator'
-                                                  ? 'italic text-[#CFCAC0]'
-                                                  : 'text-[#F7F4EC]'
-                                              }`}
-                                            >
-                                              {entry.text}
-                                            </p>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </section>
-
-                      {/* IN-WINDOW SHOP OVERLAY (OPENS OVER THE DIALOGUE PANE INSIDE THE SAME WINDOW) */}
-                      {npcShopOverlayOpen && hasShop && (
-                        <div
-                          role="region"
-                          aria-label={`Лавка: ${activeNpc.name}`}
-                          className="absolute inset-0 z-20 flex flex-col bg-[#141419]/75 backdrop-blur-xl"
-                        >
-                          {/* Shop Overlay Sub-Header */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#0B0C11]/50 border-b border-[#D4A853]/30 shrink-0">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <button
-                                type="button"
-                                onClick={() => setNpcShopOverlayOpen(false)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-xs font-medium text-[#E5E0D6] whitespace-nowrap cursor-pointer"
-                              >
-                                <ArrowLeft className="w-3.5 h-3.5" />
-                                <span>К диалогу</span>
-                              </button>
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <ShoppingBag className="w-4 h-4 text-[#D4A853] shrink-0" />
-                                <h4 className="text-sm font-semibold text-[#F5F3EE] truncate">
-                                  Лавка · {activeNpc.name}
-                                </h4>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums shrink-0">
-                              {fatigueSettings.trade_cost > 0 && (
-                                <span className="text-[#38BDF8]">
-                                  +{fatigueSettings.trade_cost} уст.
-                                </span>
-                              )}
-                              <span className="text-[#FBBF24] font-semibold">
-                                У вас: {hero.gold} з.
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Shop Overlay Scrollable Goods */}
-                          <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5">
-                            {activeNpc.shopConsumableIds &&
-                              activeNpc.shopConsumableIds.length > 0 && (
-                                <div className="space-y-2.5">
-                                  <p className="text-xs font-semibold text-[#7DD3FC]">
-                                    Провизия и эликсиры (снятие усталости и баффы бодрости)
-                                  </p>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                    {activeNpc.shopConsumableIds.map((consId) => {
-                                      const cons = world.getConsumableById(consId);
-                                      if (!cons || !cons.buyGold) return null;
-                                      const rarity = RPG_RARITY_META[cons.rarity];
-                                      const canAfford = hero.gold >= cons.buyGold;
-
-                                      return (
-                                        <div
-                                          key={cons.id}
-                                          className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 ${rarity.borderClass} ${rarity.bgClass}`}
-                                        >
-                                          <div className="flex items-start gap-2.5">
-                                            <div className="w-8 h-8 rounded-lg bg-[#0B0B0E]/80 border border-white/10 flex items-center justify-center shrink-0">
-                                              <PixelEquipIcon
-                                                iconKey={cons.iconKey}
-                                                className="w-6 h-6"
-                                              />
-                                            </div>
-                                            <div className="min-w-0">
-                                              <div
-                                                className={`text-xs font-semibold leading-tight ${rarity.textClass}`}
-                                              >
-                                                {cons.name}
-                                              </div>
-                                              <div className="text-[11px] text-[#9A968E] mt-0.5">
-                                                Припас · Ур. {cons.levelReq}+
-                                              </div>
-                                              <p className="text-[11px] text-[#C7C2B8] mt-1 leading-snug">
-                                                {cons.description}
-                                              </p>
-                                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums mt-1">
-                                                {cons.restoreFatigue > 0 && (
-                                                  <span className="text-[#38BDF8]">
-                                                    −{cons.restoreFatigue} уст.
-                                                  </span>
-                                                )}
-                                                {cons.restoreHp && cons.restoreHp > 0 && (
-                                                  <span className="text-[#4ADE80]">
-                                                    +{cons.restoreHp} HP
-                                                  </span>
-                                                )}
-                                                {cons.buffName &&
-                                                  cons.buffMaxFatigue &&
-                                                  cons.buffDurationMinutes && (
-                                                    <span className="text-[#FBBF24]">
-                                                      +{cons.buffMaxFatigue} макс. уст. (
-                                                      {formatDurationMinutesShort(
-                                                        cons.buffDurationMinutes
-                                                      )}
-                                                      )
-                                                    </span>
-                                                  )}
-                                              </div>
-                                            </div>
-                                          </div>
-
-                                          <button
-                                            type="button"
-                                            disabled={isBusy || !canAfford || actionsBlockedByFatigue}
-                                            onClick={() =>
-                                              buyMutation.mutate({
-                                                npcId: activeNpc.id,
-                                                templateId: cons.id,
-                                              })
-                                            }
-                                            className="w-full py-1.5 rounded-lg bg-[#38BDF8] hover:bg-[#7DD3FC] disabled:opacity-35 disabled:cursor-not-allowed text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                                          >
-                                            Купить за {cons.buyGold} з.
-                                          </button>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )}
-
-                            {activeNpc.shopItemIds && activeNpc.shopItemIds.length > 0 && (
-                              <div className="space-y-2.5">
-                                <p className="text-xs font-semibold text-[#E5BC6B]">Снаряжение</p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                  {activeNpc.shopItemIds.map((tplId) => {
-                                    const tpl = world.getEquipmentById(tplId);
-                                    if (!tpl || !tpl.buyGold) return null;
-                                    const rarity = RPG_RARITY_META[tpl.rarity];
-                                    const canAfford = hero.gold >= tpl.buyGold;
-                                    const nextClassName = previewClassIfEquipped(tpl);
-
-                                    return (
-                                      <div
-                                        key={tpl.id}
-                                        className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 ${rarity.borderClass} ${rarity.bgClass}`}
-                                      >
-                                        <div className="flex items-start gap-2.5">
-                                          <div className="w-8 h-8 rounded-lg bg-[#0B0B0E]/80 border border-white/10 flex items-center justify-center shrink-0">
-                                            <PixelEquipIcon
-                                              iconKey={tpl.iconKey}
-                                              className="w-6 h-6"
-                                            />
-                                          </div>
-                                          <div className="min-w-0">
-                                            <div
-                                              className={`text-xs font-semibold leading-tight ${rarity.textClass}`}
-                                            >
-                                              {tpl.name}
-                                            </div>
-                                            <div className="text-[11px] text-[#9A968E] mt-0.5">
-                                              {EQUIPMENT_SLOT_LABELS[tpl.slot]} · Ур. {tpl.levelReq}+
-                                            </div>
-                                            <div className="mt-1">
-                                              <EquipmentStatComparison
-                                                itemStats={tpl.stats}
-                                                equippedItem={equippedBySlot[tpl.slot]?.template ?? null}
-                                                className="text-[11px]"
-                                              />
-                                            </div>
-                                            {nextClassName && (
-                                              <div className="text-[11px] text-[#E5BC6B] mt-0.5">
-                                                Класс → {nextClassName}
-                                              </div>
-                                            )}
-                                          </div>
-                                        </div>
-
-                                        <button
-                                          type="button"
-                                          disabled={isBusy || !canAfford || actionsBlockedByFatigue}
-                                          onClick={() =>
-                                            buyMutation.mutate({
-                                              npcId: activeNpc.id,
-                                              templateId: tpl.id,
-                                            })
-                                          }
-                                          className="w-full py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-35 disabled:cursor-not-allowed text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                                        >
-                                          Купить за {tpl.buyGold} з.
-                                        </button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-              </div>
-            </div>
-          );
-          })()}
-          </div>
+          <NpcAndShopOverlay
+            state={state}
+            world={world}
+            baseWorld={baseWorld}
+            currentLocation={currentLocation}
+            displayedZone={displayedZone}
+            locationNpcs={locationNpcs}
+            companions={companions}
+            heroDisplayName={heroDisplayName}
+            isBusy={isBusy}
+            needsRest={needsRest}
+            sleepDurationLabel={sleepDurationLabel}
+            actionsBlockedByFatigue={actionsBlockedByFatigue}
+            fatigueSettings={fatigueSettings}
+            npcCatalogScope={npcCatalogScope}
+            setNpcCatalogScope={setNpcCatalogScope}
+            selectedNpcId={selectedNpcId}
+            setSelectedNpcId={setSelectedNpcId}
+            npcShopOverlayOpen={npcShopOverlayOpen}
+            setNpcShopOverlayOpen={setNpcShopOverlayOpen}
+            showCompletedNpcOverlayQuests={showCompletedNpcOverlayQuests}
+            setShowCompletedNpcOverlayQuests={setShowCompletedNpcOverlayQuests}
+            expandedNpcHistoryIds={expandedNpcHistoryIds}
+            setExpandedNpcHistoryIds={setExpandedNpcHistoryIds}
+            npcHistoryMap={npcHistoryMap}
+            dedupeNpcHistoryList={dedupeNpcHistoryList}
+            nextStoryQuestDef={nextStoryQuestDef}
+            stableNpcRuntime={stableNpcRuntime}
+            liveNpcRuntime={liveNpcRuntime}
+            npcTransitShiftMs={npcTransitShiftMs}
+            activeTransitPause={activeTransitPause}
+            nowMs={nowMs}
+            serverTimeOffsetMs={serverTimeOffsetMs}
+            isInPlayerCastle={isInPlayerCastle}
+            castleRoomKey={castleRoomKey}
+            castleCompanionRooms={castleCompanionRooms}
+            equippedBySlot={equippedBySlot}
+            previewClassIfEquipped={previewClassIfEquipped}
+            npcHasReadyQuest={npcHasReadyQuest}
+            npcHasTurnInQuest={npcHasTurnInQuest}
+            onFocus={() => focusOverlay('npcs')}
+            onClose={() => closeOverlay('npcs')}
+            onFocusNpc={(npcId, openDialogue) => handleFocusNpc(npcId, openDialogue)}
+            onTravelToNpcLocation={(npcId, locationId) => {
+              pendingNpcAfterTravelRef.current = null;
+              pendingZoneOnlyNpcIdRef.current = npcId;
+              setSelectedNpcId(npcId);
+              setNpcShopOverlayOpen(false);
+              travelMutation.mutate(locationId);
+              closeOverlay('npcs');
+              scrollToStage();
+            }}
+            onTravelToOakshield={() => {
+              travelMutation.mutate('oakshield_citadel');
+              setNpcShopOverlayOpen(false);
+            }}
+            onRest={() => restMutation.mutate()}
+            onBuyItem={(npcId, templateId) => buyMutation.mutate({ npcId, templateId })}
+            onOpenQuestInJournal={(questId) => {
+              setSelectedQuestJournalId(questId);
+              setQuestsJournalTab('quests');
+              openOverlay('quests');
+            }}
+          />
         )}
 
         {/* QUESTS & JOURNAL OVERLAY — FITTED STRICTLY INSIDE THE GAME SCREEN BOUNDARIES */}
         {isOverlayOpen('quests') && (
-          <div
-            role="dialog"
-            aria-label="Задания и журнал"
-            onMouseDown={() => focusOverlay('quests')}
-            className="absolute inset-0 z-40 flex flex-col bg-[#141419]/60 backdrop-blur-xl overflow-hidden"
-          >
-            {/* Header with Quests / Journal Sub-Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-[#0B0C11]/45 border-b border-white/[0.08] shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  {questsJournalTab === 'log' ? (
-                    <Sparkles className="w-4 h-4 text-[#D4A853] shrink-0" />
-                  ) : (
-                    <ScrollText className="w-4 h-4 text-[#D4A853] shrink-0" />
-                  )}
-                  <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
-                    Задания и журнал
-                  </h3>
-                </div>
-
-                <div
-                  role="tablist"
-                  aria-label="Разделы заданий и журнала"
-                  className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-white/[0.1] bg-[#14141A]/50"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={questsJournalTab === 'quests'}
-                    onClick={() => setQuestsJournalTab('quests')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      questsJournalTab === 'quests'
-                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                        : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <ScrollText className="w-3.5 h-3.5" />
-                    <span>Задания</span>
-                    <span
-                      className={`font-mono text-[11px] tabular-nums ${
-                        questsJournalTab === 'quests' ? 'text-[#0B0B0E]/80' : 'text-[#8E8A82]'
-                      }`}
-                    >
-                      ({state.active_quests.length})
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={questsJournalTab === 'log'}
-                    onClick={() => setQuestsJournalTab('log')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      questsJournalTab === 'log'
-                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                        : 'text-[#B5B0A6] hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Журнал</span>
-                    <span
-                      className={`font-mono text-[11px] tabular-nums ${
-                        questsJournalTab === 'log' ? 'text-[#0B0B0E]/80' : 'text-[#8E8A82]'
-                      }`}
-                    >
-                      ({state.recent_log.length})
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => closeOverlay('quests')}
-                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-                aria-label="Закрыть задания и журнал"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {questsJournalTab === 'quests' ? (() => {
-              type QuestSidebarStatus = 'active' | 'available' | 'completed';
-
-              const activeQuestMap = new Map(state.active_quests.map((aq) => [aq.quest_id, aq]));
-              const completedSet = new Set([
-                ...state.completed_quest_ids,
-                ...state.daily_completed_quest_ids,
-              ]);
-
-              const catalogEntries: {
-                quest: QuestDefinition;
-                status: QuestSidebarStatus;
-                activeEntry: ActiveQuestProgressDTO | null;
-                readyForChoice: boolean;
-              }[] = [];
-
-              for (const q of world.quests) {
-                const activeEntry = activeQuestMap.get(q.id) ?? null;
-                if (activeEntry) {
-                  const prog = evaluateQuestProgress(q, activeEntry);
-                  catalogEntries.push({
-                    quest: q,
-                    status: 'active',
-                    activeEntry,
-                    readyForChoice: !prog.hasPendingObjectives && !prog.choiceLockedByPlace,
-                  });
-                  continue;
-                }
-                if (completedSet.has(q.id)) {
-                  catalogEntries.push({
-                    quest: q,
-                    status: 'completed',
-                    activeEntry: null,
-                    readyForChoice: false,
-                  });
-                  continue;
-                }
-                const prereqMet = areQuestPrerequisitesMet(q, completedSet);
-                if (prereqMet) {
-                  catalogEntries.push({
-                    quest: q,
-                    status: 'available',
-                    activeEntry: null,
-                    readyForChoice: false,
-                  });
-                }
+          <QuestsJournalOverlay
+            state={state}
+            world={world}
+            currentLocation={currentLocation}
+            heroDisplayName={heroDisplayName}
+            isBusy={isBusy}
+            actionsBlockedByFatigue={actionsBlockedByFatigue}
+            fatigueSettings={fatigueSettings}
+            questsJournalTab={questsJournalTab}
+            setQuestsJournalTab={setQuestsJournalTab}
+            questJournalFilter={questJournalFilter}
+            setQuestJournalFilter={setQuestJournalFilter}
+            selectedQuestJournalId={selectedQuestJournalId}
+            setSelectedQuestJournalId={setSelectedQuestJournalId}
+            expandedQuestBlocks={expandedQuestBlocks}
+            setExpandedQuestBlocks={setExpandedQuestBlocks}
+            talismanStoryQuests={talismanStoryQuests}
+            completedStoryCount={completedStoryCount}
+            activeStoryQuestDef={activeStoryQuestDef}
+            nextStoryQuestDef={nextStoryQuestDef}
+            heldTalismanIds={heldTalismanIds}
+            vaultedTalismanIds={vaultedTalismanIds}
+            npcHistoryMap={npcHistoryMap}
+            latestOutcome={latestOutcome}
+            latestCompletion={latestCompletion}
+            evaluateQuestProgress={evaluateQuestProgress}
+            onFocus={() => focusOverlay('quests')}
+            onClose={() => closeOverlay('quests')}
+            onTravelToLocation={(locationId, focusNpcId) => {
+              if (focusNpcId) {
+                pendingNpcAfterTravelRef.current = null;
+                pendingZoneOnlyNpcIdRef.current = focusNpcId;
+                setSelectedNpcId(focusNpcId);
               }
-
-              const statusOrder: Record<QuestSidebarStatus, number> = {
-                active: 0,
-                available: 1,
-                completed: 2,
-              };
-              catalogEntries.sort((a, b) => {
-                if (statusOrder[a.status] !== statusOrder[b.status]) {
-                  return statusOrder[a.status] - statusOrder[b.status];
+              travelMutation.mutate(locationId);
+              closeOverlay('quests');
+              scrollToStage();
+            }}
+            onTalkToNpcAndOpenStage={(npcId) => {
+              talkMutation.mutate(
+                { npcId, isAmbient: false },
+                {
+                  onSuccess: () => {
+                    handleFocusNpc(npcId, true);
+                    closeOverlay('quests');
+                    scrollToStage();
+                  },
                 }
-                const aRep = a.quest.repeatableDaily ? 1 : 0;
-                const bRep = b.quest.repeatableDaily ? 1 : 0;
-                if (aRep !== bRep) return aRep - bRep;
-                const aStep = a.quest.storylineStep ?? 999;
-                const bStep = b.quest.storylineStep ?? 999;
-                if (aStep !== bStep) return aStep - bStep;
-                return a.quest.minLevel - b.quest.minLevel;
-              });
-
-              const activeCount = catalogEntries.filter((e) => e.status === 'active').length;
-              const availableCount = catalogEntries.filter((e) => e.status === 'available').length;
-              const completedCount = catalogEntries.filter((e) => e.status === 'completed').length;
-
-              const visibleEntries = catalogEntries.filter(
-                (e) => e.status === questJournalFilter
               );
-
-              const effectiveSelectedId =
-                selectedQuestJournalId === '__chronicle__'
-                  ? '__chronicle__'
-                  : selectedQuestJournalId &&
-                      world.quests.some((q) => q.id === selectedQuestJournalId)
-                    ? selectedQuestJournalId
-                    : visibleEntries[0]?.quest.id ?? catalogEntries[0]?.quest.id ?? '__chronicle__';
-
-              const selectedQuestDef =
-                effectiveSelectedId === '__chronicle__'
-                  ? null
-                  : world.getQuestById(effectiveSelectedId) ?? null;
-
-              const renderQuestListButton = (entry: (typeof catalogEntries)[number]) => {
-                const { quest, status, readyForChoice } = entry;
-                const isSel = effectiveSelectedId === quest.id;
-                const npc = world.npcMap[quest.npcId];
-                const isNextStory = nextStoryQuestDef?.id === quest.id;
-                const levelLocked = status === 'available' && hero.level < quest.minLevel;
-
-                return (
-                  <button
-                    key={quest.id}
-                    type="button"
-                    onClick={() => setSelectedQuestJournalId(quest.id)}
-                    className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                      isSel
-                        ? 'border-[#D4A853] bg-[#D4A853]/14 text-[#F5F3EE]'
-                        : isNextStory
-                          ? 'border-[#D4A853]/40 bg-[#1B1810]/50 text-[#F5F3EE] hover:border-[#D4A853]'
-                          : 'border-white/[0.07] bg-[#14141A]/45 text-[#B5B0A6] hover:border-white/25 hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <div className="mt-0.5 shrink-0">
-                      {status === 'active' ? (
-                        <span
-                          className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-bold ${
-                            readyForChoice
-                              ? 'bg-[#4ADE80] text-[#052E16]'
-                              : 'bg-[#D4A853] text-[#0B0B0E]'
-                          }`}
-                          title={readyForChoice ? 'Готово к выбору' : 'Активное задание'}
-                        >
-                          {readyForChoice ? '?' : '⚔'}
-                        </span>
-                      ) : status === 'completed' ? (
-                        <span
-                          className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#22C55E]/20 border border-[#22C55E]/40 text-[#4ADE80] text-[11px] font-bold"
-                          title="Завершено"
-                        >
-                          ✓
-                        </span>
-                      ) : (
-                        <span
-                          className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-bold ${
-                            levelLocked
-                              ? 'bg-white/[0.06] text-[#7E7B74]'
-                              : 'bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E5BC6B]'
-                          }`}
-                          title={levelLocked ? `Нужен ур. ${quest.minLevel}` : 'Доступно к принятию'}
-                        >
-                          !
-                        </span>
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold leading-snug truncate">
-                        {quest.title}
-                      </div>
-                      <div className="text-[10px] text-[#8E8A82] truncate mt-0.5">
-                        {quest.storylineStep ? `Глава ${quest.storylineStep}/25 · ` : ''}
-                        {npc?.name ?? 'Наставник'}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
-                        <span className="truncate">
-                          {status === 'active' ? (
-                            <span className={readyForChoice ? 'text-[#4ADE80]' : 'text-[#E5BC6B]'}>
-                              {readyForChoice ? 'Готово к решению' : 'В процессе'}
-                            </span>
-                          ) : status === 'completed' ? (
-                            <span className="text-[#86EFAC]">Завершено</span>
-                          ) : levelLocked ? (
-                            <span className="text-[#9A968E]">Нужен ур. {quest.minLevel}</span>
-                          ) : (
-                            <span className="text-[#D4A853]">Доступно</span>
-                          )}
-                        </span>
-                        {quest.repeatableDaily && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[9px] font-semibold text-[#7DD3FC] whitespace-nowrap leading-none">
-                            <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-                            Повторяемое
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                );
-              };
-
-              return (
-                <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
-                  {/* LEFT SIDEBAR: Vertical Quest List with Independent Scroll (Matches NPC & Shop) */}
-                  <aside
-                    aria-label="Список заданий"
-                    className="w-full sm:w-[300px] shrink-0 max-h-[195px] sm:max-h-none border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#0D0E14]/38 flex flex-col overflow-hidden"
-                  >
-                    {/* Filter Strip */}
-                    <div className="px-2.5 py-2 border-b border-white/[0.06] space-y-1.5 shrink-0">
-                      <div className="flex items-center justify-between text-[11px] font-medium text-[#8E8A82] px-1">
-                        <span>Задания</span>
-                        <span className="font-mono tabular-nums">
-                          {visibleEntries.length} / {catalogEntries.length}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1">
-                        {(
-                          [
-                            ['active', `Взятые`, activeCount],
-                            ['available', `Доступные`, availableCount],
-                            ['completed', `Готовые`, completedCount],
-                          ] as const
-                        ).map(([key, label, count]) => (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setQuestJournalFilter(key)}
-                            className={`px-1.5 py-1.5 rounded text-[10px] font-medium text-center transition-colors truncate cursor-pointer flex items-center justify-center gap-1 ${
-                              questJournalFilter === key
-                                ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                                : 'bg-white/[0.04] text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08]'
-                            }`}
-                          >
-                            <span className="truncate">{label}</span>
-                            <span
-                              className={`font-mono text-[10px] tabular-nums shrink-0 ${
-                                questJournalFilter === key ? 'text-[#0B0B0E]/80' : 'text-[#8E8A82]'
-                              }`}
-                            >
-                              {count}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Independently Scrollable Quest List */}
-                    <div className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-1.5">
-                      {/* Pinned Storyline Chronicle Overview */}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedQuestJournalId('__chronicle__')}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                          effectiveSelectedId === '__chronicle__'
-                            ? 'border-[#D4A853] bg-[#D4A853]/16 text-[#F5F3EE]'
-                            : 'border-[#D4A853]/30 bg-[#171510]/50 text-[#E5BC6B] hover:border-[#D4A853]/70'
-                        }`}
-                      >
-                        <div className="w-7 h-7 rounded-lg bg-[#0B0B0E]/85 border border-[#D4A853]/35 flex items-center justify-center shrink-0">
-                          <Crown className="w-3.5 h-3.5 text-[#D4A853]" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold truncate">Хроника Печатей</div>
-                          <div className="text-[10px] font-mono tabular-nums text-[#B8B4AA] truncate">
-                            {completedStoryCount}/25 глав · {vaultedTalismanIds.length}/12 сейф
-                          </div>
-                        </div>
-                      </button>
-
-                      {visibleEntries.length === 0 ? (
-                        <p className="text-[11px] text-[#7E7B74] text-center py-4 px-2">
-                          В этой категории пока нет заданий.
-                        </p>
-                      ) : questJournalFilter === 'available' ? (
-                        (() => {
-                          const regularAvailable = visibleEntries.filter(
-                            (e) => !e.quest.repeatableDaily
-                          );
-                          const repeatableAvailable = visibleEntries.filter((e) =>
-                            Boolean(e.quest.repeatableDaily)
-                          );
-                          return (
-                            <>
-                              {regularAvailable.length > 0 && (
-                                <div className="space-y-1.5">
-                                  {repeatableAvailable.length > 0 && (
-                                    <div className="flex items-center justify-between px-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968E]">
-                                      <span>Обычные и сюжетные</span>
-                                      <span className="font-mono tabular-nums">
-                                        {regularAvailable.length}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {regularAvailable.map(renderQuestListButton)}
-                                </div>
-                              )}
-                              {repeatableAvailable.length > 0 && (
-                                <div
-                                  className={
-                                    regularAvailable.length > 0
-                                      ? 'pt-2.5 mt-1 border-t border-[#38BDF8]/20 space-y-1.5'
-                                      : 'space-y-1.5'
-                                  }
-                                >
-                                  <div className="flex items-center justify-between px-1 text-[10px] font-semibold uppercase tracking-wide text-[#7DD3FC]">
-                                    <span className="inline-flex items-center gap-1">
-                                      <RefreshCw className="w-3 h-3 shrink-0" />
-                                      Повторяемые и ежедневные
-                                    </span>
-                                    <span className="font-mono tabular-nums">
-                                      {repeatableAvailable.length}
-                                    </span>
-                                  </div>
-                                  {repeatableAvailable.map(renderQuestListButton)}
-                                </div>
-                              )}
-                            </>
-                          );
-                        })()
-                      ) : (
-                        visibleEntries.map(renderQuestListButton)
-                      )}
-                    </div>
-                  </aside>
-
-                  {/* RIGHT MAIN PANE: Quest Details, Live Choices, History & Branch Ancestors */}
-                  <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[#12131A]/25">
-                    <section className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
-                      {!selectedQuestDef ? (
-                        /* CHRONICLE OF THE 12 SEALS OVERVIEW */
-                        <div className="space-y-4">
-                          <div className="rounded-xl border border-[#D4A853]/35 bg-[#161720]/45 p-4 sm:p-5 space-y-3.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <Crown className="w-4 h-4 text-[#D4A853] shrink-0" />
-                                <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
-                                  Хроника Двенадцати Печатей
-                                </h3>
-                              </div>
-                              <span className="font-mono text-xs tabular-nums text-[#E5BC6B]">
-                                {completedStoryCount}/25 глав · {vaultedTalismanIds.length}/12 в
-                                Хранилище
-                              </span>
-                            </div>
-
-                            {/* 12 Zodiac Seals Vault Strip */}
-                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
-                              {RPG_TALISMAN_LIST.map((tal) => {
-                                const isHeld = heldTalismanIds.includes(tal.id);
-                                const isVaulted = vaultedTalismanIds.includes(tal.id);
-                                return (
-                                  <div
-                                    key={tal.id}
-                                    title={`${tal.name} (${tal.powerName})\nБафф: ${tal.buffSummary}\n${tal.lore}`}
-                                    className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                                      isHeld
-                                        ? 'border-[#FBBF24] bg-[#29200E]/60 text-[#FDE68A] shadow-[0_0_12px_rgba(251,191,36,0.22)]'
-                                        : isVaulted
-                                          ? 'border-[#22C55E]/40 bg-[#0F2017]/55 text-[#86EFAC]'
-                                          : 'border-white/[0.07] bg-[#0D0E14]/45 text-[#6E6B64]'
-                                    }`}
-                                  >
-                                    <div className="text-[11px] font-semibold truncate">
-                                      {isHeld ? '✦ ' : isVaulted ? '✓ ' : ''}
-                                      {tal.animal}
-                                    </div>
-                                    <div className="text-[9px] truncate opacity-80">
-                                      {isHeld
-                                        ? 'Бафф!'
-                                        : isVaulted
-                                          ? 'В сейфе'
-                                          : `Печать #${tal.order}`}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {/* Next Storyline Chapter Guide */}
-                            {completedStoryCount >= talismanStoryQuests.length ? (
-                              <div className="rounded-xl border border-[#22C55E]/35 bg-[#102018] px-3.5 py-2.5 text-xs text-[#BBF7D0]">
-                                Сюжетная линия пройдена! Пепельный Император Шэнь снова превращён в
-                                каменную статую, а все 12 Печатей Зверей запечатаны в Хранилище
-                                Элдории.
-                              </div>
-                            ) : activeStoryQuestDef ? (
-                              <div className="rounded-xl border border-[#D4A853]/30 bg-[#1B1810] px-3.5 py-2.5 text-xs text-[#F5E0A8] flex flex-wrap items-center justify-between gap-2">
-                                <span>
-                                  Активна глава {activeStoryQuestDef.storylineStep}/25:{' '}
-                                  <strong>{activeStoryQuestDef.title}</strong>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedQuestJournalId(activeStoryQuestDef.id)
-                                  }
-                                  className="px-2.5 py-1 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-[11px] font-semibold cursor-pointer"
-                                >
-                                  Открыть главу
-                                </button>
-                              </div>
-                            ) : nextStoryQuestDef ? (() => {
-                              const nextNpc = world.npcMap[nextStoryQuestDef.npcId];
-                              const nextLoc = world.getLocationByIdStrict(
-                                nextStoryQuestDef.locationId
-                              );
-                              const inSameLoc =
-                                currentLocation.id === nextStoryQuestDef.locationId;
-                              const locLevelLocked = nextLoc
-                                ? hero.level < nextLoc.minLevel
-                                : false;
-                              const questLevelLocked = hero.level < nextStoryQuestDef.minLevel;
-
-                              return (
-                                <div className="rounded-xl border border-white/[0.09] bg-[#0F1016] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                                  <div className="space-y-0.5 min-w-0">
-                                    <div className="text-[#E5BC6B] font-semibold">
-                                      Следующая глава ({nextStoryQuestDef.storylineStep}/25):{' '}
-                                      {nextStoryQuestDef.title}
-                                    </div>
-                                    <div className="text-[#9A968E]">
-                                      Квестодатель:{' '}
-                                      <span className="text-[#D8D3C8]">
-                                        {nextNpc?.name ?? 'Наставник'}
-                                      </span>{' '}
-                                      · <span>{nextLoc?.name ?? ''}</span>
-                                      {questLevelLocked
-                                        ? ` · Требуется ур. ${nextStoryQuestDef.minLevel}`
-                                        : ''}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSelectedQuestJournalId(nextStoryQuestDef.id)
-                                      }
-                                      className="px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-xs text-[#F5F3EE] cursor-pointer"
-                                    >
-                                      Подробнее
-                                    </button>
-                                    {inSameLoc ? (
-                                      <button
-                                        type="button"
-                                        disabled={isBusy || actionsBlockedByFatigue}
-                                        onClick={() => {
-                                          talkMutation.mutate(
-                                            {
-                                              npcId: nextStoryQuestDef.npcId,
-                                              isAmbient: false,
-                                            },
-                                            {
-                                              onSuccess: () => {
-                                                handleFocusNpc(nextStoryQuestDef.npcId, true);
-                                                closeOverlay('quests');
-                                                scrollToStage();
-                                              },
-                                            }
-                                          );
-                                        }}
-                                        className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                      >
-                                        К {nextNpc?.name ?? 'NPC'}
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        disabled={
-                                          isBusy ||
-                                          locLevelLocked ||
-                                          hero.is_sleeping ||
-                                          (nextLoc?.type === 'hostile' && hero.is_exhausted)
-                                        }
-                                        onClick={() => {
-                                          pendingNpcAfterTravelRef.current = null;
-                                          pendingZoneOnlyNpcIdRef.current =
-                                            nextStoryQuestDef.npcId;
-                                          setSelectedNpcId(nextStoryQuestDef.npcId);
-                                          travelMutation.mutate(nextStoryQuestDef.locationId);
-                                          closeOverlay('quests');
-                                          scrollToStage();
-                                        }}
-                                        className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                      >
-                                        {locLevelLocked && nextLoc
-                                          ? `Нужен ур. ${nextLoc.minLevel}`
-                                          : `В «${nextLoc?.name ?? 'город'}»`}
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })() : null}
-                          </div>
-
-                          {/* Storyline Chapters Timeline */}
-                          <div className="space-y-2">
-                            <h4 className="text-xs font-semibold text-[#C7C2B8]">
-                              Главы сюжетной ветки ({completedStoryCount}/{talismanStoryQuests.length})
-                            </h4>
-                            <div className="space-y-1.5">
-                              {talismanStoryQuests.map((sq) => {
-                                const isDone = completedSet.has(sq.id);
-                                const isAct = activeQuestMap.has(sq.id);
-                                const isAvail =
-                                  !isDone &&
-                                  !isAct &&
-                                  areQuestPrerequisitesMet(sq, completedSet);
-                                const unlocked = isDone || isAct || isAvail;
-                                return (
-                                  <button
-                                    key={sq.id}
-                                    type="button"
-                                    disabled={!unlocked}
-                                    onClick={() => setSelectedQuestJournalId(sq.id)}
-                                    className={`w-full rounded-xl border px-3 py-2.5 text-left flex items-center justify-between gap-3 transition-colors ${
-                                      unlocked
-                                        ? 'border-white/[0.08] bg-[#161720] hover:border-[#D4A853]/55 cursor-pointer'
-                                        : 'border-white/[0.04] bg-[#0F1016]/60 opacity-50 cursor-not-allowed'
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-semibold text-[#F5F3EE] truncate">
-                                        Глава {sq.storylineStep}: {unlocked ? sq.title : '???'}
-                                      </div>
-                                      {unlocked && (
-                                        <p className="text-[11px] text-[#9A968E] truncate mt-0.5">
-                                          {sq.summary}
-                                        </p>
-                                      )}
-                                    </div>
-                                    <span
-                                      className={`text-[10px] font-semibold whitespace-nowrap shrink-0 ${
-                                        isDone
-                                          ? 'text-[#4ADE80]'
-                                          : isAct
-                                            ? 'text-[#FBBF24]'
-                                            : isAvail
-                                              ? 'text-[#E5BC6B]'
-                                              : 'text-[#6E6B64]'
-                                      }`}
-                                    >
-                                      {isDone
-                                        ? '✓ Пройдено'
-                                        : isAct
-                                          ? 'Активно'
-                                          : isAvail
-                                            ? 'Доступно'
-                                            : 'Закрыто'}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      ) : (() => {
-                        /* SELECTED QUEST FULL DETAILS, ACTIVE EXECUTION, HISTORY & BRANCH LINEAGE */
-                        const quest = selectedQuestDef;
-                        const aq = activeQuestMap.get(quest.id) ?? null;
-                        const isDonePermanent = state.completed_quest_ids.includes(quest.id);
-                        const isDoneToday = state.daily_completed_quest_ids.includes(quest.id);
-                        const isDone = isDonePermanent || isDoneToday;
-                        const questNpc = world.npcMap[quest.npcId];
-                        const questLoc = world.getLocationByIdStrict(quest.locationId);
-                        const questNpcEquip = questNpc
-                          ? world.getEquipmentByIds(questNpc.equippedIds)
-                          : [];
-                        const questNpcClass = resolveCharacterClass(questNpcEquip);
-                        const levelLocked = hero.level < quest.minLevel;
-                        const inQuestNpcLoc = currentLocation.id === quest.locationId;
-                        const grantTal = quest.grantsTalismanId
-                          ? getTalismanById(quest.grantsTalismanId)
-                          : null;
-                        const submitTal = quest.submitsTalismanId
-                          ? getTalismanById(quest.submitsTalismanId)
-                          : null;
-                        const effSiteReward = state.quest_rewards?.[quest.id];
-                        const displaySiteCoins = effSiteReward
-                          ? effSiteReward.site_coins
-                          : quest.rewards.siteCoins;
-                        const displaySiteItemName = effSiteReward
-                          ? effSiteReward.site_inventory_item_name
-                          : quest.rewards.siteInventoryItemId
-                            ? 'Реликвия на сайт'
-                            : null;
-                        const prog = aq ? evaluateQuestProgress(quest, aq) : null;
-
-                        // Walk backward through prerequisiteQuestId to build the branch history
-                        const branchAncestors: QuestDefinition[] = [];
-                        const visitedAncestors = new Set<string>([quest.id]);
-                        let cursorId = quest.prerequisiteQuestId;
-                        while (cursorId && !visitedAncestors.has(cursorId)) {
-                          visitedAncestors.add(cursorId);
-                          const prevQ = world.getQuestById(cursorId);
-                          if (!prevQ) break;
-                          branchAncestors.unshift(prevQ);
-                          cursorId = prevQ.prerequisiteQuestId;
-                        }
-
-                        // Find immediate follow-up quests in the same branch
-                        const nextBranchQuests = world.quests.filter(
-                          (q) => q.prerequisiteQuestId === quest.id
-                        );
-
-                        // Build quest story & dialogue history (intro + stages + recorded hero choices)
-                        const recordedQuestEntries = (npcHistoryMap[quest.npcId] ?? []).filter(
-                          (entry) => entry.questTitle === quest.title
-                        );
-
-                        const storyStagesToShow: {
-                          stageId: string;
-                          title: string;
-                          narrative: string;
-                          dialogue: readonly {
-                            speaker: string;
-                            speakerRole?: 'npc' | 'hero' | 'villain' | 'narrator';
-                            text: string;
-                            audioUrl?: string;
-                          }[];
-                        }[] = [];
-
-                        if (isDone) {
-                          for (const st of Object.values(quest.stages)) {
-                            storyStagesToShow.push({
-                              stageId: st.id,
-                              title: st.title,
-                              narrative: st.narrative,
-                              dialogue: st.dialogue ?? [],
-                            });
-                          }
-                        } else if (aq) {
-                          const initStage = quest.stages[quest.initialStageId];
-                          if (initStage && initStage.id !== aq.stage_id) {
-                            storyStagesToShow.push({
-                              stageId: initStage.id,
-                              title: initStage.title,
-                              narrative: initStage.narrative,
-                              dialogue: initStage.dialogue ?? [],
-                            });
-                          }
-                        } else {
-                          const initStage = quest.stages[quest.initialStageId];
-                          if (initStage) {
-                            storyStagesToShow.push({
-                              stageId: initStage.id,
-                              title: initStage.title,
-                              narrative: initStage.narrative,
-                              dialogue: initStage.dialogue ?? [],
-                            });
-                          }
-                        }
-
-                        const hasQuestHistoryBlock =
-                          (quest.introDialogue && quest.introDialogue.length > 0) ||
-                          storyStagesToShow.length > 0 ||
-                          recordedQuestEntries.length > 0;
-
-                        const hasStageNarrativeOrDialogue = Boolean(
-                          aq &&
-                            prog &&
-                            !prog.hasPendingObjectives &&
-                            prog.stage &&
-                            (prog.stage.narrative ||
-                              (prog.stage.dialogue && prog.stage.dialogue.length > 0))
-                        );
-
-                        const isBlockExpanded = (blockId: string) => {
-                          const key = `${quest.id}:${blockId}`;
-                          return expandedQuestBlocks[key] ?? blockId === 'overview';
-                        };
-                        const toggleQuestBlock = (blockId: string) => {
-                          const key = `${quest.id}:${blockId}`;
-                          const currentlyExpanded =
-                            expandedQuestBlocks[key] ?? blockId === 'overview';
-                          setExpandedQuestBlocks((prev) => ({
-                            ...prev,
-                            [key]: !currentlyExpanded,
-                          }));
-                        };
-
-                        return (
-                          <>
-                            {/* Top Pinned Quest Title + Goal / Progress / Available Decisions */}
-                            <div className="rounded-xl border border-[#D4A853]/35 bg-[#161720]/45 p-4 space-y-3">
-                              <div className="flex items-start gap-3">
-                                {questNpc && (
-                                  <div className="w-12 h-12 rounded-xl border border-white/12 bg-[#0B0C11]/55 flex items-end justify-center p-1 shrink-0">
-                                    <PixelNpcSprite
-                                      spriteKey={questNpc.spriteKey}
-                                      name={questNpc.name}
-                                      fallbackClassId={questNpcClass.id}
-                                      fallbackGender={questNpc.gender}
-                                      className="w-10 h-10"
-                                    />
-                                  </div>
-                                )}
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                      <span className="text-[#D4A853] font-medium">
-                                        {questNpc?.name ?? 'Наставник'}
-                                      </span>
-                                      {questLoc && (
-                                        <>
-                                          <span className="text-white/20">·</span>
-                                          <span className="text-[#9A968E]">{questLoc.name}</span>
-                                        </>
-                                      )}
-                                      {quest.storylineStep && (
-                                        <>
-                                          <span className="text-white/20">·</span>
-                                          <span className="text-[#E5BC6B] font-mono">
-                                            Глава {quest.storylineStep}/25
-                                          </span>
-                                        </>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {quest.repeatableDaily && (
-                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[10px] font-semibold text-[#7DD3FC] whitespace-nowrap">
-                                          <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-                                          Повторяемое
-                                        </span>
-                                      )}
-                                      <span
-                                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
-                                          aq
-                                            ? 'bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#F5E0A8]'
-                                            : isDone
-                                              ? 'bg-[#22C55E]/15 border border-[#22C55E]/40 text-[#86EFAC]'
-                                              : 'bg-white/[0.06] border border-white/12 text-[#C7C2B8]'
-                                        }`}
-                                      >
-                                        {aq
-                                          ? 'Активно'
-                                          : isDone
-                                            ? 'Завершено'
-                                            : levelLocked
-                                              ? `Нужен ур. ${quest.minLevel}`
-                                              : 'Доступно'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] leading-snug">
-                                    {quest.title}
-                                  </h3>
-                                </div>
-                              </div>
-
-                              {/* Always-Visible Goal, Progress & Decision (when active) */}
-                              {aq && prog && (
-                                <div className="pt-3 border-t border-white/[0.08] space-y-3">
-                                  {prog.hasPendingObjectives ? (
-                                    <div className="space-y-2.5">
-                                      <h4 className="text-xs font-semibold text-[#E5BC6B]">
-                                        Цель и прогресс
-                                      </h4>
-                                      {prog.needsVisit && prog.visitLoc && (
-                                        <div className="rounded-xl border border-[#38BDF8]/35 bg-[#101924]/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                                          <div className="text-xs text-[#BAE6FD]">
-                                            <span className="font-semibold text-[#7DD3FC]">
-                                              Цель путешествия:
-                                            </span>{' '}
-                                            посетите локацию «{prog.visitLoc.name}»
-                                          </div>
-                                          <button
-                                            type="button"
-                                            disabled={
-                                              isBusy ||
-                                              hero.level < prog.visitLoc.minLevel ||
-                                              hero.is_sleeping ||
-                                              (prog.visitLoc.type === 'hostile' &&
-                                                hero.is_exhausted)
-                                            }
-                                            onClick={() => {
-                                              travelMutation.mutate(prog.visitLoc!.id);
-                                              closeOverlay('quests');
-                                              scrollToStage();
-                                            }}
-                                            className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                          >
-                                            {hero.level < prog.visitLoc.minLevel
-                                              ? `Нужен ур. ${prog.visitLoc.minLevel}`
-                                              : `Отправиться в «${prog.visitLoc.name}»`}
-                                          </button>
-                                        </div>
-                                      )}
-
-                                      {prog.needsTalk && prog.talkNpc && (
-                                        <div className="rounded-xl border border-[#D4A853]/35 bg-[#1C1810]/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                                          <div className="text-xs text-[#F5E0A8]">
-                                            <span className="font-semibold text-[#E5BC6B]">
-                                              Цель диалога:
-                                            </span>{' '}
-                                            поговорите с {prog.talkNpc.name}
-                                            {prog.talkNpcLoc ? ` («${prog.talkNpcLoc.name}»)` : ''}
-                                          </div>
-                                          {currentLocation.id === prog.talkNpc.locationId ? (
-                                            <button
-                                              type="button"
-                                              disabled={isBusy || actionsBlockedByFatigue}
-                                              onClick={() => {
-                                                talkMutation.mutate(
-                                                  { npcId: prog.talkNpc!.id, isAmbient: false },
-                                                  {
-                                                    onSuccess: () => {
-                                                      handleFocusNpc(prog.talkNpc!.id, true);
-                                                      closeOverlay('quests');
-                                                      scrollToStage();
-                                                    },
-                                                  }
-                                                );
-                                              }}
-                                              className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                            >
-                                              Поговорить с {prog.talkNpc.name}
-                                            </button>
-                                          ) : prog.talkNpcLoc ? (
-                                            <button
-                                              type="button"
-                                              disabled={
-                                                isBusy ||
-                                                hero.level < prog.talkNpcLoc.minLevel ||
-                                                hero.is_sleeping ||
-                                                (prog.talkNpcLoc.type === 'hostile' &&
-                                                  hero.is_exhausted)
-                                              }
-                                              onClick={() => {
-                                                pendingNpcAfterTravelRef.current = null;
-                                                pendingZoneOnlyNpcIdRef.current = prog.talkNpc!.id;
-                                                setSelectedNpcId(prog.talkNpc!.id);
-                                                travelMutation.mutate(prog.talkNpcLoc!.id);
-                                                closeOverlay('quests');
-                                                scrollToStage();
-                                              }}
-                                              className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                            >
-                                              {hero.level < prog.talkNpcLoc.minLevel
-                                                ? `Нужен ур. ${prog.talkNpcLoc.minLevel}`
-                                                : `Отправиться в «${prog.talkNpcLoc.name}»`}
-                                            </button>
-                                          ) : null}
-                                        </div>
-                                      )}
-
-                                      {prog.needsKills && (
-                                        <div className="rounded-xl border border-[#FB923C]/35 bg-[#1D1510]/50 p-3 space-y-2">
-                                          <div className="flex items-center justify-between text-xs gap-2">
-                                            <span className="text-[#FDBA74] font-medium">
-                                              {prog.targetEnemy
-                                                ? `Победите «${prog.targetEnemy.name}»${
-                                                    prog.battleLoc
-                                                      ? ` в «${prog.battleLoc.name}»`
-                                                      : ''
-                                                  }`
-                                                : `Победите врагов в «${
-                                                    prog.battleLoc?.name ?? 'боевой зоне'
-                                                  }»`}
-                                            </span>
-                                            <span className="font-mono font-semibold tabular-nums text-[#F5F3EE] shrink-0">
-                                              {aq.kills_done} / {aq.kills_required}
-                                            </span>
-                                          </div>
-                                          <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                                            <div
-                                              className="h-full bg-[#FB923C] transition-[width] duration-300"
-                                              style={{
-                                                width: `${Math.min(
-                                                  100,
-                                                  Math.round(
-                                                    (aq.kills_done / aq.kills_required) * 100
-                                                  )
-                                                )}%`,
-                                              }}
-                                            />
-                                          </div>
-                                          {prog.battleLoc &&
-                                            currentLocation.id !== prog.battleLoc.id && (
-                                              <button
-                                                type="button"
-                                                disabled={
-                                                  isBusy ||
-                                                  hero.level < prog.battleLoc.minLevel ||
-                                                  hero.is_sleeping ||
-                                                  (prog.battleLoc.type === 'hostile' &&
-                                                    hero.is_exhausted)
-                                                }
-                                                onClick={() => {
-                                                  travelMutation.mutate(prog.battleLoc!.id);
-                                                  closeOverlay('quests');
-                                                  scrollToStage();
-                                                }}
-                                                className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                                              >
-                                                Отправиться в «{prog.battleLoc.name}»
-                                              </button>
-                                            )}
-                                          {prog.battleLoc &&
-                                            currentLocation.id === prog.battleLoc.id && (
-                                              <p className="text-xs text-[#C7C2B8]">
-                                                Автобой уже идёт! Дождитесь{' '}
-                                                {aq.kills_required - aq.kills_done} побед или
-                                                нажмите «Обновить» на сцене.
-                                              </p>
-                                            )}
-                                        </div>
-                                      )}
-                                      {prog.needsRestToZero && (
-                                        <div className="rounded-xl border border-[#818CF8]/40 bg-[#131526]/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                                          <div className="space-y-1 flex-1">
-                                            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#C7D2FE]">
-                                              <span>Отдохните до 0 усталости</span>
-                                              <span className="font-mono tabular-nums text-[#E0E7FF]">
-                                                {hero.fatigue} / {hero.max_fatigue} уст.
-                                              </span>
-                                            </div>
-                                            <p className="text-[11px] text-[#B7C0E6] leading-snug">
-                                              Выспитесь в мирном городе или замке (либо выпейте припасы), чтобы снять всю усталость и поговорить с Маней.
-                                            </p>
-                                          </div>
-                                          {hero.is_sleeping ? (
-                                            <span className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#818CF8]/20 border border-[#818CF8]/40 text-[#C7D2FE] text-xs font-semibold whitespace-nowrap shrink-0">
-                                              <Moon className="w-3.5 h-3.5" />
-                                              <span>Герой отдыхает</span>
-                                            </span>
-                                          ) : currentLocation.type === 'peaceful' ? (
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => restMutation.mutate()}
-                                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#818CF8] hover:bg-[#6366F1] disabled:opacity-40 text-[#0B0B0E] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                                            >
-                                              <Moon className="w-3.5 h-3.5" />
-                                              <span>Лечь спать</span>
-                                            </button>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => {
-                                                travelMutation.mutate('oakshield_citadel');
-                                                closeOverlay('quests');
-                                              }}
-                                              className="px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                                            >
-                                              В «Дубовый Щит»
-                                            </button>
-                                          )}
-                                        </div>
-                                      )}
-                                      {prog.needsSkirmish && quest.skirmishChallenge && (
-                                        <div className="rounded-xl border border-[#D4A853]/45 bg-[#1D1710]/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                                          <div className="space-y-1 flex-1">
-                                            <div className="text-xs font-semibold text-[#FDE68A]">
-                                              Испытание стычки: «{quest.skirmishChallenge.title}»
-                                            </div>
-                                            <p className="text-[11px] text-[#CFCAC0] leading-snug">
-                                              Одолейте {quest.skirmishChallenge.waveEnemyIds.length} фиксированных
-                                              раунда в сюжетной стычке.
-                                            </p>
-                                          </div>
-                                          <button
-                                            type="button"
-                                            disabled={isBusy || hero.is_sleeping}
-                                            onClick={() => {
-                                              handleStartQuestSkirmish(quest.id);
-                                              scrollToStage();
-                                            }}
-                                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                                          >
-                                            <Swords className="w-3.5 h-3.5" />
-                                            <span>Начать стычку</span>
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  ) : prog.stage ? (
-                                    <div className="space-y-2.5">
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
-                                          <span className="font-semibold text-[#FDE68A]">
-                                            Решение:
-                                          </span>
-                                          <span className="text-[#E5E2DC]">{prog.stage.title}</span>
-                                        </div>
-                                        {fatigueSettings.quest_cost > 0 && (
-                                          <span className="text-xs text-[#ABA69C]">
-                                            Завершение:{' '}
-                                            <span className="font-mono text-[#38BDF8]">
-                                              +{fatigueSettings.quest_cost} уст.
-                                            </span>
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {prog.choiceLockedByPlace && (
-                                        <div className="rounded-xl border border-[#F59E0B]/45 bg-[#241B0E] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs sm:text-sm text-[#FDE68A]">
-                                          <span>
-                                            {prog.stageNeedsLoc && prog.stageReqLoc
-                                              ? `Чтобы сделать выбор на этом этапе, отправляйтесь в локацию «${prog.stageReqLoc.name}».`
-                                              : prog.stageNeedsNpc && prog.stageReqNpc
-                                                ? `Чтобы сделать выбор, найдите ${prog.stageReqNpc.name}${
-                                                    prog.stageReqNpcLoc
-                                                      ? ` в «${prog.stageReqNpcLoc.name}»`
-                                                      : ''
-                                                  }.`
-                                                : 'Перейдите в нужную локацию для выбора.'}
-                                          </span>
-                                          {(prog.stageNeedsLoc
-                                            ? prog.stageReqLoc
-                                            : prog.stageReqNpcLoc) && (
-                                            <button
-                                              type="button"
-                                              disabled={
-                                                isBusy ||
-                                                hero.level <
-                                                  ((prog.stageNeedsLoc
-                                                    ? prog.stageReqLoc
-                                                    : prog.stageReqNpcLoc)?.minLevel ?? 1) ||
-                                                hero.is_sleeping ||
-                                                ((prog.stageNeedsLoc
-                                                  ? prog.stageReqLoc
-                                                  : prog.stageReqNpcLoc)?.type === 'hostile' &&
-                                                  hero.is_exhausted)
-                                              }
-                                              onClick={() => {
-                                                const target = prog.stageNeedsLoc
-                                                  ? prog.stageReqLoc
-                                                  : prog.stageReqNpcLoc;
-                                                if (!target) return;
-                                                pendingNpcAfterTravelRef.current = null;
-                                                if (prog.stageNeedsNpc && prog.stageReqNpc) {
-                                                  pendingZoneOnlyNpcIdRef.current =
-                                                    prog.stageReqNpc.id;
-                                                  setSelectedNpcId(prog.stageReqNpc.id);
-                                                }
-                                                travelMutation.mutate(target.id);
-                                                closeOverlay('quests');
-                                                scrollToStage();
-                                              }}
-                                              className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                                            >
-                                              Отправиться
-                                            </button>
-                                          )}
-                                        </div>
-                                      )}
-
-                                      {prog.stage.dialogue && prog.stage.dialogue.length > 0 ? (
-                                        <button
-                                          type="button"
-                                          disabled={
-                                            isBusy ||
-                                            actionsBlockedByFatigue ||
-                                            prog.choiceLockedByPlace
-                                          }
-                                          onClick={() => {
-                                            stopDialogueAudio();
-                                            playDialogueSceneSfx();
-                                            const targetNpcId =
-                                              prog.stage?.requiredNpcId ??
-                                              (!prog.stage?.requiredLocationId ? quest.npcId : null);
-                                            if (targetNpcId) {
-                                              handleFocusNpc(targetNpcId, true, true);
-                                            } else {
-                                              setStageDialogueNpcId(null);
-                                            }
-                                            setStageQuestId(quest.id);
-                                            setStageCompletion(null);
-                                            setLatestOutcome(null);
-                                            closeOverlay('quests');
-                                            scrollToStage();
-                                          }}
-                                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-xs sm:text-sm font-bold shadow-[0_4px_14px_rgba(212,168,83,0.28)] transition-colors cursor-pointer"
-                                        >
-                                          <MessageSquare className="w-4 h-4 shrink-0" />
-                                          <span>Перейти к диалогу на сцене</span>
-                                        </button>
-                                      ) : (
-                                        <div className="space-y-2">
-                                          {prog.stage.choices.map((choice, choiceIdx) => {
-                                            const calc = choice.check
-                                              ? computeCheckSuccessChance(
-                                                  choice.check,
-                                                  hero.stats,
-                                                  hero.class_id
-                                                )
-                                              : null;
-
-                                            return (
-                                              <button
-                                                key={choice.id}
-                                                type="button"
-                                                disabled={
-                                                  isBusy ||
-                                                  actionsBlockedByFatigue ||
-                                                  prog.choiceLockedByPlace
-                                                }
-                                                onClick={() =>
-                                                  chooseQuestMutation.mutate({
-                                                    questId: quest.id,
-                                                    choiceId: choice.id,
-                                                  })
-                                                }
-                                                className="group w-full text-left rounded-xl border-2 border-[#D4A853]/70 hover:border-[#FBBF24] bg-gradient-to-r from-[#282114] via-[#221C13] to-[#1B1813] hover:from-[#362C19] hover:to-[#282216] p-3 transition-all duration-150 shadow-[0_4px_14px_rgba(0,0,0,0.45)] hover:shadow-[0_6px_18px_rgba(212,168,83,0.24)] hover:-translate-y-0.5 cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0"
-                                              >
-                                                <div className="flex items-start gap-2.5">
-                                                  <span className="mt-0.5 inline-flex items-center justify-center w-6 h-6 rounded-md bg-[#D4A853] group-hover:bg-[#FBBF24] text-[#0B0B0E] font-mono text-xs font-extrabold shrink-0 transition-colors">
-                                                    {choiceIdx + 1}
-                                                  </span>
-                                                  <div className="min-w-0 flex-1 space-y-1">
-                                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                                      <span className="text-sm font-bold text-[#FFFDF7] group-hover:text-[#FDE68A] leading-snug transition-colors">
-                                                        {choice.label}
-                                                      </span>
-                                                      {calc && choice.check ? (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0B0B0E]/85 border border-white/15 font-mono text-xs font-semibold tabular-nums">
-                                                          <Dice5 className="w-3.5 h-3.5 text-[#FBBF24]" />
-                                                          <span
-                                                            className={
-                                                              calc.chancePct >= 70
-                                                                ? 'text-[#4ADE80]'
-                                                                : calc.chancePct >= 45
-                                                                  ? 'text-[#FBBF24]'
-                                                                  : 'text-[#FCA5A5]'
-                                                            }
-                                                          >
-                                                            Шанс {calc.chancePct}%
-                                                          </span>
-                                                        </span>
-                                                      ) : (
-                                                        <span className="px-2 py-0.5 rounded-md bg-[#0E261A] border border-[#4ADE80]/35 text-[11px] font-semibold text-[#86EFAC]">
-                                                          Без риска
-                                                        </span>
-                                                      )}
-                                                    </div>
-                                                    <p className="text-xs text-[#E3DCCD] leading-relaxed">
-                                                      {choice.description}
-                                                    </p>
-                                                    {calc && choice.check && (
-                                                      <p className="text-[11px] font-mono text-[#CFC8B9]">
-                                                        Модификатор: +{calc.statBonus} (
-                                                        {RPG_STAT_LABELS[choice.check.stat]})
-                                                        {calc.classBonus > 0
-                                                          ? ` +${calc.classBonus} (класс «${hero.class_info.name}»)`
-                                                          : ''}{' '}
-                                                        против DC {choice.check.dc}
-                                                      </p>
-                                                    )}
-                                                  </div>
-                                                </div>
-                                              </button>
-                                            );
-                                          })}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ) : null}
-                                </div>
-                              )}
-
-                              {/* Primary Action for Inactive Quest or Open Scene Dialogue */}
-                              {!aq && !isDone ? (
-                                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
-                                  {inQuestNpcLoc ? (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy || levelLocked || actionsBlockedByFatigue}
-                                      onClick={() => acceptQuestMutation.mutate(quest.id)}
-                                      className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                                    >
-                                      {levelLocked
-                                        ? `Нужен ур. ${quest.minLevel}`
-                                        : 'Принять задание'}
-                                    </button>
-                                  ) : questLoc ? (
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        isBusy ||
-                                        hero.level < questLoc.minLevel ||
-                                        hero.is_sleeping ||
-                                        (questLoc.type === 'hostile' && hero.is_exhausted)
-                                      }
-                                      onClick={() => {
-                                        pendingNpcAfterTravelRef.current = null;
-                                        pendingZoneOnlyNpcIdRef.current = quest.npcId;
-                                        setSelectedNpcId(quest.npcId);
-                                        travelMutation.mutate(questLoc.id);
-                                        closeOverlay('quests');
-                                        scrollToStage();
-                                      }}
-                                      className="px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                                    >
-                                      {hero.level < questLoc.minLevel
-                                        ? `Локация с ур. ${questLoc.minLevel}`
-                                        : `Отправиться в «${questLoc.name}» к ${questNpc?.name ?? 'NPC'}`}
-                                    </button>
-                                  ) : null}
-                                </div>
-                              ) : aq && inQuestNpcLoc ? (
-                                <div className="flex flex-wrap items-center gap-2 pt-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      handleFocusNpc(quest.npcId, true);
-                                      setStageQuestId(quest.id);
-                                      setStageCompletion(null);
-                                      closeOverlay('quests');
-                                      scrollToStage();
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#F5F3EE] cursor-pointer"
-                                  >
-                                    <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" />
-                                    <span>Открыть диалог в сцене</span>
-                                  </button>
-                                </div>
-                              ) : null}
-                            </div>
-
-                            {/* Latest Choice Outcome Banner */}
-                            {aq && latestOutcome && !latestCompletion && (
-                              <div
-                                className={`rounded-xl border px-4 py-3 text-xs sm:text-sm space-y-1 ${
-                                  latestOutcome.passed
-                                    ? 'border-[#22C55E]/40 bg-[#102018] text-[#DCFCE7]'
-                                    : 'border-[#F59E0B]/45 bg-[#231A0F] text-[#FDE68A]'
-                                }`}
-                              >
-                                <p className="font-semibold">
-                                  {latestOutcome.choice_label} ·{' '}
-                                  {latestOutcome.passed ? 'Успех!' : 'Испытание провалено'}
-                                </p>
-                                {latestOutcome.roll !== null && (
-                                  <p className="font-mono text-xs opacity-90">
-                                    d20 ({latestOutcome.roll}) +{' '}
-                                    {RPG_STAT_LABELS[latestOutcome.stat!]} (
-                                    {latestOutcome.stat_bonus})
-                                    {latestOutcome.class_bonus
-                                      ? ` + класс (${latestOutcome.class_bonus})`
-                                      : ''}{' '}
-                                    = {latestOutcome.total} против DC {latestOutcome.dc}
-                                    {latestOutcome.hp_lost > 0
-                                      ? ` · −${latestOutcome.hp_lost} HP`
-                                      : ''}
-                                  </p>
-                                )}
-                                <p>{latestOutcome.narrative}</p>
-                              </div>
-                            )}
-
-                            {/* COLLAPSIBLE: Overview & Rewards (Expanded by default) */}
-                            <div className="rounded-xl border border-white/[0.08] bg-[#161720]/45 overflow-hidden">
-                              <button
-                                type="button"
-                                aria-expanded={isBlockExpanded('overview')}
-                                onClick={() => toggleQuestBlock('overview')}
-                                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
-                              >
-                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#C7C2B8]">
-                                  <ScrollText className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                                  <span>Описание и награда</span>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono tabular-nums text-[#8E8A82]">
-                                  <span>+{quest.rewards.xp} XP</span>
-                                  <span className="text-[#FBBF24]">+{quest.rewards.gold} з.</span>
-                                  {displaySiteCoins > 0 && (
-                                    <span className="text-[#4ADE80]">+{displaySiteCoins} Е</span>
-                                  )}
-                                  {isBlockExpanded('overview') ? (
-                                    <ChevronUp className="w-4 h-4 text-[#9A968E]" />
-                                  ) : (
-                                    <ChevronDown className="w-4 h-4 text-[#9A968E]" />
-                                  )}
-                                </div>
-                              </button>
-                              {isBlockExpanded('overview') && (
-                                <div className="px-4 pb-4 pt-1 border-t border-white/[0.06] space-y-2.5">
-                                  <p className="text-xs sm:text-sm text-[#D0CBC0] leading-relaxed">
-                                    {quest.summary}
-                                  </p>
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums pt-2 border-t border-white/[0.06]">
-                                    <span className="text-[#9A968E] font-sans">Награда:</span>
-                                    <span className="text-[#F5F3EE]">+{quest.rewards.xp} XP</span>
-                                    <span className="text-[#FBBF24]">+{quest.rewards.gold} з.</span>
-                                    {displaySiteCoins > 0 && (
-                                      <span className="text-[#4ADE80]">+{displaySiteCoins} Е</span>
-                                    )}
-                                    {displaySiteItemName && (
-                                      <span className="text-[#E5BC6B]">
-                                        +{displaySiteItemName} (сайт)
-                                      </span>
-                                    )}
-                                    {grantTal && (
-                                      <span
-                                        className="font-sans"
-                                        style={{ color: grantTal.accentHex }}
-                                      >
-                                        · Бафф: {grantTal.name} ({grantTal.buffSummary})
-                                      </span>
-                                    )}
-                                    {submitTal && (
-                                      <span className="font-sans text-[#86EFAC]">
-                                        · Сдача в Хранилище: {submitTal.name}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-
-                            {/* COLLAPSIBLE: Stage Narrative & Dialogue (Collapsed by default) */}
-                            {hasStageNarrativeOrDialogue && prog?.stage && (
-                              <div className="rounded-xl border border-[#D4A853]/30 bg-[#161720]/45 overflow-hidden">
-                                <button
-                                  type="button"
-                                  aria-expanded={isBlockExpanded('stage_dialogue')}
-                                  onClick={() => toggleQuestBlock('stage_dialogue')}
-                                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#FDE68A] min-w-0">
-                                    <MessageSquare className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                                    <span className="truncate">
-                                      Сцена и диалог этапа: {prog.stage.title}
-                                    </span>
-                                  </div>
-                                  {isBlockExpanded('stage_dialogue') ? (
-                                    <ChevronUp className="w-4 h-4 text-[#9A968E] shrink-0" />
-                                  ) : (
-                                    <ChevronDown className="w-4 h-4 text-[#9A968E] shrink-0" />
-                                  )}
-                                </button>
-                                {isBlockExpanded('stage_dialogue') && (
-                                  <div className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-3.5">
-                                    <p className="text-sm sm:text-[15px] text-[#F0ECE2] leading-[1.65]">
-                                      {prog.stage.narrative}
-                                    </p>
-
-                                    {prog.stage.dialogue && prog.stage.dialogue.length > 0 && (
-                                      <div className="rounded-xl border border-white/12 bg-[#11131C] p-3.5 space-y-2.5">
-                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#D8D3C8]">
-                                          <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" />
-                                          <span>Диалог этапа</span>
-                                        </div>
-                                        <div className="space-y-2">
-                                          {prog.stage.dialogue.map((line, idx) => {
-                                            const speakerLabel =
-                                              line.speakerRole === 'hero' &&
-                                              line.speaker === 'Герой'
-                                                ? heroDisplayName
-                                                : line.speaker;
-                                            const roleCard =
-                                              line.speakerRole === 'hero'
-                                                ? 'border-[#4ADE80]/30 bg-[#102119]'
-                                                : line.speakerRole === 'villain'
-                                                  ? 'border-[#FB923C]/35 bg-[#231512]'
-                                                  : line.speakerRole === 'narrator'
-                                                    ? 'border-white/10 bg-[#181A24]'
-                                                    : 'border-[#D4A853]/30 bg-[#1D1A12]';
-                                            const speakerColor =
-                                              line.speakerRole === 'hero'
-                                                ? 'text-[#6EE7B7]'
-                                                : line.speakerRole === 'villain'
-                                                  ? 'text-[#FDBA74]'
-                                                  : line.speakerRole === 'narrator'
-                                                    ? 'text-[#B5B0A6]'
-                                                    : 'text-[#FDE68A]';
-
-                                            return (
-                                              <div
-                                                key={`${prog.stage!.id}-dlg-${idx}`}
-                                                className={`rounded-lg border px-3.5 py-2.5 space-y-1 ${roleCard}`}
-                                              >
-                                                <div className={`text-xs font-bold ${speakerColor}`}>
-                                                  {speakerLabel}
-                                                </div>
-                                                <p
-                                                  className={`text-sm sm:text-[15px] leading-[1.6] ${
-                                                    line.speakerRole === 'narrator'
-                                                      ? 'italic text-[#CFCAC0]'
-                                                      : 'text-[#F7F4EC]'
-                                                  }`}
-                                                >
-                                                  «{line.text}»
-                                                </p>
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {/* COLLAPSIBLE: QUEST STORY & DIALOGUE HISTORY (Collapsed by default) */}
-                            {hasQuestHistoryBlock && (
-                              <div className="rounded-xl border border-white/[0.08] bg-[#161720]/45 overflow-hidden">
-                                <button
-                                  type="button"
-                                  aria-expanded={isBlockExpanded('history')}
-                                  onClick={() => toggleQuestBlock('history')}
-                                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E5BC6B]">
-                                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                                    <span>История задания</span>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className="text-[11px] text-[#8E8A82]">
-                                      {isDone
-                                        ? 'Пройденная глава'
-                                        : aq
-                                          ? 'Хроника диалогов'
-                                          : 'Завязка'}
-                                    </span>
-                                    {isBlockExpanded('history') ? (
-                                      <ChevronUp className="w-4 h-4 text-[#9A968E]" />
-                                    ) : (
-                                      <ChevronDown className="w-4 h-4 text-[#9A968E]" />
-                                    )}
-                                  </div>
-                                </button>
-
-                                {isBlockExpanded('history') && (
-                                  <div className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-3">
-                                    {/* Intro Dialogue */}
-                                    {quest.introDialogue && quest.introDialogue.length > 0 && (
-                                      <div className="rounded-xl border border-white/10 bg-[#0F1119] p-3.5 space-y-2">
-                                        <div className="text-xs font-semibold text-[#CFCAC0]">
-                                          Вводный диалог
-                                        </div>
-                                        {quest.introDialogue.map((ln, idx) => {
-                                          const speakerLabel =
-                                            ln.speakerRole === 'hero' && ln.speaker === 'Герой'
-                                              ? heroDisplayName
-                                              : ln.speaker;
-                                          const speakerColor =
-                                            ln.speakerRole === 'hero'
-                                              ? 'text-[#6EE7B7]'
-                                              : ln.speakerRole === 'villain'
-                                                ? 'text-[#FDBA74]'
-                                                : ln.speakerRole === 'narrator'
-                                                  ? 'text-[#B5B0A6]'
-                                                  : 'text-[#FDE68A]';
-                                          const lineAudio = ln.audioUrl?.trim();
-                                          return (
-                                            <div
-                                              key={`intro-${idx}`}
-                                              className="flex flex-wrap items-start justify-between gap-2"
-                                            >
-                                              <p className="text-sm leading-[1.6] text-[#F3EFE6] flex-1 min-w-0">
-                                                <span className={`font-bold ${speakerColor}`}>
-                                                  {speakerLabel}:{' '}
-                                                </span>
-                                                <span>«{ln.text}»</span>
-                                              </p>
-                                              {lineAudio && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    playCustomAudioTrack(lineAudio, {
-                                                      forceUnmuted: true,
-                                                    })
-                                                  }
-                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D4A853]/40 bg-[#241A14] hover:bg-[#31231A] text-[10px] font-medium text-[#FDE68A] cursor-pointer shrink-0 mt-0.5"
-                                                >
-                                                  <Volume2 className="w-3 h-3" />
-                                                  <span>Озвучить</span>
-                                                </button>
-                                              )}
-                                            </div>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-
-                                    {/* Stage Narratives & Dialogues */}
-                                    {storyStagesToShow.map((st) => (
-                                      <div
-                                        key={st.stageId}
-                                        className="rounded-xl border border-white/10 bg-[#0F1119] p-3.5 space-y-2"
-                                      >
-                                        <div className="text-xs font-semibold text-[#FDE68A]">
-                                          {st.title}
-                                        </div>
-                                        <p className="text-sm text-[#DFDAD0] leading-[1.6]">
-                                          {st.narrative}
-                                        </p>
-                                        {st.dialogue.length > 0 && (
-                                          <div className="pt-1.5 space-y-1.5 border-t border-white/[0.06]">
-                                            {st.dialogue.map((ln, idx) => {
-                                              const speakerLabel =
-                                                ln.speakerRole === 'hero' && ln.speaker === 'Герой'
-                                                  ? heroDisplayName
-                                                  : ln.speaker;
-                                              const speakerColor =
-                                                ln.speakerRole === 'hero'
-                                                  ? 'text-[#6EE7B7]'
-                                                  : ln.speakerRole === 'villain'
-                                                    ? 'text-[#FDBA74]'
-                                                    : ln.speakerRole === 'narrator'
-                                                      ? 'text-[#B5B0A6]'
-                                                      : 'text-[#FDE68A]';
-                                              const lineAudio = ln.audioUrl?.trim();
-                                              return (
-                                                <div
-                                                  key={`${st.stageId}-hist-${idx}`}
-                                                  className="flex flex-wrap items-start justify-between gap-2"
-                                                >
-                                                  <p className="text-sm leading-[1.6] text-[#F3EFE6] flex-1 min-w-0">
-                                                    <span className={`font-bold ${speakerColor}`}>
-                                                      {speakerLabel}:{' '}
-                                                    </span>
-                                                    <span>«{ln.text}»</span>
-                                                  </p>
-                                                  {lineAudio && (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() =>
-                                                        playCustomAudioTrack(lineAudio, {
-                                                          forceUnmuted: true,
-                                                        })
-                                                      }
-                                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D4A853]/40 bg-[#241A14] hover:bg-[#31231A] text-[10px] font-medium text-[#FDE68A] cursor-pointer shrink-0 mt-0.5"
-                                                    >
-                                                      <Volume2 className="w-3 h-3" />
-                                                      <span>Озвучить</span>
-                                                    </button>
-                                                  )}
-                                                </div>
-                                              );
-                                            })}
-                                          </div>
-                                        )}
-                                      </div>
-                                    ))}
-
-                                    {/* Recorded Player Choices & Outcomes */}
-                                    {recordedQuestEntries.length > 0 && (
-                                      <div className="rounded-xl border border-[#D4A853]/30 bg-[#14120D] p-3.5 space-y-2">
-                                        <div className="text-xs font-semibold text-[#FDE68A]">
-                                          Ваши решения и события
-                                        </div>
-                                        {recordedQuestEntries.map((entry) => {
-                                          const speakerColor =
-                                            entry.speakerRole === 'hero'
-                                              ? 'text-[#6EE7B7]'
-                                              : entry.speakerRole === 'villain'
-                                                ? 'text-[#FDBA74]'
-                                                : entry.speakerRole === 'narrator'
-                                                  ? 'text-[#B5B0A6]'
-                                                  : 'text-[#FDE68A]';
-                                          return (
-                                            <p
-                                              key={entry.id}
-                                              className="text-sm leading-[1.6] text-[#F3EFE6]"
-                                            >
-                                              <span className={`font-bold ${speakerColor}`}>
-                                                {entry.speaker}:{' '}
-                                              </span>
-                                              <span>{entry.text}</span>
-                                            </p>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {/* COLLAPSIBLE: PREVIOUS QUESTS IN THE BRANCH (Collapsed by default) */}
-                            {(branchAncestors.length > 0 || nextBranchQuests.length > 0) && (
-                              <div className="rounded-xl border border-white/[0.08] bg-[#161720]/45 overflow-hidden">
-                                <button
-                                  type="button"
-                                  aria-expanded={isBlockExpanded('branch')}
-                                  onClick={() => toggleQuestBlock('branch')}
-                                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#C7C2B8]">
-                                    <ScrollText className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                                    <span>Предыдущие задания в ветке</span>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className="font-mono text-[11px] text-[#8E8A82] tabular-nums">
-                                      {branchAncestors.length}
-                                    </span>
-                                    {isBlockExpanded('branch') ? (
-                                      <ChevronUp className="w-4 h-4 text-[#9A968E]" />
-                                    ) : (
-                                      <ChevronDown className="w-4 h-4 text-[#9A968E]" />
-                                    )}
-                                  </div>
-                                </button>
-
-                                {isBlockExpanded('branch') && (
-                                  <div className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-3">
-                                    {branchAncestors.length === 0 ? (
-                                      <p className="text-xs text-[#8E8A82]">
-                                        Это первое задание в своей ветке.
-                                      </p>
-                                    ) : (
-                                      <div className="relative pl-4 space-y-2 before:content-[''] before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-px before:bg-white/12">
-                                        {branchAncestors.map((prevQ, idx) => {
-                                          const prevDone = completedSet.has(prevQ.id);
-                                          const prevActive = activeQuestMap.has(prevQ.id);
-                                          const prevNpc = world.npcMap[prevQ.npcId];
-                                          return (
-                                            <button
-                                              key={prevQ.id}
-                                              type="button"
-                                              onClick={() => setSelectedQuestJournalId(prevQ.id)}
-                                              className="relative w-full text-left rounded-lg border border-white/[0.07] hover:border-[#D4A853]/55 bg-[#0D0E14] hover:bg-[#14151E] px-3 py-2.5 transition-colors cursor-pointer"
-                                            >
-                                              <span
-                                                aria-hidden="true"
-                                                className={`absolute -left-[15px] top-3.5 w-2.5 h-2.5 rounded-full border ${
-                                                  prevDone
-                                                    ? 'bg-[#22C55E] border-[#86EFAC]'
-                                                    : prevActive
-                                                      ? 'bg-[#D4A853] border-[#FDE68A]'
-                                                      : 'bg-[#262834] border-white/25'
-                                                }`}
-                                              />
-                                              <div className="flex items-center justify-between gap-2">
-                                                <span className="text-xs font-semibold text-[#F5F3EE] truncate">
-                                                  {prevQ.storylineStep
-                                                    ? `Глава ${prevQ.storylineStep}: `
-                                                    : `${idx + 1}. `}
-                                                  {prevQ.title}
-                                                </span>
-                                                <span
-                                                  className={`text-[10px] font-medium whitespace-nowrap shrink-0 ${
-                                                    prevDone
-                                                      ? 'text-[#4ADE80]'
-                                                      : prevActive
-                                                        ? 'text-[#FBBF24]'
-                                                        : 'text-[#8E8A82]'
-                                                  }`}
-                                                >
-                                                  {prevDone
-                                                    ? '✓ Выполнено'
-                                                    : prevActive
-                                                      ? 'Активно'
-                                                      : 'Открыть'}
-                                                </span>
-                                              </div>
-                                              <div className="text-[11px] text-[#9A968E] mt-0.5 line-clamp-2 leading-relaxed">
-                                                {prevNpc ? `${prevNpc.name} · ` : ''}
-                                                {prevQ.summary}
-                                              </div>
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-
-                                    {/* Follow-up Quest in Branch (if unlocked or visible) */}
-                                    {nextBranchQuests.length > 0 && (
-                                      <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
-                                        <div className="text-[11px] font-medium text-[#8E8A82]">
-                                          Продолжение ветки
-                                        </div>
-                                        {nextBranchQuests.map((nextQ) => {
-                                          const nextUnlocked =
-                                            isDone ||
-                                            activeQuestMap.has(nextQ.id) ||
-                                            completedSet.has(nextQ.id);
-                                          return (
-                                            <button
-                                              key={nextQ.id}
-                                              type="button"
-                                              disabled={!nextUnlocked}
-                                              onClick={() => setSelectedQuestJournalId(nextQ.id)}
-                                              className={`w-full text-left rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
-                                                nextUnlocked
-                                                  ? 'border-[#D4A853]/35 bg-[#1B1810]/50 hover:border-[#D4A853] text-[#F5E0A8] cursor-pointer'
-                                                  : 'border-white/[0.05] bg-[#0D0E14]/45 text-[#7E7B74] cursor-not-allowed'
-                                              }`}
-                                            >
-                                              <span className="truncate font-medium">
-                                                →{' '}
-                                                {nextUnlocked
-                                                  ? `${
-                                                      nextQ.storylineStep
-                                                        ? `Глава ${nextQ.storylineStep}: `
-                                                        : ''
-                                                    }${nextQ.title}`
-                                                  : 'Откроется после завершения этого задания'}
-                                              </span>
-                                              {nextUnlocked && (
-                                                <span className="text-[10px] text-[#D4A853] shrink-0">
-                                                  Открыть
-                                                </span>
-                                              )}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </section>
-                  </div>
-                </div>
-              );
-            })() : (
-              <section className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-2">
-                {state.recent_log.length === 0 ? (
-                  <p className="text-xs text-[#8E8A82]">Записей пока нет.</p>
-                ) : (
-                  <ul className="space-y-2 text-xs sm:text-sm">
-                    {state.recent_log.map((entry) => (
-                      <li
-                        key={entry.id}
-                        className="flex items-start gap-3 py-2 border-b border-white/[0.05] last:border-b-0"
-                      >
-                        <span className="font-mono text-[11px] text-[#7E7B74] tabular-nums shrink-0 mt-0.5">
-                          {new Date(entry.timestamp).toLocaleTimeString('ru-RU', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
-                        </span>
-                        <span
-                          className={
-                            entry.kind === 'buff'
-                              ? 'text-[#4ADE80]'
-                              : entry.kind === 'debuff'
-                                ? 'text-[#FCA5A5]'
-                                : entry.kind === 'loot'
-                                  ? 'text-[#60A5FA]'
-                                  : entry.kind === 'level'
-                                    ? 'text-[#FBBF24] font-semibold'
-                                    : entry.kind === 'quest'
-                                      ? 'text-[#86EFAC]'
-                                      : 'text-[#D8D3C8]'
-                          }
-                        >
-                          {entry.text}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            )}
-          </div>
+            }}
+            onRest={() => restMutation.mutate()}
+            onStartQuestSkirmish={(questId) => {
+              handleStartQuestSkirmish(questId);
+              scrollToStage();
+            }}
+            onOpenStageDialogueForStage={(questId, targetNpcId) => {
+              if (targetNpcId) {
+                handleFocusNpc(targetNpcId, true, true);
+              } else {
+                setStageDialogueNpcId(null);
+              }
+              setStageQuestId(questId);
+              setStageCompletion(null);
+              setLatestOutcome(null);
+              closeOverlay('quests');
+              scrollToStage();
+            }}
+            onOpenStageDialogueForNpc={(questId, npcId) => {
+              handleFocusNpc(npcId, true);
+              setStageQuestId(questId);
+              setStageCompletion(null);
+              closeOverlay('quests');
+              scrollToStage();
+            }}
+            onChooseQuest={(questId, choiceId) =>
+              chooseQuestMutation.mutate({ questId, choiceId })
+            }
+            onAcceptQuest={(questId) => acceptQuestMutation.mutate(questId)}
+          />
         )}
         </div>
         )}
@@ -11692,820 +8129,41 @@ export function IdleRpgPage() {
 
 
       {/* INVENTORY / SLOT EQUIPMENT PICKER MODAL */}
-      {inventoryModalMode && (() => {
-        const RARITY_RANK: Record<RpgRarity, number> = {
-          common: 1,
-          uncommon: 2,
-          rare: 3,
-          epic: 4,
-          legendary: 5,
-        };
-
-        const renderInventoryItemCard = (
-          item: IdleRpgStateDTO['inventory'][number],
-          closeOnEquip: boolean
-        ) => {
-          const isEquipped = item.equipped_slot !== null;
-
-          if (item.item_kind === 'consumable' && item.consumable) {
-            const cons = item.consumable;
-            const rarity = RPG_RARITY_META[cons.rarity];
-            const levelLocked = hero.level < cons.levelReq;
-
-            return (
-              <div
-                key={item.instance_id}
-                className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${rarity.borderClass} ${rarity.bgClass}`}
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/85 border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
-                    <PixelEquipIcon iconKey={cons.iconKey} className="w-7 h-7" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className={`text-sm font-semibold leading-tight ${rarity.textClass}`}>
-                      {cons.name}
-                    </div>
-                    <div className="text-[11px] text-[#9A968E] mt-0.5">
-                      Припас · {rarity.label} · Ур. {cons.levelReq}+
-                    </div>
-                    <p className="text-[11px] text-[#C7C2B8] mt-1 leading-relaxed">
-                      {cons.description}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums mt-1.5">
-                      {cons.restoreFatigue > 0 && (
-                        <span className="text-[#38BDF8]">−{cons.restoreFatigue} уст.</span>
-                      )}
-                      {cons.restoreHp && cons.restoreHp > 0 && (
-                        <span className="text-[#4ADE80]">+{cons.restoreHp} HP</span>
-                      )}
-                      {cons.buffName && cons.buffMaxFatigue && cons.buffDurationMinutes && (
-                        <span className="text-[#FBBF24]">
-                          Бафф +{cons.buffMaxFatigue} макс. уст. (
-                          {formatDurationMinutesShort(cons.buffDurationMinutes)})
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/[0.06]">
-                  <button
-                    type="button"
-                    disabled={isBusy || actionsBlockedByFatigue}
-                    onClick={() => sellMutation.mutate(item.instance_id)}
-                    className="px-2.5 py-1.5 rounded-md border border-white/12 bg-black/25 hover:bg-black/45 disabled:opacity-40 text-xs text-[#C7C2B8] whitespace-nowrap cursor-pointer"
-                  >
-                    Продать (+{cons.sellGold} з.)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy || hero.is_sleeping || levelLocked}
-                    onClick={() => useConsumableMutation.mutate(item.instance_id)}
-                    className="px-3 py-1.5 rounded-md bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-40 disabled:cursor-not-allowed text-[#052E16] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                  >
-                    {levelLocked ? `Нужен ур. ${cons.levelReq}` : 'Использовать'}
-                  </button>
-                </div>
-              </div>
-            );
-          }
-
-          const tpl = item.template;
-          if (!tpl) return null;
-          const rarity = RPG_RARITY_META[tpl.rarity];
-          const nextClassName = !isEquipped ? previewClassIfEquipped(tpl) : null;
-          const levelLocked = hero.level < tpl.levelReq;
-          const equippedInSlot = equippedBySlot[tpl.slot]?.template ?? null;
-          const matchingClasses = getEquipmentClasses(tpl);
-
-          return (
-            <div
-              key={item.instance_id}
-              className={`relative rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${rarity.borderClass} ${rarity.bgClass}`}
-            >
-              <EquipmentClassCornerBadges template={tpl} size="md" className="-top-2 -left-2" />
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/85 border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
-                  <PixelEquipIcon iconKey={tpl.iconKey} className="w-7 h-7" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`text-sm font-semibold leading-tight ${rarity.textClass}`}>
-                      {tpl.name}
-                    </span>
-                    {isEquipped && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#F5E0A8]">
-                        {item.companion_npc_id
-                          ? `На спутнике: ${world.npcMap[item.companion_npc_id]?.name ?? item.companion_npc_id}`
-                          : 'Надето'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[#9A968E] mt-0.5">
-                    {EQUIPMENT_SLOT_LABELS[tpl.slot]} · {rarity.label} · Ур. {tpl.levelReq}+
-                  </div>
-                  <div className="text-[11px] text-[#9A968E] mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5">
-                    <span>Класс:</span>
-                    {matchingClasses.length > 0 ? (
-                      matchingClasses.map((cls, idx) => (
-                        <React.Fragment key={cls.id}>
-                          <span className="font-medium" style={{ color: cls.accentHex }}>
-                            {cls.name}
-                          </span>
-                          {idx < matchingClasses.length - 1 && (
-                            <span className="text-white/25">/</span>
-                          )}
-                        </React.Fragment>
-                      ))
-                    ) : (
-                      <span className="font-medium text-[#C7C2B8]">Любой класс</span>
-                    )}
-                  </div>
-
-                  {isEquipped ? (
-                    <div className="text-[11px] font-mono tabular-nums text-[#D8D3C8] mt-1.5">
-                      {formatStatBadges(tpl.stats).join(' · ')}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="mt-1.5">
-                        <EquipmentStatComparison
-                          itemStats={tpl.stats}
-                          equippedItem={equippedInSlot}
-                          className="text-[11px]"
-                        />
-                      </div>
-                      {nextClassName && (
-                        <div className="text-[11px] text-[#E5BC6B] mt-1">
-                          Сменит класс на: <strong>{nextClassName}</strong>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/[0.06]">
-                {isEquipped ? (
-                  <button
-                    type="button"
-                    disabled={isBusy || actionsBlockedByFatigue}
-                    onClick={() => {
-                      if (item.companion_npc_id) {
-                        unequipCompanionMutation.mutate({
-                          npcId: item.companion_npc_id,
-                          slot: tpl.slot,
-                        });
-                      } else {
-                        unequipMutation.mutate(tpl.slot);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-md border border-white/15 bg-black/35 hover:bg-black/60 disabled:opacity-40 text-xs text-[#E5E2DC] whitespace-nowrap cursor-pointer"
-                  >
-                    {item.companion_npc_id ? 'Снять со спутника' : 'Снять'}
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isBusy || actionsBlockedByFatigue}
-                      onClick={() => sellMutation.mutate(item.instance_id)}
-                      className="px-2.5 py-1.5 rounded-md border border-white/12 bg-black/25 hover:bg-black/45 disabled:opacity-40 text-xs text-[#C7C2B8] whitespace-nowrap cursor-pointer"
-                    >
-                      Продать (+{tpl.sellGold} з.)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || levelLocked || actionsBlockedByFatigue}
-                      onClick={() => {
-                        equipMutation.mutate(item.instance_id, {
-                          onSuccess: () => {
-                            if (closeOnEquip) {
-                              setInventoryModalMode(null);
-                            }
-                          },
-                        });
-                      }}
-                      className="px-3 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0B0E] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                    >
-                      {levelLocked ? `Нужен ур. ${tpl.levelReq}` : 'Надеть'}
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          );
-        };
-
-        if (inventoryModalMode.kind === 'slot') {
-          const targetSlot = inventoryModalMode.slot;
-          const currentEquipped = equippedBySlot[targetSlot];
-          const currentTpl = currentEquipped?.template ?? null;
-          const currentRarity = currentTpl ? RPG_RARITY_META[currentTpl.rarity] : null;
-          const slotCandidates = bagItems
-            .filter((i) => i.item_kind === 'equipment' && i.template?.slot === targetSlot)
-            .sort((a, b) => {
-              const aLocked = hero.level < (a.template?.levelReq ?? 1) ? 1 : 0;
-              const bLocked = hero.level < (b.template?.levelReq ?? 1) ? 1 : 0;
-              if (aLocked !== bLocked) return aLocked - bLocked;
-              const aRank = RARITY_RANK[a.template?.rarity ?? 'common'];
-              const bRank = RARITY_RANK[b.template?.rarity ?? 'common'];
-              if (aRank !== bRank) return bRank - aRank;
-              return (b.template?.levelReq ?? 0) - (a.template?.levelReq ?? 0);
+      {inventoryModalMode && (
+        <InventoryPickerModal
+          mode={inventoryModalMode}
+          setMode={setInventoryModalMode}
+          state={state}
+          world={world}
+          locationNpcs={locationNpcs}
+          bagItems={bagItems}
+          equippedBySlot={equippedBySlot}
+          isBusy={isBusy}
+          actionsBlockedByFatigue={actionsBlockedByFatigue}
+          previewClassIfEquipped={previewClassIfEquipped}
+          onSellItem={(instanceId) => sellMutation.mutate(instanceId)}
+          onUseConsumable={(instanceId) => useConsumableMutation.mutate(instanceId)}
+          onEquipItem={(instanceId, closeOnSuccess) => {
+            equipMutation.mutate(instanceId, {
+              onSuccess: () => {
+                if (closeOnSuccess) {
+                  setInventoryModalMode(null);
+                }
+              },
             });
-
-          return (
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={`Экипировка: ${EQUIPMENT_SLOT_LABELS[targetSlot]}`}
-              onClick={() => setInventoryModalMode(null)}
-              className="fixed inset-0 z-[65] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6"
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-[#D4A853]/55 bg-[#141419]/60 backdrop-blur-xl shadow-[0_28px_80px_rgba(0,0,0,0.68)] overflow-hidden"
-              >
-                {/* Header */}
-                <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-[#0B0C11]/45 border-b border-white/[0.08] shrink-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Shield className="w-4 h-4 text-[#D4A853] shrink-0" />
-                    <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
-                      {EQUIPMENT_SLOT_LABELS[targetSlot]} · Подходящие предметы
-                    </h3>
-                    <span className="font-mono text-xs text-[#9A968E] tabular-nums">
-                      ({slotCandidates.length})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setInventoryModalMode({ kind: 'all' })}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-xs text-[#E5E2DC] whitespace-nowrap cursor-pointer"
-                    >
-                      <Backpack className="w-3.5 h-3.5 text-[#D4A853]" />
-                      <span>Весь инвентарь</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInventoryModalMode(null)}
-                      className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-                      aria-label="Закрыть выбор экипировки"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Body */}
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
-                  {/* Currently Equipped Summary */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#8E8A82]">Сейчас надето</div>
-                    {currentTpl && currentRarity ? (
-                      <div
-                        className={`rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 ${currentRarity.borderClass} ${currentRarity.bgClass}`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-10 h-10 rounded-lg bg-[#0B0B0E]/85 border border-white/10 flex items-center justify-center shrink-0">
-                            <PixelEquipIcon iconKey={currentTpl.iconKey} className="w-7 h-7" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className={`text-sm font-semibold truncate ${currentRarity.textClass}`}>
-                              {currentTpl.name}
-                            </div>
-                            <div className="text-[11px] text-[#B8B4AA] truncate">
-                              {formatStatBadges(currentTpl.stats).join(' · ')}
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isBusy || actionsBlockedByFatigue}
-                          onClick={() => unequipMutation.mutate(targetSlot)}
-                          className="px-3 py-1.5 rounded-lg border border-white/15 bg-black/35 hover:bg-black/60 disabled:opacity-40 text-xs text-[#E5E2DC] whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          Снять
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-dashed border-white/10 bg-[#0D0E14] px-3.5 py-2.5 text-xs text-[#7D7971]">
-                        В слоте «{EQUIPMENT_SLOT_LABELS[targetSlot]}» сейчас ничего не надето.
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Matching Items from Bag */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-medium text-[#8E8A82]">
-                      В рюкзаке для слота «{EQUIPMENT_SLOT_LABELS[targetSlot]}»
-                    </div>
-                    {slotCandidates.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-white/10 bg-[#0D0E14] p-6 text-center space-y-3">
-                        <p className="text-xs text-[#9A968E]">
-                          В рюкзаке пока нет предметов для слота «{EQUIPMENT_SLOT_LABELS[targetSlot]}».
-                          Добывайте трофеи в боях или загляните к торговцам.
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setInventoryModalMode({ kind: 'all' })}
-                            className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-xs text-[#F5F3EE] cursor-pointer"
-                          >
-                            Открыть весь инвентарь
-                          </button>
-                          {locationNpcs.some(
-                            (n) =>
-                              (n.shopItemIds && n.shopItemIds.length > 0) ||
-                              (n.shopConsumableIds && n.shopConsumableIds.length > 0)
-                          ) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const merchant = locationNpcs.find(
-                                  (n) =>
-                                    (n.shopItemIds && n.shopItemIds.length > 0) ||
-                                    (n.shopConsumableIds && n.shopConsumableIds.length > 0)
-                                );
-                                if (merchant) {
-                                  setSelectedNpcId(merchant.id);
-                                  setNpcShopOverlayOpen(true);
-                                }
-                                setInventoryModalMode(null);
-                                openOverlay('npcs');
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold cursor-pointer"
-                            >
-                              Перейти в лавку
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-2.5">
-                        {slotCandidates.map((item) => renderInventoryItemCard(item, true))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        }
-
-        // FULL INVENTORY MODAL WITH ALL ITEMS & FILTERS
-        const normalizedQuery = invSearch.trim().toLowerCase();
-        const totalEquipCount = state.inventory.filter((i) => i.item_kind === 'equipment').length;
-        const totalConsumableCount = state.inventory.filter(
-          (i) => i.item_kind === 'consumable'
-        ).length;
-        const hasActiveFilters =
-          normalizedQuery.length > 0 ||
-          invKindFilter !== 'all' ||
-          invSlotFilter !== 'all' ||
-          invClassFilter !== 'all' ||
-          invRarityFilter !== 'all' ||
-          invLocationFilter !== 'all' ||
-          invOnlyEquippable ||
-          invSort !== 'default';
-
-        const filteredItems = state.inventory
-          .filter((item) => {
-            if (invKindFilter !== 'all' && item.item_kind !== invKindFilter) return false;
-            if (invLocationFilter === 'bag' && item.equipped_slot !== null) return false;
-            if (invLocationFilter === 'equipped' && item.equipped_slot === null) return false;
-
-            const name =
-              item.item_kind === 'consumable'
-                ? item.consumable?.name ?? ''
-                : item.template?.name ?? '';
-            const rarity: RpgRarity =
-              item.item_kind === 'consumable'
-                ? item.consumable?.rarity ?? 'common'
-                : item.template?.rarity ?? 'common';
-            const levelReq =
-              item.item_kind === 'consumable'
-                ? item.consumable?.levelReq ?? 1
-                : item.template?.levelReq ?? 1;
-
-            if (invKindFilter !== 'consumable' && invSlotFilter !== 'all') {
-              if (item.item_kind !== 'equipment' || item.template?.slot !== invSlotFilter) {
-                return false;
-              }
-            }
-            if (invKindFilter !== 'consumable' && invClassFilter !== 'all') {
-              if (!matchesInventoryClassFilter(item, invClassFilter)) {
-                return false;
-              }
-            }
-            if (invRarityFilter !== 'all' && rarity !== invRarityFilter) return false;
-            if (invOnlyEquippable && hero.level < levelReq) return false;
-            if (normalizedQuery && !name.toLowerCase().includes(normalizedQuery)) return false;
-            return true;
-          })
-          .sort((a, b) => {
-            if (invSort === 'rarity') {
-              const aR =
-                RARITY_RANK[
-                  (a.item_kind === 'consumable' ? a.consumable?.rarity : a.template?.rarity) ??
-                    'common'
-                ];
-              const bR =
-                RARITY_RANK[
-                  (b.item_kind === 'consumable' ? b.consumable?.rarity : b.template?.rarity) ??
-                    'common'
-                ];
-              if (aR !== bR) return bR - aR;
-            } else if (invSort === 'level') {
-              const aL =
-                (a.item_kind === 'consumable' ? a.consumable?.levelReq : a.template?.levelReq) ?? 0;
-              const bL =
-                (b.item_kind === 'consumable' ? b.consumable?.levelReq : b.template?.levelReq) ?? 0;
-              if (aL !== bL) return bL - aL;
-            } else if (invSort === 'price') {
-              const aP =
-                (a.item_kind === 'consumable' ? a.consumable?.sellGold : a.template?.sellGold) ?? 0;
-              const bP =
-                (b.item_kind === 'consumable' ? b.consumable?.sellGold : b.template?.sellGold) ?? 0;
-              if (aP !== bP) return bP - aP;
-            }
-            // Default: equipped first, then keep original order
-            if ((a.equipped_slot !== null) !== (b.equipped_slot !== null)) {
-              return a.equipped_slot !== null ? -1 : 1;
-            }
-            return 0;
-          });
-
-        const { equipmentGroups, consumables: visibleConsumables } =
-          groupInventoryByClass(filteredItems);
-        const classFilterCounts = state.inventory.reduce<Partial<Record<InventoryClassFilter, number>>>(
-          (acc, item) => {
-            if (item.item_kind !== 'equipment' || !item.template) return acc;
-            const classes = getEquipmentClasses(item.template);
-            if (classes.length === 0) {
-              acc.universal = (acc.universal ?? 0) + 1;
-            } else {
-              for (const cls of classes) {
-                acc[cls.id] = (acc[cls.id] ?? 0) + 1;
-              }
-            }
-            return acc;
-          },
-          {}
-        );
-
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Игровой инвентарь"
-            onClick={() => setInventoryModalMode(null)}
-            className="fixed inset-0 z-[65] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-4xl h-[min(86vh,740px)] flex flex-col rounded-2xl border border-[#D4A853]/55 bg-[#141419]/60 backdrop-blur-xl shadow-[0_28px_80px_rgba(0,0,0,0.68)] overflow-hidden"
-            >
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-[#0B0C11]/45 border-b border-white/[0.08] shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Backpack className="w-4 h-4 text-[#D4A853] shrink-0" />
-                  <h3 className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
-                    Инвентарь героя
-                  </h3>
-                  <span className="font-mono text-xs tabular-nums text-[#9A968E]">
-                    {state.inventory.length}/48
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#FBBF24]">
-                    <Coins className="w-3.5 h-3.5" />
-                    {hero.gold} з.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setInventoryModalMode(null)}
-                    className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.08] cursor-pointer"
-                    aria-label="Закрыть инвентарь"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Filter Toolbar */}
-              <div className="px-4 sm:px-5 py-3 bg-[#0E0F15] border-b border-white/[0.07] space-y-2.5 shrink-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Search Input */}
-                  <div className="relative flex-1 min-w-[180px]">
-                    <Search className="w-3.5 h-3.5 text-[#7E7B74] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={invSearch}
-                      onChange={(e) => setInvSearch(e.target.value)}
-                      placeholder="Поиск предмета..."
-                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-white/12 bg-[#14151E] text-xs text-[#F5F3EE] placeholder:text-[#7E7B74] focus:outline-none focus:border-[#D4A853]/70"
-                    />
-                  </div>
-
-                  {/* Rarity Select */}
-                  <select
-                    value={invRarityFilter}
-                    onChange={(e) => setInvRarityFilter(e.target.value as 'all' | RpgRarity)}
-                    aria-label="Фильтр по редкости"
-                    className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-[#14151E] text-xs text-[#E5E2DC] focus:outline-none focus:border-[#D4A853]/70 cursor-pointer"
-                  >
-                    <option value="all">Все редкости</option>
-                    {(['common', 'uncommon', 'rare', 'epic', 'legendary'] as const).map((r) => (
-                      <option key={r} value={r}>
-                        {RPG_RARITY_META[r].label}
-                      </option>
-                    ))}
-                  </select>
-
-                  {/* Sort Select */}
-                  <select
-                    value={invSort}
-                    onChange={(e) =>
-                      setInvSort(e.target.value as 'default' | 'rarity' | 'level' | 'price')
-                    }
-                    aria-label="Сортировка"
-                    className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-[#14151E] text-xs text-[#E5E2DC] focus:outline-none focus:border-[#D4A853]/70 cursor-pointer"
-                  >
-                    <option value="default">Сначала надетые</option>
-                    <option value="rarity">По редкости</option>
-                    <option value="level">По уровню</option>
-                    <option value="price">По цене продажи</option>
-                  </select>
-
-                  {/* Level Filter Toggle */}
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#14151E] text-xs text-[#C7C2B8] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={invOnlyEquippable}
-                      onChange={(e) => setInvOnlyEquippable(e.target.checked)}
-                      className="accent-[#D4A853]"
-                    />
-                    <span>По уровню</span>
-                  </label>
-
-                  {hasActiveFilters && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInvSearch('');
-                        setInvKindFilter('all');
-                        setInvSlotFilter('all');
-                        setInvClassFilter('all');
-                        setInvRarityFilter('all');
-                        setInvLocationFilter('all');
-                        setInvOnlyEquippable(false);
-                        setInvSort('default');
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.09] text-xs text-[#E5BC6B] cursor-pointer"
-                    >
-                      Сбросить
-                    </button>
-                  )}
-                </div>
-
-                {/* Category, Location & Slot Filter Chips */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        ['all', `Все (${state.inventory.length})`],
-                        ['equipment', `Снаряжение (${totalEquipCount})`],
-                        ['consumable', `Припасы (${totalConsumableCount})`],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => {
-                          setInvKindFilter(key);
-                          if (key === 'consumable') {
-                            setInvSlotFilter('all');
-                            setInvClassFilter('all');
-                          }
-                        }}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                          invKindFilter === key
-                            ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                            : 'bg-white/[0.04] text-[#B5B0A6] hover:bg-white/[0.08] hover:text-[#F5F3EE]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-
-                    <span aria-hidden="true" className="mx-1 text-white/15">
-                      |
-                    </span>
-
-                    {(
-                      [
-                        ['all', 'Все места'],
-                        ['bag', 'В рюкзаке'],
-                        ['equipped', 'Надето'],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setInvLocationFilter(key)}
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                          invLocationFilter === key
-                            ? 'bg-white/15 text-[#F5F3EE] font-semibold'
-                            : 'text-[#9A968E] hover:bg-white/[0.05] hover:text-[#E5E2DC]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {invKindFilter !== 'consumable' && (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setInvSlotFilter('all')}
-                        className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                          invSlotFilter === 'all'
-                            ? 'bg-[#D4A853]/22 text-[#F5E0A8] font-medium'
-                            : 'text-[#8E8A82] hover:text-[#E5E2DC]'
-                        }`}
-                      >
-                        Все слоты
-                      </button>
-                      {EQUIPMENT_SLOT_ORDER.map((slot) => (
-                        <button
-                          key={slot}
-                          type="button"
-                          onClick={() => setInvSlotFilter(slot)}
-                          className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                            invSlotFilter === slot
-                              ? 'bg-[#D4A853]/22 text-[#F5E0A8] font-medium'
-                              : 'text-[#8E8A82] hover:text-[#E5E2DC]'
-                          }`}
-                        >
-                          {EQUIPMENT_SLOT_LABELS[slot]}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                {invKindFilter !== 'consumable' && totalEquipCount > 0 && (
-                  <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-white/[0.05]">
-                    <span className="text-[10px] text-[#7E7B74] mr-1">Классы:</span>
-                    <button
-                      type="button"
-                      onClick={() => setInvClassFilter('all')}
-                      className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                        invClassFilter === 'all'
-                          ? 'bg-[#D4A853]/22 text-[#F5E0A8] font-medium'
-                          : 'text-[#8E8A82] hover:text-[#E5E2DC]'
-                      }`}
-                    >
-                      Все классы
-                    </button>
-                    {INVENTORY_CLASS_ORDER.map((classId) => {
-                      const count = classFilterCounts[classId] ?? 0;
-                      if (count === 0 && invClassFilter !== classId) return null;
-                      const def = RPG_CLASS_REGISTRY[classId];
-                      const active = invClassFilter === classId;
-                      return (
-                        <button
-                          key={classId}
-                          type="button"
-                          onClick={() => setInvClassFilter(classId)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-white/[0.08] text-[#F5F3EE] font-medium'
-                              : 'border-transparent text-[#9A968E] hover:bg-white/[0.04] hover:text-[#E5E2DC]'
-                          }`}
-                          style={
-                            active
-                              ? { borderColor: `${def.accentHex}88`, color: def.accentHex }
-                              : undefined
-                          }
-                        >
-                          <ClassIcon classId={classId} className="w-3 h-3" color={def.accentHex} />
-                          <span>{def.name}</span>
-                          <span className="font-mono text-[10px] opacity-75">{count}</span>
-                        </button>
-                      );
-                    })}
-                    {((classFilterCounts.universal ?? 0) > 0 || invClassFilter === 'universal') && (
-                      <button
-                        type="button"
-                        onClick={() => setInvClassFilter('universal')}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] transition-colors cursor-pointer ${
-                          invClassFilter === 'universal'
-                            ? 'border-[#94A3B8]/60 bg-white/[0.08] text-[#E2E8F0] font-medium'
-                            : 'border-transparent text-[#9A968E] hover:bg-white/[0.04] hover:text-[#E5E2DC]'
-                        }`}
-                      >
-                        <span>Универсальные</span>
-                        <span className="font-mono text-[10px] opacity-75">
-                          {classFilterCounts.universal ?? 0}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Items Grid Grouped by Class */}
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5">
-                {filteredItems.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center py-10 space-y-2">
-                    <p className="text-sm text-[#9A968E]">
-                      {state.inventory.length === 0
-                        ? 'В инвентаре пока пусто. Сражайтесь во враждебных локациях или купите предметы в лавке.'
-                        : 'По выбранным фильтрам ничего не найдено.'}
-                    </p>
-                    {hasActiveFilters && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInvSearch('');
-                          setInvKindFilter('all');
-                          setInvSlotFilter('all');
-                          setInvClassFilter('all');
-                          setInvRarityFilter('all');
-                          setInvLocationFilter('all');
-                          setInvOnlyEquippable(false);
-                          setInvSort('default');
-                        }}
-                        className="px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#1B1810] text-xs text-[#E5BC6B] cursor-pointer"
-                      >
-                        Сбросить фильтры
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-5">
-                    {equipmentGroups.map((group) => (
-                      <div key={group.key} className="space-y-2.5">
-                        <div className="flex items-center gap-2 pb-1 border-b border-white/[0.07]">
-                          {group.classDef ? (
-                            <span
-                              className="w-5 h-5 rounded-md flex items-center justify-center bg-[#0B0C12]/90 border"
-                              style={{ borderColor: `${group.accentHex}70` }}
-                            >
-                              <ClassIcon
-                                classId={group.classDef.id}
-                                className="w-3 h-3"
-                                color={group.accentHex}
-                              />
-                            </span>
-                          ) : (
-                            <span className="w-5 h-5 rounded-md flex items-center justify-center bg-[#0B0C12]/90 border border-white/15">
-                              <Shield className="w-3 h-3 text-[#94A3B8]" />
-                            </span>
-                          )}
-                          <h4
-                            className="text-xs font-semibold tracking-wide"
-                            style={{ color: group.accentHex }}
-                          >
-                            {group.label}
-                          </h4>
-                          <span className="font-mono text-[11px] tabular-nums text-[#7E7B74]">
-                            {group.items.length}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-0.5">
-                          {group.items.map((item) => renderInventoryItemCard(item, false))}
-                        </div>
-                      </div>
-                    ))}
-
-                    {visibleConsumables.length > 0 && (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center gap-2 pb-1 border-b border-white/[0.07]">
-                          <span className="w-5 h-5 rounded-md flex items-center justify-center bg-[#0B0C12]/90 border border-[#38BDF8]/40">
-                            <Sparkles className="w-3 h-3 text-[#38BDF8]" />
-                          </span>
-                          <h4 className="text-xs font-semibold tracking-wide text-[#7DD3FC]">
-                            Припасы и расходники
-                          </h4>
-                          <span className="font-mono text-[11px] tabular-nums text-[#7E7B74]">
-                            {visibleConsumables.length}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-0.5">
-                          {visibleConsumables.map((item) => renderInventoryItemCard(item, false))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+          }}
+          onUnequipSlot={(slot) => unequipMutation.mutate(slot)}
+          onUnequipCompanionSlot={(npcId, slot) =>
+            unequipCompanionMutation.mutate({ npcId, slot })
+          }
+          onOpenMerchantShop={(merchantId) => {
+            setSelectedNpcId(merchantId);
+            setNpcShopOverlayOpen(true);
+            setInventoryModalMode(null);
+            openOverlay('npcs');
+          }}
+        />
+      )}
 
       {/* ADMIN STUDIO MODAL OVERLAY (OPENED FROM HEADER BUTTON, ADMINS ONLY) */}
       {adminModalOpen && isAdmin && (

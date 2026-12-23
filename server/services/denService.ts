@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
 import {
   DEN_FRAME_STYLES,
+  type DenCustomImageUploadResponseDTO,
   type DenFrameStyle,
   type DenPlayerSummaryDTO,
   type DenRoomViewDTO,
@@ -12,10 +14,14 @@ import {
 } from '../../src/types/den.ts';
 import { resolveCharacterClass } from '../../src/idleRpg/classes.ts';
 import { getEldoriaWorldRegistry } from './idleRpgRegistryService.ts';
+import { detectRasterImageContentType } from './shopImageCacheService.ts';
 import { AppError } from '../core/errors.ts';
 
 const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
 const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const VALID_DEN_IMAGE_ID_RE = /^[a-f0-9]{32,64}$/;
+export const DEN_CUSTOM_IMAGE_PREFIX = '/api/v1/den/images/';
+const MAX_DEN_CUSTOM_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_WALL_PLACEMENTS_PER_SEGMENT = 40;
 
 const DEN_MAX_WALL_SEGMENTS_KEY = 'den_max_wall_segments';
@@ -128,6 +134,8 @@ interface RawPlacementRow {
   item_description: string;
   icon_key: string;
   icon_url: string | null;
+  custom_image_url: string | null;
+  custom_wall_image: number;
   x_percent: number;
   y_percent: number;
   width_percent: number;
@@ -143,6 +151,7 @@ interface RawOwnedMountableRow {
   description: string;
   icon_key: string;
   icon_url: string | null;
+  custom_wall_image: number;
   owned_quantity: number;
 }
 
@@ -168,10 +177,115 @@ function validateFrameStyle(raw: unknown): DenFrameStyle {
   return raw as DenFrameStyle;
 }
 
+function validateCustomImageUrl(
+  db: AppDatabase,
+  rawUrl: unknown,
+  supportsCustomImage: boolean
+): string | null {
+  if (rawUrl === undefined || rawUrl === null) {
+    return null;
+  }
+  if (typeof rawUrl !== 'string') {
+    throw new AppError(400, 'Ссылка на пользовательское изображение должна быть строкой.');
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!supportsCustomImage) {
+    throw new AppError(400, 'Загружать свою картинку можно только для картин «Перевёртыш».');
+  }
+  if (!trimmed.startsWith(DEN_CUSTOM_IMAGE_PREFIX)) {
+    throw new AppError(400, 'Используйте изображение, загруженное через форму Берлоги.');
+  }
+  const imageId = trimmed.slice(DEN_CUSTOM_IMAGE_PREFIX.length);
+  if (!VALID_DEN_IMAGE_ID_RE.test(imageId)) {
+    throw new AppError(400, 'Некорректный идентификатор загруженного изображения.');
+  }
+  const exists = db
+    .prepare('SELECT id FROM den_custom_images WHERE id = ?')
+    .get(imageId) as { id: string } | undefined;
+  if (!exists) {
+    throw new AppError(404, 'Загруженное изображение не найдено. Пожалуйста, загрузите его заново.');
+  }
+  return `${DEN_CUSTOM_IMAGE_PREFIX}${imageId}`;
+}
+
+export function saveUploadedDenImage(
+  db: AppDatabase,
+  userId: number,
+  rawBuffer: Buffer
+): DenCustomImageUploadResponseDTO {
+  const ownsShapeshifter = db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM user_inventory ui
+       JOIN shop_items si ON si.id = ui.item_id
+       WHERE ui.user_id = ?
+         AND ui.quantity > 0
+         AND si.category = 'collectible'
+         AND si.wall_mountable = 1
+         AND si.custom_wall_image = 1
+       LIMIT 1`
+    )
+    .get(userId) as { ok: number } | undefined;
+
+  if (!ownsShapeshifter) {
+    throw new AppError(
+      403,
+      'Чтобы загружать свои картинки в Берлогу, сначала приобретите картину «Перевёртыш» в магазине.'
+    );
+  }
+
+  if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
+    throw new AppError(400, 'Файл изображения пуст.');
+  }
+  if (rawBuffer.length > MAX_DEN_CUSTOM_IMAGE_BYTES) {
+    throw new AppError(413, 'Размер изображения превышает лимит 5 МБ.');
+  }
+
+  const contentType = detectRasterImageContentType(rawBuffer);
+  if (!contentType) {
+    throw new AppError(
+      400,
+      'Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.'
+    );
+  }
+
+  const id = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 40);
+  db.prepare(
+    `INSERT OR IGNORE INTO den_custom_images (id, uploaded_by_user_id, content_type, data, size_bytes)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(id, userId, contentType, rawBuffer, rawBuffer.length);
+
+  return {
+    id,
+    url: `${DEN_CUSTOM_IMAGE_PREFIX}${id}`,
+    content_type: contentType,
+    size_bytes: rawBuffer.length,
+  };
+}
+
+export function getDenCustomImageById(
+  db: AppDatabase,
+  imageId: string
+): { id: string; content_type: string; data: Buffer; size_bytes: number } | null {
+  if (typeof imageId !== 'string' || !VALID_DEN_IMAGE_ID_RE.test(imageId)) {
+    return null;
+  }
+  const row = db
+    .prepare('SELECT id, content_type, data, size_bytes FROM den_custom_images WHERE id = ?')
+    .get(imageId) as
+    | { id: string; content_type: string; data: Buffer; size_bytes: number }
+    | undefined;
+  return row ?? null;
+}
+
 function mapPlacementRow(row: RawPlacementRow): DenWallPlacementDTO {
   const frameStyle = VALID_FRAME_STYLES.has(row.frame_style as DenFrameStyle)
     ? (row.frame_style as DenFrameStyle)
     : 'gold';
+  const supportsCustomImage = Boolean(row.custom_wall_image);
   return {
     id: row.id,
     item_id: row.item_id,
@@ -179,6 +293,8 @@ function mapPlacementRow(row: RawPlacementRow): DenWallPlacementDTO {
     item_description: row.item_description ?? '',
     icon_key: row.icon_key,
     icon_url: row.icon_url ?? null,
+    custom_image_url: supportsCustomImage ? (row.custom_image_url ?? null) : null,
+    supports_custom_image: supportsCustomImage,
     x_percent: row.x_percent,
     y_percent: row.y_percent,
     width_percent: row.width_percent,
@@ -299,6 +415,8 @@ function readDenState(db: AppDatabase, userId: number): DenStateDTO {
          si.description AS item_description,
          si.icon_key,
          si.icon_url,
+         p.custom_image_url,
+         si.custom_wall_image,
          p.x_percent,
          p.y_percent,
          p.width_percent,
@@ -328,6 +446,7 @@ function readDenState(db: AppDatabase, userId: number): DenStateDTO {
          si.description,
          si.icon_key,
          si.icon_url,
+         si.custom_wall_image,
          ui.quantity AS owned_quantity
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
@@ -345,6 +464,7 @@ function readDenState(db: AppDatabase, userId: number): DenStateDTO {
     description: row.description ?? '',
     icon_key: row.icon_key,
     icon_url: row.icon_url ?? null,
+    supports_custom_image: Boolean(row.custom_wall_image),
     owned_quantity: row.owned_quantity,
     placed_count: placedCountByItem.get(row.item_id) ?? 0,
   }));
@@ -459,6 +579,7 @@ export function addDenWallPlacement(
     y_percent?: unknown;
     width_percent?: unknown;
     frame_style?: unknown;
+    custom_image_url?: unknown;
   }
 ): DenStateDTO {
   if (typeof payload.item_id !== 'string' || !VALID_ITEM_ID_RE.test(payload.item_id.trim())) {
@@ -472,11 +593,13 @@ export function addDenWallPlacement(
 
     const item = db
       .prepare(
-        `SELECT id, category, wall_mountable
+        `SELECT id, category, wall_mountable, custom_wall_image
          FROM shop_items
          WHERE id = ?`
       )
-      .get(itemId) as { id: string; category: string; wall_mountable: number } | undefined;
+      .get(itemId) as
+      | { id: string; category: string; wall_mountable: number; custom_wall_image: number }
+      | undefined;
 
     if (!item) {
       throw new AppError(404, 'Предмет не найден.');
@@ -484,6 +607,12 @@ export function addDenWallPlacement(
     if (item.category !== 'collectible' || !item.wall_mountable) {
       throw new AppError(400, 'Этот предмет нельзя повесить на стену в Берлоге.');
     }
+
+    const customImageUrl = validateCustomImageUrl(
+      db,
+      payload.custom_image_url,
+      Boolean(item.custom_wall_image)
+    );
 
     const inv = db
       .prepare(
@@ -555,9 +684,9 @@ export function addDenWallPlacement(
     const nextZ = (maxZRow?.max_z ?? 0) + 1;
 
     db.prepare(
-      `INSERT INTO den_wall_placements (user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(userId, itemId, xPercent, yPercent, widthPercent, frameStyle, nextZ);
+      `INSERT INTO den_wall_placements (user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, custom_image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(userId, itemId, xPercent, yPercent, widthPercent, frameStyle, nextZ, customImageUrl);
 
     return readDenState(db, userId);
   });
@@ -575,6 +704,7 @@ export function updateDenWallPlacement(
     width_percent?: unknown;
     frame_style?: unknown;
     bring_to_front?: unknown;
+    custom_image_url?: unknown;
   }
 ): DenStateDTO {
   if (!Number.isInteger(placementId) || placementId <= 0) {
@@ -586,9 +716,18 @@ export function updateDenWallPlacement(
 
     const existing = db
       .prepare(
-        `SELECT id, x_percent, y_percent, width_percent, frame_style, z_index
-         FROM den_wall_placements
-         WHERE id = ? AND user_id = ?`
+        `SELECT
+           p.id,
+           p.x_percent,
+           p.y_percent,
+           p.width_percent,
+           p.frame_style,
+           p.z_index,
+           p.custom_image_url,
+           si.custom_wall_image
+         FROM den_wall_placements p
+         JOIN shop_items si ON si.id = p.item_id
+         WHERE p.id = ? AND p.user_id = ?`
       )
       .get(placementId, userId) as
       | {
@@ -598,6 +737,8 @@ export function updateDenWallPlacement(
           width_percent: number;
           frame_style: string;
           z_index: number;
+          custom_image_url: string | null;
+          custom_wall_image: number;
         }
       | undefined;
 
@@ -624,6 +765,10 @@ export function updateDenWallPlacement(
       updates.frame_style !== undefined
         ? validateFrameStyle(updates.frame_style)
         : (existing.frame_style as DenFrameStyle);
+    const nextCustomImageUrl =
+      updates.custom_image_url !== undefined
+        ? validateCustomImageUrl(db, updates.custom_image_url, Boolean(existing.custom_wall_image))
+        : existing.custom_image_url;
 
     let nextZ = existing.z_index;
     if (updates.bring_to_front === true) {
@@ -640,9 +785,10 @@ export function updateDenWallPlacement(
            width_percent = ?,
            frame_style = ?,
            z_index = ?,
+           custom_image_url = ?,
            updated_at = datetime('now')
        WHERE id = ? AND user_id = ?`
-    ).run(nextX, nextY, nextWidth, nextFrame, nextZ, placementId, userId);
+    ).run(nextX, nextY, nextWidth, nextFrame, nextZ, nextCustomImageUrl, placementId, userId);
 
     return readDenState(db, userId);
   });

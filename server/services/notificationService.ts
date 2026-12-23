@@ -21,6 +21,15 @@ interface PendingIncomingTradeRow {
   sender_username: string;
 }
 
+interface UnreadNewsCommentNotificationRow {
+  id: number;
+  post_id: number;
+  comment_id: number;
+  kind: 'post_comment' | 'comment_reply';
+  actor_username: string;
+  post_title: string;
+}
+
 const MAX_SHOP_ANNOUNCEMENT_LENGTH = 280;
 
 function mapAnnouncementRow(row: ShopAnnouncementRow): ShopAnnouncementDTO {
@@ -81,6 +90,50 @@ function buildTradeNotificationMessage(pendingCount: number, senderUsernames: st
   return `У вас входящие предложения обмена (${pendingCount})${senderPreview} — откройте вкладку «Обмены»`;
 }
 
+function formatCompactPostTitle(rawTitle: string): string {
+  const clean = rawTitle.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > 42 ? `${clean.slice(0, 41)}…` : clean;
+}
+
+function buildNewsCommentNotificationMessage(
+  rows: UnreadNewsCommentNotificationRow[]
+): string {
+  if (rows.length === 0) {
+    return '';
+  }
+
+  const latest = rows[0];
+  if (rows.length === 1) {
+    const titleSnippet = formatCompactPostTitle(latest.post_title);
+    if (latest.kind === 'comment_reply') {
+      return titleSnippet
+        ? `${latest.actor_username} ответил(а) на ваш комментарий под постом «${titleSnippet}»`
+        : `${latest.actor_username} ответил(а) на ваш комментарий в новостях`;
+    }
+    return titleSnippet
+      ? `${latest.actor_username} прокомментировал(а) ваш пост «${titleSnippet}»`
+      : `${latest.actor_username} оставил(а) новый комментарий под вашим постом`;
+  }
+
+  const uniqueActors = Array.from(new Set(rows.map((r) => r.actor_username))).filter(Boolean);
+  const actorPreview =
+    uniqueActors.length > 0
+      ? ` от ${uniqueActors.slice(0, 3).join(', ')}${uniqueActors.length > 3 ? ' и др.' : ''}`
+      : '';
+
+  const hasReplies = rows.some((r) => r.kind === 'comment_reply');
+  const hasPostComments = rows.some((r) => r.kind === 'post_comment');
+
+  if (hasReplies && !hasPostComments) {
+    return `Новые ответы на ваши комментарии (${rows.length})${actorPreview} — откройте «Новости»`;
+  }
+  if (hasPostComments && !hasReplies) {
+    return `Новые комментарии под вашими постами (${rows.length})${actorPreview} — откройте «Новости»`;
+  }
+  return `Новые комментарии и ответы (${rows.length})${actorPreview} — откройте «Новости»`;
+}
+
 export function getUserNotifications(db: AppDatabase, userId: number): SiteNotificationsDTO {
   const readState = getUserReadState(db, userId);
 
@@ -104,6 +157,26 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
     latestShopAnnouncement !== null &&
     latestShopAnnouncement.id > readState.last_seen_shop_announcement_id;
 
+  const unreadCommentRows = db
+    .prepare(
+      `SELECT n.id, n.post_id, n.comment_id, n.kind,
+              u.username AS actor_username,
+              COALESCE(p.title, '') AS post_title
+       FROM news_comment_notifications n
+       INNER JOIN users u ON u.id = n.actor_user_id
+       INNER JOIN news_posts p ON p.id = n.post_id
+       WHERE n.recipient_user_id = ? AND n.is_read = 0
+       ORDER BY n.id DESC`
+    )
+    .all(userId) as UnreadNewsCommentNotificationRow[];
+
+  const commentActive = unreadCommentRows.length > 0;
+  const latestCommentNotif = commentActive ? unreadCommentRows[0] : null;
+  const commentActorUsernames = Array.from(
+    new Set(unreadCommentRows.map((row) => row.actor_username))
+  );
+  const unreadPostIds = Array.from(new Set(unreadCommentRows.map((row) => row.post_id)));
+
   return {
     trade_notification: {
       active: tradeActive,
@@ -117,6 +190,16 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
     shop_notification: {
       active: shopActive,
       announcement: shopActive ? latestShopAnnouncement : null,
+    },
+    news_comment_notification: {
+      active: commentActive,
+      unread_count: unreadCommentRows.length,
+      latest_notification_id: latestCommentNotif?.id ?? null,
+      latest_post_id: latestCommentNotif?.post_id ?? null,
+      latest_kind: latestCommentNotif?.kind ?? null,
+      unread_post_ids: unreadPostIds,
+      actor_usernames: commentActorUsernames,
+      message: commentActive ? buildNewsCommentNotificationMessage(unreadCommentRows) : '',
     },
   };
 }
@@ -155,6 +238,31 @@ export function markShopNotificationSeen(db: AppDatabase, userId: number): SiteN
          last_seen_shop_announcement_id = MAX(user_notification_reads.last_seen_shop_announcement_id, excluded.last_seen_shop_announcement_id),
          updated_at = datetime('now')`
     ).run(userId, latestId);
+  }
+
+  return getUserNotifications(db, userId);
+}
+
+export function markNewsCommentsNotificationSeen(
+  db: AppDatabase,
+  userId: number,
+  postId?: number | null
+): SiteNotificationsDTO {
+  if (postId !== undefined && postId !== null) {
+    if (!Number.isInteger(postId) || postId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор поста.');
+    }
+    db.prepare(
+      `UPDATE news_comment_notifications
+       SET is_read = 1, read_at = datetime('now')
+       WHERE recipient_user_id = ? AND post_id = ? AND is_read = 0`
+    ).run(userId, postId);
+  } else {
+    db.prepare(
+      `UPDATE news_comment_notifications
+       SET is_read = 1, read_at = datetime('now')
+       WHERE recipient_user_id = ? AND is_read = 0`
+    ).run(userId);
   }
 
   return getUserNotifications(db, userId);

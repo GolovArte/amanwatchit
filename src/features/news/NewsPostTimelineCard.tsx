@@ -1,6 +1,17 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Eye, Heart, ImagePlus, MessageSquare, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Heart,
+  ImagePlus,
+  MessageSquare,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+} from 'lucide-react';
 import type { NewsPostDTO } from '../../types';
 import { NewsPostComments } from './NewsPostComments';
 
@@ -24,6 +35,9 @@ interface NewsPostTimelineCardProps {
   isConfirmingDelete: boolean;
   isUpdating: boolean;
   isDeleting: boolean;
+  hasUnreadCommentNotif?: boolean;
+  forceOpenComments?: boolean;
+  onCommentsOpened?: (postId: number) => void;
   onToggleLike: (postId: number) => void;
   onTogglePin: (post: NewsPostDTO) => void;
   onStartEdit: (post: NewsPostDTO) => void;
@@ -43,74 +57,134 @@ function NewsTimelineImageGallery({
   onOpenLightbox: (images: string[], index: number) => void;
 }) {
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    setActiveIndex((prev) => (images.length === 0 ? 0 : Math.min(prev, images.length - 1)));
+  }, [images.length]);
 
   if (images.length === 0) return null;
 
-  const renderTile = (url: string, idx: number, extraClass = '') => {
-    const failed = Boolean(failedUrls[url]);
-    return (
-      <button
-        key={`${url}-${idx}`}
-        type="button"
-        onClick={() => onOpenLightbox(images, idx)}
-        className={`group/img relative block w-full overflow-hidden rounded-lg border border-white/[0.08] bg-[#0B0B0E] text-left focus-visible:outline-2 focus-visible:outline-[#D4A853] cursor-pointer ${extraClass}`}
-      >
-        {failed ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 py-10 px-3 text-xs text-[#9A968E] bg-[#101015]">
-            <ImagePlus className="w-4 h-4 text-[#68655F]" />
-            <span>Не удалось загрузить изображение</span>
-          </div>
-        ) : (
-          <img
-            src={url}
-            alt={postTitle ? `${postTitle} — изображение ${idx + 1}` : `Изображение ${idx + 1}`}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setFailedUrls((prev) => ({ ...prev, [url]: true }))}
-            className={`w-full transition-transform duration-300 ease-out group-hover/img:scale-[1.03] ${
-              images.length === 1
-                ? 'max-h-[460px] object-contain bg-[#09090C]'
-                : 'h-full object-cover'
-            }`}
-          />
-        )}
-      </button>
-    );
+  const safeIndex = Math.min(activeIndex, images.length - 1);
+  const currentUrl = images[safeIndex];
+  const currentFailed = Boolean(failedUrls[currentUrl]);
+  const hasMultiple = images.length > 1;
+
+  const handlePrev = (e: React.MouseEvent | React.KeyboardEvent) => {
+    e.stopPropagation();
+    setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
   };
 
-  if (images.length === 1) {
-    return <div className="pt-1">{renderTile(images[0], 0)}</div>;
-  }
+  const handleNext = (e: React.MouseEvent | React.KeyboardEvent) => {
+    e.stopPropagation();
+    setActiveIndex((prev) => (prev + 1) % images.length);
+  };
 
-  if (images.length === 2) {
-    return (
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        {images.map((url, idx) => renderTile(url, idx, 'aspect-[4/3]'))}
-      </div>
-    );
-  }
-
-  if (images.length === 3) {
-    return (
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <div className="col-span-2">{renderTile(images[0], 0, 'aspect-[16/9]')}</div>
-        {renderTile(images[1], 1, 'aspect-[4/3]')}
-        {renderTile(images[2], 2, 'aspect-[4/3]')}
-      </div>
-    );
-  }
-
-  if (images.length === 4) {
-    return (
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        {images.map((url, idx) => renderTile(url, idx, 'aspect-[4/3]'))}
-      </div>
-    );
-  }
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!hasMultiple) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      handlePrev(e);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      handleNext(e);
+    }
+  };
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
-      {images.map((url, idx) => renderTile(url, idx, 'aspect-[4/3]'))}
+    <div className="pt-1 space-y-2.5" onKeyDown={handleKeyDown}>
+      <div className="group/stage relative overflow-hidden rounded-lg border border-white/[0.08] bg-[#09090C]">
+        <button
+          type="button"
+          onClick={() => onOpenLightbox(images, safeIndex)}
+          aria-label={
+            hasMultiple
+              ? `Открыть изображение ${safeIndex + 1} из ${images.length} на весь экран`
+              : 'Открыть изображение на весь экран'
+          }
+          className="group/img relative block w-full overflow-hidden bg-[#09090C] text-left focus-visible:outline-2 focus-visible:outline-[#D4A853] cursor-pointer"
+        >
+          {currentFailed ? (
+            <div className="flex flex-col items-center justify-center gap-1.5 py-14 px-3 text-xs text-[#9A968E] bg-[#101015]">
+              <ImagePlus className="w-5 h-5 text-[#68655F]" />
+              <span>Не удалось загрузить изображение</span>
+            </div>
+          ) : (
+            <img
+              key={`${currentUrl}-${safeIndex}`}
+              src={currentUrl}
+              alt={
+                postTitle
+                  ? `${postTitle} — изображение ${safeIndex + 1}`
+                  : `Изображение ${safeIndex + 1}`
+              }
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setFailedUrls((prev) => ({ ...prev, [currentUrl]: true }))}
+              className="w-full max-h-[460px] object-contain bg-[#09090C] transition-transform duration-300 ease-out group-hover/img:scale-[1.015]"
+            />
+          )}
+        </button>
+
+        {hasMultiple && (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 font-mono text-[11px] font-semibold tabular-nums text-[#F5F3EE] shadow-md"
+            >
+              {safeIndex + 1} / {images.length}
+            </span>
+
+            <button
+              type="button"
+              onClick={handlePrev}
+              aria-label="Предыдущее изображение"
+              title="Предыдущее изображение"
+              className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full border border-white/20 bg-black/70 backdrop-blur-md text-[#F5F3EE] hover:bg-[#D4A853] hover:border-[#D4A853] hover:text-[#0B0B0E] flex items-center justify-center shadow-[0_6px_20px_rgba(0,0,0,0.55)] opacity-0 group-hover/stage:opacity-100 focus-visible:opacity-100 transition-all duration-200 cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNext}
+              aria-label="Следующее изображение"
+              title="Следующее изображение"
+              className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full border border-white/20 bg-black/70 backdrop-blur-md text-[#F5F3EE] hover:bg-[#D4A853] hover:border-[#D4A853] hover:text-[#0B0B0E] flex items-center justify-center shadow-[0_6px_20px_rgba(0,0,0,0.55)] opacity-0 group-hover/stage:opacity-100 focus-visible:opacity-100 transition-all duration-200 cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </>
+        )}
+      </div>
+
+      {hasMultiple && (
+        <div
+          role="tablist"
+          aria-label="Выбор изображения поста"
+          className="flex items-center justify-center flex-wrap gap-2 pt-0.5"
+        >
+          {images.map((url, idx) => {
+            const isSelected = idx === safeIndex;
+            return (
+              <button
+                key={`${url}-capsule-${idx}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-label={`Изображение ${idx + 1} из ${images.length}`}
+                title={`Изображение ${idx + 1} из ${images.length}`}
+                onClick={() => setActiveIndex(idx)}
+                className={`h-2.5 rounded-full transition-all duration-200 focus-visible:outline-2 focus-visible:outline-[#D4A853] focus-visible:outline-offset-2 cursor-pointer ${
+                  isSelected
+                    ? 'w-11 sm:w-12 bg-[#D4A853] border border-[#F5E0B3]/80 shadow-[0_0_14px_rgba(212,168,83,0.65)]'
+                    : 'w-6 sm:w-7 bg-white/25 hover:bg-white/50 border border-white/15'
+                }`}
+              />
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -126,6 +200,9 @@ export function NewsPostTimelineCard({
   isConfirmingDelete,
   isUpdating,
   isDeleting,
+  hasUnreadCommentNotif = false,
+  forceOpenComments = false,
+  onCommentsOpened,
   onToggleLike,
   onTogglePin,
   onStartEdit,
@@ -136,9 +213,15 @@ export function NewsPostTimelineCard({
 }: NewsPostTimelineCardProps) {
   const prefersReducedMotion = useReducedMotion();
   const cardRef = useRef<HTMLElement | null>(null);
-  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(forceOpenComments);
   const { post, formattedDate, formattedTime } = entry;
   const wasEdited = post.updated_at !== post.created_at;
+
+  useEffect(() => {
+    if (forceOpenComments) {
+      setCommentsOpen(true);
+    }
+  }, [forceOpenComments]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     if (prefersReducedMotion || !cardRef.current) return;
@@ -149,6 +232,7 @@ export function NewsPostTimelineCard({
 
   return (
     <motion.article
+      id={`news-post-${post.id}`}
       ref={cardRef}
       layout="position"
       onMouseMove={handleMouseMove}
@@ -330,12 +414,22 @@ export function NewsPostTimelineCard({
 
             <button
               type="button"
-              onClick={() => setCommentsOpen((prev) => !prev)}
+              onClick={() => {
+                setCommentsOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    onCommentsOpened?.(post.id);
+                  }
+                  return next;
+                });
+              }}
               aria-expanded={commentsOpen}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                 commentsOpen
                   ? 'border-[#D4A853]/55 bg-[#D4A853]/12 text-[#F5E0B3] hover:bg-[#D4A853]/18'
-                  : 'border-white/12 bg-[#0B0B0E]/50 text-[#D4D0C8] hover:border-[#D4A853]/45 hover:text-[#F5F3EE]'
+                  : hasUnreadCommentNotif
+                    ? 'border-[#34D399]/60 bg-[#10B981]/14 text-[#A7F3D0] hover:bg-[#10B981]/22'
+                    : 'border-white/12 bg-[#0B0B0E]/50 text-[#D4D0C8] hover:border-[#D4A853]/45 hover:text-[#F5F3EE]'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5 shrink-0" />
@@ -344,6 +438,12 @@ export function NewsPostTimelineCard({
                 <span className="font-mono tabular-nums font-semibold">
                   {post.comments_count}
                 </span>
+              )}
+              {hasUnreadCommentNotif && !commentsOpen && (
+                <span
+                  aria-label="Новые комментарии"
+                  className="w-2 h-2 rounded-full bg-[#34D399] shadow-[0_0_8px_rgba(52,211,153,0.9)] shrink-0"
+                />
               )}
             </button>
           </div>

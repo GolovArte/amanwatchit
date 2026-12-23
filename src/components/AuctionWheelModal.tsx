@@ -215,14 +215,52 @@ export function AuctionWheelModal({
   const isFinal = Boolean(activeSpinResult && isFinalSpinResult(activeSpinResult));
   const isReadyToLaunch = !activeSpinResult && !isBusy;
 
-  // Remaining lots after an elimination round finishes (for preview & next round)
-  const remainingAfterElimination = useMemo(() => {
+  // Remaining lots after an elimination round finishes, with freshly recomputed
+  // next-round elimination weights `(W - w_i)` and exact surviving win chances `(w_i / W)`
+  const remainingAfterElimination = useMemo<WheelSectorInput[]>(() => {
     if (!activeSpinResult || isFinalSpinResult(activeSpinResult)) return [];
     const eliminatedId = activeSpinResult.eliminated_lot_id;
-    return activeSpinResult.result_payload.sectors.filter(
+    const survivors = activeSpinResult.result_payload.sectors.filter(
       (sector) => sector.lot_id !== eliminatedId
     );
-  }, [activeSpinResult]);
+    if (survivors.length === 0) return [];
+
+    const totalSurvivingEffective = survivors.reduce(
+      (sum, s) => sum + Math.max(1, Math.round(s.effective_weight)),
+      0
+    );
+
+    if (!isEliminationMode || survivors.length === 1) {
+      return survivors.map((s) => {
+        const w = Math.max(1, Math.round(s.effective_weight));
+        const prob = totalSurvivingEffective > 0 ? w / totalSurvivingEffective : 0;
+        return {
+          lot_id: s.lot_id,
+          title_name: s.title_name,
+          effective_weight: w,
+          lot_effective_weight: w,
+          probability: prob,
+          win_probability: prob,
+        };
+      });
+    }
+
+    const withNextWeights = survivors.map((s) => {
+      const w = Math.max(1, Math.round(s.effective_weight));
+      const nextWheelWeight = Math.max(1, totalSurvivingEffective - w);
+      return { sector: s, w, nextWheelWeight };
+    });
+    const totalNextWheelWeight = withNextWeights.reduce((sum, x) => sum + x.nextWheelWeight, 0);
+
+    return withNextWeights.map(({ sector, w, nextWheelWeight }) => ({
+      lot_id: sector.lot_id,
+      title_name: sector.title_name,
+      effective_weight: nextWheelWeight,
+      lot_effective_weight: w,
+      probability: totalNextWheelWeight > 0 ? nextWheelWeight / totalNextWheelWeight : 0,
+      win_probability: totalSurvivingEffective > 0 ? w / totalSurvivingEffective : 0,
+    }));
+  }, [activeSpinResult, isEliminationMode]);
 
   const isPreparingNextRound =
     (isRequestingSpin || isGodzillaWindingUp || isWaitingForNewSpin) &&
@@ -232,20 +270,25 @@ export function AuctionWheelModal({
   // Sectors rendered on the wheel without leaking the next spin before it resolves
   const displaySectors = useMemo<WheelSectorInput[]>(() => {
     if (isPreparingNextRound && remainingAfterElimination.length > 0) {
-      return remainingAfterElimination.map((s) => ({
-        lot_id: s.lot_id,
-        title_name: s.title_name,
-        effective_weight: s.wheel_weight ?? s.effective_weight,
-        probability: s.probability,
-      }));
+      return remainingAfterElimination;
     }
     if (wheelAutoSpinResult?.result_payload?.sectors?.length) {
-      return wheelAutoSpinResult.result_payload.sectors.map((s) => ({
-        lot_id: s.lot_id,
-        title_name: s.title_name,
-        effective_weight: s.wheel_weight ?? s.effective_weight,
-        probability: s.probability,
-      }));
+      const rawSectors = wheelAutoSpinResult.result_payload.sectors;
+      const totalEffective = rawSectors.reduce(
+        (sum, s) => sum + Math.max(1, Math.round(s.effective_weight)),
+        0
+      );
+      return rawSectors.map((s) => {
+        const w = Math.max(1, Math.round(s.effective_weight));
+        return {
+          lot_id: s.lot_id,
+          title_name: s.title_name,
+          effective_weight: s.wheel_weight ?? s.effective_weight,
+          lot_effective_weight: w,
+          probability: s.probability,
+          win_probability: totalEffective > 0 ? w / totalEffective : s.probability,
+        };
+      });
     }
     return sectors;
   }, [isPreparingNextRound, remainingAfterElimination, wheelAutoSpinResult, sectors]);
@@ -271,6 +314,14 @@ export function AuctionWheelModal({
   ).toFixed(1);
   const winnerChancePct = (
     (activeSpinResult?.result_payload?.winner?.probability ?? 0) * 100
+  ).toFixed(1);
+  const winnerInitialChancePct = (
+    ((activeSpinResult && isFinalSpinResult(activeSpinResult)
+      ? activeSpinResult.winner_initial_probability ??
+        activeSpinResult.result_payload.winner_initial_probability
+      : null) ??
+      activeSpinResult?.result_payload?.winner?.probability ??
+      0) * 100
   ).toFixed(1);
 
   const renderDurationInput = (labelText: string) => (
@@ -413,7 +464,7 @@ export function AuctionWheelModal({
                 maxWidthClassName="max-w-[560px]"
                 replayTrigger={replayTrigger}
                 isRequestingSpin={isRequestingSpin || isGodzillaWindingUp}
-                autoSpinResult={wheelAutoSpinResult}
+                autoSpinResult={isPreparingNextRound ? null : wheelAutoSpinResult}
                 spinDurationSec={spinDurationSec}
                 auctionType={effectiveAuctionType}
                 onAnimationStateChange={handleWheelAnimationStateChange}
@@ -443,12 +494,19 @@ export function AuctionWheelModal({
                 </div>
 
                 <div className="border-t border-white/[0.08] pt-3">
-                  <div className="flex items-center justify-between text-[11px] text-[#9A968E] mb-2">
+                  <div className="flex items-center justify-between text-[11px] text-[#9A968E] mb-1">
                     <span>
                       {isEliminationMode ? 'Участники на колесе' : 'Лоты в розыгрыше'} ({displaySectors.length})
                     </span>
-                    <span>{auctionMode.sectorShareLabel}</span>
+                    <span>
+                      {isEliminationMode ? 'Выбыв. / Победа' : auctionMode.sectorShareLabel}
+                    </span>
                   </div>
+                  {isEliminationMode && (
+                    <p className="text-[10px] text-[#68655F] mb-2 leading-snug">
+                      Сектор колеса = шанс выбыть в этом раунде · итог. шанс победы равен доле е-баллов
+                    </p>
+                  )}
                   <div className="max-h-56 overflow-y-auto pr-1 space-y-1.5">
                     {displaySectors.map((sector) => (
                       <div
@@ -456,12 +514,18 @@ export function AuctionWheelModal({
                         className="px-3 py-2 rounded-lg border border-white/[0.08] bg-[#1C1C24] flex items-center justify-between gap-2 text-xs"
                       >
                         <span className="text-[#F5F3EE] truncate">{sector.title_name}</span>
-                        <span
-                          className={`font-mono tabular-nums shrink-0 ${
-                            isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
-                          }`}
-                        >
-                          {(sector.probability * 100).toFixed(1)}%
+                        <span className="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                          <span className={isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'}>
+                            {(sector.probability * 100).toFixed(1)}%
+                          </span>
+                          {isEliminationMode && sector.win_probability !== undefined && (
+                            <span
+                              title="Текущий итоговый шанс победы в аукционе"
+                              className="text-[11px] text-[#D4A853]/90"
+                            >
+                              · {(sector.win_probability * 100).toFixed(1)}%
+                            </span>
+                          )}
                         </span>
                       </div>
                     ))}
@@ -510,9 +574,19 @@ export function AuctionWheelModal({
                 </div>
 
                 <div className="border-t border-white/[0.07] pt-3">
-                  <p className="text-[11px] font-medium text-[#9A968E] mb-2">
-                    {isEliminationMode ? 'Участники на колесе' : 'Лоты в розыгрыше'} ({displaySectors.length})
-                  </p>
+                  <div className="flex items-center justify-between text-[11px] font-medium text-[#9A968E] mb-1">
+                    <span>
+                      {isEliminationMode ? 'Участники на колесе' : 'Лоты в розыгрыше'} ({displaySectors.length})
+                    </span>
+                    <span>
+                      {isEliminationMode ? 'Выбыв. / Победа' : auctionMode.sectorShareLabel}
+                    </span>
+                  </div>
+                  {isEliminationMode && (
+                    <p className="text-[10px] text-[#68655F] mb-2 leading-snug">
+                      Сектор колеса = шанс выбыть в этом раунде · итог. шанс победы равен доле е-баллов
+                    </p>
+                  )}
                   <div className="max-h-64 overflow-y-auto pr-1 space-y-1.5">
                     {displaySectors.map((sector) => (
                       <div
@@ -520,12 +594,18 @@ export function AuctionWheelModal({
                         className="px-3 py-2 rounded-lg border border-white/[0.08] bg-[#1C1C24] flex items-center justify-between gap-2 text-xs"
                       >
                         <span className="text-[#F5F3EE] truncate">{sector.title_name}</span>
-                        <span
-                          className={`font-mono tabular-nums shrink-0 ${
-                            isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'
-                          }`}
-                        >
-                          {(sector.probability * 100).toFixed(1)}%
+                        <span className="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                          <span className={isEliminationMode ? 'text-[#FCA5A5]' : 'text-[#D4A853]'}>
+                            {(sector.probability * 100).toFixed(1)}%
+                          </span>
+                          {isEliminationMode && sector.win_probability !== undefined && (
+                            <span
+                              title="Текущий итоговый шанс победы в аукционе"
+                              className="text-[11px] text-[#D4A853]/90"
+                            >
+                              · {(sector.win_probability * 100).toFixed(1)}%
+                            </span>
+                          )}
                         </span>
                       </div>
                     ))}
@@ -570,9 +650,10 @@ export function AuctionWheelModal({
 
                 {remainingAfterElimination.length > 0 && (
                   <div className="border-t border-white/[0.08] pt-3">
-                    <p className="text-[11px] text-[#9A968E] mb-2">
-                      Продолжают борьбу ({remainingAfterElimination.length})
-                    </p>
+                    <div className="flex items-center justify-between text-[11px] text-[#9A968E] mb-2">
+                      <span>Продолжают борьбу ({remainingAfterElimination.length})</span>
+                      {isEliminationMode && <span>След. выбыв. / Победа</span>}
+                    </div>
                     <div className="max-h-36 overflow-y-auto pr-1 space-y-1">
                       {remainingAfterElimination.map((sector, idx) => (
                         <div
@@ -583,6 +664,18 @@ export function AuctionWheelModal({
                             <span className="font-mono text-[#68655F] mr-1.5">#{idx + 1}</span>
                             {sector.title_name}
                           </span>
+                          {isEliminationMode && (
+                            <span className="font-mono tabular-nums text-[11px] shrink-0 flex items-center gap-1.5">
+                              <span className="text-[#FCA5A5]">
+                                {(sector.probability * 100).toFixed(1)}%
+                              </span>
+                              {sector.win_probability !== undefined && (
+                                <span className="text-[#D4A853]/90">
+                                  · {(sector.win_probability * 100).toFixed(1)}%
+                                </span>
+                              )}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -646,9 +739,14 @@ export function AuctionWheelModal({
                         {' '}
                         · Раундов:{' '}
                         <span className="font-mono tabular-nums text-[#D4A853]">
-                          {activeSpinResult.result_payload.rounds_count ??
+                          {activeSpinResult.rounds_count ??
+                            activeSpinResult.result_payload.rounds_count ??
                             activeSpinResult.round_number ??
                             1}
+                        </span>
+                        {' '}· Шанс на старте{' '}
+                        <span className="font-mono tabular-nums text-[#D4A853]">
+                          {winnerInitialChancePct}%
                         </span>
                       </>
                     ) : (
@@ -665,19 +763,20 @@ export function AuctionWheelModal({
                     {activeSpinResult.winner_title_name ?? 'Победитель'}
                   </h3>
                   <p className="mt-1.5 text-xs text-[#9A968E]">
-                    Эффективный вес:{' '}
+                    {activeSpinResult.auction_type === 'elimination'
+                      ? 'Вес на старте аукциона: '
+                      : 'Эффективный вес: '}
                     <span className="font-mono tabular-nums text-[#F5F3EE]">
                       {activeSpinResult.result_payload.winner?.effective_weight ?? 0}
+                    </span>{' '}
+                    из{' '}
+                    <span className="font-mono tabular-nums text-[#F5F3EE]">
+                      {activeSpinResult.auction_type === 'elimination'
+                        ? (activeSpinResult.initial_total_weight ??
+                            activeSpinResult.result_payload.initial_total_weight ??
+                            activeSpinResult.total_weight)
+                        : activeSpinResult.total_weight}
                     </span>
-                    {activeSpinResult.auction_type !== 'elimination' && (
-                      <>
-                        {' '}
-                        из{' '}
-                        <span className="font-mono tabular-nums text-[#F5F3EE]">
-                          {activeSpinResult.total_weight}
-                        </span>
-                      </>
-                    )}
                   </p>
                 </div>
 

@@ -26,6 +26,8 @@ export interface DenWallPlacementDTO {
   item_description: string;
   icon_key: string;
   icon_url: string | null;
+  custom_image_url: string | null;
+  supports_custom_image: boolean;
   x_percent: number;
   y_percent: number;
   width_percent: number;
@@ -41,8 +43,16 @@ export interface DenWallAvailableItemDTO {
   description: string;
   icon_key: string;
   icon_url: string | null;
+  supports_custom_image: boolean;
   owned_quantity: number;
   placed_count: number;
+}
+
+export interface DenCustomImageUploadResponseDTO {
+  id: string;
+  url: string;
+  content_type: string;
+  size_bytes: number;
 }
 
 export interface DenSettingsDTO {

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CornerDownRight, Loader2, MessageSquare, Send, Trash2, X } from 'lucide-react';
+import { CornerDownRight, Heart, Loader2, MessageSquare, Send, Trash2, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
@@ -112,6 +112,19 @@ export function NewsPostComments({ postId }: NewsPostCommentsProps) {
     },
   });
 
+  const likeCommentMutation = useMutation({
+    mutationFn: (commentId: number) => api.toggleNewsPostCommentLike(postId, commentId),
+    onSuccess: (res) => {
+      queryClient.setQueryData<NewsPostCommentDTO[]>(['news-post-comments', postId], (prev) =>
+        prev ? prev.map((c) => (c.id === res.comment.id ? res.comment : c)) : prev
+      );
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.detail : 'Не удалось обновить лайк комментария.';
+      notify(msg, 'error');
+    },
+  });
+
   const commentTree = useMemo(
     () => buildCommentTree(commentsQuery.data ?? []),
     [commentsQuery.data]
@@ -207,7 +220,35 @@ export function NewsPostComments({ postId }: NewsPostCommentsProps) {
             {comment.body}
           </p>
 
-          <div className="pt-0.5">
+          <div className="pt-0.5 flex items-center gap-3">
+            <button
+              type="button"
+              disabled={
+                likeCommentMutation.isPending && likeCommentMutation.variables === comment.id
+              }
+              onClick={() => likeCommentMutation.mutate(comment.id)}
+              aria-pressed={comment.liked_by_me}
+              aria-label={
+                comment.liked_by_me ? 'Убрать лайк с комментария' : 'Поставить лайк комментарию'
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                comment.liked_by_me
+                  ? 'border-[#FB7185]/45 bg-[#FB7185]/12 text-[#FDA4AF] hover:bg-[#FB7185]/18'
+                  : 'border-white/10 bg-[#141419]/60 text-[#9A968E] hover:border-[#FB7185]/45 hover:text-[#FDA4AF]'
+              }`}
+            >
+              <Heart
+                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                  comment.liked_by_me ? 'fill-[#FB7185] text-[#FB7185] scale-105' : ''
+                }`}
+              />
+              {comment.likes_count > 0 && (
+                <span className="font-mono tabular-nums font-semibold">
+                  {comment.likes_count}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => {

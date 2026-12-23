@@ -41,6 +41,8 @@ export interface WheelSectorInput {
   title_name: string;
   effective_weight: number;
   probability: number;
+  win_probability?: number;
+  lot_effective_weight?: number;
   start_angle?: number;
   end_angle?: number;
 }
@@ -804,7 +806,19 @@ export function WheelCanvas({
                       {' '}
                       · Раундов:{' '}
                       <span className="font-mono tabular-nums text-[#D4A853]">
-                        {modalSpin.result_payload.rounds_count ?? modalSpin.round_number ?? 1}
+                        {modalSpin.rounds_count ??
+                          modalSpin.result_payload.rounds_count ??
+                          modalSpin.round_number ??
+                          1}
+                      </span>
+                      {' '}· Шанс на старте{' '}
+                      <span className="font-mono tabular-nums text-[#D4A853]">
+                        {(
+                          (modalSpin.winner_initial_probability ??
+                            modalSpin.result_payload.winner_initial_probability ??
+                            modalSpin.result_payload.winner.probability) * 100
+                        ).toFixed(1)}
+                        %
                       </span>
                     </>
                   ) : (
@@ -824,19 +838,20 @@ export function WheelCanvas({
                   {modalSpin.winner_title_name}
                 </h3>
                 <p className="mt-2 text-xs text-[#9A968E]">
-                  Эффективный вес:{' '}
+                  {modalSpin.auction_type === 'elimination'
+                    ? 'Вес на старте аукциона: '
+                    : 'Эффективный вес: '}
                   <span className="font-mono tabular-nums text-[#F5F3EE]">
                     {modalSpin.result_payload.winner.effective_weight}
+                  </span>{' '}
+                  из{' '}
+                  <span className="font-mono tabular-nums text-[#F5F3EE]">
+                    {modalSpin.auction_type === 'elimination'
+                      ? (modalSpin.initial_total_weight ??
+                          modalSpin.result_payload.initial_total_weight ??
+                          modalSpin.total_weight)
+                      : modalSpin.total_weight}
                   </span>
-                  {modalSpin.auction_type !== 'elimination' && (
-                    <>
-                      {' '}
-                      из{' '}
-                      <span className="font-mono tabular-nums text-[#F5F3EE]">
-                        {modalSpin.total_weight}
-                      </span>
-                    </>
-                  )}
                 </p>
 
                 <div className="mt-5 w-full p-3 rounded-lg bg-[#0B0B0E] border border-white/[0.08] text-left">

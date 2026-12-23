@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -31,6 +31,7 @@ import {
   type WheelSectorInput,
 } from '../../components/WheelCanvas';
 import { AuctionWheelModal } from '../../components/AuctionWheelModal';
+import { EliminationHistoryList } from '../../components/EliminationHistoryList';
 import {
   AuctionShatterTransition,
   type ShatterOrigin,
@@ -75,6 +76,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   } | null>(null);
   const [showCompletedAuctions, setShowCompletedAuctions] = useState(false);
   const [showSpinHistory, setShowSpinHistory] = useState(false);
+  const [expandedSpinHistoryIds, setExpandedSpinHistoryIds] = useState<Record<number, boolean>>({});
   const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
     String(readSavedSpinDurationSec())
   );
@@ -337,7 +339,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         lot_id: lot.id,
         title_name: lot.title.name,
         effective_weight: lot.wheel_weight ?? lot.effective_weight,
+        lot_effective_weight: lot.effective_weight,
         probability: lot.wheel_probability ?? lot.probability,
+        win_probability: lot.probability,
       })),
     [survivingLots]
   );
@@ -817,8 +821,12 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                             </span>
                           ) : (
                             <div
-                              title={auctionMode.sectorShareLabel}
-                              className="hidden sm:flex sm:order-2 flex-col items-end w-16 shrink-0"
+                              title={
+                                isEliminationMode
+                                  ? `Шанс выбыть в этом раунде: ${displayShare.toFixed(1)}% · Итоговый шанс победы: ${(lot.probability * 100).toFixed(1)}%`
+                                  : auctionMode.sectorShareLabel
+                              }
+                              className="hidden sm:flex sm:order-2 flex-col items-end w-20 shrink-0"
                             >
                               <span
                                 className={`font-mono text-xs font-semibold tabular-nums ${
@@ -827,8 +835,10 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                               >
                                 {displayShare.toFixed(1)}%
                               </span>
-                              <span className="text-[10px] text-[#68655F] leading-none">
-                                {isEliminationMode ? 'выбыв.' : 'победа'}
+                              <span className="text-[10px] font-mono tabular-nums text-[#68655F] leading-none">
+                                {isEliminationMode
+                                  ? `поб. ${(lot.probability * 100).toFixed(1)}%`
+                                  : 'победа'}
                               </span>
                             </div>
                           )}
@@ -1118,18 +1128,32 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                         </h4>
                         <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#9A968E]">
                           <span>
-                            Лотов:{' '}
+                            Лотов на старте:{' '}
                             <strong className="font-mono tabular-nums text-[#F5F3EE]">
                               {auction.lots_count}
                             </strong>
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            Вес:{' '}
+                            Вес на старте:{' '}
                             <strong className="font-mono tabular-nums text-[#D4A853]">
                               {auction.total_effective_weight}
                             </strong>
                           </span>
+                          {auction.auction_type === 'elimination' && auction.spin && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Раундов:{' '}
+                                <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                                  {auction.spin.rounds_count ??
+                                    auction.spin.result_payload.rounds_count ??
+                                    auction.spin.round_number ??
+                                    1}
+                                </strong>
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -1139,6 +1163,11 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                             <Trophy className="w-4 h-4 text-[#D4A853] shrink-0" />
                             <span className="truncate">
                               Победитель: <strong>{auction.spin.winner_title_name}</strong>
+                              {auction.spin.winner_initial_probability !== undefined && (
+                                <span className="ml-1.5 font-mono text-[11px] text-[#D4A853]">
+                                  ({(auction.spin.winner_initial_probability * 100).toFixed(1)}%)
+                                </span>
+                              )}
                             </span>
                           </div>
                         ) : (
@@ -1196,51 +1225,127 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                     <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">
                       <th className="py-3 px-4 font-medium">Аукцион</th>
                       <th className="py-3 px-4 font-medium">Победитель</th>
-                      <th className="py-3 px-4 font-medium text-right">Вес / Шанс</th>
+                      <th className="py-3 px-4 font-medium text-right">Статистика на старте</th>
                       <th className="py-3 px-4 font-medium">Запустил</th>
                       <th className="py-3 px-4 font-medium text-right">Дата</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.06]">
-                    {spins.map((spin) => (
-                      <tr key={spin.id} className="hover:bg-white/[0.02]">
-                        <td className="py-3.5 px-4">
-                          <Link
-                            to={`/auction/${spin.auction_id}`}
-                            className="font-medium text-[#F5F3EE] hover:text-[#D4A853]"
-                          >
-                            {spin.auction_name ?? `Аукцион #${spin.auction_id}`}
-                          </Link>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span className="font-semibold text-[#D4A853]">
-                            {spin.winner_title_name}
-                          </span>
-                          <span className="ml-2 text-xs text-[#9A968E]">
-                            {CATEGORY_LABELS[spin.winner_category]}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#F5F3EE]">
-                          {spin.auction_type === 'elimination' ? (
-                            <>
-                              вес {spin.result_payload.winner.effective_weight} ·{' '}
-                              {spin.result_payload.rounds_count ?? spin.round_number ?? 1} р.
-                            </>
-                          ) : (
-                            <>
-                              {spin.result_payload.winner.effective_weight}/{spin.total_weight} (
-                              {(spin.result_payload.winner.probability * 100).toFixed(1)}%)
-                            </>
+                    {spins.map((spin) => {
+                      const isElim = spin.auction_type === 'elimination';
+                      const initialTotalWeight =
+                        spin.initial_total_weight ??
+                        spin.result_payload.initial_total_weight ??
+                        spin.total_weight;
+                      const initialLotsCount =
+                        spin.initial_lots_count ??
+                        spin.result_payload.initial_lots_count ??
+                        spin.result_payload.sectors.length;
+                      const winnerInitProb =
+                        spin.winner_initial_probability ??
+                        spin.result_payload.winner_initial_probability ??
+                        (initialTotalWeight > 0
+                          ? spin.result_payload.winner.effective_weight / initialTotalWeight
+                          : spin.result_payload.winner.probability);
+                      const elimHistory = spin.elimination_history ?? [];
+                      const isExpanded = Boolean(expandedSpinHistoryIds[spin.id]);
+
+                      return (
+                        <React.Fragment key={spin.id}>
+                          <tr className="hover:bg-white/[0.02]">
+                            <td className="py-3.5 px-4">
+                              <div className="flex flex-col gap-1">
+                                <Link
+                                  to={`/auction/${spin.auction_id}`}
+                                  className="font-medium text-[#F5F3EE] hover:text-[#D4A853]"
+                                >
+                                  {spin.auction_name ?? `Аукцион #${spin.auction_id}`}
+                                </Link>
+                                {isElim && elimHistory.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSpinHistoryIds((prev) => ({
+                                        ...prev,
+                                        [spin.id]: !prev[spin.id],
+                                      }))
+                                    }
+                                    className="self-start inline-flex items-center gap-1 text-[11px] font-medium text-[#FCA5A5] hover:text-[#F87171] transition-colors cursor-pointer"
+                                  >
+                                    <Flame className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {isExpanded
+                                        ? 'Скрыть выбывание'
+                                        : `Порядок выбывания (${elimHistory.length})`}
+                                    </span>
+                                    <ChevronDown
+                                      className={`w-3 h-3 transition-transform ${
+                                        isExpanded ? 'rotate-180' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span className="font-semibold text-[#D4A853]">
+                                {spin.winner_title_name}
+                              </span>
+                              <span className="ml-2 text-xs text-[#9A968E]">
+                                {CATEGORY_LABELS[spin.winner_category]}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#F5F3EE]">
+                              <div>
+                                {spin.result_payload.winner.effective_weight}/{initialTotalWeight} (
+                                <span className="text-[#D4A853]">
+                                  {(winnerInitProb * 100).toFixed(1)}%
+                                </span>
+                                )
+                              </div>
+                              {isElim && (
+                                <div className="text-[11px] text-[#9A968E]">
+                                  {initialLotsCount} лотов ·{' '}
+                                  {spin.rounds_count ??
+                                    spin.result_payload.rounds_count ??
+                                    spin.round_number ??
+                                    1}{' '}
+                                  р.
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-xs text-[#9A968E]">
+                              {spin.created_by_admin_username}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
+                              {new Date(`${spin.created_at}Z`).toLocaleString('ru-RU')}
+                            </td>
+                          </tr>
+                          {isElim && isExpanded && elimHistory.length > 0 && (
+                            <tr className="bg-[#141419]/60">
+                              <td colSpan={5} className="px-4 py-3">
+                                <div className="space-y-2">
+                                  <p className="text-[11px] font-semibold text-[#9A968E]">
+                                    Кто за кем выбывал · статистика весов на начало аукциона (всего вес{' '}
+                                    <span className="font-mono text-[#D4A853]">
+                                      {initialTotalWeight}
+                                    </span>
+                                    )
+                                  </p>
+                                  <EliminationHistoryList
+                                    entries={elimHistory}
+                                    winnerName={spin.winner_title_name}
+                                    winnerWeight={spin.result_payload.winner.effective_weight}
+                                    winnerInitialProbability={winnerInitProb}
+                                    compact
+                                  />
+                                </div>
+                              </td>
+                            </tr>
                           )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-[#9A968E]">
-                          {spin.created_by_admin_username}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                          {new Date(`${spin.created_at}Z`).toLocaleString('ru-RU')}
-                        </td>
-                      </tr>
-                    ))}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

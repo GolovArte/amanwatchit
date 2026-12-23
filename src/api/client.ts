@@ -9,10 +9,13 @@ import type {
   CalendarSourceKind,
   CastleBlackjackAction,
   CastleBlackjackResponseDTO,
+  CastleDicePokerResponseDTO,
+  CastleSlotsResponseDTO,
   CatalogItemDTO,
   ClaimPassiveBonusResponseDTO,
   CoinTransactionDTO,
   ComicVineSearchResultDTO,
+  DenCustomImageUploadResponseDTO,
   DenFrameStyle,
   DenPlayerSummaryDTO,
   DenRoomViewDTO,
@@ -29,6 +32,7 @@ import type {
   InventoryUserSummaryDTO,
   ItemTradeDTO,
   LotBetDTO,
+  LuckyBetStatsDTO,
   MangaDexSearchResultDTO,
   MarkNewsViewsResponseDTO,
   MiniGameConfigDTO,
@@ -50,6 +54,7 @@ import type {
   ShopCraftExecuteResponseDTO,
   ShopCraftIngredientInput,
   ShopCraftRecipeDTO,
+  ShopImageUploadResponseDTO,
   ShopItemCategory,
   ShopItemDTO,
   ShopItemEffectType,
@@ -65,6 +70,7 @@ import type {
   TitleCategory,
   TitleRequestDTO,
   TmdbSearchResultDTO,
+  ToggleNewsCommentLikeResponseDTO,
   ToggleNewsLikeResponseDTO,
   TradePartnerDTO,
   UserDTO,
@@ -328,6 +334,10 @@ export const api = {
     }
     const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson<CatalogItemDTO[]>(`/catalog${qs}`);
+  },
+
+  getLuckyBetStats(): Promise<LuckyBetStatsDTO> {
+    return requestJson<LuckyBetStatsDTO>('/catalog/lucky-stats');
   },
 
   addCatalogItem(payload: {
@@ -935,6 +945,7 @@ export const api = {
     daily_passive_bonus?: number;
     tradable?: boolean;
     wall_mountable?: boolean;
+    custom_wall_image?: boolean;
     eldoria_reward?: boolean;
     effect_type?: ShopItemEffectType;
     effect_payload?: Record<string, unknown>;
@@ -962,6 +973,7 @@ export const api = {
       daily_passive_bonus?: number;
       tradable?: boolean;
       wall_mountable?: boolean;
+      custom_wall_image?: boolean;
       eldoria_reward?: boolean;
       effect_type?: ShopItemEffectType;
       effect_payload?: Record<string, unknown>;
@@ -971,6 +983,47 @@ export const api = {
       method: 'PATCH',
       body: updates,
     });
+  },
+
+  async uploadAdminShopImage(file: File): Promise<ShopImageUploadResponseDTO> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/admin/shop/images`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: file,
+        credentials: 'include',
+      });
+    } catch {
+      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    let parsed: unknown = null;
+    if (contentType.includes('application/json')) {
+      try {
+        parsed = await response.json();
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        parsed &&
+        typeof parsed === 'object' &&
+        'detail' in parsed &&
+        typeof (parsed as { detail?: unknown }).detail === 'string'
+          ? (parsed as { detail: string }).detail
+          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
+      throw new ApiError(response.status, detail);
+    }
+
+    return parsed as ShopImageUploadResponseDTO;
   },
 
   listShopCraftRecipes(): Promise<ShopCraftRecipeDTO[]> {
@@ -1037,6 +1090,13 @@ export const api = {
     });
   },
 
+  markNewsCommentsNotificationSeen(postId?: number): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications/news-comments/seen', {
+      method: 'POST',
+      body: postId !== undefined ? { post_id: postId } : {},
+    });
+  },
+
   getAdminShopAnnouncement(): Promise<{ announcement: ShopAnnouncementDTO | null }> {
     return requestJson<{ announcement: ShopAnnouncementDTO | null }>('/admin/notifications/shop');
   },
@@ -1072,6 +1132,7 @@ export const api = {
     y_percent?: number;
     width_percent?: number;
     frame_style?: DenFrameStyle;
+    custom_image_url?: string | null;
   }): Promise<DenStateDTO> {
     return requestJson<DenStateDTO>('/den/wall', {
       method: 'POST',
@@ -1087,6 +1148,7 @@ export const api = {
       width_percent?: number;
       frame_style?: DenFrameStyle;
       bring_to_front?: boolean;
+      custom_image_url?: string | null;
     }
   ): Promise<DenStateDTO> {
     return requestJson<DenStateDTO>(`/den/wall/${placementId}`, {
@@ -1105,6 +1167,47 @@ export const api = {
     return requestJson<DenStateDTO>('/den/wall/expand', {
       method: 'POST',
     });
+  },
+
+  async uploadDenImage(file: File): Promise<DenCustomImageUploadResponseDTO> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/den/images`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: file,
+        credentials: 'include',
+      });
+    } catch {
+      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    let parsed: unknown = null;
+    if (contentType.includes('application/json')) {
+      try {
+        parsed = await response.json();
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        parsed &&
+        typeof parsed === 'object' &&
+        'detail' in parsed &&
+        typeof (parsed as { detail?: unknown }).detail === 'string'
+          ? (parsed as { detail: string }).detail
+          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
+      throw new ApiError(response.status, detail);
+    }
+
+    return parsed as DenCustomImageUploadResponseDTO;
   },
 
   getAdminDenSettings(): Promise<DenSettingsDTO> {
@@ -1218,6 +1321,35 @@ export const api = {
     return requestJson<CastleBlackjackResponseDTO>('/idle-rpg/castle/blackjack/action', {
       method: 'POST',
       body: { action },
+    });
+  },
+
+  getCastleSlotsState(): Promise<CastleSlotsResponseDTO> {
+    return requestJson<CastleSlotsResponseDTO>('/idle-rpg/castle/slots/state');
+  },
+
+  spinCastleSlots(bet: number): Promise<CastleSlotsResponseDTO> {
+    return requestJson<CastleSlotsResponseDTO>('/idle-rpg/castle/slots/spin', {
+      method: 'POST',
+      body: { bet },
+    });
+  },
+
+  getCastleDicePokerState(): Promise<CastleDicePokerResponseDTO> {
+    return requestJson<CastleDicePokerResponseDTO>('/idle-rpg/castle/dice-poker/state');
+  },
+
+  startCastleDicePoker(bet: number): Promise<CastleDicePokerResponseDTO> {
+    return requestJson<CastleDicePokerResponseDTO>('/idle-rpg/castle/dice-poker/start', {
+      method: 'POST',
+      body: { bet },
+    });
+  },
+
+  rerollCastleDicePoker(reroll_indices: number[]): Promise<CastleDicePokerResponseDTO> {
+    return requestJson<CastleDicePokerResponseDTO>('/idle-rpg/castle/dice-poker/reroll', {
+      method: 'POST',
+      body: { reroll_indices },
     });
   },
 
@@ -1525,6 +1657,18 @@ export const api = {
       {
         method: 'POST',
         body: payload,
+      }
+    );
+  },
+
+  toggleNewsPostCommentLike(
+    postId: number,
+    commentId: number
+  ): Promise<ToggleNewsCommentLikeResponseDTO> {
+    return requestJson<ToggleNewsCommentLikeResponseDTO>(
+      `/news/${postId}/comments/${commentId}/like`,
+      {
+        method: 'POST',
       }
     );
   },

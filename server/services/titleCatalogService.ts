@@ -1,12 +1,15 @@
 import { randomInt } from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
 import {
+  LUCKY_MULTIPLIERS,
   LUCKY_TOTAL_WEIGHT,
   pickWeightedLuckyMultiplier,
   type CatalogItemDTO,
   type CatalogStatus,
   type LotBetDTO,
+  type LuckyBetMultiplierStatDTO,
   type LuckyBetRollDTO,
+  type LuckyBetStatsDTO,
   type LuckyMultiplier,
   type PlaceBetResponseDTO,
   type RequestStatus,
@@ -1605,5 +1608,67 @@ export function refundCatalogItemBets(
   return {
     ...summary,
     catalog_item: getCatalogItemById(db, catalogItemId, null),
+  };
+}
+
+/**
+ * Aggregates global statistics for all lucky bets (`is_lucky = 1`):
+ * total staked e-points, total effective e-points added to lots, total count,
+ * and breakdown of how many times each multiplier rolled.
+ */
+export function getLuckyBetStats(db: AppDatabase): LuckyBetStatsDTO {
+  const totalsRow = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total_bets,
+         COALESCE(SUM(COALESCE(staked_amount, amount)), 0) AS total_staked,
+         COALESCE(SUM(amount), 0) AS total_effective
+       FROM lot_bets
+       WHERE is_lucky = 1`
+    )
+    .get() as {
+    total_bets: number;
+    total_staked: number;
+    total_effective: number;
+  };
+
+  const multiplierRows = db
+    .prepare(
+      `SELECT
+         luck_multiplier,
+         COUNT(*) AS count,
+         COALESCE(SUM(COALESCE(staked_amount, amount)), 0) AS staked_sum,
+         COALESCE(SUM(amount), 0) AS effective_sum
+       FROM lot_bets
+       WHERE is_lucky = 1 AND luck_multiplier IS NOT NULL
+       GROUP BY luck_multiplier`
+    )
+    .all() as Array<{
+    luck_multiplier: number;
+    count: number;
+    staked_sum: number;
+    effective_sum: number;
+  }>;
+
+  const multipliers: LuckyBetMultiplierStatDTO[] = LUCKY_MULTIPLIERS.map((multiplier) => {
+    const matched = multiplierRows.filter(
+      (row) => Math.abs(Number(row.luck_multiplier) - multiplier) < 1e-6
+    );
+    const count = matched.reduce((acc, row) => acc + Number(row.count), 0);
+    const staked_sum = matched.reduce((acc, row) => acc + Number(row.staked_sum), 0);
+    const effective_sum = matched.reduce((acc, row) => acc + Number(row.effective_sum), 0);
+    return {
+      multiplier,
+      count,
+      staked_sum,
+      effective_sum,
+    };
+  });
+
+  return {
+    total_bets: Number(totalsRow.total_bets ?? 0),
+    total_staked: Number(totalsRow.total_staked ?? 0),
+    total_effective: Number(totalsRow.total_effective ?? 0),
+    multipliers,
   };
 }

@@ -2074,7 +2074,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#FBBF24]/55 bg-[#2B2010] hover:bg-[#3B2B14] disabled:opacity-45 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Dice5 className="w-3.5 h-3.5 shrink-0" />
-              <span>Сыграть в блэкджек</span>
+              <span>Игры со Снежком</span>
             </button>
           )}
 

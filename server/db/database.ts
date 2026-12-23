@@ -377,6 +377,7 @@ export function runMigrations(db: AppDatabase): void {
       daily_passive_bonus INTEGER NOT NULL DEFAULT 0 CHECK (daily_passive_bonus >= 0),
       tradable INTEGER NOT NULL DEFAULT 1 CHECK (tradable IN (0, 1)),
       wall_mountable INTEGER NOT NULL DEFAULT 0 CHECK (wall_mountable IN (0, 1)),
+      custom_wall_image INTEGER NOT NULL DEFAULT 0 CHECK (custom_wall_image IN (0, 1)),
       eldoria_reward INTEGER NOT NULL DEFAULT 0 CHECK (eldoria_reward IN (0, 1)),
       admin_customized INTEGER NOT NULL DEFAULT 0 CHECK (admin_customized IN (0, 1)),
       sort_order INTEGER NOT NULL DEFAULT 100,
@@ -493,11 +494,23 @@ export function runMigrations(db: AppDatabase): void {
       width_percent REAL NOT NULL DEFAULT 22 CHECK (width_percent >= 8 AND width_percent <= 55),
       frame_style TEXT NOT NULL DEFAULT 'gold' CHECK (frame_style IN ('gold', 'wood', 'none')),
       z_index INTEGER NOT NULL DEFAULT 1,
+      custom_image_url TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_den_wall_placements_user
       ON den_wall_placements(user_id, z_index);
+
+    CREATE TABLE IF NOT EXISTS den_custom_images (
+      id TEXT PRIMARY KEY,
+      uploaded_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_den_custom_images_uploader
+      ON den_custom_images(uploaded_by_user_id);
 
     CREATE TABLE IF NOT EXISTS den_user_settings (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -746,6 +759,30 @@ export function runMigrations(db: AppDatabase): void {
       ON news_post_comments(post_id, id ASC);
     CREATE INDEX IF NOT EXISTS idx_news_post_comments_parent_id
       ON news_post_comments(parent_comment_id);
+
+    CREATE TABLE IF NOT EXISTS news_post_comment_likes (
+      comment_id INTEGER NOT NULL REFERENCES news_post_comments(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (comment_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_comment_likes_user
+      ON news_post_comment_likes(user_id);
+
+    CREATE TABLE IF NOT EXISTS news_comment_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      comment_id INTEGER NOT NULL REFERENCES news_post_comments(id) ON DELETE CASCADE,
+      actor_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('post_comment', 'comment_reply')),
+      is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      read_at TEXT,
+      UNIQUE (recipient_user_id, comment_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_comment_notifications_recipient_unread
+      ON news_comment_notifications(recipient_user_id, is_read, id DESC);
   `);
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
@@ -1087,6 +1124,17 @@ export function runMigrations(db: AppDatabase): void {
     db.exec(
       'ALTER TABLE shop_items ADD COLUMN wall_mountable INTEGER NOT NULL DEFAULT 0 CHECK (wall_mountable IN (0, 1))'
     );
+  }
+  if (!shopItemCols.some((c) => c.name === 'custom_wall_image')) {
+    db.exec(
+      'ALTER TABLE shop_items ADD COLUMN custom_wall_image INTEGER NOT NULL DEFAULT 0 CHECK (custom_wall_image IN (0, 1))'
+    );
+  }
+  const denPlacementCols = db
+    .prepare('PRAGMA table_info(den_wall_placements)')
+    .all() as Array<{ name: string }>;
+  if (!denPlacementCols.some((c) => c.name === 'custom_image_url')) {
+    db.exec('ALTER TABLE den_wall_placements ADD COLUMN custom_image_url TEXT');
   }
   if (!shopItemCols.some((c) => c.name === 'eldoria_reward')) {
     db.exec(
@@ -1458,6 +1506,9 @@ export function runMigrations(db: AppDatabase): void {
   if (!rpgHeroCols.some((c) => c.name === 'castle_visited')) {
     db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN castle_visited INTEGER NOT NULL DEFAULT 0');
   }
+  if (!rpgHeroCols.some((c) => c.name === 'castle_unlocked')) {
+    db.exec('ALTER TABLE idle_rpg_heroes ADD COLUMN castle_unlocked INTEGER NOT NULL DEFAULT 0');
+  }
 
   // One-time idempotent migration: invert legacy remaining-stamina fatigue (100=rested, 0=exhausted)
   // into accumulated fatigue (0=rested, max=exhausted).
@@ -1591,6 +1642,7 @@ export function runMigrations(db: AppDatabase): void {
   ensureAdminLevel7(db);
   ensureAdminNewYearActsAndLevel12(db);
   ensureLockedCastleAndUpperDistrictRelocated(db);
+  ensureAdminCastleUnlocked(db);
   ensureTestlohHeroAndNewYearCh12(db);
 }
 
@@ -1958,12 +2010,49 @@ export function ensureLockedCastleAndUpperDistrictRelocated(db: AppDatabase): vo
         SELECT user_id FROM idle_rpg_quests
         WHERE quest_id = 'newyear_gnomes_07_observatory_finale' AND status = 'completed'
       )
+      AND castle_unlocked = 0
       AND (location_id IN ('player_castle', 'oakshield_upper_district') OR castle_visited != 0);
     `);
 
     db.prepare(
       `INSERT INTO site_settings (key, value, updated_at)
        VALUES ('idle_rpg_castle_upper_lock_v1', '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    ).run();
+  });
+
+  tx.immediate();
+}
+
+/**
+ * One-time idempotent migration unlocking direct access to `player_castle`
+ * for the `admin` hero without altering active/completed quests, stats, gold, or location.
+ */
+export function ensureAdminCastleUnlocked(db: AppDatabase): void {
+  const alreadyApplied = db
+    .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_admin_castle_unlocked_v1'")
+    .get() as { value: string } | undefined;
+  if (alreadyApplied) {
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    const adminUser = db
+      .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+      .get() as { id: number } | undefined;
+
+    if (adminUser) {
+      db.prepare(
+        `UPDATE idle_rpg_heroes
+         SET castle_unlocked = 1,
+             updated_at = datetime('now')
+         WHERE user_id = ?`
+      ).run(adminUser.id);
+    }
+
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES ('idle_rpg_admin_castle_unlocked_v1', '1', datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
     ).run();
   });

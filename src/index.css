@@ -1753,6 +1753,51 @@
   will-change: transform;
 }
 
+@keyframes snezhok-dice-shaking {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  20% {
+    transform: translate3d(-4px, -6px, 0) scale(0.985, 1.025) rotate(-2.2deg);
+  }
+  45% {
+    transform: translate3d(4px, 2px, 0) scale(1.02, 0.98) rotate(2.1deg);
+  }
+  70% {
+    transform: translate3d(-3px, -5px, 0) scale(0.99, 1.02) rotate(-1.8deg);
+  }
+  88% {
+    transform: translate3d(3px, 1px, 0) scale(1.01, 0.99) rotate(1.4deg);
+  }
+}
+
+@keyframes snezhok-dice-throwing {
+  0% {
+    transform: translate3d(-4px, -2px, 0) scale(1.02, 0.98) rotate(-2.5deg);
+  }
+  28% {
+    transform: translate3d(6px, 6px, 0) scale(1.045, 0.965) rotate(2.8deg);
+  }
+  58% {
+    transform: translate3d(2px, -4px, 0) scale(0.99, 1.022) rotate(0.9deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+.snezhok-dice-shaking {
+  transform-origin: center bottom;
+  animation: snezhok-dice-shaking 340ms ease-in-out infinite;
+  will-change: transform;
+}
+
+.snezhok-dice-throwing {
+  transform-origin: center bottom;
+  animation: snezhok-dice-throwing 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
 .snezhok-dealer-smug {
   transform-origin: center bottom;
   animation: snezhok-dealer-smug-arc 2.15s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
@@ -1798,6 +1843,238 @@
 .snezhok-dealer-aura-pulse {
   animation: snezhok-dealer-aura-pulse 3.4s ease-in-out infinite;
   will-change: opacity, transform;
+}
+
+@keyframes snezhok-full-idle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale(1.008, 1.012);
+  }
+}
+
+@keyframes snezhok-full-pose-pop {
+  0% {
+    transform: translate3d(0, 6px, 0) scale(1.03, 0.96);
+  }
+  45% {
+    transform: translate3d(0, -6px, 0) scale(0.985, 1.022);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes snezhok-full-curtsy {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  38% {
+    transform: translate3d(0, 10px, 0) scale(1.035, 0.955) rotate(-1.6deg);
+  }
+  72% {
+    transform: translate3d(0, 5px, 0) scale(1.015, 0.98) rotate(1.1deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes snezhok-full-dance-left {
+  0% {
+    transform: translate3d(4px, 4px, 0) scale(1.03, 0.96) rotate(2.4deg);
+  }
+  35% {
+    transform: translate3d(-12px, -14px, 0) scale(0.98, 1.03) rotate(-3.2deg);
+  }
+  70% {
+    transform: translate3d(-6px, 2px, 0) scale(1.02, 0.98) rotate(-1.4deg);
+  }
+  100% {
+    transform: translate3d(-2px, 0, 0) scale(1, 1) rotate(-0.6deg);
+  }
+}
+
+@keyframes snezhok-full-dance-right {
+  0% {
+    transform: translate3d(-4px, 4px, 0) scale(1.03, 0.96) rotate(-2.4deg);
+  }
+  35% {
+    transform: translate3d(12px, -14px, 0) scale(0.98, 1.03) rotate(3.2deg);
+  }
+  70% {
+    transform: translate3d(6px, 2px, 0) scale(1.02, 0.98) rotate(1.4deg);
+  }
+  100% {
+    transform: translate3d(2px, 0, 0) scale(1, 1) rotate(0.6deg);
+  }
+}
+
+@keyframes snezhok-full-cheer-hop {
+  0% {
+    transform: translate3d(0, 8px, 0) scale(1.05, 0.94);
+  }
+  32% {
+    transform: translate3d(0, -24px, 0) scale(0.96, 1.05);
+  }
+  62% {
+    transform: translate3d(0, 3px, 0) scale(1.03, 0.97);
+  }
+  82% {
+    transform: translate3d(0, -8px, 0) scale(0.99, 1.02);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes snezhok-dance-note {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.7) rotate(-10deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(18px, -48px, 0) scale(1.18) rotate(14deg);
+  }
+}
+
+.snezhok-full-idle {
+  transform-origin: center bottom;
+  animation: snezhok-full-idle 3.1s ease-in-out infinite;
+  will-change: transform;
+}
+
+.snezhok-full-pose-pop {
+  transform-origin: center bottom;
+  animation: snezhok-full-pose-pop 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-full-curtsy {
+  transform-origin: center bottom;
+  animation: snezhok-full-curtsy 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-full-dance-left {
+  transform-origin: center bottom;
+  animation: snezhok-full-dance-left 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-full-dance-right {
+  transform-origin: center bottom;
+  animation: snezhok-full-dance-right 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-full-cheer-hop {
+  transform-origin: center bottom;
+  animation: snezhok-full-cheer-hop 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.snezhok-dance-note {
+  animation: snezhok-dance-note 1.35s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes slot-reel-spin {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, -50%, 0);
+  }
+}
+
+@keyframes slot-reel-land {
+  0% {
+    transform: translate3d(0, -14px, 0) scale(0.96);
+  }
+  55% {
+    transform: translate3d(0, 5px, 0) scale(1.03);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes slot-skull-shake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-5px, 0, 0);
+  }
+  40% {
+    transform: translate3d(5px, 0, 0);
+  }
+  60% {
+    transform: translate3d(-3px, 0, 0);
+  }
+  80% {
+    transform: translate3d(3px, 0, 0);
+  }
+}
+
+@keyframes slot-jackpot-glow {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: 1;
+  }
+}
+
+.slot-reel-spinning-track {
+  animation: slot-reel-spin 220ms linear infinite;
+  will-change: transform;
+}
+
+.slot-reel-landed {
+  animation: slot-reel-land 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.slot-skull-shake {
+  animation: slot-skull-shake 420ms ease-in-out both;
+  will-change: transform;
+}
+
+.slot-jackpot-pulse {
+  animation: slot-jackpot-glow 1.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes dice-poker-tumble {
+  0% {
+    transform: translate3d(0, -18px, 0) rotate(-22deg) scale(0.88);
+    opacity: 0.65;
+  }
+  45% {
+    transform: translate3d(0, 5px, 0) rotate(12deg) scale(1.06);
+    opacity: 1;
+  }
+  75% {
+    transform: translate3d(0, -3px, 0) rotate(-4deg) scale(0.99);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.dice-poker-tumble {
+  animation: dice-poker-tumble 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1873,6 +2150,8 @@
   .snezhok-dealer-turn,
   .snezhok-dealer-dealing,
   .snezhok-dealer-revealing,
+  .snezhok-dice-shaking,
+  .snezhok-dice-throwing,
   .snezhok-dealer-smug,
   .snezhok-dealer-surprised,
   .snezhok-dealer-blackjack-shock,
@@ -1880,7 +2159,19 @@
   .snezhok-dealer-state-shift,
   .snezhok-emote-float,
   .snezhok-emote-shock,
-  .snezhok-dealer-aura-pulse {
+  .snezhok-dealer-aura-pulse,
+  .snezhok-full-idle,
+  .snezhok-full-pose-pop,
+  .snezhok-full-curtsy,
+  .snezhok-full-dance-left,
+  .snezhok-full-dance-right,
+  .snezhok-full-cheer-hop,
+  .snezhok-dance-note,
+  .slot-reel-spinning-track,
+  .slot-reel-landed,
+  .slot-skull-shake,
+  .slot-jackpot-pulse,
+  .dice-poker-tumble {
     animation: none !important;
   }
   .memory-card-inner,
@@ -1894,6 +2185,3 @@
     transition: none;
   }
 }
-
-
-

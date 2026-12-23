@@ -2020,8 +2020,12 @@ export function getLocationById(id: string): LocationDefinition | undefined {
 export function isLocationUnlocked(
   loc: LocationDefinition,
   completedQuestIds: ReadonlySet<string> | readonly string[],
-  castleVisited = false
+  castleVisited = false,
+  castleUnlocked = false
 ): boolean {
+  if (loc.id === 'player_castle' && castleUnlocked) {
+    return true;
+  }
   if (loc.requiredCompletedQuestId) {
     const done =
       completedQuestIds instanceof Set

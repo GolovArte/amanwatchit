@@ -10,6 +10,7 @@ import {
   type AuctionSpinRoundDTO,
   type AuctionStatus,
   type AuctionType,
+  type EliminationHistoryEntryDTO,
   type SpinEliminationStepDTO,
   type SpinResultDTO,
   type SpinResultPayload,
@@ -181,20 +182,201 @@ export function getMandatoryMinimumAnalysis(
   };
 }
 
-function mapSpinRow(row: SpinRow): SpinResultDTO {
+interface AuctionInitialStatsAndHistory {
+  initialTotalWeight: number;
+  initialLotsCount: number;
+  roundsCount: number;
+  eliminationHistory: EliminationHistoryEntryDTO[];
+}
+
+/**
+ * Computes start-of-auction aggregate stats (sum of initial effective weights and participant count)
+ * plus ordered round-by-round elimination history for any auction — works retroactively for
+ * already-completed auctions in SQLite as well as newly finished ones.
+ */
+function getAuctionInitialStatsAndHistory(
+  db: AppDatabase,
+  auctionId: number,
+  auctionType: AuctionType
+): AuctionInitialStatsAndHistory {
+  const lotRows = db
+    .prepare(
+      `SELECT
+         al.id AS lot_id,
+         al.coins_total,
+         al.admin_bonus_weight,
+         al.elimination_order,
+         al.eliminated_at,
+         ci.category,
+         t.name AS title_name
+       FROM auction_lots al
+       JOIN catalog_items ci ON ci.id = al.catalog_item_id
+       JOIN titles t ON t.id = ci.title_id
+       WHERE al.auction_id = ? AND al.is_active = 1
+       ORDER BY al.id ASC`
+    )
+    .all(auctionId) as Array<{
+    lot_id: number;
+    coins_total: number;
+    admin_bonus_weight: number;
+    elimination_order: number | null;
+    eliminated_at: string | null;
+    category: TitleCategory;
+    title_name: string;
+  }>;
+
+  const initialTotalWeight = lotRows.reduce(
+    (sum, lot) => sum + computeLotEffectiveWeight(lot.coins_total, lot.admin_bonus_weight),
+    0
+  );
+  const initialLotsCount = lotRows.length;
+
+  const lotById = new Map(
+    lotRows.map((lot) => {
+      const effectiveWeight = computeLotEffectiveWeight(lot.coins_total, lot.admin_bonus_weight);
+      return [
+        lot.lot_id,
+        {
+          ...lot,
+          effective_weight: effectiveWeight,
+          initial_probability: initialTotalWeight > 0 ? effectiveWeight / initialTotalWeight : 0,
+        },
+      ];
+    })
+  );
+
+  if (auctionType !== 'elimination') {
+    return {
+      initialTotalWeight,
+      initialLotsCount,
+      roundsCount: 1,
+      eliminationHistory: [],
+    };
+  }
+
+  const roundRows = db
+    .prepare(
+      `SELECT
+         id, round_number, eliminated_lot_id, remaining_lots_count, result_payload, created_at
+       FROM auction_spin_rounds
+       WHERE auction_id = ?
+       ORDER BY round_number ASC`
+    )
+    .all(auctionId) as Array<{
+    id: number;
+    round_number: number;
+    eliminated_lot_id: number | null;
+    remaining_lots_count: number;
+    result_payload: string;
+    created_at: string;
+  }>;
+
+  const eliminationHistory: EliminationHistoryEntryDTO[] = [];
+
+  if (roundRows.length > 0) {
+    for (const r of roundRows) {
+      let payload: SpinResultPayload | null = null;
+      try {
+        payload = JSON.parse(r.result_payload) as SpinResultPayload;
+      } catch {
+        payload = null;
+      }
+      const elimSector = payload?.eliminated ?? null;
+      const lotId = r.eliminated_lot_id ?? elimSector?.lot_id ?? null;
+      if (lotId == null) continue;
+      const lotMeta = lotById.get(lotId);
+      const effectiveWeight =
+        lotMeta?.effective_weight ?? elimSector?.effective_weight ?? BASE_LOT_WEIGHT;
+      eliminationHistory.push({
+        round_number: r.round_number,
+        lot_id: lotId,
+        title_name: elimSector?.title_name ?? lotMeta?.title_name ?? `Лот #${lotId}`,
+        category: elimSector?.category ?? lotMeta?.category ?? 'other',
+        coins_total: lotMeta?.coins_total ?? elimSector?.coins_total ?? 0,
+        effective_weight: effectiveWeight,
+        initial_probability:
+          lotMeta?.initial_probability ??
+          (initialTotalWeight > 0 ? effectiveWeight / initialTotalWeight : null),
+        elimination_probability:
+          typeof elimSector?.probability === 'number' ? elimSector.probability : null,
+        remaining_after: r.remaining_lots_count,
+        eliminated_at: r.created_at ?? lotMeta?.eliminated_at ?? null,
+      });
+    }
+  } else {
+    // Fallback if rounds table is empty but auction_lots has elimination_order recorded
+    const eliminatedLots = lotRows
+      .filter((l) => l.elimination_order !== null)
+      .sort((a, b) => (a.elimination_order ?? 0) - (b.elimination_order ?? 0));
+    eliminatedLots.forEach((lot, idx) => {
+      const effectiveWeight = computeLotEffectiveWeight(lot.coins_total, lot.admin_bonus_weight);
+      eliminationHistory.push({
+        round_number: lot.elimination_order ?? idx + 1,
+        lot_id: lot.lot_id,
+        title_name: lot.title_name,
+        category: lot.category,
+        coins_total: lot.coins_total,
+        effective_weight: effectiveWeight,
+        initial_probability: initialTotalWeight > 0 ? effectiveWeight / initialTotalWeight : null,
+        elimination_probability: null,
+        remaining_after: Math.max(1, initialLotsCount - (idx + 1)),
+        eliminated_at: lot.eliminated_at,
+      });
+    });
+  }
+
+  const roundsCount = Math.max(
+    roundRows.length,
+    eliminationHistory.length,
+    initialLotsCount > 1 ? initialLotsCount - 1 : 1
+  );
+
+  return {
+    initialTotalWeight,
+    initialLotsCount,
+    roundsCount,
+    eliminationHistory,
+  };
+}
+
+function mapSpinRow(db: AppDatabase, row: SpinRow): SpinResultDTO {
   const payload = JSON.parse(row.result_payload) as SpinResultDTO['result_payload'];
   const auctionType: AuctionType = normalizeAuctionType(
     row.auction_type ?? payload.auction_type,
     'classic'
   );
+  const stats = getAuctionInitialStatsAndHistory(db, row.auction_id, auctionType);
+  const initialTotalWeight =
+    stats.initialTotalWeight > 0
+      ? stats.initialTotalWeight
+      : (payload.initial_total_weight ?? row.total_weight);
+  const initialLotsCount =
+    stats.initialLotsCount > 0
+      ? stats.initialLotsCount
+      : (payload.initial_lots_count ?? payload.sectors.length);
+  const winnerEffectiveWeight = payload.winner?.effective_weight ?? 0;
+  const winnerInitialProbability =
+    initialTotalWeight > 0
+      ? winnerEffectiveWeight / initialTotalWeight
+      : (payload.winner_initial_probability ?? payload.winner?.probability ?? 0);
+  const roundsCount =
+    auctionType === 'elimination'
+      ? Math.max(stats.roundsCount, payload.rounds_count ?? payload.round_number ?? 1)
+      : 1;
+
   return {
     id: row.id,
     auction_id: row.auction_id,
     auction_name: row.auction_name,
     auction_type: auctionType,
-    round_number: payload.round_number ?? payload.rounds_count,
+    round_number: payload.round_number ?? roundsCount,
+    rounds_count: roundsCount,
     is_final: true,
     remaining_lots_count: payload.remaining_count ?? 1,
+    initial_total_weight: initialTotalWeight,
+    initial_lots_count: initialLotsCount,
+    winner_initial_probability: winnerInitialProbability,
+    elimination_history: stats.eliminationHistory,
     created_by_admin_id: row.created_by_admin_id,
     created_by_admin_username: row.created_by_admin_username,
     status: row.status,
@@ -209,7 +391,13 @@ function mapSpinRow(row: SpinRow): SpinResultDTO {
     eliminated_title_name: payload.eliminated?.title_name ?? null,
     eliminated_poster_url: payload.eliminated?.poster_url ?? null,
     eliminated_category: payload.eliminated?.category ?? null,
-    result_payload: payload,
+    result_payload: {
+      ...payload,
+      rounds_count: roundsCount,
+      initial_total_weight: initialTotalWeight,
+      initial_lots_count: initialLotsCount,
+      winner_initial_probability: winnerInitialProbability,
+    },
     created_at: row.created_at,
     completed_at: row.completed_at,
   };
@@ -449,7 +637,7 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
     rounds: includeLots ? roundRows.map(mapSpinRoundRow) : undefined,
     mandatory_missing_catalog_item_ids: mandatoryInfo.missingMandatoryIds,
     min_coins_threshold: mandatoryInfo.minCoinsThreshold,
-    spin: spinRow ? mapSpinRow(spinRow) : null,
+    spin: spinRow ? mapSpinRow(db, spinRow) : null,
   };
 }
 
@@ -1009,10 +1197,23 @@ export function spinAuction(
     const roundId = Number(roundInsert.lastInsertRowid);
 
     if (resolution.isAuctionCompleted && resolution.winnerSector) {
+      const initialTotalWeight = allLotRows.reduce(
+        (sum, lot) => sum + computeLotEffectiveWeight(lot.coins_total, lot.admin_bonus_weight),
+        0
+      );
+      const initialLotsCount = allLotRows.length;
+      const winnerInitialProbability =
+        initialTotalWeight > 0
+          ? resolution.winnerSector.effective_weight / initialTotalWeight
+          : resolution.winnerSector.probability;
+
       const finalPayload = {
         ...roundPayload,
         winner: resolution.winnerSector,
         rounds_count: roundNumber,
+        initial_total_weight: initialTotalWeight,
+        initial_lots_count: initialLotsCount,
+        winner_initial_probability: winnerInitialProbability,
       };
 
       const spinInsert = db
@@ -1176,7 +1377,7 @@ function getSpinById(db: AppDatabase, spinId: number): SpinResultDTO {
   if (!row) {
     throw new AppError(404, 'Результат розыгрыша не найден.');
   }
-  return mapSpinRow(row);
+  return mapSpinRow(db, row);
 }
 
 export function getAuctionResult(db: AppDatabase, auctionId: number): SpinResultDTO {
@@ -1194,7 +1395,7 @@ export function getAuctionResult(db: AppDatabase, auctionId: number): SpinResult
   if (!row) {
     throw new AppError(404, 'Розыгрыш для этого аукциона ещё не проводился.');
   }
-  return mapSpinRow(row);
+  return mapSpinRow(db, row);
 }
 
 export function listSpins(db: AppDatabase, limit = 50): SpinResultDTO[] {
@@ -1210,7 +1411,7 @@ export function listSpins(db: AppDatabase, limit = 50): SpinResultDTO[] {
     )
     .all(limit) as SpinRow[];
 
-  return rows.map(mapSpinRow);
+  return rows.map((row) => mapSpinRow(db, row));
 }
 
 export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
@@ -1220,6 +1421,7 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
          s.id AS spin_id,
          s.auction_id,
          a.name AS auction_name,
+         a.auction_type AS auction_type,
          al.catalog_item_id,
          ci.title_id,
          ci.category,
@@ -1241,6 +1443,7 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
     spin_id: number;
     auction_id: number;
     auction_name: string;
+    auction_type: string;
     catalog_item_id: number;
     title_id: number;
     category: TitleCategory;
@@ -1277,19 +1480,32 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
   }
 
   return rows.map((row) => {
+    const auctionType = normalizeAuctionType(row.auction_type, 'classic');
     const effectiveWeight = computeLotEffectiveWeight(row.coins_total, row.admin_bonus_weight);
     const activeCatalogItemId = activeLotByTitle.get(row.title_id) ?? null;
+    const stats = getAuctionInitialStatsAndHistory(db, row.auction_id, auctionType);
+    const displayTotalWeight =
+      auctionType === 'elimination' && stats.initialTotalWeight > 0
+        ? stats.initialTotalWeight
+        : stats.initialTotalWeight > 0
+          ? stats.initialTotalWeight
+          : row.total_weight;
+
     return {
       spin_id: row.spin_id,
       auction_id: row.auction_id,
       auction_name: row.auction_name,
+      auction_type: auctionType,
       catalog_item_id: row.catalog_item_id,
       category: row.category,
       coins_total: row.coins_total,
       admin_bonus_weight: row.admin_bonus_weight,
       effective_weight: effectiveWeight,
-      total_weight: row.total_weight,
-      probability: row.total_weight > 0 ? effectiveWeight / row.total_weight : 0,
+      total_weight: displayTotalWeight,
+      probability: displayTotalWeight > 0 ? effectiveWeight / displayTotalWeight : 0,
+      initial_lots_count: stats.initialLotsCount,
+      rounds_count: stats.roundsCount,
+      elimination_history: stats.eliminationHistory,
       won_at: row.won_at,
       created_by_admin_username: row.created_by_admin_username,
       seed_hash: row.seed_hash,

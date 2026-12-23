@@ -97,6 +97,11 @@ export function CatalogPage() {
     queryFn: () => api.listCatalog('all'),
   });
 
+  const luckyStatsQuery = useQuery({
+    queryKey: ['catalog-lucky-stats'],
+    queryFn: api.getLuckyBetStats,
+  });
+
   const myWatchedQuery = useQuery({
     queryKey: ['watched', user?.id, 'watched'],
     queryFn: () => api.listWatched(user!.id, 'watched'),
@@ -119,6 +124,7 @@ export function CatalogPage() {
     (res: PlaceBetResponseDTO, showToast: boolean) => {
       updateBalanceLocal(res.coins_balance);
       queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      queryClient.invalidateQueries({ queryKey: ['catalog-lucky-stats'] });
       queryClient.invalidateQueries({ queryKey: ['catalog-bets', res.catalog_item.id] });
       queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
       queryClient.invalidateQueries({ queryKey: ['my-bets'] });
@@ -445,6 +451,85 @@ export function CatalogPage() {
           </Link>
         </div>
       </div>
+
+      {/* Lucky Bet Statistics Strip */}
+      {luckyStatsQuery.data && (
+        <section
+          aria-label="Статистика ставок с удачей"
+          className="rounded-xl border border-white/[0.09] bg-[#141419]/75 backdrop-blur-sm px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <Dices className="w-4 h-4 text-[#D4A853] shrink-0" />
+              <span className="text-xs font-semibold text-[#F5F3EE]">Ставки с удачей</span>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+              <span className="text-[#9A968E]">
+                Потрачено:{' '}
+                <strong className="font-mono tabular-nums text-[#D4A853]">
+                  {luckyStatsQuery.data.total_staked.toLocaleString('ru-RU')} Е
+                </strong>
+              </span>
+              <span className="text-[#9A968E]">
+                Зачислено:{' '}
+                <strong
+                  className={`font-mono tabular-nums ${
+                    luckyStatsQuery.data.total_effective > luckyStatsQuery.data.total_staked
+                      ? 'text-[#86EFAC]'
+                      : luckyStatsQuery.data.total_effective < luckyStatsQuery.data.total_staked
+                        ? 'text-[#FCA5A5]'
+                        : 'text-[#F5F3EE]'
+                  }`}
+                >
+                  {luckyStatsQuery.data.total_effective.toLocaleString('ru-RU')} Е
+                </strong>
+              </span>
+              <span className="text-[#9A968E]">
+                Бросков:{' '}
+                <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                  {luckyStatsQuery.data.total_bets.toLocaleString('ru-RU')}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 shrink-0">
+            {luckyStatsQuery.data.multipliers.map((entry) => {
+              const sharePct =
+                luckyStatsQuery.data.total_bets > 0
+                  ? ((entry.count / luckyStatsQuery.data.total_bets) * 100).toFixed(1)
+                  : '0.0';
+              const toneClass =
+                entry.multiplier === 0
+                  ? 'text-[#F87171]'
+                  : entry.multiplier < 1
+                    ? 'text-[#FCA5A5]'
+                    : entry.multiplier === 1
+                      ? 'text-[#D4D0C8]'
+                      : entry.multiplier >= 3
+                        ? 'text-[#D4A853]'
+                        : 'text-[#86EFAC]';
+              return (
+                <div
+                  key={entry.multiplier}
+                  title={`Множитель ×${entry.multiplier}: выпадал ${entry.count} раз (${sharePct}%) · поставлено ${entry.staked_sum.toLocaleString('ru-RU')} Е → зачислено ${entry.effective_sum.toLocaleString('ru-RU')} Е`}
+                  className={`px-2.5 py-1.5 rounded-lg border bg-[#0B0B0E]/65 flex items-baseline justify-between sm:flex-col sm:items-center sm:justify-center gap-1 min-w-[54px] ${
+                    entry.count > 0 ? 'border-white/[0.1]' : 'border-white/[0.05] opacity-60'
+                  }`}
+                >
+                  <span className={`font-mono text-[11px] font-semibold leading-none ${toneClass}`}>
+                    ×{entry.multiplier}
+                  </span>
+                  <span className="font-mono text-xs font-semibold tabular-nums text-[#F5F3EE] leading-none">
+                    {entry.count}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Search & Per-Column Sort Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

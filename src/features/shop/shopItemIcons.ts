@@ -207,6 +207,49 @@ const RPG_RELIC_ICON_PRESETS: readonly ShopIconPreset[] = [
   <rect x="13" y="4" width="1" height="1" fill="#F97316"/>
 </svg>`),
   },
+  {
+    key: 'collectible_shapeshifter_painting',
+    label: 'Картина «Перевёртыш»',
+    src: svgToDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E1828"/>
+      <stop offset="50%" stop-color="#15121B"/>
+      <stop offset="100%" stop-color="#221912"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F7DC94"/>
+      <stop offset="45%" stop-color="#C89B42"/>
+      <stop offset="100%" stop-color="#6B4B19"/>
+    </linearGradient>
+    <linearGradient id="canvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2C1D42"/>
+      <stop offset="48%" stop-color="#1B2A4A"/>
+      <stop offset="100%" stop-color="#2B1B2E"/>
+    </linearGradient>
+    <linearGradient id="prism" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="50%" stop-color="#F472B6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="8" fill="url(#bg)"/>
+  <circle cx="32" cy="7" r="2.2" fill="#D4A853"/>
+  <path d="M22 14 L32 8 L42 14" fill="none" stroke="#B68B3A" stroke-width="1.4" opacity="0.8"/>
+  <rect x="10" y="13" width="44" height="40" rx="3" fill="url(#frame)"/>
+  <rect x="14" y="17" width="36" height="32" rx="1.5" fill="#120E14"/>
+  <rect x="16" y="19" width="32" height="28" rx="1" fill="url(#canvas)"/>
+  <path d="M16 42 L25 32 L32 39 L39 29 L48 42 L48 47 L16 47 Z" fill="#13192D" opacity="0.85"/>
+  <path d="M25 32 L32 39 L39 29 L48 42" fill="none" stroke="url(#prism)" stroke-width="1.6" stroke-linejoin="round" opacity="0.9"/>
+  <circle cx="24" cy="26" r="3" fill="#FDE68A" opacity="0.9"/>
+  <path d="M38 22 L39.2 25 L42.2 26.2 L39.2 27.4 L38 30.4 L36.8 27.4 L33.8 26.2 L36.8 25 Z" fill="#F7DC94"/>
+  <circle cx="13" cy="16" r="1.1" fill="#FFF3CF" opacity="0.75"/>
+  <circle cx="51" cy="16" r="1.1" fill="#FFF3CF" opacity="0.75"/>
+  <circle cx="13" cy="50" r="1.1" fill="#FFF3CF" opacity="0.75"/>
+  <circle cx="51" cy="50" r="1.1" fill="#FFF3CF" opacity="0.75"/>
+</svg>`),
+  },
 ];
 
 export const STANDARD_SHOP_ICON_PRESETS: readonly ShopIconPreset[] = [

@@ -1,0 +1,365 @@
+import type {
+  DicePokerDieValue,
+  DicePokerHandEvalDTO,
+  DicePokerHandRank,
+  DicePokerOutcome,
+} from '../types/idleRpg.ts';
+
+export const CASTLE_DICE_POKER_BACKDROP =
+  '/src/assets/images/castle_dice_poker_table_1798028608764.jpg';
+
+export interface DicePokerComboGuideRow {
+  rank: DicePokerHandRank;
+  title: string;
+  example: string;
+  note?: string;
+}
+
+export const DICE_POKER_COMBO_GUIDE: readonly DicePokerComboGuideRow[] = [
+  { rank: 'five_of_a_kind', title: 'Покер (5 одинаковых)', example: '6·6·6·6·6', note: 'Победа ×3' },
+  { rank: 'four_of_a_kind', title: 'Каре (4 одинаковых)', example: '5·5·5·5·2', note: 'Победа ×2.5' },
+  { rank: 'full_house', title: 'Фулл-хаус (3 + 2)', example: '4·4·4·2·2', note: 'Победа ×2' },
+  { rank: 'six_high_straight', title: 'Большой стрит', example: '2·3·4·5·6', note: 'Победа ×2' },
+  { rank: 'five_high_straight', title: 'Малый стрит', example: '1·2·3·4·5', note: 'Победа ×2' },
+  { rank: 'three_of_a_kind', title: 'Тройка (Сет)', example: '3·3·3·6·1', note: 'Победа ×2' },
+  { rank: 'two_pairs', title: 'Две пары', example: '5·5·2·2·6', note: 'Победа ×2' },
+  { rank: 'one_pair', title: 'Пара', example: '4·4·6·3·1', note: 'Победа ×2' },
+  { rank: 'high_card', title: 'Старшая кость', example: '6·4·3·2·1', note: 'Победа ×2' },
+];
+
+export function evaluateDicePokerHand(
+  dice: readonly DicePokerDieValue[]
+): DicePokerHandEvalDTO {
+  const counts = new Map<number, number[]>();
+  dice.forEach((val, idx) => {
+    const arr = counts.get(val) ?? [];
+    arr.push(idx);
+    counts.set(val, arr);
+  });
+
+  // Sort groups by count descending, then die face descending
+  const groups = Array.from(counts.entries())
+    .map(([val, indices]) => ({ val, count: indices.length, indices }))
+    .sort((a, b) => b.count - a.count || b.val - a.val);
+
+  const uniqueVals = Array.from(counts.keys()).sort((a, b) => a - b);
+  const allIndices = [0, 1, 2, 3, 4];
+
+  if (groups[0]?.count === 5) {
+    return {
+      rank: 'five_of_a_kind',
+      rank_score: 8,
+      label: `Покер на «${groups[0].val}»`,
+      tiebreakers: [groups[0].val],
+      scoring_indices: allIndices,
+    };
+  }
+
+  if (groups[0]?.count === 4) {
+    return {
+      rank: 'four_of_a_kind',
+      rank_score: 7,
+      label: `Каре из «${groups[0].val}»`,
+      tiebreakers: [groups[0].val, groups[1]?.val ?? 0],
+      scoring_indices: groups[0].indices,
+    };
+  }
+
+  if (groups[0]?.count === 3 && groups[1]?.count === 2) {
+    return {
+      rank: 'full_house',
+      rank_score: 6,
+      label: `Фулл-хаус (${groups[0].val} и ${groups[1].val})`,
+      tiebreakers: [groups[0].val, groups[1].val],
+      scoring_indices: allIndices,
+    };
+  }
+
+  if (
+    uniqueVals.length === 5 &&
+    uniqueVals[0] === 2 &&
+    uniqueVals[4] === 6
+  ) {
+    return {
+      rank: 'six_high_straight',
+      rank_score: 5,
+      label: 'Большой стрит (2–6)',
+      tiebreakers: [6],
+      scoring_indices: allIndices,
+    };
+  }
+
+  if (
+    uniqueVals.length === 5 &&
+    uniqueVals[0] === 1 &&
+    uniqueVals[4] === 5
+  ) {
+    return {
+      rank: 'five_high_straight',
+      rank_score: 4,
+      label: 'Малый стрит (1–5)',
+      tiebreakers: [5],
+      scoring_indices: allIndices,
+    };
+  }
+
+  if (groups[0]?.count === 3) {
+    const kickers = groups
+      .slice(1)
+      .map((g) => g.val)
+      .sort((a, b) => b - a);
+    return {
+      rank: 'three_of_a_kind',
+      rank_score: 3,
+      label: `Тройка «${groups[0].val}»`,
+      tiebreakers: [groups[0].val, ...kickers],
+      scoring_indices: groups[0].indices,
+    };
+  }
+
+  if (groups[0]?.count === 2 && groups[1]?.count === 2) {
+    const kicker = groups[2]?.val ?? 0;
+    return {
+      rank: 'two_pairs',
+      rank_score: 2,
+      label: `Две пары (${groups[0].val} и ${groups[1].val})`,
+      tiebreakers: [groups[0].val, groups[1].val, kicker],
+      scoring_indices: [...groups[0].indices, ...groups[1].indices],
+    };
+  }
+
+  if (groups[0]?.count === 2) {
+    const kickers = groups
+      .slice(1)
+      .map((g) => g.val)
+      .sort((a, b) => b - a);
+    return {
+      rank: 'one_pair',
+      rank_score: 1,
+      label: `Пара «${groups[0].val}»`,
+      tiebreakers: [groups[0].val, ...kickers],
+      scoring_indices: groups[0].indices,
+    };
+  }
+
+  const sortedDesc = [...dice].sort((a, b) => b - a);
+  return {
+    rank: 'high_card',
+    rank_score: 0,
+    label: `Старшая кость «${sortedDesc[0]}»`,
+    tiebreakers: sortedDesc,
+    scoring_indices: [dice.indexOf(sortedDesc[0])],
+  };
+}
+
+/** Returns > 0 if hand A beats hand B, < 0 if B beats A, 0 on exact tie. */
+export function compareDicePokerHands(
+  a: DicePokerHandEvalDTO,
+  b: DicePokerHandEvalDTO
+): number {
+  if (a.rank_score !== b.rank_score) {
+    return a.rank_score - b.rank_score;
+  }
+  const len = Math.max(a.tiebreakers.length, b.tiebreakers.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = a.tiebreakers[i] ?? 0;
+    const vb = b.tiebreakers[i] ?? 0;
+    if (va !== vb) {
+      return va - vb;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Smart Witcher-style AI for Snezhok's second roll:
+ * Keeps strong hands, chases Full House / Quads / Poker on pairs & triples,
+ * and chases straights when 4 consecutive faces are already on the board.
+ */
+export function chooseSnezhokDiceRerollIndices(
+  dice: readonly DicePokerDieValue[],
+  playerFinalHand: DicePokerHandEvalDTO
+): number[] {
+  const myHand = evaluateDicePokerHand(dice);
+  const alreadyWinning = compareDicePokerHands(myHand, playerFinalHand) > 0;
+
+  if (myHand.rank === 'five_of_a_kind') return [];
+  if (myHand.rank === 'full_house' && alreadyWinning) return [];
+  if (
+    (myHand.rank === 'six_high_straight' || myHand.rank === 'five_high_straight') &&
+    alreadyWinning
+  ) {
+    return [];
+  }
+
+  const allIdx = [0, 1, 2, 3, 4];
+  const keepSet = new Set<number>();
+
+  if (
+    myHand.rank === 'four_of_a_kind' ||
+    myHand.rank === 'three_of_a_kind' ||
+    myHand.rank === 'two_pairs' ||
+    myHand.rank === 'one_pair'
+  ) {
+    myHand.scoring_indices.forEach((i) => keepSet.add(i));
+    return allIdx.filter((i) => !keepSet.has(i));
+  }
+
+  if (myHand.rank === 'full_house') {
+    // Losing to a stronger full house / quads / poker -> keep the triple and chase quads/higher full house
+    const counts = new Map<number, number[]>();
+    dice.forEach((v, idx) => {
+      const arr = counts.get(v) ?? [];
+      arr.push(idx);
+      counts.set(v, arr);
+    });
+    for (const idxs of counts.values()) {
+      if (idxs.length === 3) {
+        idxs.forEach((i) => keepSet.add(i));
+      }
+    }
+    return allIdx.filter((i) => !keepSet.has(i));
+  }
+
+  if (myHand.rank === 'five_high_straight' || myHand.rank === 'six_high_straight') {
+    // Losing to a stronger hand -> keep the highest 2 dice or reroll all to chase pairs/triples
+    const maxVal = Math.max(...dice);
+    const keepIdx = dice.indexOf(maxVal as DicePokerDieValue);
+    if (keepIdx >= 0) keepSet.add(keepIdx);
+    return allIdx.filter((i) => !keepSet.has(i));
+  }
+
+  // High card: check for 4-card straight draw (1-2-3-4, 2-3-4-5, or 3-4-5-6)
+  const windows: readonly number[][] = [
+    [2, 3, 4, 5],
+    [3, 4, 5, 6],
+    [1, 2, 3, 4],
+  ];
+  for (const win of windows) {
+    const matchedIdx: number[] = [];
+    for (const face of win) {
+      const idx = dice.findIndex((d, i) => d === face && !matchedIdx.includes(i));
+      if (idx !== -1) matchedIdx.push(idx);
+    }
+    if (matchedIdx.length === 4) {
+      matchedIdx.forEach((i) => keepSet.add(i));
+      return allIdx.filter((i) => !keepSet.has(i));
+    }
+  }
+
+  // Otherwise keep the single highest die if it's 5 or 6, reroll the rest
+  const bestFace = Math.max(...dice);
+  if (bestFace >= 5) {
+    keepSet.add(dice.indexOf(bestFace as DicePokerDieValue));
+  }
+  return allIdx.filter((i) => !keepSet.has(i));
+}
+
+export type DicePokerSnezhokMood =
+  | 'idle'
+  | 'roll1'
+  | 'rerolling'
+  | 'poker_win'
+  | 'win'
+  | 'lose'
+  | 'draw'
+  | 'tease';
+
+const SNEZHOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[]>> = {
+  idle: [
+    'О-о-о, кости! Старая добрая забава всех трактиров Элдории. Ставь золотые и тряси стаканчик, хозяин!',
+    'Пять костей, два броска и никакой магии… ну, кроме моего обаяния! Готов раскинуть партию в покер на костях?',
+    'Деревянный лоток протёрт, кости тёплые от камина. Посмотрим, чей бросок сегодня звонче!',
+    'В костях всё просто: собери комбинацию старше моей — и забирай двойной куш. А за Покер я даже тройную выплачу… если сможешь, хи-хи!',
+  ],
+  roll1: [
+    'Хм-м, любопытный бросок! Ну давай, думай, какие кости оставишь, а какие отправишь на переброс!',
+    'Ого, смотри-ка на мои кости и не моргай! Решай, герой — рискуешь перебросить или уже боишься?',
+    'Неплохо стукнули! Выбирай кости для второго броска — а я пока прикину, как тебя красиво обыграть.',
+    'Тик-так, хозяин! Можешь оставить всё как есть или перебросить хоть все пять — я и так, и так справлюсь!',
+    'Ой, я прямо вижу, как ты прищурился! Перебрасывай смелее, кости любят отчаянных!',
+  ],
+  rerolling: [
+    'Стучи-стучи, косточка! Шестёрки ко мне, единички — хозяину!',
+    'Полетели! Держи шляпу — сейчас решим, кто оплачивает сегодняшний ужин!',
+    'Крутятся, прыгают! Ну же, родненькие, не подведите горничную!',
+    'Ох, какой звон по дереву! Сейчас вскроем комбинации!',
+  ],
+  poker_win: [
+    'ЧТО?! КАРЕ ИЛИ ПОКЕР?! Ты эти кости свинцом залил, пока я на кухне была?! Немедленно проверю!',
+    'МАМОЧКИ МОИ! Все кости в ряд легли! Я так не играю… ладно, забирай свой огромный куш, везунчик!',
+    'Да ну тебя! Как можно ТАКОЕ выбросить со второго раза?! Признавайся, ты продал душу богу трактиров!',
+  ],
+  win: [
+    'Хмф! Ну вот, опять перебил мою комбинацию… ладно, твоя взяла, забирай золото!',
+    'Ой, коварный хозяин! Вытянул-таки победный бросок на самом флажке! Ещё партию — я отыграюсь!',
+    'Неплохо-неплохо, глаза у меня даже округлились! Но в следующем раунде мои кости тебе отомстят!',
+    'Красиво сработано, спорить не стану. Только не убирай монеты далеко — реванш ждёт!',
+  ],
+  lose: [
+    'ХА! Мои кости старше! Звени, золотишко, переезжай в мой кармашек!',
+    'Ай-яй-яй, не те грани выпали, хозяин! Надо было перебросить вон ту косточку… или вообще все, хи-хи!',
+    'Снежок снова на коне! Приятно играть с таким щедрым лордом замка!',
+    'Ну ничего, в следующий раз точно выпадет Покер… или снова моя победа, хе-хе!',
+    'Кости не обманешь! Хотя я им перед партией шепнула пару ласковых слов — видимо, сработало!',
+  ],
+  draw: [
+    'Ровно вровень?! Да мы с тобой прямо мыслим одинаково, хозяин! Ставка обратно — переигрываем!',
+    'Ничья до последней точки! Даже кости не смогли выбрать, кто из нас хитрее!',
+    'Ого, точное совпадение! Забирай свои монеты назад и кидай ещё раз — победитель должен быть один!',
+  ],
+  tease: [
+    'Не подглядывай в мой стаканчик — я ещё даже не сжульничала! Шучу-шучу, играю честно!',
+    'Знаешь секрет Покера на костях? Главное — дуть на кубики с очень серьёзным лицом. Мне помогает!',
+    'Если выпадет пять единиц — я расхохочусь так, что в банях стёкла запотеют!',
+    'На мои кости не дуй, дуй на свои! Мои и так прекрасно знают, как выбивать золото из хозяина!',
+  ],
+};
+
+export interface DiceQuipHistory {
+  recent: string[];
+}
+
+export function createDiceQuipHistory(): DiceQuipHistory {
+  return { recent: [] };
+}
+
+export function mapDiceOutcomeToMood(outcome: DicePokerOutcome): DicePokerSnezhokMood {
+  switch (outcome) {
+    case 'poker_win':
+    case 'quads_win':
+      return 'poker_win';
+    case 'win':
+      return 'win';
+    case 'lose':
+      return 'lose';
+    case 'draw':
+      return 'draw';
+    default:
+      return 'idle';
+  }
+}
+
+export function pickSnezhokDiceQuip(
+  mood: DicePokerSnezhokMood,
+  currentText: string | null,
+  history?: DiceQuipHistory
+): string {
+  const pool = SNEZHOK_DICE_QUIPS[mood] ?? SNEZHOK_DICE_QUIPS.idle;
+  const recentSet = new Set(history?.recent ?? []);
+  let candidates = pool.filter((line) => line !== currentText && !recentSet.has(line));
+  if (candidates.length === 0) {
+    candidates = pool.filter((line) => line !== currentText);
+  }
+  if (candidates.length === 0) {
+    candidates = [...pool];
+  }
+  const picked = candidates[Math.floor(Math.random() * candidates.length)] ?? pool[0];
+  if (history) {
+    history.recent.push(picked);
+    if (history.recent.length > 6) {
+      history.recent.shift();
+    }
+  }
+  return picked;
+}

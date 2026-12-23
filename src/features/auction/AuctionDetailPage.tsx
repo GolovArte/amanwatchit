@@ -7,6 +7,7 @@ import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
+import { EliminationHistoryList } from '../../components/EliminationHistoryList';
 import { GodzillaWheelSpinner } from '../../components/GodzillaWheelSpinner';
 import {
   DEFAULT_SPIN_DURATION_SEC,
@@ -133,7 +134,9 @@ export function AuctionDetailPage() {
     lot_id: lot.id,
     title_name: lot.title.name,
     effective_weight: lot.wheel_weight ?? lot.effective_weight,
+    lot_effective_weight: lot.effective_weight,
     probability: lot.wheel_probability ?? lot.probability,
+    win_probability: lot.probability,
   }));
 
   const canManageAuction = hasActivePremiumPrivileges(user);
@@ -451,14 +454,26 @@ export function AuctionDetailPage() {
                       </div>
                       <div className="text-right shrink-0">
                         {isWinner ? (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#D4A853]">
-                            <Trophy className="w-3.5 h-3.5" />
-                            <span>Победитель</span>
-                          </span>
+                          <>
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#D4A853]">
+                              <Trophy className="w-3.5 h-3.5" />
+                              <span>Победитель</span>
+                            </span>
+                            <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                              {(lot.probability * 100).toFixed(1)}% · вес {lot.effective_weight}
+                            </p>
+                          </>
                         ) : isEliminated ? (
-                          <p className="font-mono text-xs font-semibold text-[#F87171]">
-                            Выбыл #{lot.elimination_order}
-                          </p>
+                          <>
+                            <p className="font-mono text-xs font-semibold text-[#F87171]">
+                              Выбыл #{lot.elimination_order}
+                            </p>
+                            {auction.status === 'completed' && (
+                              <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                                {(lot.probability * 100).toFixed(1)}% · вес {lot.effective_weight}
+                              </p>
+                            )}
+                          </>
                         ) : (
                           <>
                             <p
@@ -469,7 +484,9 @@ export function AuctionDetailPage() {
                               {displayShare.toFixed(1)}%
                             </p>
                             <p className="font-mono text-[11px] tabular-nums text-[#9A968E]">
-                              {isEliminationMode ? 'выбыв.' : 'победа'} · вес {lot.effective_weight}
+                              {isEliminationMode
+                                ? `выбыв. · поб. ${(lot.probability * 100).toFixed(1)}%`
+                                : `победа · вес ${lot.effective_weight}`}
                             </p>
                           </>
                         )}
@@ -482,44 +499,65 @@ export function AuctionDetailPage() {
           </div>
 
           {/* Elimination rounds history */}
-          {rounds.length > 0 && isEliminationMode && (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
-                  <Flame className="w-4 h-4 text-[#F87171]" />
-                  <span>Ход выбывания по раундам</span>
+          {isEliminationMode &&
+            ((auction.spin?.elimination_history?.length ?? 0) > 0 || rounds.length > 0) && (
+              <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
+                    <Flame className="w-4 h-4 text-[#F87171]" />
+                    <span>Ход выбывания по раундам</span>
+                  </div>
+                  <span className="font-mono text-xs text-[#9A968E]">
+                    {auction.spin?.elimination_history?.length ?? rounds.length} р.
+                  </span>
                 </div>
-                <span className="font-mono text-xs text-[#9A968E]">{rounds.length} р.</span>
+                {auction.spin?.elimination_history &&
+                auction.spin.elimination_history.length > 0 ? (
+                  <EliminationHistoryList
+                    entries={auction.spin.elimination_history}
+                    winnerName={isWinnerRevealed ? auction.spin.winner_title_name : undefined}
+                    winnerWeight={
+                      isWinnerRevealed
+                        ? auction.spin.result_payload.winner.effective_weight
+                        : undefined
+                    }
+                    winnerInitialProbability={
+                      isWinnerRevealed ? auction.spin.winner_initial_probability : undefined
+                    }
+                  />
+                ) : (
+                  <ol className="space-y-2 text-xs">
+                    {rounds.map((round) => (
+                      <li
+                        key={round.id}
+                        className="px-3 py-2 rounded-lg bg-[#0B0B0E]/70 border border-white/[0.06] flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono text-[#9A968E] mr-2">
+                            #{round.round_number}
+                          </span>
+                          {round.eliminated_title_name ? (
+                            <span className="text-[#FCA5A5]">
+                              Выбыл:{' '}
+                              <strong className="text-[#F5F3EE]">
+                                {round.eliminated_title_name}
+                              </strong>
+                            </span>
+                          ) : round.winner_title_name ? (
+                            <span className="text-[#D4A853]">
+                              Победитель: <strong>{round.winner_title_name}</strong>
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="font-mono text-[11px] text-[#9A968E] shrink-0">
+                          {round.is_final ? 'Финал' : `Ост.: ${round.remaining_lots_count}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
               </div>
-              <ol className="space-y-2 text-xs">
-                {rounds.map((round) => (
-                  <li
-                    key={round.id}
-                    className="px-3 py-2 rounded-lg bg-[#0B0B0E]/70 border border-white/[0.06] flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono text-[#9A968E] mr-2">#{round.round_number}</span>
-                      {round.eliminated_title_name ? (
-                        <span className="text-[#FCA5A5]">
-                          Выбыл:{' '}
-                          <strong className="text-[#F5F3EE]">{round.eliminated_title_name}</strong>
-                        </span>
-                      ) : round.winner_title_name ? (
-                        <span className="text-[#D4A853]">
-                          Победитель: <strong>{round.winner_title_name}</strong>
-                        </span>
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-[11px] text-[#9A968E] shrink-0">
-                      {round.is_final
-                        ? 'Финал'
-                        : `Ост.: ${round.remaining_lots_count}`}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
+            )}
 
           {/* Cryptographic Spin Audit Box */}
           {isWinnerRevealed && auction.spin && (

@@ -4,6 +4,7 @@ import {
   Coins,
   Hand,
   Layers,
+  LayoutGrid,
   Music,
   Plus,
   Sparkles,
@@ -53,6 +54,7 @@ interface CastleBlackjackOverlayProps {
   heroDisplayName: string;
   heroGold: number;
   onSyncIdleState: (nextState: IdleRpgStateDTO) => void;
+  onBackToHub?: () => void;
   onExit: () => void;
 }
 
@@ -236,6 +238,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
   heroDisplayName,
   heroGold,
   onSyncIdleState,
+  onBackToHub,
   onExit,
 }) => {
   const [hand, setHand] = useState<CastleBlackjackHandDTO | null>(null);
@@ -809,6 +812,23 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
               {bgmMuted ? 'Без музыки' : activeBgmTrack ? activeBgmTrack.title : 'Музыка'}
             </span>
           </button>
+
+          {onBackToHub && (
+            <button
+              type="button"
+              disabled={isPlayerTurn || isRevealingDealer}
+              onClick={onBackToHub}
+              title={
+                isPlayerTurn
+                  ? 'Сначала завершите текущую раздачу'
+                  : 'Выбрать другую игру со Снежком'
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/15 bg-[#121116]/85 hover:bg-[#1E1C24] hover:border-[#D4A853]/55 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Все игры</span>
+            </button>
+          )}
 
           <button
             type="button"

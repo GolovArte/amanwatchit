@@ -101,6 +101,9 @@ function ShopCatalogCard({
   if (item.wall_mountable) {
     perkParts.push('на стену');
   }
+  if (item.custom_wall_image) {
+    perkParts.push('своя картинка');
+  }
 
   const hasMeta =
     effectiveLimit !== null || item.owned_quantity > 0 || item.stock_remaining !== null;

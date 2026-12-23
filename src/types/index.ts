@@ -244,6 +244,7 @@ export interface WinnerDTO {
   spin_id: number;
   auction_id: number;
   auction_name: string;
+  auction_type: AuctionType;
   catalog_item_id: number;
   category: TitleCategory;
   coins_total: number;
@@ -251,6 +252,9 @@ export interface WinnerDTO {
   effective_weight: number;
   total_weight: number;
   probability: number;
+  initial_lots_count: number;
+  rounds_count: number;
+  elimination_history: EliminationHistoryEntryDTO[];
   won_at: string;
   created_by_admin_username: string;
   seed_hash: string;
@@ -467,6 +471,20 @@ export interface LuckyBetRollDTO {
   final_amount: number;
 }
 
+export interface LuckyBetMultiplierStatDTO {
+  multiplier: LuckyMultiplier;
+  count: number;
+  staked_sum: number;
+  effective_sum: number;
+}
+
+export interface LuckyBetStatsDTO {
+  total_bets: number;
+  total_staked: number;
+  total_effective: number;
+  multipliers: LuckyBetMultiplierStatDTO[];
+}
+
 export interface PlaceBetResponseDTO {
   catalog_item: CatalogItemDTO;
   coins_balance: number;
@@ -512,6 +530,19 @@ export interface AuctionLotDTO {
   title: TitleDTO;
 }
 
+export interface EliminationHistoryEntryDTO {
+  round_number: number;
+  lot_id: number;
+  title_name: string;
+  category: TitleCategory;
+  coins_total: number;
+  effective_weight: number;
+  initial_probability: number | null;
+  elimination_probability: number | null;
+  remaining_after: number;
+  eliminated_at: string | null;
+}
+
 export interface SpinSectorSnapshot {
   lot_id: number;
   catalog_item_id: number;
@@ -538,6 +569,9 @@ export interface SpinResultPayload {
   remaining_count?: number;
   round_number?: number;
   rounds_count?: number;
+  initial_total_weight?: number;
+  initial_lots_count?: number;
+  winner_initial_probability?: number;
   auction_type?: AuctionType;
 }
 
@@ -573,8 +607,13 @@ export interface SpinResultDTO {
   auction_type?: AuctionType;
   round_id?: number;
   round_number?: number;
+  rounds_count?: number;
   is_final?: boolean;
   remaining_lots_count?: number;
+  initial_total_weight?: number;
+  initial_lots_count?: number;
+  winner_initial_probability?: number;
+  elimination_history?: EliminationHistoryEntryDTO[];
   created_by_admin_id: number;
   created_by_admin_username?: string;
   status: SpinStatus;
@@ -599,6 +638,9 @@ export interface SpinResultDTO {
     remaining_count?: number;
     round_number?: number;
     rounds_count?: number;
+    initial_total_weight?: number;
+    initial_lots_count?: number;
+    winner_initial_probability?: number;
     auction_type?: AuctionType;
   };
   created_at: string;
@@ -827,6 +869,16 @@ export interface SiteNotificationsDTO {
     active: boolean;
     announcement: ShopAnnouncementDTO | null;
   };
+  news_comment_notification: {
+    active: boolean;
+    unread_count: number;
+    latest_notification_id: number | null;
+    latest_post_id: number | null;
+    latest_kind: 'post_comment' | 'comment_reply' | null;
+    unread_post_ids: number[];
+    actor_usernames: string[];
+    message: string;
+  };
 }
 
 export interface NewsPostDTO {
@@ -855,7 +907,15 @@ export interface NewsPostCommentDTO {
   author_username: string;
   author_role: UserRole;
   body: string;
+  likes_count: number;
+  liked_by_me: boolean;
   created_at: string;
+}
+
+export interface ToggleNewsCommentLikeResponseDTO {
+  comment: NewsPostCommentDTO;
+  liked: boolean;
+  likes_count: number;
 }
 
 export interface NewsUnreadStatusDTO {
@@ -896,5 +956,8 @@ export interface NewsImageUploadResponseDTO {
   content_type: string;
   size_bytes: number;
 }
+
+export type ShopImageUploadResponseDTO = NewsImageUploadResponseDTO;
+
 
 

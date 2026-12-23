@@ -452,6 +452,51 @@ export async function resolveAndCacheShopImageUrl(
   return `${CACHED_SHOP_IMAGE_PREFIX}${hashId}`;
 }
 
+export interface UploadedShopImageResult {
+  id: string;
+  url: string;
+  content_type: AllowedRasterMimeType;
+  size_bytes: number;
+}
+
+/**
+ * Validates and stores a direct raster image upload (from disk or clipboard)
+ * into `shop_cached_images`, returning its canonical `/api/v1/shop/images/<id>` URL.
+ */
+export function saveUploadedShopImage(
+  db: AppDatabase,
+  rawBuffer: Buffer
+): UploadedShopImageResult {
+  if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
+    throw new AppError(400, 'Файл изображения пустой.');
+  }
+  if (rawBuffer.length > MAX_IMAGE_BYTES) {
+    throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
+  }
+
+  const detectedMime = detectRasterImageContentType(rawBuffer);
+  if (!detectedMime) {
+    throw new AppError(
+      400,
+      'Поддерживаются только растровые изображения PNG, JPEG, WebP, GIF или AVIF.'
+    );
+  }
+
+  const hashId = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 32);
+
+  db.prepare(
+    `INSERT OR IGNORE INTO shop_cached_images (id, source_url, content_type, data, size_bytes)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(hashId, `upload://${hashId}`, detectedMime, rawBuffer, rawBuffer.length);
+
+  return {
+    id: hashId,
+    url: `${CACHED_SHOP_IMAGE_PREFIX}${hashId}`,
+    content_type: detectedMime,
+    size_bytes: rawBuffer.length,
+  };
+}
+
 export function getCachedShopImage(db: AppDatabase, rawImageId: string): CachedShopImageRow {
   const imageId = rawImageId.trim().toLowerCase();
   if (!VALID_IMAGE_ID_RE.test(imageId)) {

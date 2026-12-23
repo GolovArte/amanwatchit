@@ -12,11 +12,27 @@ export interface BlackjackBgmTrack {
  * Session flow: when the player places their first bet, "Golden Bet" plays once;
  * as soon as it ends, "High Stakes" takes over on an infinite loop.
  */
+export type CastleGameMusicKind = 'blackjack' | 'slots' | 'dice_poker';
+
 export const BLACKJACK_INTRO_TRACK: BlackjackBgmTrack = {
   id: 'golden_bet',
   title: 'Golden Bet',
   vibe: 'Electro-Swing Vocals',
   url: '/assets/aistudio/Golden_Bet_a7b79626.mp3',
+};
+
+export const SLOTS_INTRO_TRACK: BlackjackBgmTrack = {
+  id: 'gnomish_jackpot',
+  title: 'Gnomish Jackpot',
+  vibe: 'Dwarven Electro-Folk Vocals',
+  url: '/assets/aistudio/Gnomish_Jackpot_2a788712.mp3',
+};
+
+export const DICE_POKER_INTRO_TRACK: BlackjackBgmTrack = {
+  id: 'tavern_luck',
+  title: 'Tavern Luck',
+  vibe: 'Tavern Swing Vocals',
+  url: '/assets/aistudio/Tavern_Luck_ce7b60fc.mp3',
 };
 
 export const BLACKJACK_LOOP_TRACK: BlackjackBgmTrack = {
@@ -31,11 +47,18 @@ export const BLACKJACK_BGM_TRACKS: readonly BlackjackBgmTrack[] = [
   BLACKJACK_LOOP_TRACK,
 ];
 
+const GAME_INTRO_TRACK_MAP: Record<CastleGameMusicKind, BlackjackBgmTrack> = {
+  blackjack: BLACKJACK_INTRO_TRACK,
+  slots: SLOTS_INTRO_TRACK,
+  dice_poker: DICE_POKER_INTRO_TRACK,
+};
+
 const BLACKJACK_BGM_MUTE_STORAGE_KEY = 'eldoria_blackjack_bgm_muted';
 const DEFAULT_BLACKJACK_BGM_VOLUME = 0.34;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeTrack: BlackjackBgmTrack | null = null;
+let activeGameKind: CastleGameMusicKind | null = null;
 let playToken = 0;
 let cachedMutedOverride: boolean | null = null;
 let pendingGestureUnlock: (() => void) | null = null;
@@ -111,10 +134,12 @@ export function stopBlackjackBgm(): void {
     activeAudio = null;
   }
   activeTrack = null;
+  activeGameKind = null;
 }
 
 function playSingleTrack(
   track: BlackjackBgmTrack,
+  gameKind: CastleGameMusicKind,
   loop: boolean,
   options?: BlackjackBgmOptions,
   onFinished?: () => void
@@ -126,6 +151,7 @@ function playSingleTrack(
   stopBlackjackBgm();
   const token = playToken;
   activeTrack = track;
+  activeGameKind = gameKind;
   options?.onTrackChange?.(track);
 
   const el = new Audio(track.url);
@@ -162,6 +188,26 @@ function playSingleTrack(
 }
 
 /**
+ * Starts a castle mini-game soundtrack sequence:
+ * 1) Plays the game's signature vocal song once ("Golden Bet", "Gnomish Jackpot", or "Tavern Luck").
+ * 2) When the vocal song ends, seamlessly transitions to "High Stakes" instrumental on an infinite loop.
+ */
+export function startCastleGameMusicSequence(
+  game: CastleGameMusicKind,
+  options?: BlackjackBgmOptions
+): BlackjackBgmTrack | null {
+  if (activeAudio && activeGameKind === game) {
+    options?.onTrackChange?.(activeTrack);
+    return activeTrack;
+  }
+  const introTrack = GAME_INTRO_TRACK_MAP[game] ?? BLACKJACK_INTRO_TRACK;
+  playSingleTrack(introTrack, game, false, options, () => {
+    playSingleTrack(BLACKJACK_LOOP_TRACK, game, true, options);
+  });
+  return activeTrack;
+}
+
+/**
  * Starts the blackjack table soundtrack sequence on the player's first bet:
  * 1) Plays "Golden Bet" once.
  * 2) When "Golden Bet" ends, seamlessly switches to "High Stakes" on an infinite loop.
@@ -170,13 +216,7 @@ function playSingleTrack(
 export function startBlackjackBetMusicSequence(
   options?: BlackjackBgmOptions
 ): BlackjackBgmTrack | null {
-  if (activeAudio) {
-    return activeTrack;
-  }
-  playSingleTrack(BLACKJACK_INTRO_TRACK, false, options, () => {
-    playSingleTrack(BLACKJACK_LOOP_TRACK, true, options);
-  });
-  return activeTrack;
+  return startCastleGameMusicSequence('blackjack', options);
 }
 
 export function getActiveBlackjackBgmTrack(): BlackjackBgmTrack | null {

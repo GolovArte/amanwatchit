@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, CheckCircle2, Coins, RotateCcw, Trophy } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Coins, Flame, RotateCcw, Trophy } from 'lucide-react';
 import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import {
@@ -417,9 +417,20 @@ function CardSurface({
 
         {/* Winning Odds Micro-Gauge */}
         <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-            <span className="text-[#9A968E] inline-flex items-center gap-1.5">
-              <span>Шанс на колесе</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-mono tabular-nums">
+            <span className="text-[#9A968E] inline-flex flex-wrap items-center gap-1.5">
+              <span>
+                {winner.auction_type === 'elimination' ? 'На старте аукциона' : 'Шанс на колесе'}
+              </span>
+              {winner.auction_type === 'elimination' && winner.initial_lots_count > 1 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#FCA5A5]">
+                    <Flame className="w-3 h-3 shrink-0" />
+                    {winner.initial_lots_count} лотов · {winner.rounds_count} р.
+                  </span>
+                </>
+              )}
               {winner.coins_total > 0 && (
                 <>
                   <span aria-hidden="true">·</span>

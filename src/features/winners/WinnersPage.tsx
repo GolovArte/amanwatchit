@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Coins,
   Crown,
+  Flame,
   RotateCcw,
   Search,
   Star,
@@ -28,6 +29,7 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
+import { EliminationHistoryList } from '../../components/EliminationHistoryList';
 import { StarRatingInput } from '../../components/AddToWatchedModal';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import {
@@ -564,15 +566,28 @@ export function WinnersPage() {
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[#9A968E]">Вес на колесе</span>
+                        <span className="text-[#9A968E]">
+                          {selectedEntry.winner.auction_type === 'elimination'
+                            ? 'Вес на старте'
+                            : 'Вес на колесе'}
+                        </span>
                         <span className="font-mono tabular-nums text-[#D4A853] font-semibold">
                           {selectedEntry.winner.effective_weight}/
                           {selectedEntry.winner.total_weight} (
                           {(selectedEntry.winner.probability * 100).toFixed(1)}%)
                         </span>
                       </div>
+                      {selectedEntry.winner.auction_type === 'elimination' && (
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[#9A968E]">На выбывание</span>
+                          <span className="font-mono tabular-nums text-[#FCA5A5]">
+                            {selectedEntry.winner.initial_lots_count} лотов ·{' '}
+                            {selectedEntry.winner.rounds_count} р.
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[#9A968E]">Е-баллов в раунде</span>
+                        <span className="text-[#9A968E]">Е-баллов на старте</span>
                         <span className="font-mono tabular-nums text-[#F5F3EE] inline-flex items-center gap-1">
                           <Coins className="w-3 h-3 text-[#D4A853]" />
                           {selectedEntry.winner.coins_total.toLocaleString('ru-RU')}
@@ -759,6 +774,31 @@ export function WinnersPage() {
                         </div>
                       </>
                     )}
+                    {selectedEntry.winner.auction_type === 'elimination' &&
+                      selectedEntry.winner.elimination_history.length > 0 && (
+                        <>
+                          <hr className="border-0 h-px bg-white/12 my-5" />
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FCA5A5]">
+                                <Flame className="w-3.5 h-3.5 text-[#F87171] shrink-0" />
+                                <span>Порядок выбывания</span>
+                              </h3>
+                              <span className="font-mono text-[11px] tabular-nums text-[#9A968E]">
+                                {selectedEntry.winner.initial_lots_count} лотов ·{' '}
+                                {selectedEntry.winner.rounds_count} р.
+                              </span>
+                            </div>
+                            <EliminationHistoryList
+                              entries={selectedEntry.winner.elimination_history}
+                              winnerName={selectedEntry.winner.title.name}
+                              winnerWeight={selectedEntry.winner.effective_weight}
+                              winnerInitialProbability={selectedEntry.winner.probability}
+                              compact
+                            />
+                          </div>
+                        </>
+                      )}
                     {canUsePremiumReviewPanel && (
                       <>
                         <hr className="border-0 h-px bg-white/12 my-5" />

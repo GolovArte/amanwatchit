@@ -168,9 +168,15 @@ export function WorldMapPanel({
     return world.locations.filter(
       (loc) =>
         loc.id === hero.location_id ||
-        isLocationUnlocked(loc, completedSet, hero.castle_visited)
+        isLocationUnlocked(loc, completedSet, hero.castle_visited, hero.castle_unlocked)
     );
-  }, [world.locations, state.completed_quest_ids, hero.location_id, hero.castle_visited]);
+  }, [
+    world.locations,
+    state.completed_quest_ids,
+    hero.location_id,
+    hero.castle_visited,
+    hero.castle_unlocked,
+  ]);
 
   const visibleLocationMap = useMemo<Record<string, LocationDefinition>>(() => {
     const map: Record<string, LocationDefinition> = {};

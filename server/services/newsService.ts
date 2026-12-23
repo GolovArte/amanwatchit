@@ -7,6 +7,7 @@ import type {
   NewsPostDTO,
   NewsSettingsDTO,
   NewsUnreadStatusDTO,
+  ToggleNewsCommentLikeResponseDTO,
   ToggleNewsLikeResponseDTO,
   UserDTO,
   UserRole,
@@ -61,6 +62,8 @@ interface NewsPostCommentRow {
   author_username: string;
   author_role: UserRole;
   body: string;
+  likes_count: number;
+  liked_by_me: number;
   created_at: string;
 }
 
@@ -772,11 +775,41 @@ function toNewsPostCommentDTO(row: NewsPostCommentRow): NewsPostCommentDTO {
     author_username: row.author_username,
     author_role: row.author_role,
     body: row.body,
+    likes_count: Number(row.likes_count) || 0,
+    liked_by_me: Boolean(row.liked_by_me),
     created_at: row.created_at,
   };
 }
 
-export function listNewsPostComments(db: AppDatabase, postId: number): NewsPostCommentDTO[] {
+function getNewsPostCommentRowById(
+  db: AppDatabase,
+  commentId: number,
+  viewerUserId: number | null = null
+): NewsPostCommentRow | undefined {
+  return db
+    .prepare(
+      `SELECT c.id, c.post_id, c.parent_comment_id, c.author_id,
+              u.username AS author_username, u.role AS author_role,
+              c.body, c.created_at,
+              (SELECT COUNT(*) FROM news_post_comment_likes l WHERE l.comment_id = c.id) AS likes_count,
+              CASE
+                WHEN ? IS NOT NULL AND EXISTS(
+                  SELECT 1 FROM news_post_comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS liked_by_me
+       FROM news_post_comments c
+       INNER JOIN users u ON u.id = c.author_id
+       WHERE c.id = ?`
+    )
+    .get(viewerUserId, viewerUserId, commentId) as NewsPostCommentRow | undefined;
+}
+
+export function listNewsPostComments(
+  db: AppDatabase,
+  postId: number,
+  viewerUserId: number | null = null
+): NewsPostCommentDTO[] {
   const postExists = db.prepare('SELECT id FROM news_posts WHERE id = ?').get(postId) as
     | { id: number }
     | undefined;
@@ -788,13 +821,20 @@ export function listNewsPostComments(db: AppDatabase, postId: number): NewsPostC
     .prepare(
       `SELECT c.id, c.post_id, c.parent_comment_id, c.author_id,
               u.username AS author_username, u.role AS author_role,
-              c.body, c.created_at
+              c.body, c.created_at,
+              (SELECT COUNT(*) FROM news_post_comment_likes l WHERE l.comment_id = c.id) AS likes_count,
+              CASE
+                WHEN ? IS NOT NULL AND EXISTS(
+                  SELECT 1 FROM news_post_comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS liked_by_me
        FROM news_post_comments c
        INNER JOIN users u ON u.id = c.author_id
        WHERE c.post_id = ?
        ORDER BY c.id ASC`
     )
-    .all(postId) as NewsPostCommentRow[];
+    .all(viewerUserId, viewerUserId, postId) as NewsPostCommentRow[];
 
   return rows.map(toNewsPostCommentDTO);
 }
@@ -804,7 +844,7 @@ export function createNewsPostComment(
   actor: UserDTO,
   postId: number,
   input: { body?: unknown; parent_comment_id?: unknown }
-): { comment: NewsPostCommentDTO; comments_count: number } {
+): { comment: NewsPostCommentDTO; comments_count: number; notified_user_ids: number[] } {
   if (typeof input.body !== 'string') {
     throw new AppError(400, 'Текст комментария должен быть строкой.');
   }
@@ -826,20 +866,22 @@ export function createNewsPostComment(
   }
 
   const tx = db.transaction(() => {
-    const postExists = db.prepare('SELECT id FROM news_posts WHERE id = ?').get(postId) as
-      | { id: number }
-      | undefined;
-    if (!postExists) {
+    const postRow = db
+      .prepare('SELECT id, author_id FROM news_posts WHERE id = ?')
+      .get(postId) as { id: number; author_id: number } | undefined;
+    if (!postRow) {
       throw new AppError(404, 'Новость не найдена.');
     }
 
+    let parentAuthorId: number | null = null;
     if (parentCommentId !== null) {
       const parentRow = db
-        .prepare('SELECT id, post_id FROM news_post_comments WHERE id = ?')
-        .get(parentCommentId) as { id: number; post_id: number } | undefined;
+        .prepare('SELECT id, post_id, author_id FROM news_post_comments WHERE id = ?')
+        .get(parentCommentId) as { id: number; post_id: number; author_id: number } | undefined;
       if (!parentRow || parentRow.post_id !== postId) {
         throw new AppError(404, 'Комментарий для ответа не найден.');
       }
+      parentAuthorId = parentRow.author_id;
     }
 
     const res = db
@@ -850,17 +892,28 @@ export function createNewsPostComment(
       .run(postId, parentCommentId, actor.id, body);
 
     const createdId = Number(res.lastInsertRowid);
-    const createdRow = db
-      .prepare(
-        `SELECT c.id, c.post_id, c.parent_comment_id, c.author_id,
-                u.username AS author_username, u.role AS author_role,
-                c.body, c.created_at
-         FROM news_post_comments c
-         INNER JOIN users u ON u.id = c.author_id
-         WHERE c.id = ?`
-      )
-      .get(createdId) as NewsPostCommentRow | undefined;
 
+    // Record site-wide notifications:
+    // 1. Reply to a comment -> notify parent comment's author (unless replying to self)
+    // 2. New comment on a post -> notify post's author (unless commenting on own post or already notified as parent author)
+    const notifiedUserIds: number[] = [];
+    const insertNotifStmt = db.prepare(
+      `INSERT OR IGNORE INTO news_comment_notifications
+         (recipient_user_id, post_id, comment_id, actor_user_id, kind)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+
+    if (parentAuthorId !== null && parentAuthorId !== actor.id) {
+      insertNotifStmt.run(parentAuthorId, postId, createdId, actor.id, 'comment_reply');
+      notifiedUserIds.push(parentAuthorId);
+    }
+
+    if (postRow.author_id !== actor.id && postRow.author_id !== parentAuthorId) {
+      insertNotifStmt.run(postRow.author_id, postId, createdId, actor.id, 'post_comment');
+      notifiedUserIds.push(postRow.author_id);
+    }
+
+    const createdRow = getNewsPostCommentRowById(db, createdId, actor.id);
     if (!createdRow) {
       throw new AppError(500, 'Не удалось сохранить комментарий.');
     }
@@ -872,6 +925,57 @@ export function createNewsPostComment(
     return {
       comment: toNewsPostCommentDTO(createdRow),
       comments_count: Number(countRow?.cnt) || 0,
+      notified_user_ids: notifiedUserIds,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function toggleNewsPostCommentLike(
+  db: AppDatabase,
+  actor: UserDTO,
+  postId: number,
+  commentId: number
+): ToggleNewsCommentLikeResponseDTO {
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT id, post_id FROM news_post_comments WHERE id = ? AND post_id = ?')
+      .get(commentId, postId) as { id: number; post_id: number } | undefined;
+
+    if (!existing) {
+      throw new AppError(404, 'Комментарий не найден.');
+    }
+
+    const alreadyLiked = db
+      .prepare('SELECT 1 AS ok FROM news_post_comment_likes WHERE comment_id = ? AND user_id = ?')
+      .get(commentId, actor.id) as { ok: number } | undefined;
+
+    let liked: boolean;
+    if (alreadyLiked) {
+      db.prepare('DELETE FROM news_post_comment_likes WHERE comment_id = ? AND user_id = ?').run(
+        commentId,
+        actor.id
+      );
+      liked = false;
+    } else {
+      db.prepare('INSERT INTO news_post_comment_likes (comment_id, user_id) VALUES (?, ?)').run(
+        commentId,
+        actor.id
+      );
+      liked = true;
+    }
+
+    const updatedRow = getNewsPostCommentRowById(db, commentId, actor.id);
+    if (!updatedRow) {
+      throw new AppError(404, 'Комментарий не найден.');
+    }
+
+    const comment = toNewsPostCommentDTO(updatedRow);
+    return {
+      comment,
+      liked,
+      likes_count: comment.likes_count,
     };
   });
 

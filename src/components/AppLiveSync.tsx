@@ -9,10 +9,11 @@ interface VersionPayload {
 }
 
 interface NotificationEventPayload {
-  scope?: 'shop' | 'trades' | 'all';
+  scope?: 'shop' | 'trades' | 'news_comments' | 'all';
   action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
   announcement_id?: number;
   trade_id?: number;
+  post_id?: number;
 }
 
 const CLIENT_BUILD_VERSION =
@@ -243,6 +244,12 @@ export function AppLiveSync() {
       if (payload.scope === 'trades' || payload.scope === 'all') {
         void queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
         void queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+      }
+      if (payload.scope === 'news_comments' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+        if (typeof payload.post_id === 'number') {
+          void queryClient.invalidateQueries({ queryKey: ['news-post-comments', payload.post_id] });
+        }
       }
     };
 

@@ -123,6 +123,22 @@ function scheduleTone(ctx: AudioContext, opts: ToneOptions): void {
   osc.stop(now + opts.duration + 0.03);
 }
 
+const cachedNoiseBuffers = new WeakMap<AudioContext, AudioBuffer>();
+
+function getSharedNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  let buf = cachedNoiseBuffers.get(ctx);
+  if (!buf) {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.25));
+    buf = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < length; i += 1) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    cachedNoiseBuffers.set(ctx, buf);
+  }
+  return buf;
+}
+
 function scheduleNoiseBurst(
   ctx: AudioContext,
   startOffset: number,
@@ -130,32 +146,26 @@ function scheduleNoiseBurst(
   filterFreq: number,
   volume: number
 ): void {
-  const sampleRate = ctx.sampleRate;
-  const frameCount = Math.max(1, Math.floor(sampleRate * duration));
-  const buffer = ctx.createBuffer(1, frameCount, sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < frameCount; i++) {
-    data[i] = (Math.random() * 2 - 1) * (1 - i / frameCount);
-  }
-
+  const now = ctx.currentTime + startOffset;
   const src = ctx.createBufferSource();
-  src.buffer = buffer;
+  src.buffer = getSharedNoiseBuffer(ctx);
 
   const filter = ctx.createBiquadFilter();
   filter.type = 'bandpass';
-  filter.frequency.setValueAtTime(filterFreq, ctx.currentTime + startOffset);
-  filter.Q.setValueAtTime(1.4, ctx.currentTime + startOffset);
+  filter.frequency.setValueAtTime(filterFreq, now);
+  filter.Q.setValueAtTime(1.4, now);
 
   const gain = ctx.createGain();
-  const now = ctx.currentTime + startOffset;
   gain.gain.setValueAtTime(Math.max(0.0001, volume), now);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.01, duration));
 
   src.connect(filter);
   filter.connect(gain);
   gain.connect(ctx.destination);
-  src.start(now);
-  src.stop(now + duration + 0.02);
+
+  const maxOffset = Math.max(0, src.buffer.duration - duration - 0.005);
+  const randOffset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+  src.start(now, randOffset, duration);
 }
 
 /**
@@ -1745,3 +1755,334 @@ export function playCastleCozyEntrySfx(reducedMotion = false): void {
     // Ignore Web Audio errors
   }
 }
+
+// ============================================================================
+// Dwarven Runic Slot Machine SFX (Mechanical Lever, Gears, Reels, Jackpot, Skull)
+// ============================================================================
+
+/** Heavy brass dwarven lever pull & spring latch. */
+export function playSlotLeverPullSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    scheduleTone(ctx, {
+      freq: 195,
+      endFreq: 92,
+      startOffset: 0,
+      duration: 0.14,
+      volume: 0.12,
+      type: 'sawtooth',
+      attack: 0.005,
+      filterFreq: 820,
+    });
+    scheduleNoiseBurst(ctx, 0.03, 0.06, 1200, 0.05);
+    scheduleTone(ctx, {
+      freq: 520,
+      endFreq: 380,
+      startOffset: 0.12,
+      duration: 0.09,
+      volume: 0.08,
+      type: 'triangle',
+      attack: 0.004,
+      filterFreq: 2200,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Crisp mechanical wooden/brass ratchet tick while reels spin. */
+export function playSlotReelTickSfx(pitchBoost = 0): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    scheduleTone(ctx, {
+      freq: 420 + pitchBoost * 45,
+      endFreq: 240 + pitchBoost * 20,
+      startOffset: 0,
+      duration: 0.035,
+      volume: 0.032,
+      type: 'triangle',
+      attack: 0.002,
+      filterFreq: 1800,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Mechanical dwarven drum lock when a reel settles into place. */
+export function playSlotReelStopSfx(reelIndex: 0 | 1 | 2, symbolKind: 'high' | 'skull' | 'normal' = 'normal'): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const baseThunk = 145 + reelIndex * 22;
+    scheduleTone(ctx, {
+      freq: baseThunk,
+      endFreq: 68,
+      startOffset: 0,
+      duration: 0.11,
+      volume: 0.13,
+      type: 'triangle',
+      attack: 0.003,
+      filterFreq: 640,
+    });
+    scheduleNoiseBurst(ctx, 0.005, 0.04, 1500, 0.045);
+
+    if (symbolKind === 'high') {
+      const chimeFreq = reelIndex === 0 ? 587.33 : reelIndex === 1 ? 739.99 : 880.0;
+      scheduleTone(ctx, {
+        freq: chimeFreq,
+        startOffset: 0.02,
+        duration: 0.24,
+        volume: 0.08,
+        type: 'sine',
+        attack: 0.005,
+        filterFreq: 3200,
+      });
+    } else if (symbolKind === 'skull') {
+      scheduleTone(ctx, {
+        freq: 220,
+        endFreq: 155,
+        startOffset: 0.02,
+        duration: 0.16,
+        volume: 0.075,
+        type: 'sawtooth',
+        attack: 0.005,
+        filterFreq: 760,
+      });
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Triumphant dwarven forge bell & golden coin cascade for Jackpot / Big Win. */
+export function playSlotJackpotSfx(isGrandJackpot = false): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const chord = isGrandJackpot
+      ? [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98]
+      : [440.0, 554.37, 659.25, 880.0];
+    chord.forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        startOffset: idx * 0.065,
+        duration: idx === chord.length - 1 ? 0.85 : 0.34,
+        volume: isGrandJackpot ? 0.1 : 0.085,
+        type: idx % 2 === 0 ? 'triangle' : 'sine',
+        attack: 0.006,
+        filterFreq: 3800,
+      });
+    });
+    // Coin clink cascade
+    const clinks = isGrandJackpot ? 8 : 4;
+    for (let i = 0; i < clinks; i += 1) {
+      scheduleTone(ctx, {
+        freq: 2100 + (i % 3) * 320,
+        endFreq: 2500 + (i % 3) * 280,
+        startOffset: 0.18 + i * 0.055,
+        duration: 0.09,
+        volume: 0.04,
+        type: 'sine',
+        attack: 0.003,
+        filterFreq: 5200,
+      });
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Comedic ominous dungeon rattle when 2 or 3 skulls curse the spin. */
+export function playSlotSkullCurseSfx(): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    [311.13, 277.18, 233.08, 185.0].forEach((freq, idx) => {
+      scheduleTone(ctx, {
+        freq,
+        endFreq: freq * 0.92,
+        startOffset: idx * 0.085,
+        duration: 0.22,
+        volume: 0.08,
+        type: 'sawtooth',
+        attack: 0.008,
+        filterFreq: 950,
+      });
+    });
+    scheduleNoiseBurst(ctx, 0.04, 0.14, 1600, 0.05);
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+// ============================================================================
+// Castle Dice Poker SFX (Wooden Dice Clatter & Selection Click)
+// ============================================================================
+
+/** Tactile wooden dice rattle and clatter onto a velvet-lined oak tray. */
+export function playDiceCupRollSfx(diceCount = 5): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const clacks = Math.max(2, Math.min(8, diceCount + 2));
+    for (let i = 0; i < clacks; i += 1) {
+      const offset = i * 0.055 + (i % 2) * 0.014;
+      const baseFreq = 320 + ((i * 79) % 210);
+      scheduleTone(ctx, {
+        freq: baseFreq,
+        endFreq: baseFreq * 0.62,
+        startOffset: offset,
+        duration: 0.045,
+        volume: 0.085 - i * 0.006,
+        type: 'triangle',
+        attack: 0.002,
+        filterFreq: 1900,
+      });
+      scheduleNoiseBurst(ctx, offset, 0.028, 2200 + i * 140, 0.04);
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Crisp wooden tap when toggling a die for reroll or keep. */
+export function playDiceSelectToggleSfx(selectedForReroll: boolean): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    scheduleTone(ctx, {
+      freq: selectedForReroll ? 620 : 420,
+      endFreq: selectedForReroll ? 740 : 340,
+      startOffset: 0,
+      duration: 0.055,
+      volume: 0.065,
+      type: 'triangle',
+      attack: 0.003,
+      filterFreq: 2400,
+    });
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Leather-muffled hollow rattle as bone dice tumble inside a leather dice cup. */
+export function playDiceCupShakeSfx(intensity = 0.7): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const clamped = Math.max(0.2, Math.min(1, intensity));
+    const knocks = clamped > 0.65 ? 3 : 2;
+    for (let i = 0; i < knocks; i += 1) {
+      const offset = i * 0.036 + Math.random() * 0.012;
+      const baseFreq = 260 + Math.random() * 210;
+      scheduleTone(ctx, {
+        freq: baseFreq,
+        endFreq: baseFreq * 0.68,
+        startOffset: offset,
+        duration: 0.034,
+        volume: (0.045 + clamped * 0.035) * (1 - i * 0.16),
+        type: 'triangle',
+        attack: 0.002,
+        filterFreq: 1150,
+      });
+      scheduleNoiseBurst(ctx, offset, 0.022, 1300 + Math.random() * 400, 0.02 + clamped * 0.018);
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Per-bounce physics impact sound for 3D dice hitting velvet felt, oak rail, or another die. */
+export function playDiceImpactSfx(
+  strength = 0.6,
+  surface: 'velvet' | 'wood' | 'die' = 'velvet'
+): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const s = Math.max(0.12, Math.min(1, strength));
+    const jitter = 0.88 + Math.random() * 0.26;
+    if (surface === 'die') {
+      // Crisp sharp ivory-on-ivory clink
+      scheduleTone(ctx, {
+        freq: 1380 * jitter,
+        endFreq: 960 * jitter,
+        startOffset: 0,
+        duration: 0.028,
+        volume: 0.042 * s,
+        type: 'triangle',
+        attack: 0.001,
+        filterFreq: 3600,
+      });
+      scheduleNoiseBurst(ctx, 0, 0.015, 3400, 0.022 * s);
+    } else if (surface === 'wood') {
+      // Resonant carved oak rim clack
+      scheduleTone(ctx, {
+        freq: 430 * jitter,
+        endFreq: 265 * jitter,
+        startOffset: 0,
+        duration: 0.05,
+        volume: 0.072 * s,
+        type: 'triangle',
+        attack: 0.0015,
+        filterFreq: 1950,
+      });
+      scheduleNoiseBurst(ctx, 0, 0.022, 2200, 0.03 * s);
+    } else {
+      // Velvet-lined wooden tabletop thud + bone click
+      scheduleTone(ctx, {
+        freq: 310 * jitter,
+        endFreq: 185 * jitter,
+        startOffset: 0,
+        duration: 0.044,
+        volume: 0.068 * s,
+        type: 'triangle',
+        attack: 0.002,
+        filterFreq: 1450,
+      });
+      scheduleNoiseBurst(ctx, 0, 0.024, 1700, 0.024 * s);
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/** Tactile leather scoop sound when dice gather into the player's cup. */
+export function playDicePickupSfx(diceCount = 3): void {
+  if (isRpgSfxMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const count = Math.max(1, Math.min(5, diceCount));
+    for (let i = 0; i < count; i += 1) {
+      const offset = i * 0.038;
+      scheduleTone(ctx, {
+        freq: 420 + i * 55,
+        endFreq: 560 + i * 65,
+        startOffset: offset,
+        duration: 0.036,
+        volume: 0.045,
+        type: 'triangle',
+        attack: 0.002,
+        filterFreq: 1800,
+      });
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+
+

@@ -64,6 +64,7 @@ import {
   markNewsPostsViewed,
   saveRemoteNewsImage,
   saveUploadedNewsImage,
+  toggleNewsPostCommentLike,
   toggleNewsPostLike,
   updateNewsPost,
   updateNewsSettings,
@@ -72,6 +73,7 @@ import {
   addTitleDirectlyToCatalog,
   approveTitleRequest,
   createTitleRequest,
+  getLuckyBetStats,
   getTitleById,
   listCatalogItemBets,
   listCatalogItems,
@@ -153,16 +155,19 @@ import {
 import {
   getCachedShopImage,
   resolveAndCacheShopImageUrl,
+  saveUploadedShopImage,
   type ShopImageFetcher,
 } from './services/shopImageCacheService.ts';
 import {
   addDenWallPlacement,
   expandDenWallSegment,
+  getDenCustomImageById,
   getDenSettings,
   getDenState,
   getPlayerDenState,
   listDenPlayers,
   removeDenWallPlacement,
+  saveUploadedDenImage,
   updateDenSettings,
   updateDenWallPlacement,
 } from './services/denService.ts';
@@ -178,6 +183,11 @@ import {
   actCastleBlackjackHand,
   dealCastleBlackjackHand,
   getCastleBlackjackState,
+  getCastleDicePokerState,
+  getCastleSlotsState,
+  rerollCastleDicePokerRound,
+  spinCastleSlots,
+  startCastleDicePokerRound,
   getIdleRpgFatigueSettings,
   getIdleRpgState,
   getTavernPatrons,
@@ -207,6 +217,7 @@ import {
   clearShopAnnouncement,
   getActiveShopAnnouncement,
   getUserNotifications,
+  markNewsCommentsNotificationSeen,
   markShopNotificationSeen,
   markTradesNotificationSeen,
   publishShopAnnouncement,
@@ -767,6 +778,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // Catalog & betting
+  router.get('/catalog/lucky-stats', requireAuth, (_req, res) => {
+    res.json(getLuckyBetStats(db));
+  });
+
   router.get('/catalog', requireAuth, (req: AuthenticatedRequest, res) => {
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const includeArchived =
@@ -1537,6 +1552,33 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  // Upload shop item image directly from disk or clipboard (admin only)
+  router.post(
+    '/admin/shop/images',
+    requireAdmin,
+    newsUploadRateLimiter,
+    express.raw({
+      type: [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+        'application/octet-stream',
+      ],
+      limit: '5mb',
+    }),
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = saveUploadedShopImage(db, buffer);
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   // Admin shop item creation, availability, pricing, description, selling, passive bonus & trading management
   router.get('/admin/shop/items', requireAdmin, (_req, res) => {
     res.json(listShopItemsForAdmin(db));
@@ -1685,6 +1727,53 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  // Custom images uploaded by owners of shapeshifter paintings («Картина «Перевёртыш»»)
+  router.post(
+    '/den/images',
+    requireAuth,
+    newsUploadRateLimiter,
+    express.raw({
+      type: [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+        'application/octet-stream',
+      ],
+      limit: '5mb',
+    }),
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = saveUploadedDenImage(db, req.currentUser!.id, buffer);
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/den/images/:imageId', requireAuth, (req, res, next) => {
+    try {
+      const imageId = Array.isArray(req.params.imageId)
+        ? req.params.imageId[0]
+        : req.params.imageId;
+      const image = getDenCustomImageById(db, imageId);
+      if (!image) {
+        throw new AppError(404, 'Изображение не найдено.');
+      }
+      res.setHeader('Content-Type', image.content_type);
+      res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+      res.send(image.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/admin/den/settings', requireAdmin, (_req, res, next) => {
     try {
       res.json(getDenSettings(db));
@@ -1734,6 +1823,33 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  router.post(
+    '/notifications/news-comments/seen',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const rawPostId = req.body?.post_id;
+        let postId: number | null = null;
+        if (rawPostId !== undefined && rawPostId !== null && rawPostId !== '') {
+          const parsed = Number(rawPostId);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new AppError(400, 'Некорректный идентификатор поста.');
+          }
+          postId = parsed;
+        }
+        const updated = markNewsCommentsNotificationSeen(db, req.currentUser!.id, postId);
+        realtimeHub.notifyUsers([req.currentUser!.id], {
+          scope: 'news_comments',
+          action: 'seen',
+          ...(postId !== null ? { post_id: postId } : {}),
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.get('/admin/notifications/shop', requireAdmin, (_req, res, next) => {
     try {
@@ -2023,6 +2139,68 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(actCastleBlackjackHand(db, req.currentUser!.id, req.body?.action));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/idle-rpg/castle/slots/state',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getCastleSlotsState(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/slots/spin',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(spinCastleSlots(db, req.currentUser!.id, req.body?.bet));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/idle-rpg/castle/dice-poker/state',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getCastleDicePokerState(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/dice-poker/start',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(startCastleDicePokerRound(db, req.currentUser!.id, req.body?.bet));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/idle-rpg/castle/dice-poker/reroll',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(
+          rerollCastleDicePokerRound(db, req.currentUser!.id, req.body?.reroll_indices)
+        );
       } catch (err) {
         next(err);
       }
@@ -2383,7 +2561,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.get('/news/:postId/comments', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const postId = parsePositiveIntParam(req.params.postId, 'post_id');
-      res.json(listNewsPostComments(db, postId));
+      res.json(listNewsPostComments(db, postId, req.currentUser!.id));
     } catch (err) {
       next(err);
     }
@@ -2396,11 +2574,38 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         const postId = parsePositiveIntParam(req.params.postId, 'post_id');
-        const created = createNewsPostComment(db, req.currentUser!, postId, {
-          body: req.body?.body,
-          parent_comment_id: req.body?.parent_comment_id,
-        });
-        res.status(201).json(created);
+        const { comment, comments_count, notified_user_ids } = createNewsPostComment(
+          db,
+          req.currentUser!,
+          postId,
+          {
+            body: req.body?.body,
+            parent_comment_id: req.body?.parent_comment_id,
+          }
+        );
+        if (notified_user_ids.length > 0) {
+          realtimeHub.notifyUsers(notified_user_ids, {
+            scope: 'news_comments',
+            action: 'created',
+            post_id: postId,
+          });
+        }
+        res.status(201).json({ comment, comments_count });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/news/:postId/comments/:commentId/like',
+    requireAuth,
+    newsLikeRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+        const commentId = parsePositiveIntParam(req.params.commentId, 'comment_id');
+        res.json(toggleNewsPostCommentLike(db, req.currentUser!, postId, commentId));
       } catch (err) {
         next(err);
       }

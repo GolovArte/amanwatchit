@@ -891,6 +891,7 @@ export interface IdleRpgHeroDTO {
   site_coins_daily_limit: number;
   coins_balance: number;
   castle_visited: boolean;
+  castle_unlocked?: boolean;
 }
 
 export interface QuestEffectiveSiteRewardDTO {
@@ -1208,4 +1209,86 @@ export interface CastleBlackjackResponseDTO {
   state: IdleRpgStateDTO;
 }
 
+export type RunicSlotSymbolId = 'sword' | 'potion' | 'chest' | 'skull' | 'rune';
+
+export type RunicSlotOutcome =
+  | 'jackpot'
+  | 'big_win'
+  | 'win'
+  | 'small_win'
+  | 'skull_curse'
+  | 'lose'
+  | null;
+
+export interface CastleSlotsSpinDTO {
+  spin_id: string | null;
+  reels: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId];
+  bet: number;
+  outcome: RunicSlotOutcome;
+  combo_label: string | null;
+  multiplier: number;
+  payout: number;
+  net_delta: number;
+  min_bet: number;
+  max_bet: number;
+  spins_played: number;
+  spins_won: number;
+  biggest_win: number;
+  net_session_gold: number;
+}
+
+export interface CastleSlotsResponseDTO {
+  spin: CastleSlotsSpinDTO;
+  state: IdleRpgStateDTO;
+}
+
+export type DicePokerDieValue = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type DicePokerHandRank =
+  | 'high_card'
+  | 'one_pair'
+  | 'two_pairs'
+  | 'three_of_a_kind'
+  | 'five_high_straight'
+  | 'six_high_straight'
+  | 'full_house'
+  | 'four_of_a_kind'
+  | 'five_of_a_kind';
+
+export interface DicePokerHandEvalDTO {
+  rank: DicePokerHandRank;
+  rank_score: number;
+  label: string;
+  tiebreakers: number[];
+  scoring_indices: number[];
+}
+
+export type DicePokerPhase = 'idle' | 'player_reroll' | 'resolved';
+export type DicePokerOutcome = 'poker_win' | 'quads_win' | 'win' | 'draw' | 'lose' | null;
+
+export interface CastleDicePokerRoundDTO {
+  round_id: string | null;
+  phase: DicePokerPhase;
+  bet: number;
+  player_dice: DicePokerDieValue[];
+  snezhok_dice: DicePokerDieValue[];
+  player_hand: DicePokerHandEvalDTO | null;
+  snezhok_hand: DicePokerHandEvalDTO | null;
+  player_rerolled_indices: number[];
+  snezhok_rerolled_indices: number[];
+  outcome: DicePokerOutcome;
+  multiplier: number;
+  payout: number;
+  net_delta: number;
+  min_bet: number;
+  max_bet: number;
+  rounds_played: number;
+  rounds_won: number;
+  net_session_gold: number;
+}
+
+export interface CastleDicePokerResponseDTO {
+  round: CastleDicePokerRoundDTO;
+  state: IdleRpgStateDTO;
+}
 

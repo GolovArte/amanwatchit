@@ -396,6 +396,8 @@ export interface ShopItemDefinition {
   tradable: boolean;
   /** Whether this collectible item can be hung on the gallery wall in the player's Den («Берлога»). */
   wall_mountable?: boolean;
+  /** Whether a player can upload their own custom image onto each hung instance of this painting in the Den. */
+  custom_wall_image?: boolean;
   /** Whether this item is eligible to be assigned as a quest reward in «Хроники Элдории». */
   eldoria_reward?: boolean;
   sort_order: number;
@@ -688,6 +690,30 @@ export const SHOP_ITEMS_CATALOG: readonly ShopItemDefinition[] = [
     daily_passive_bonus: 0,
     tradable: true,
     sort_order: 30,
+  },
+  {
+    id: 'shapeshifter_painting',
+    name: 'Картина «Перевёртыш»',
+    description:
+      'Коллекционная картина-хамелеон для вашей Берлоги. Повесьте её на стену и загрузите любое своё изображение — его увидят все гости Берлоги.',
+    price: 50,
+    category: 'collectible',
+    icon_key: 'collectible_shapeshifter_painting',
+    icon_url: null,
+    stackable: true,
+    max_per_user: null,
+    stock_remaining: null,
+    effect_type: 'none',
+    effect_payload: {},
+    usable: false,
+    is_active: true,
+    sellable: true,
+    sell_price: 20,
+    daily_passive_bonus: 0,
+    tradable: true,
+    wall_mountable: true,
+    custom_wall_image: true,
+    sort_order: 40,
   },
   {
     id: 'idle_relic_iron_emblem',

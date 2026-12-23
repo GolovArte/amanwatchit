@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,16 +7,21 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Flame,
   Frame,
   Home,
   Image as ImageIcon,
+  ImagePlus,
+  Loader2,
   Minus,
   Move,
   Plus,
+  RotateCcw,
   ShoppingBag,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -49,6 +54,30 @@ const MIN_X_PERCENT = 2;
 const MAX_X_PERCENT = 98;
 const MIN_WIDTH_PERCENT = 8;
 const MAX_WIDTH_PERCENT = 55;
+const MAX_CUSTOM_DEN_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_CUSTOM_DEN_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+function extractImageFileFromClipboardData(clipboardData: DataTransfer | null): File | null {
+  if (!clipboardData) return null;
+  for (const item of Array.from(clipboardData.items ?? [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) return file;
+    }
+  }
+  for (const file of Array.from(clipboardData.files ?? [])) {
+    if (file.type.startsWith('image/')) {
+      return file;
+    }
+  }
+  return null;
+}
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -180,6 +209,16 @@ export function DenPage() {
   const [wallSize, setWallSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [ownTrayHeight, setOwnTrayHeight] = useState<number>(280);
   const [aspectRatioByArtKey, setAspectRatioByArtKey] = useState<Record<string, number>>({});
+  const [uploadingPlacementId, setUploadingPlacementId] = useState<number | null>(null);
+  const [isDraggingPlacementImage, setIsDraggingPlacementImage] = useState(false);
+  const placementImageInputRef = useRef<HTMLInputElement | null>(null);
+  const lightboxImageInputRef = useRef<HTMLInputElement | null>(null);
+  const [hangCustomModalItem, setHangCustomModalItem] = useState<DenWallAvailableItemDTO | null>(null);
+  const [hangCustomImageUrl, setHangCustomImageUrl] = useState<string | null>(null);
+  const [hangCustomFrameStyle, setHangCustomFrameStyle] = useState<DenFrameStyle>('gold');
+  const [isUploadingModalImage, setIsUploadingModalImage] = useState(false);
+  const [isDraggingModalImage, setIsDraggingModalImage] = useState(false);
+  const modalImageInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const el = wallRef.current;
@@ -335,17 +374,22 @@ export function DenPage() {
     }
   }, [placements, selectedPlacementId]);
 
-  // Close lightbox modal on Escape
+  // Close lightbox or custom-hang modal on Escape
   useEffect(() => {
-    if (!previewPlacement) return;
+    if (!previewPlacement && !hangCustomModalItem) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPreviewPlacement(null);
+        if (hangCustomModalItem) {
+          setHangCustomModalItem(null);
+          setHangCustomImageUrl(null);
+        } else if (previewPlacement) {
+          setPreviewPlacement(null);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewPlacement]);
+  }, [previewPlacement, hangCustomModalItem]);
 
   const addMutation = useMutation({
     mutationFn: api.addDenWallPlacement,
@@ -359,7 +403,14 @@ export function DenPage() {
       if (newest) {
         setSelectedPlacementId(newest.id);
       }
-      notify('Картина повешена над камином.', 'success');
+      setHangCustomModalItem(null);
+      setHangCustomImageUrl(null);
+      notify(
+        variables.custom_image_url
+          ? 'Картина «Перевёртыш» с вашей картинкой повешена над камином.'
+          : 'Картина повешена над камином.',
+        'success'
+      );
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.detail : 'Не удалось повесить картину.', 'error');
@@ -381,6 +432,7 @@ export function DenPage() {
         width_percent?: number;
         frame_style?: DenFrameStyle;
         bring_to_front?: boolean;
+        custom_image_url?: string | null;
       };
     }) => api.updateDenWallPlacement(placementId, updates),
     onSuccess: (nextState, variables) => {
@@ -391,6 +443,18 @@ export function DenPage() {
         delete copy[variables.placementId];
         return copy;
       });
+      setPreviewPlacement((prev) => {
+        if (!prev || prev.id !== variables.placementId) return prev;
+        return nextState.placements.find((p) => p.id === variables.placementId) ?? prev;
+      });
+      if (variables.updates.custom_image_url !== undefined) {
+        notify(
+          variables.updates.custom_image_url
+            ? 'Картинка на «Перевёртыше» обновлена.'
+            : 'Пользовательская картинка сброшена.',
+          'success'
+        );
+      }
     },
     onError: (err) => {
       queryClient.invalidateQueries({ queryKey: ['den-state'] });
@@ -431,9 +495,156 @@ export function DenPage() {
     },
   });
 
+  const validateAndUploadDenFile = useCallback(
+    async (file: File): Promise<string | null> => {
+      if (file.type && !ALLOWED_CUSTOM_DEN_IMAGE_MIME_TYPES.has(file.type)) {
+        notify('Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.', 'error');
+        return null;
+      }
+      if (file.size > MAX_CUSTOM_DEN_IMAGE_BYTES) {
+        notify('Размер изображения превышает лимит 5 МБ.', 'error');
+        return null;
+      }
+      try {
+        const uploaded = await api.uploadDenImage(file);
+        return uploaded.url;
+      } catch (err) {
+        notify(
+          err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение.',
+          'error'
+        );
+        return null;
+      }
+    },
+    [notify]
+  );
+
+  const handleUploadImageForPlacement = useCallback(
+    async (placementId: number, file: File) => {
+      if (uploadingPlacementId !== null) return;
+      setUploadingPlacementId(placementId);
+      try {
+        const url = await validateAndUploadDenFile(file);
+        if (url) {
+          updateMutation.mutate({
+            placementId,
+            updates: { custom_image_url: url },
+          });
+        }
+      } finally {
+        setUploadingPlacementId(null);
+      }
+    },
+    [uploadingPlacementId, validateAndUploadDenFile, updateMutation]
+  );
+
+  const handleUploadImageForHangModal = useCallback(
+    async (file: File) => {
+      if (isUploadingModalImage) return;
+      setIsUploadingModalImage(true);
+      try {
+        const url = await validateAndUploadDenFile(file);
+        if (url) {
+          setHangCustomImageUrl(url);
+          notify('Картинка загружена! Нажмите «Повесить на стену».', 'success');
+        }
+      } finally {
+        setIsUploadingModalImage(false);
+      }
+    },
+    [isUploadingModalImage, validateAndUploadDenFile, notify]
+  );
+
+  const readImageFromClipboard = useCallback(async (): Promise<File | null> => {
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      notify('Нажмите Ctrl+V, чтобы вставить изображение из буфера обмена.', 'info');
+      return null;
+    }
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      for (const item of clipboardItems) {
+        const imageMime = item.types.find((type) => type.startsWith('image/'));
+        if (imageMime) {
+          const blob = await item.getType(imageMime);
+          const ext = imageMime.split('/')[1] || 'png';
+          return new File([blob], `den-painting.${ext}`, { type: imageMime });
+        }
+      }
+      notify('В буфере обмена не найдена картинка. Скопируйте изображение и повторите.', 'info');
+      return null;
+    } catch {
+      notify('Нажмите Ctrl+V, чтобы вставить изображение из буфера обмена.', 'info');
+      return null;
+    }
+  }, [notify]);
+
+  // Allow Ctrl+V paste when the custom-hang modal is open OR when a shapeshifter placement is selected
+  useEffect(() => {
+    const canPasteToModal = Boolean(hangCustomModalItem);
+    const canPasteToSelected =
+      !canPasteToModal &&
+      isViewingOwnDen &&
+      isEditingWall &&
+      Boolean(selectedPlacement?.supports_custom_image);
+    const canPasteToLightbox =
+      !canPasteToModal &&
+      !canPasteToSelected &&
+      isViewingOwnDen &&
+      Boolean(previewPlacement?.supports_custom_image);
+
+    if (!canPasteToModal && !canPasteToSelected && !canPasteToLightbox) return;
+
+    const handleWindowPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const file = extractImageFileFromClipboardData(event.clipboardData);
+      if (!file) return;
+      event.preventDefault();
+      if (canPasteToModal) {
+        void handleUploadImageForHangModal(file);
+      } else if (canPasteToSelected && selectedPlacement) {
+        void handleUploadImageForPlacement(selectedPlacement.id, file);
+      } else if (canPasteToLightbox && previewPlacement) {
+        void handleUploadImageForPlacement(previewPlacement.id, file);
+      }
+    };
+
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, [
+    hangCustomModalItem,
+    isViewingOwnDen,
+    isEditingWall,
+    selectedPlacement,
+    previewPlacement,
+    handleUploadImageForHangModal,
+    handleUploadImageForPlacement,
+  ]);
+
   const handleHangItem = (item: DenWallAvailableItemDTO) => {
+    if (item.supports_custom_image) {
+      setHangCustomModalItem(item);
+      setHangCustomImageUrl(null);
+      setHangCustomFrameStyle('gold');
+      return;
+    }
     setAddingItemId(item.item_id);
     addMutation.mutate({ item_id: item.item_id, frame_style: 'gold' });
+  };
+
+  const handleConfirmHangCustomModal = (customImageUrl: string | null) => {
+    if (!hangCustomModalItem) return;
+    setAddingItemId(hangCustomModalItem.item_id);
+    addMutation.mutate({
+      item_id: hangCustomModalItem.item_id,
+      frame_style: hangCustomFrameStyle,
+      custom_image_url: customImageUrl,
+    });
   };
 
   const handlePlacementPointerDown = (
@@ -797,7 +1008,8 @@ export function DenPage() {
               const posY = isDraggingThis ? dragState.yPercent : placement.y_percent;
               const widthPct = draftWidthById[placement.id] ?? placement.width_percent;
 
-              const artKey = `${placement.icon_key}::${placement.icon_url ?? ''}`;
+              const effectiveIconUrl = placement.custom_image_url ?? placement.icon_url;
+              const artKey = `${placement.icon_key}::${effectiveIconUrl ?? ''}`;
               const ratio = aspectRatioByArtKey[artKey];
               const hasFrame = placement.frame_style !== 'none';
               // Account for frame borders/padding (p-1.5/p-2 + inner 2px) and the top brass hook pin
@@ -940,7 +1152,7 @@ export function DenPage() {
                     <div className={getFrameInnerClasses(placement.frame_style)}>
                       <WallArtworkImage
                         iconKey={placement.icon_key}
-                        iconUrl={placement.icon_url}
+                        iconUrl={effectiveIconUrl}
                         alt={placement.item_name}
                         style={{ maxHeight: `calc(${roundTwo(128 / wallSegments)}cqh - 20px)` }}
                         className="block w-full h-auto object-contain select-none pointer-events-none"
@@ -954,6 +1166,13 @@ export function DenPage() {
                       />
                     </div>
                   </div>
+
+                  {/* Subtle hint in edit mode for a shapeshifter painting that still has no custom picture */}
+                  {isEditingWall && placement.supports_custom_image && !placement.custom_image_url && (
+                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/90 border border-[#D4A853]/45 text-[9px] font-medium text-[#F7DC94] whitespace-nowrap shadow">
+                      Своя картинка
+                    </div>
+                  )}
 
                   {/* Subtle title tooltip on hover in view mode */}
                   {!isEditingWall && (
@@ -1079,124 +1298,230 @@ export function DenPage() {
               )}
             </div>
             {selectedPlacement ? (
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs text-[#9A968E]">
-                    <Move className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-                    <span>Перетаскивайте картину прямо по стене</span>
+              <div className="space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-[#9A968E]">
+                      <Move className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                      <span>Перетаскивайте картину прямо по стене</span>
+                    </div>
+                    <p className="text-sm font-semibold text-[#F5F3EE] truncate mt-0.5">
+                      {selectedPlacement.item_name}
+                    </p>
                   </div>
-                  <p className="text-sm font-semibold text-[#F5F3EE] truncate mt-0.5">
-                    {selectedPlacement.item_name}
-                  </p>
+
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                    {/* Size controls */}
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-[#9A968E] whitespace-nowrap">Размер</span>
+                      <button
+                        type="button"
+                        onClick={() => commitWidth(selectedPlacement.id, selectedWidth - 3)}
+                        disabled={selectedWidth <= MIN_WIDTH_PERCENT}
+                        aria-label="Уменьшить картину"
+                        className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={MIN_WIDTH_PERCENT}
+                        max={MAX_WIDTH_PERCENT}
+                        step={1}
+                        value={Math.round(selectedWidth)}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setDraftWidthById((prev) => ({
+                            ...prev,
+                            [selectedPlacement.id]: val,
+                          }));
+                        }}
+                        onPointerUp={(e) => {
+                          commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
+                        }}
+                        onKeyUp={(e) => {
+                          commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
+                        }}
+                        aria-label="Ширина картины на стене"
+                        className="w-24 sm:w-28 accent-[#D4A853] cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => commitWidth(selectedPlacement.id, selectedWidth + 3)}
+                        disabled={selectedWidth >= MAX_WIDTH_PERCENT}
+                        aria-label="Увеличить картину"
+                        className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono text-xs tabular-nums text-[#D4A853] w-9 text-right">
+                        {Math.round(selectedWidth)}%
+                      </span>
+                    </div>
+
+                    {/* Frame selector */}
+                    <div className="flex items-center gap-1.5">
+                      <Frame className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+                      {DEN_FRAME_STYLES.map((styleKey) => {
+                        const active = selectedPlacement.frame_style === styleKey;
+                        return (
+                          <button
+                            key={styleKey}
+                            type="button"
+                            onClick={() =>
+                              updateMutation.mutate({
+                                placementId: selectedPlacement.id,
+                                updates: { frame_style: styleKey },
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-[#D4A853] text-[#0B0B0E]'
+                                : 'border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
+                            }`}
+                          >
+                            {DEN_FRAME_STYLE_LABELS[styleKey].replace(' рама', '')}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Layer & Remove */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateMutation.mutate({
+                            placementId: selectedPlacement.id,
+                            updates: { bring_to_front: true },
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <ArrowUpToLine className="w-3.5 h-3.5 shrink-0" />
+                        <span>Наверх</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={removeMutation.isPending}
+                        onClick={() => removeMutation.mutate(selectedPlacement.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-400/30 text-xs font-medium text-red-300 hover:bg-red-500/15 hover:border-red-400/55 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Снять</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-                  {/* Size controls */}
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-[#9A968E] whitespace-nowrap">Размер</span>
-                    <button
-                      type="button"
-                      onClick={() => commitWidth(selectedPlacement.id, selectedWidth - 3)}
-                      disabled={selectedWidth <= MIN_WIDTH_PERCENT}
-                      aria-label="Уменьшить картину"
-                      className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <input
-                      type="range"
-                      min={MIN_WIDTH_PERCENT}
-                      max={MAX_WIDTH_PERCENT}
-                      step={1}
-                      value={Math.round(selectedWidth)}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setDraftWidthById((prev) => ({
-                          ...prev,
-                          [selectedPlacement.id]: val,
-                        }));
-                      }}
-                      onPointerUp={(e) => {
-                        commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
-                      }}
-                      onKeyUp={(e) => {
-                        commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
-                      }}
-                      aria-label="Ширина картины на стене"
-                      className="w-24 sm:w-28 accent-[#D4A853] cursor-pointer"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => commitWidth(selectedPlacement.id, selectedWidth + 3)}
-                      disabled={selectedWidth >= MAX_WIDTH_PERCENT}
-                      aria-label="Увеличить картину"
-                      className="p-1.5 rounded-md border border-white/12 text-[#F5F3EE] hover:border-[#D4A853]/50 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="font-mono text-xs tabular-nums text-[#D4A853] w-9 text-right">
-                      {Math.round(selectedWidth)}%
-                    </span>
-                  </div>
+                {/* Custom image controls for shapeshifter paintings («Перевёртыш») */}
+                {selectedPlacement.supports_custom_image && (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingPlacementImage(true);
+                    }}
+                    onDragLeave={() => setIsDraggingPlacementImage(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingPlacementImage(false);
+                      const file = Array.from(e.dataTransfer.files ?? []).find((f) =>
+                        f.type.startsWith('image/')
+                      );
+                      if (file) {
+                        void handleUploadImageForPlacement(selectedPlacement.id, file);
+                      }
+                    }}
+                    className={`pt-3 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg transition-colors ${
+                      isDraggingPlacementImage
+                        ? 'bg-[#D4A853]/10 ring-1 ring-[#D4A853]/60 px-3 pb-2.5'
+                        : ''
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#D4A853]">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        <span>Изображение картины «Перевёртыш»</span>
+                      </div>
+                      <p className="text-[11px] text-[#9A968E] mt-0.5">
+                        Загрузите файл с диска, перетащите картинку сюда или нажмите Ctrl+V (PNG, JPEG, WebP, GIF, AVIF до 5 МБ).
+                      </p>
+                    </div>
 
-                  {/* Frame selector */}
-                  <div className="flex items-center gap-1.5">
-                    <Frame className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
-                    {DEN_FRAME_STYLES.map((styleKey) => {
-                      const active = selectedPlacement.frame_style === styleKey;
-                      return (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <input
+                        ref={placementImageInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            void handleUploadImageForPlacement(selectedPlacement.id, file);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={uploadingPlacementId === selectedPlacement.id || updateMutation.isPending}
+                        onClick={() => placementImageInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingPlacementId === selectedPlacement.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {uploadingPlacementId === selectedPlacement.id
+                            ? 'Загружаем...'
+                            : selectedPlacement.custom_image_url
+                              ? 'Заменить картинку'
+                              : 'Загрузить картинку'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={uploadingPlacementId === selectedPlacement.id || updateMutation.isPending}
+                        onClick={async () => {
+                          const file = await readImageFromClipboard();
+                          if (file) {
+                            void handleUploadImageForPlacement(selectedPlacement.id, file);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/15 bg-[#0B0B0E]/75 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/55 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                        <span>Из буфера</span>
+                      </button>
+
+                      {selectedPlacement.custom_image_url && (
                         <button
-                          key={styleKey}
                           type="button"
+                          disabled={uploadingPlacementId === selectedPlacement.id || updateMutation.isPending}
                           onClick={() =>
                             updateMutation.mutate({
                               placementId: selectedPlacement.id,
-                              updates: { frame_style: styleKey },
+                              updates: { custom_image_url: null },
                             })
                           }
-                          className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                            active
-                              ? 'bg-[#D4A853] text-[#0B0B0E]'
-                              : 'border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
-                          }`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                         >
-                          {DEN_FRAME_STYLE_LABELS[styleKey].replace(' рама', '')}
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>Сбросить</span>
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-
-                  {/* Layer & Remove */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateMutation.mutate({
-                          placementId: selectedPlacement.id,
-                          updates: { bring_to_front: true },
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <ArrowUpToLine className="w-3.5 h-3.5 shrink-0" />
-                      <span>Наверх</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={removeMutation.isPending}
-                      onClick={() => removeMutation.mutate(selectedPlacement.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-400/30 text-xs font-medium text-red-300 hover:bg-red-500/15 hover:border-red-400/55 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Снять</span>
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
             ) : (
               <p className="text-xs text-[#9A968E]">
-                Нажмите на любую картину на стене, чтобы изменить её размер, рамку или снять.
+                Нажмите на любую картину на стене, чтобы изменить её размер, рамку, картинку «Перевёртыша» или снять.
                 Новые картины можно повесить из вашей коллекции ниже.
               </p>
             )}
@@ -1268,15 +1593,25 @@ export function DenPage() {
               return (
                 <article
                   key={item.item_id}
-                  className="flex flex-col rounded-xl border border-white/12 bg-[#0B0B0E]/55 overflow-hidden hover:border-[#D4A853]/40 transition-colors"
+                  className={`flex flex-col rounded-xl border bg-[#0B0B0E]/55 overflow-hidden transition-colors ${
+                    item.supports_custom_image
+                      ? 'border-[#D4A853]/35 hover:border-[#D4A853]/70'
+                      : 'border-white/12 hover:border-[#D4A853]/40'
+                  }`}
                 >
-                  <div className="w-full bg-[#101015]/70 border-b border-white/[0.07]">
+                  <div className="relative w-full bg-[#101015]/70 border-b border-white/[0.07]">
                     <WallArtworkImage
                       iconKey={item.icon_key}
                       iconUrl={item.icon_url}
                       alt={item.name}
                       className="block w-full h-auto select-none"
                     />
+                    {item.supports_custom_image && (
+                      <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#D4A853]/40 text-[10px] font-semibold text-[#F7DC94] leading-none">
+                        <Sparkles className="w-2.5 h-2.5 text-[#D4A853] shrink-0" />
+                        <span>Своё фото</span>
+                      </span>
+                    )}
                   </div>
                   <div className="p-3 space-y-2.5">
                     <div>
@@ -1293,9 +1628,19 @@ export function DenPage() {
                       onClick={() => handleHangItem(item)}
                       className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] disabled:bg-white/[0.06] disabled:text-[#68655F] disabled:cursor-not-allowed"
                     >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      {item.supports_custom_image ? (
+                        <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                      )}
                       <span>
-                        {isAddingThis ? 'Вешаем...' : allHung ? 'Все на стене' : 'Повесить'}
+                        {isAddingThis
+                          ? 'Вешаем...'
+                          : allHung
+                            ? 'Все на стене'
+                            : item.supports_custom_image
+                              ? 'Своя картинка'
+                              : 'Повесить'}
                       </span>
                     </button>
                   </div>
@@ -1311,6 +1656,242 @@ export function DenPage() {
 
       {/* User Profile section relocated under all Den content */}
       <ProfilePage embedded />
+
+      {/* Dedicated Modal for hanging a «Перевёртыш» painting with custom user image */}
+      {hangCustomModalItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="den-custom-hang-title"
+          onClick={() => {
+            if (!addMutation.isPending && !isUploadingModalImage) {
+              setHangCustomModalItem(null);
+              setHangCustomImageUrl(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-2xl border border-[#D4A853]/30 bg-[#141419]/96 shadow-2xl overflow-hidden my-auto"
+          >
+            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-[#D4A853] shrink-0" />
+                <h2
+                  id="den-custom-hang-title"
+                  className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE] truncate"
+                >
+                  {hangCustomModalItem.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={addMutation.isPending || isUploadingModalImage}
+                onClick={() => {
+                  setHangCustomModalItem(null);
+                  setHangCustomImageUrl(null);
+                }}
+                aria-label="Закрыть окно загрузки картины"
+                className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 max-h-[82vh] overflow-y-auto">
+              <p className="text-xs sm:text-sm text-[#9A968E]">
+                Загрузите любую картинку с диска, перетащите файл или вставьте из буфера обмена (Ctrl+V) — она украсит вашу Берлогу и будет видна всем гостям.
+              </p>
+
+              {/* Dropzone & live framed preview */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingModalImage(true);
+                }}
+                onDragLeave={() => setIsDraggingModalImage(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingModalImage(false);
+                  const file = Array.from(e.dataTransfer.files ?? []).find((f) =>
+                    f.type.startsWith('image/')
+                  );
+                  if (file) {
+                    void handleUploadImageForHangModal(file);
+                  }
+                }}
+                className={`rounded-xl border-2 border-dashed p-5 flex flex-col items-center justify-center gap-4 text-center transition-colors ${
+                  isDraggingModalImage
+                    ? 'border-[#D4A853] bg-[#D4A853]/12'
+                    : 'border-white/15 bg-[#0B0B0E]/60 hover:border-[#D4A853]/45'
+                }`}
+              >
+                <input
+                  ref={modalImageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      void handleUploadImageForHangModal(file);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+
+                {hangCustomImageUrl ? (
+                  <div className="flex flex-col items-center gap-3 w-full">
+                    <div className={`max-w-full ${getFrameOuterClasses(hangCustomFrameStyle)}`}>
+                      <div className={getFrameInnerClasses(hangCustomFrameStyle)}>
+                        <WallArtworkImage
+                          iconKey={hangCustomModalItem.icon_key}
+                          iconUrl={hangCustomImageUrl}
+                          alt="Предпросмотр вашей картины"
+                          className="block max-h-60 w-auto max-w-full h-auto select-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isUploadingModalImage}
+                        onClick={() => modalImageInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-[#141419] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                        <span>Выбрать другую</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingModalImage}
+                        onClick={async () => {
+                          const file = await readImageFromClipboard();
+                          if (file) {
+                            void handleUploadImageForHangModal(file);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-[#141419] text-xs font-medium text-[#9A968E] hover:border-[#D4A853]/60 hover:text-[#F5F3EE] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                        <span>Из буфера</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingModalImage}
+                        onClick={() => setHangCustomImageUrl(null)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>Очистить</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="w-12 h-12 rounded-xl bg-[#D4A853]/12 border border-[#D4A853]/30 flex items-center justify-center text-[#D4A853]">
+                      {isUploadingModalImage ? (
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                      ) : (
+                        <Upload className="w-6 h-6" />
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-[#F5F3EE]">
+                        {isUploadingModalImage
+                          ? 'Загружаем изображение...'
+                          : 'Перетащите картинку сюда или выберите файл'}
+                      </p>
+                      <p className="text-[11px] text-[#9A968E]">
+                        PNG, JPEG, WebP, GIF или AVIF до 5 МБ · можно вставить через Ctrl+V
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isUploadingModalImage}
+                        onClick={() => modalImageInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                        <span>Выбрать файл с диска</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingModalImage}
+                        onClick={async () => {
+                          const file = await readImageFromClipboard();
+                          if (file) {
+                            void handleUploadImageForHangModal(file);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-[#141419] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                        <span>Вставить из буфера</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Frame picker */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/45 px-3.5 py-2.5">
+                <div className="flex items-center gap-2 text-xs text-[#9A968E]">
+                  <Frame className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                  <span>Рамка на стене</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {DEN_FRAME_STYLES.map((styleKey) => {
+                    const active = hangCustomFrameStyle === styleKey;
+                    return (
+                      <button
+                        key={styleKey}
+                        type="button"
+                        onClick={() => setHangCustomFrameStyle(styleKey)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#D4A853] text-[#0B0B0E]'
+                            : 'border border-white/12 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25'
+                        }`}
+                      >
+                        {DEN_FRAME_STYLE_LABELS[styleKey].replace(' рама', '')}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0B0E]/45 flex flex-wrap items-center justify-end gap-2.5">
+              {!hangCustomImageUrl && (
+                <button
+                  type="button"
+                  disabled={addMutation.isPending || isUploadingModalImage}
+                  onClick={() => handleConfirmHangCustomModal(null)}
+                  className="px-3.5 py-2 rounded-lg border border-white/15 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/30 transition-colors cursor-pointer disabled:opacity-45"
+                >
+                  Повесить без картинки
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!hangCustomImageUrl || addMutation.isPending || isUploadingModalImage}
+                onClick={() => handleConfirmHangCustomModal(hangCustomImageUrl)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {addMutation.isPending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{addMutation.isPending ? 'Вешаем...' : 'Повесить на стену'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Clean Lightbox Modal when clicking a picture in view mode */}
       {previewPlacement && (
@@ -1346,7 +1927,7 @@ export function DenPage() {
                 <div className={getFrameInnerClasses(previewPlacement.frame_style)}>
                   <WallArtworkImage
                     iconKey={previewPlacement.icon_key}
-                    iconUrl={previewPlacement.icon_url}
+                    iconUrl={previewPlacement.custom_image_url ?? previewPlacement.icon_url}
                     alt={previewPlacement.item_name}
                     className="block max-h-[58vh] w-auto max-w-full h-auto select-none"
                   />
@@ -1356,6 +1937,74 @@ export function DenPage() {
                 <p className="text-sm text-[#9A968E] text-center max-w-lg">
                   {previewPlacement.item_description}
                 </p>
+              )}
+
+              {/* Quick custom image replacement right from the preview modal for Den owner */}
+              {isViewingOwnDen && previewPlacement.supports_custom_image && (
+                <div className="w-full pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-center gap-2">
+                  <input
+                    ref={lightboxImageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        void handleUploadImageForPlacement(previewPlacement.id, file);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingPlacementId === previewPlacement.id || updateMutation.isPending}
+                    onClick={() => lightboxImageInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {uploadingPlacementId === previewPlacement.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {uploadingPlacementId === previewPlacement.id
+                        ? 'Загружаем...'
+                        : previewPlacement.custom_image_url
+                          ? 'Заменить картинку'
+                          : 'Загрузить свою картинку'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingPlacementId === previewPlacement.id || updateMutation.isPending}
+                    onClick={async () => {
+                      const file = await readImageFromClipboard();
+                      if (file) {
+                        void handleUploadImageForPlacement(previewPlacement.id, file);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-[#0B0B0E]/75 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/55 hover:text-[#D4A853] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                    <span>Из буфера (Ctrl+V)</span>
+                  </button>
+                  {previewPlacement.custom_image_url && (
+                    <button
+                      type="button"
+                      disabled={uploadingPlacementId === previewPlacement.id || updateMutation.isPending}
+                      onClick={() =>
+                        updateMutation.mutate({
+                          placementId: previewPlacement.id,
+                          updates: { custom_image_url: null },
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Сбросить</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>

@@ -1,6 +1,19 @@
-import { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, HardDriveDownload, Package, Plus, RotateCcw, Save, ShoppingBag, Sparkles, X } from 'lucide-react';
+import {
+  Check,
+  ClipboardPaste,
+  HardDriveDownload,
+  ImagePlus,
+  Loader2,
+  Package,
+  Plus,
+  RotateCcw,
+  Save,
+  ShoppingBag,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { useBackdropClose } from '../../hooks/useBackdropClose';
@@ -49,9 +62,247 @@ interface ItemDraft {
   effect_color: SubwayDinoColorKey;
 }
 
-type ToggleField = 'is_active' | 'sellable' | 'tradable' | 'wall_mountable' | 'eldoria_reward';
+type ToggleField =
+  | 'is_active'
+  | 'sellable'
+  | 'tradable'
+  | 'wall_mountable'
+  | 'custom_wall_image'
+  | 'eldoria_reward';
 
 const SHOP_CATEGORIES: ShopItemCategory[] = ['pepega', 'collectible', 'consumable', 'cosmetic', 'boost'];
+
+const MAX_SHOP_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_SHOP_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+function extractImageFileFromClipboardData(clipboardData: DataTransfer | null): File | null {
+  if (!clipboardData) return null;
+  for (const item of Array.from(clipboardData.items ?? [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) return file;
+    }
+  }
+  for (const file of Array.from(clipboardData.files ?? [])) {
+    if (file.type.startsWith('image/')) {
+      return file;
+    }
+  }
+  return null;
+}
+
+function ShopImageUploadField({
+  inputId,
+  label,
+  value,
+  itemLabel,
+  compact = false,
+  onChange,
+}: {
+  inputId: string;
+  label: string;
+  value: string;
+  itemLabel: string;
+  compact?: boolean;
+  onChange: (nextUrl: string) => void;
+}) {
+  const { notify } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const isCachedUrl = isCachedServerImageUrl(value);
+
+  const uploadFile = useCallback(
+    async (file: File) => {
+      if (file.type && !ALLOWED_SHOP_IMAGE_MIME_TYPES.has(file.type)) {
+        notify('Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.', 'error');
+        return;
+      }
+      if (file.size > MAX_SHOP_IMAGE_BYTES) {
+        notify('Изображение превышает лимит 5 МБ.', 'error');
+        return;
+      }
+
+      setIsUploading(true);
+      try {
+        const uploaded = await api.uploadAdminShopImage(file);
+        onChange(uploaded.url);
+        notify('Картинка загружена на сервер.', 'success');
+      } catch (err) {
+        notify(
+          err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение.',
+          'error'
+        );
+      } finally {
+        setIsUploading(false);
+      }
+    },
+    [notify, onChange]
+  );
+
+  const handlePasteFromClipboardButton = async () => {
+    if (isUploading) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      notify('Нажмите Ctrl+V в поле ссылки, чтобы вставить картинку из буфера обмена.', 'info');
+      return;
+    }
+
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      for (const item of clipboardItems) {
+        const imageMime = item.types.find((type) => type.startsWith('image/'));
+        if (imageMime) {
+          const blob = await item.getType(imageMime);
+          const ext = imageMime.split('/')[1] || 'png';
+          const file = new File([blob], `clipboard-image.${ext}`, { type: imageMime });
+          await uploadFile(file);
+          return;
+        }
+      }
+      notify('В буфере обмена не найдена картинка. Скопируйте изображение и повторите.', 'info');
+    } catch {
+      notify('Нажмите Ctrl+V в поле ссылки, чтобы вставить картинку из буфера обмена.', 'info');
+    }
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    const file = extractImageFileFromClipboardData(event.clipboardData);
+    if (file) {
+      event.preventDefault();
+      event.stopPropagation();
+      void uploadFile(file);
+    }
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    const file = Array.from(event.dataTransfer.files ?? []).find((f) =>
+      f.type.startsWith('image/')
+    );
+    if (file) {
+      void uploadFile(file);
+    }
+  };
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+      className={`rounded-lg transition-colors ${
+        isDragging ? 'ring-2 ring-[#D4A853]/75 bg-[#D4A853]/8 p-1.5 -m-1.5' : ''
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <label
+          htmlFor={inputId}
+          className={`block font-medium text-[#9A968E] ${compact ? 'text-[11px]' : 'text-xs'}`}
+        >
+          {label}
+        </label>
+        {isCachedUrl && (
+          <span className="inline-flex items-center gap-1 text-[11px] text-[#22C55E] shrink-0">
+            <HardDriveDownload className="w-3 h-3 shrink-0" />
+            <span>На сервере</span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <input
+          id={inputId}
+          type="text"
+          maxLength={500}
+          placeholder="https://... или Ctrl+V / файл"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onPaste={handlePaste}
+          className={`w-full min-w-0 px-3 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none ${
+            compact ? 'py-1.5' : 'py-2'
+          }`}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              void uploadFile(file);
+              e.target.value = '';
+            }
+          }}
+        />
+
+        <button
+          type="button"
+          disabled={isUploading}
+          onClick={() => fileInputRef.current?.click()}
+          title="Загрузить картинку с диска"
+          aria-label={`Загрузить картинку с диска для ${itemLabel}`}
+          className={`inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-white/15 bg-[#0B0B0E]/80 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] disabled:opacity-45 transition-colors shrink-0 cursor-pointer ${
+            compact ? 'py-1.5' : 'py-2'
+          }`}
+        >
+          {isUploading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : (
+            <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden sm:inline">Файл</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={isUploading}
+          onClick={() => void handlePasteFromClipboardButton()}
+          title="Вставить картинку из буфера обмена (или нажмите Ctrl+V)"
+          aria-label={`Вставить картинку из буфера обмена для ${itemLabel}`}
+          className={`inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-white/15 bg-[#0B0B0E]/80 text-xs font-medium text-[#9A968E] hover:border-[#D4A853]/60 hover:text-[#F5F3EE] disabled:opacity-45 transition-colors shrink-0 cursor-pointer ${
+            compact ? 'py-1.5' : 'py-2'
+          }`}
+        >
+          <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">Буфер</span>
+        </button>
+
+        {value.trim().length > 0 && (
+          <button
+            type="button"
+            disabled={isUploading}
+            onClick={() => onChange('')}
+            title="Сбросить картинку и использовать стандартную"
+            aria-label={`Сбросить картинку для ${itemLabel}`}
+            className={`p-2 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-45 transition-colors shrink-0 cursor-pointer ${
+              compact ? '' : 'py-2'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {!compact && (
+        <p className="mt-1 text-[11px] text-[#68655F]">
+          Загрузите файл с диска, перетащите сюда, вставьте из буфера обмена (Ctrl+V) или укажите
+          ссылку https://... (до 5 МБ).
+        </p>
+      )}
+    </div>
+  );
+}
 
 const EFFECT_HELPER_TEXT: Record<ShopItemEffectType, string> = {
   none: 'Обычный предмет без особого эффекта.',
@@ -477,6 +728,7 @@ function CreateShopItemModal({
     sellable: boolean;
     tradable: boolean;
     wall_mountable: boolean;
+    custom_wall_image: boolean;
     eldoria_reward: boolean;
     effect_type: ShopItemEffectType;
     effect_payload: Record<string, unknown>;
@@ -499,6 +751,7 @@ function CreateShopItemModal({
   const [sellable, setSellable] = useState(true);
   const [tradable, setTradable] = useState(true);
   const [wallMountable, setWallMountable] = useState(false);
+  const [customWallImage, setCustomWallImage] = useState(false);
   const [eldoriaReward, setEldoriaReward] = useState(false);
   const [effectType, setEffectType] = useState<ShopItemEffectType>('none');
   const [targetItemId, setTargetItemId] = useState<string>(pepegaCandidates[0]?.id ?? '');
@@ -617,6 +870,7 @@ function CreateShopItemModal({
       sellable,
       tradable,
       wall_mountable: category === 'collectible' ? wallMountable : false,
+      custom_wall_image: category === 'collectible' && wallMountable ? customWallImage : false,
       eldoria_reward: eldoriaReward,
       effect_type: effectiveEffectType,
       effect_payload: parsedEffectPayload,
@@ -653,7 +907,35 @@ function CreateShopItemModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form
+          onSubmit={handleSubmit}
+          onPaste={(event) => {
+            if (event.defaultPrevented) return;
+            const file = extractImageFileFromClipboardData(event.clipboardData);
+            if (!file) return;
+            event.preventDefault();
+            if (file.type && !ALLOWED_SHOP_IMAGE_MIME_TYPES.has(file.type)) {
+              notify('Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.', 'error');
+              return;
+            }
+            if (file.size > MAX_SHOP_IMAGE_BYTES) {
+              notify('Изображение превышает лимит 5 МБ.', 'error');
+              return;
+            }
+            api
+              .uploadAdminShopImage(file)
+              .then((uploaded) => {
+                setIconUrl(uploaded.url);
+                notify('Картинка из буфера обмена загружена на сервер.', 'success');
+              })
+              .catch((err) => {
+                notify(
+                  err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение.',
+                  'error'
+                );
+              });
+          }}
+        >
           <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
             {/* Live preview row */}
             <div className="flex items-center gap-4 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/60 p-3.5">
@@ -779,28 +1061,16 @@ function CreateShopItemModal({
               />
             </div>
 
-            {/* Custom Image URL (server-cached) + Optional Custom ID */}
+            {/* Custom Image Upload / URL (server-cached) + Optional Custom ID */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
               <div className="sm:col-span-7">
-                <label
-                  htmlFor="new-item-icon-url"
-                  className="block text-xs font-medium text-[#9A968E] mb-1.5"
-                >
-                  Или своя ссылка на изображение (кэшируется на сервере)
-                </label>
-                <input
-                  id="new-item-icon-url"
-                  type="text"
-                  maxLength={500}
+                <ShopImageUploadField
+                  inputId="new-item-icon-url"
+                  label="Своя картинка (файл, буфер Ctrl+V или ссылка)"
                   value={iconUrl}
-                  onChange={(e) => setIconUrl(e.target.value)}
-                  placeholder="https://... (PNG, JPEG, WebP, GIF, AVIF)"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                  itemLabel={name.trim() || 'нового предмета'}
+                  onChange={setIconUrl}
                 />
-                <p className="mt-1 text-[11px] text-[#68655F]">
-                  Сервер скачает картинку и будет отдавать её пользователям сам — внешний сайт может
-                  быть недоступен.
-                </p>
               </div>
 
               <div className="sm:col-span-5">
@@ -991,13 +1261,30 @@ function CreateShopItemModal({
                 onToggle={() => setTradable((v) => !v)}
               />
               {category === 'collectible' && (
-                <AdminSwitch
-                  label={wallMountable ? 'На стену в Берлоге' : 'Не вешается на стену'}
-                  checked={wallMountable}
-                  activeTone="text-[#D4A853]"
-                  ariaLabel="Разрешить вешать предмет на стену в Берлоге"
-                  onToggle={() => setWallMountable((v) => !v)}
-                />
+                <>
+                  <AdminSwitch
+                    label={wallMountable ? 'На стену в Берлоге' : 'Не вешается на стену'}
+                    checked={wallMountable}
+                    activeTone="text-[#D4A853]"
+                    ariaLabel="Разрешить вешать предмет на стену в Берлоге"
+                    onToggle={() =>
+                      setWallMountable((v) => {
+                        const next = !v;
+                        if (!next) setCustomWallImage(false);
+                        return next;
+                      })
+                    }
+                  />
+                  {wallMountable && (
+                    <AdminSwitch
+                      label={customWallImage ? 'Перевёртыш (своя картинка)' : 'Стандартная картинка'}
+                      checked={customWallImage}
+                      activeTone="text-[#D4A853]"
+                      ariaLabel="Разрешить игрокам загружать свою картинку в Берлоге"
+                      onToggle={() => setCustomWallImage((v) => !v)}
+                    />
+                  )}
+                </>
               )}
               <AdminSwitch
                 label={eldoriaReward ? 'Награда в Элдории' : 'Не награда в Элдории'}
@@ -1093,6 +1380,7 @@ export function AdminShopPanel() {
         daily_passive_bonus?: number;
         tradable?: boolean;
         wall_mountable?: boolean;
+        custom_wall_image?: boolean;
         eldoria_reward?: boolean;
         effect_type?: ShopItemEffectType;
         effect_payload?: Record<string, unknown>;
@@ -1142,6 +1430,13 @@ export function AdminShopPanel() {
           updated.wall_mountable
             ? `Предмет «${updated.name}» теперь можно повесить на стену в Берлоге.`
             : `Предмет «${updated.name}» больше нельзя вешать на стену в Берлоге.`,
+          'success'
+        );
+      } else if (isOnlyToggle && u.custom_wall_image !== undefined) {
+        notify(
+          updated.custom_wall_image
+            ? `Для «${updated.name}» включена загрузка своей картинки в Берлоге.`
+            : `Для «${updated.name}» отключена загрузка своей картинки в Берлоге.`,
           'success'
         );
       } else if (isOnlyToggle && u.eldoria_reward !== undefined) {
@@ -1389,7 +1684,6 @@ export function AdminShopPanel() {
             const savedPercent = getEffectPercent(item.effect_payload);
             const savedPercentStr = savedPercent !== null ? String(savedPercent) : '';
             const savedColor = getEffectSubwayColor(item.effect_payload) ?? 'emerald';
-            const isCachedUrl = isCachedServerImageUrl(draft.icon_url);
             const hasChanges =
               draft.name.trim() !== item.name ||
               draft.description.trim() !== (item.description ?? '') ||
@@ -1490,14 +1784,26 @@ export function AdminShopPanel() {
                       onToggle={() => handleToggleBoolean(item, 'tradable')}
                     />
                     {item.category === 'collectible' && (
-                      <AdminSwitch
-                        label={item.wall_mountable ? 'На стену в Берлоге' : 'Не вешается'}
-                        checked={Boolean(item.wall_mountable)}
-                        activeTone="text-[#D4A853]"
-                        disabled={togglingKey === `${item.id}:wall_mountable`}
-                        ariaLabel={`Разрешить вешать предмет ${item.name} на стену в Берлоге`}
-                        onToggle={() => handleToggleBoolean(item, 'wall_mountable')}
-                      />
+                      <>
+                        <AdminSwitch
+                          label={item.wall_mountable ? 'На стену в Берлоге' : 'Не вешается'}
+                          checked={Boolean(item.wall_mountable)}
+                          activeTone="text-[#D4A853]"
+                          disabled={togglingKey === `${item.id}:wall_mountable`}
+                          ariaLabel={`Разрешить вешать предмет ${item.name} на стену в Берлоге`}
+                          onToggle={() => handleToggleBoolean(item, 'wall_mountable')}
+                        />
+                        {item.wall_mountable && (
+                          <AdminSwitch
+                            label={item.custom_wall_image ? 'Перевёртыш' : 'Обычная картина'}
+                            checked={Boolean(item.custom_wall_image)}
+                            activeTone="text-[#D4A853]"
+                            disabled={togglingKey === `${item.id}:custom_wall_image`}
+                            ariaLabel={`Разрешить игрокам загружать свою картинку для ${item.name}`}
+                            onToggle={() => handleToggleBoolean(item, 'custom_wall_image')}
+                          />
+                        )}
+                      </>
                     )}
                     <AdminSwitch
                       label={item.eldoria_reward ? 'Награда в Элдории' : 'Не для Элдории'}
@@ -1563,42 +1869,14 @@ export function AdminShopPanel() {
                     </div>
 
                     <div className="md:col-span-5">
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label
-                          htmlFor={`shop-icon-url-${item.id}`}
-                          className="block text-[11px] font-medium text-[#9A968E]"
-                        >
-                          Своя ссылка на изображение (кэш на сервере)
-                        </label>
-                        {isCachedUrl && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#22C55E]">
-                            <HardDriveDownload className="w-3 h-3 shrink-0" />
-                            <span>Кэшировано</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          id={`shop-icon-url-${item.id}`}
-                          type="text"
-                          maxLength={500}
-                          placeholder="https://... (скачается на сервер)"
-                          value={draft.icon_url}
-                          onChange={(e) => setDraftField(item, 'icon_url', e.target.value)}
-                          className="w-full px-3 py-1.5 rounded-lg bg-[#0B0B0E]/80 border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
-                        />
-                        {draft.icon_url.trim().length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setDraftField(item, 'icon_url', '')}
-                            title="Сбросить ссылку и использовать стандартную картинку"
-                            aria-label={`Сбросить ссылку на изображение для ${item.name}`}
-                            className="p-2 rounded-lg border border-white/12 bg-[#0B0B0E]/80 text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors shrink-0 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      <ShopImageUploadField
+                        compact
+                        inputId={`shop-icon-url-${item.id}`}
+                        label="Своя картинка (файл, Ctrl+V или ссылка)"
+                        value={draft.icon_url}
+                        itemLabel={item.name}
+                        onChange={(nextUrl) => setDraftField(item, 'icon_url', nextUrl)}
+                      />
                     </div>
                   </div>
 
