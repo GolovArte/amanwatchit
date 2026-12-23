@@ -1,10 +1,12 @@
 import type {
+  AdminPasswordResetResponseDTO,
   AdminRpgPlayerDetailDTO,
   AdminRpgPlayerSummaryDTO,
   AdminRpgQuestRewardDTO,
   AdminRpgQuestRewardsResponseDTO,
   AdminShopGrantResponseDTO,
   AdminShopItemDTO,
+  AdminVisitStatsDTO,
   AuctionDTO,
   AuctionType,
   CalendarEventDTO,
@@ -702,6 +704,10 @@ export const api = {
     return requestJson<UserDTO[]>('/admin/users');
   },
 
+  getAdminVisitStats(days = 14): Promise<AdminVisitStatsDTO> {
+    return requestJson<AdminVisitStatsDTO>(`/admin/visit-stats?days=${encodeURIComponent(String(days))}`);
+  },
+
   updateAdminUser(
     userId: number,
     updates: { role?: 'user' | 'premium'; premium_active?: boolean; can_post_news?: boolean }
@@ -709,6 +715,16 @@ export const api = {
     return requestJson<UserDTO>(`/admin/users/${userId}`, {
       method: 'PATCH',
       body: updates,
+    });
+  },
+
+  resetAdminUserPassword(
+    userId: number,
+    newPassword?: string
+  ): Promise<AdminPasswordResetResponseDTO> {
+    return requestJson<AdminPasswordResetResponseDTO>(`/admin/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: newPassword ? { new_password: newPassword } : {},
     });
   },
 

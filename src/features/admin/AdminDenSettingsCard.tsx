@@ -7,7 +7,7 @@ import { useToast } from '../../components/Layout';
 const MIN_SEGMENTS = 1;
 const MAX_SEGMENTS = 12;
 
-export function AdminDenSettingsCard() {
+export function AdminDenSettingsCard({ compact = false }: { compact?: boolean }) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -66,26 +66,35 @@ export function AdminDenSettingsCard() {
   return (
     <section
       aria-label="Высота стены в Берлоге"
-      className="rounded-xl border border-white/[0.08] bg-[#141419] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      className={
+        compact
+          ? 'px-4 py-3 flex flex-wrap items-center justify-between gap-3'
+          : 'rounded-xl border border-white/[0.08] bg-[#141419] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4'
+      }
     >
-      <div className="flex items-start gap-3.5 min-w-0">
-        <div className="mt-0.5 w-9 h-9 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 text-[#D4A853] flex items-center justify-center shrink-0">
-          <ArrowUpFromLine className="w-4 h-4" />
+      <div className={`flex items-center ${compact ? 'gap-2.5' : 'items-start gap-3.5'} min-w-0`}>
+        <div
+          className={`${
+            compact ? 'w-7 h-7 rounded-md' : 'mt-0.5 w-9 h-9 rounded-lg'
+          } border border-[#D4A853]/35 bg-[#D4A853]/10 text-[#D4A853] flex items-center justify-center shrink-0`}
+        >
+          <ArrowUpFromLine className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[#F5F3EE]">
+          <h2 className={`${compact ? 'text-xs leading-tight' : 'text-sm'} font-semibold text-[#F5F3EE]`}>
             Высота стены в Берлоге
           </h2>
-          <p className="mt-0.5 text-xs text-[#9A968E] leading-relaxed">
-            Максимальное количество сегментов, которое пользователи могут надстроить вверх в режиме
-            «Подвигать картины» (от {MIN_SEGMENTS} до {MAX_SEGMENTS}).
+          <p className={`${compact ? 'text-[11px] leading-tight' : 'mt-0.5 text-xs leading-relaxed'} text-[#9A968E]`}>
+            {compact
+              ? `Макс. сегментов вверх (${MIN_SEGMENTS}–${MAX_SEGMENTS})`
+              : `Максимальное количество сегментов, которое пользователи могут надстроить вверх в режиме «Подвигать картины» (от ${MIN_SEGMENTS} до ${MAX_SEGMENTS}).`}
           </p>
         </div>
       </div>
 
       <form
         onSubmit={handleSubmit}
-        className="flex flex-wrap items-center justify-end gap-2.5 shrink-0"
+        className="flex items-center justify-end gap-2 shrink-0"
       >
         <div className="inline-flex items-center rounded-lg border border-white/12 bg-[#0B0B0E] p-0.5">
           <button
@@ -97,7 +106,7 @@ export function AdminDenSettingsCard() {
               (Number.isInteger(parsedDraft) && parsedDraft <= MIN_SEGMENTS)
             }
             aria-label="Уменьшить максимум сегментов"
-            className="w-7 h-7 rounded-md flex items-center justify-center text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+            className={`${compact ? 'w-6 h-6' : 'w-7 h-7'} rounded-md flex items-center justify-center text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer`}
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -109,7 +118,7 @@ export function AdminDenSettingsCard() {
             value={draftMax}
             onChange={(e) => setDraftMax(e.target.value)}
             aria-label="Максимальное количество сегментов стены"
-            className="w-12 bg-transparent text-center font-mono text-sm font-semibold tabular-nums text-[#F5F3EE] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className={`${compact ? 'w-9 text-xs' : 'w-12 text-sm'} bg-transparent text-center font-mono font-semibold tabular-nums text-[#F5F3EE] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
           />
           <button
             type="button"
@@ -120,7 +129,7 @@ export function AdminDenSettingsCard() {
               (Number.isInteger(parsedDraft) && parsedDraft >= MAX_SEGMENTS)
             }
             aria-label="Увеличить максимум сегментов"
-            className="w-7 h-7 rounded-md flex items-center justify-center text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+            className={`${compact ? 'w-6 h-6' : 'w-7 h-7'} rounded-md flex items-center justify-center text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer`}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -129,10 +138,10 @@ export function AdminDenSettingsCard() {
         <button
           type="submit"
           disabled={!isDirty || updateMutation.isPending || settingsQuery.isLoading}
-          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:bg-white/[0.06] disabled:text-[#6E6A63] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+          className={`inline-flex items-center gap-1 ${compact ? 'h-7 px-2.5' : 'h-8 px-3.5 gap-1.5'} rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:bg-white/[0.06] disabled:text-[#6E6A63] text-[#0B0B0E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed`}
         >
           <Check className="w-3.5 h-3.5 shrink-0" />
-          <span>{updateMutation.isPending ? 'Сохраняем...' : 'Сохранить'}</span>
+          <span>{updateMutation.isPending ? '...' : 'Сохранить'}</span>
         </button>
       </form>
     </section>

@@ -42,6 +42,7 @@ import {
   listUsersForAdmin,
   loginUser,
   registerUser,
+  resetUserPasswordForAdmin,
   updateUserNewYearTheme,
   updateUserStatusForAdmin,
 } from './services/authService.ts';
@@ -227,6 +228,7 @@ import {
   publishShopAnnouncement,
 } from './services/notificationService.ts';
 import { RealtimeHub } from './services/realtimeHub.ts';
+import { getAdminVisitStats, recordUserActivity } from './services/visitStatsService.ts';
 import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
 
 export interface AuthenticatedRequest extends Request {
@@ -400,6 +402,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const attachUser = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     req.currentUser = getUserBySessionToken(db, token) ?? undefined;
+    if (req.currentUser) {
+      recordUserActivity(db, req.currentUser.id);
+    }
     next();
   };
 
@@ -477,6 +482,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   // Real-time Server-Sent Events stream (deploy version sync + live notifications)
   router.get('/events', (req: AuthenticatedRequest, res) => {
+    if (req.currentUser) {
+      recordUserActivity(db, req.currentUser.id, Date.now(), true);
+    }
     realtimeHub.attachClient(req, res, req.currentUser?.id ?? null);
   });
 
@@ -497,6 +505,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = bootstrapFirstAdmin(db, String(username ?? ''), String(password ?? ''));
+      recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.status(201).json(user);
     } catch (err) {
@@ -509,6 +518,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = registerUser(db, String(username ?? ''), String(password ?? ''), 'user');
+      recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.status(201).json(user);
     } catch (err) {
@@ -525,6 +535,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         String(password ?? ''),
         'premium'
       );
+      recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.status(201).json(user);
     } catch (err) {
@@ -536,6 +547,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = loginUser(db, String(username ?? ''), String(password ?? ''));
+      recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.json(user);
     } catch (err) {
@@ -1265,6 +1277,17 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     res.json(listUsersForAdmin(db));
   });
 
+  router.get('/admin/visit-stats', requireAdmin, (req, res, next) => {
+    try {
+      const rawDays = req.query.days;
+      const days =
+        typeof rawDays === 'string' && rawDays.trim() !== '' ? Number(rawDays) : 14;
+      res.json(getAdminVisitStats(db, realtimeHub, days));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.patch('/admin/users/:userId', requireAdmin, (req, res, next) => {
     try {
       const userId = parsePositiveIntParam(req.params.userId, 'user_id');
@@ -1274,6 +1297,17 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         can_post_news: req.body?.can_post_news,
       });
       res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/users/:userId/reset-password', requireAdmin, (req, res, next) => {
+    try {
+      const userId = parsePositiveIntParam(req.params.userId, 'user_id');
+      const result = resetUserPasswordForAdmin(db, userId, req.body?.new_password);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
     } catch (err) {
       next(err);
     }

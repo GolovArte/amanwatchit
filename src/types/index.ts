@@ -55,6 +55,12 @@ export interface UserDTO {
   can_post_news?: boolean;
 }
 
+export interface AdminPasswordResetResponseDTO {
+  user: UserDTO;
+  temporary_password: string;
+  revoked_sessions: number;
+}
+
 export function hasActivePremiumPrivileges(user: UserDTO | null | undefined): boolean {
   if (!user) return false;
   if (user.role === 'admin') return true;
@@ -846,6 +852,56 @@ export function formatAuctionCategoriesLabel(categories: TitleCategory[]): strin
 export interface SiteAppearanceSettingsDTO {
   new_year_theme_enabled: boolean;
   updated_by_username: string | null;
+}
+
+export interface AdminDailyVisitPointDTO {
+  date_key: string;
+  unique_users: number;
+  total_hits: number;
+}
+
+export interface AdminOnlineUserDTO {
+  user_id: number;
+  username: string;
+  role: UserRole;
+  is_active: boolean;
+  is_live_sse: boolean;
+  connections_count: number;
+  connected_since_at: string | null;
+  last_seen_at: string | null;
+  hits_today: number;
+}
+
+export interface AdminUserVisitRowDTO {
+  user_id: number;
+  username: string;
+  role: UserRole;
+  is_active: boolean;
+  is_online: boolean;
+  is_live_sse: boolean;
+  last_seen_at: string | null;
+  visits_days_7d: number;
+  visits_days_30d: number;
+  total_visit_days: number;
+  hits_today: number;
+  total_hits: number;
+  created_at: string;
+}
+
+export interface AdminVisitStatsDTO {
+  online_count: number;
+  online_connections: number;
+  guest_connections: number;
+  unique_today: number;
+  unique_7d: number;
+  unique_30d: number;
+  total_users: number;
+  active_users: number;
+  days: number;
+  daily_series: AdminDailyVisitPointDTO[];
+  online_users: AdminOnlineUserDTO[];
+  users: AdminUserVisitRowDTO[];
+  generated_at: string;
 }
 
 export interface ShopAnnouncementDTO {

@@ -13,6 +13,7 @@ interface SseClient {
   id: number;
   res: Response;
   userId: number | null;
+  connectedAtMs: number;
 }
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -40,6 +41,53 @@ export class RealtimeHub {
     return this.clients.size;
   }
 
+  public getOnlineSummary(): {
+    authenticatedUsers: Array<{
+      userId: number;
+      connectionsCount: number;
+      earliestConnectedAtMs: number;
+    }>;
+    authenticatedConnections: number;
+    guestConnections: number;
+  } {
+    const byUser = new Map<number, { count: number; earliest: number }>();
+    let guestConnections = 0;
+    let authenticatedConnections = 0;
+
+    for (const client of this.clients.values()) {
+      if (client.res.writableEnded || client.res.destroyed) {
+        this.clients.delete(client.id);
+        continue;
+      }
+      if (client.userId === null) {
+        guestConnections += 1;
+        continue;
+      }
+      authenticatedConnections += 1;
+      const prev = byUser.get(client.userId);
+      if (!prev) {
+        byUser.set(client.userId, { count: 1, earliest: client.connectedAtMs });
+      } else {
+        prev.count += 1;
+        if (client.connectedAtMs < prev.earliest) {
+          prev.earliest = client.connectedAtMs;
+        }
+      }
+    }
+
+    const authenticatedUsers = Array.from(byUser.entries()).map(([userId, info]) => ({
+      userId,
+      connectionsCount: info.count,
+      earliestConnectedAtMs: info.earliest,
+    }));
+
+    return {
+      authenticatedUsers,
+      authenticatedConnections,
+      guestConnections,
+    };
+  }
+
   public attachClient(req: Request, res: Response, userId: number | null): void {
     // Enforce safe upper bound on open streams
     if (this.clients.size >= MAX_CONNECTED_CLIENTS) {
@@ -57,7 +105,7 @@ export class RealtimeHub {
     res.flushHeaders?.();
 
     const id = this.nextClientId++;
-    const client: SseClient = { id, res, userId };
+    const client: SseClient = { id, res, userId, connectedAtMs: Date.now() };
     this.clients.set(id, client);
 
     // Suggest quick auto-reconnect after deploy restarts

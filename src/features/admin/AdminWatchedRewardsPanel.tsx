@@ -23,7 +23,7 @@ function toDraft(cfg: WatchedReviewRewardSettingsDTO): RewardDraft {
   };
 }
 
-export function AdminWatchedRewardsPanel() {
+export function AdminWatchedRewardsPanel({ compact = false }: { compact?: boolean }) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -63,7 +63,13 @@ export function AdminWatchedRewardsPanel() {
 
   if (rewardsQuery.isLoading) {
     return (
-      <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-6 text-sm text-[#9A968E]">
+      <div
+        className={
+          compact
+            ? 'px-4 py-3 text-xs text-[#9A968E]'
+            : 'rounded-xl border border-white/[0.08] bg-[#141419] p-6 text-sm text-[#9A968E]'
+        }
+      >
         Загрузка настроек наград за отзывы...
       </div>
     );
@@ -71,7 +77,13 @@ export function AdminWatchedRewardsPanel() {
 
   if (rewardsQuery.isError || !rewardsQuery.data) {
     return (
-      <div className="rounded-xl border border-[#EF4444]/30 bg-[#1D1214] p-5 text-sm text-[#FCA5A5]">
+      <div
+        className={
+          compact
+            ? 'px-4 py-3 text-xs text-[#FCA5A5]'
+            : 'rounded-xl border border-[#EF4444]/30 bg-[#1D1214] p-5 text-sm text-[#FCA5A5]'
+        }
+      >
         Не удалось загрузить настройки наград за отзывы.
       </div>
     );
@@ -109,6 +121,130 @@ export function AdminWatchedRewardsPanel() {
       milestone_bonus_coins: parsedMilestoneBonus,
     });
   };
+
+  if (compact) {
+    return (
+      <form onSubmit={handleSubmit} className="px-4 py-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-md border border-white/10 bg-[#0B0B0E] flex items-center justify-center text-[#D4A853] shrink-0">
+              <Award className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xs font-semibold text-[#F5F3EE] leading-tight">
+                Награды в «Просмотре»
+              </h3>
+              <p className="text-[11px] text-[#9A968E] leading-tight truncate">
+                Е-баллы за тайтл, отзыв и серию
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draft.enabled}
+              aria-label="Переключить награды за отзывы в Просмотре"
+              onClick={() => setDraft((prev) => ({ ...prev, enabled: !prev.enabled }))}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer ${
+                draft.enabled
+                  ? 'border-[#D4A853] bg-[#D4A853]/85'
+                  : 'border-white/15 bg-[#0B0B0E]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[#F5F3EE] shadow transition-transform duration-200 ${
+                  draft.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+            {isDirty && (
+              <button
+                type="button"
+                onClick={() => setDraft(toDraft(config))}
+                className="h-7 px-2.5 rounded-lg border border-white/12 text-[11px] font-medium text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+              >
+                Сброс
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={updateMutation.isPending || !isDirty}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:bg-white/[0.06] disabled:text-[#6E6A63] disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Save className="w-3 h-3 shrink-0" />
+              <span>{updateMutation.isPending ? '...' : 'Сохранить'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-[#9A968E] truncate">За тайтл (Е)</span>
+            <input
+              id="watched-reward-coins-per-review"
+              type="number"
+              min={0}
+              max={1000}
+              required
+              value={draft.coins_per_review}
+              onChange={(e) => setDraft((prev) => ({ ...prev, coins_per_review: e.target.value }))}
+              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-[#9A968E] truncate">Отзыв &gt; симв.</span>
+            <input
+              id="watched-reward-min-length"
+              type="number"
+              min={0}
+              max={500}
+              required
+              value={draft.min_review_length}
+              onChange={(e) => setDraft((prev) => ({ ...prev, min_review_length: e.target.value }))}
+              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-[#9A968E] truncate">Серия (0=выкл)</span>
+            <input
+              id="watched-reward-milestone-every"
+              type="number"
+              min={0}
+              max={1000}
+              required
+              value={draft.milestone_every}
+              onChange={(e) => setDraft((prev) => ({ ...prev, milestone_every: e.target.value }))}
+              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-[#9A968E] truncate">Бонус (Е)</span>
+            <input
+              id="watched-reward-milestone-bonus"
+              type="number"
+              min={0}
+              max={10000}
+              required
+              value={draft.milestone_bonus_coins}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, milestone_bonus_coins: e.target.value }))
+              }
+              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-xs tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {config.updated_by_username && config.updated_at && (
+          <p className="text-[10px] text-[#6E6A63]">
+            Изм.: {config.updated_by_username} ·{' '}
+            {new Date(`${config.updated_at}Z`).toLocaleString('ru-RU')}
+          </p>
+        )}
+      </form>
+    );
+  }
 
   return (
     <form

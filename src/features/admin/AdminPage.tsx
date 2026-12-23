@@ -8,10 +8,12 @@ import {
   Coins,
   Crown,
   ExternalLink,
+  KeyRound,
   Lock,
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Snowflake,
   Trash2,
   X,
@@ -23,8 +25,10 @@ import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminDenSettingsCard } from './AdminDenSettingsCard';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
 import { AdminNewsSettingsPanel } from './AdminNewsSettingsPanel';
+import { AdminResetPasswordModal } from './AdminResetPasswordModal';
 import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 import { AdminTransactionsLedger } from './AdminTransactionsLedger';
+import { AdminVisitStatsPanel } from './AdminVisitStatsPanel';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
@@ -38,6 +42,7 @@ import {
   normalizeTitleCategory,
   type AuctionType,
   type TitleCategory,
+  type UserDTO,
 } from '../../types';
 
 const ALL_CATEGORIES: TitleCategory[] = ['movie', 'series', 'cartoon', 'game', 'manga', 'comic'];
@@ -76,6 +81,7 @@ export function AdminPage() {
   // Users tab filter & per-user inline coin grant amounts
   const [userSearch, setUserSearch] = useState('');
   const [userGrantAmounts, setUserGrantAmounts] = useState<Record<number, string>>({});
+  const [resetPasswordUser, setResetPasswordUser] = useState<UserDTO | null>(null);
 
   // Per-request selected category for approval
   const [approveCategories, setApproveCategories] = useState<Record<number, TitleCategory>>({});
@@ -86,10 +92,6 @@ export function AdminPage() {
   const [newAuctionCategories, setNewAuctionCategories] = useState<TitleCategory[]>(['movie']);
   const [selectedAuctionId, setSelectedAuctionId] = useState<number | null>(null);
   const [bonusWeightInputs, setBonusWeightInputs] = useState<Record<number, string>>({});
-
-  // Admin coin grant state
-  const [grantUserId, setGrantUserId] = useState<string>('');
-  const [grantAmount, setGrantAmount] = useState<string>('100');
 
   const requestsQuery = useQuery({
     queryKey: ['admin-requests'],
@@ -121,12 +123,6 @@ export function AdminPage() {
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
     queryFn: api.listAdminUsers,
-  });
-
-  const spinsQuery = useQuery({
-    queryKey: ['spins'],
-    queryFn: api.listSpins,
-    enabled: activeTab === 'audit',
   });
 
   const invalidateAll = () => {
@@ -389,72 +385,6 @@ export function AdminPage() {
           ))}
         </div>
       </div>
-
-      {/* Site Appearance Control: New Year Theme Toggle */}
-      <section
-        aria-label="Новогоднее оформление сайта"
-        className="rounded-xl border border-white/[0.08] bg-[#141419] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-      >
-        <div className="flex items-start gap-3.5 min-w-0">
-          <div
-            className={`mt-0.5 w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
-              globalNewYearThemeEnabled
-                ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
-                : 'border-white/10 bg-[#0B0B0E] text-[#9A968E]'
-            }`}
-          >
-            <Snowflake className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[#F5F3EE]">
-              Новогоднее оформление сайта
-            </h2>
-            <p className="mt-0.5 text-xs text-[#9A968E] leading-relaxed">
-              Праздничная шапочка на логотипе, падающие снежинки и гирлянда в шапке для всех
-              участников.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between sm:justify-end gap-3.5 shrink-0">
-          <span
-            className={`text-xs font-medium whitespace-nowrap ${
-              globalNewYearThemeEnabled ? 'text-[#D4A853]' : 'text-[#9A968E]'
-            }`}
-          >
-            {isThemeUpdating
-              ? 'Сохраняем...'
-              : globalNewYearThemeEnabled
-                ? 'Включено'
-                : 'Выключено'}
-          </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={globalNewYearThemeEnabled}
-            aria-label="Переключить новогоднее оформление сайта"
-            disabled={isThemeUpdating}
-            onClick={handleToggleNewYearTheme}
-            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
-              globalNewYearThemeEnabled
-                ? 'border-[#D4A853] bg-[#D4A853]/85'
-                : 'border-white/15 bg-[#0B0B0E]'
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 rounded-full transition-transform duration-200 ${
-                globalNewYearThemeEnabled
-                  ? 'translate-x-6 bg-[#0B0B0E]'
-                  : 'translate-x-1 bg-[#9A968E]'
-              }`}
-            />
-          </button>
-        </div>
-      </section>
-
-      <AdminShopAnnouncementCard surface="admin" />
-
-      <AdminDenSettingsCard />
 
       {/* TAB 1: Pending Requests */}
       {activeTab === 'requests' && (
@@ -1026,8 +956,99 @@ export function AdminPage() {
 
       {/* TAB 4: Users Management */}
       {activeTab === 'users' && (
-        <section className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-8">
+          {/* Compact grouped site settings */}
+          <section
+            aria-label="Настройки сайта"
+            className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden divide-y divide-white/[0.06]"
+          >
+            <div className="px-4 py-2.5 bg-[#0F0F14] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+                  Настройки сайта
+                </h2>
+              </div>
+              <span className="text-[11px] text-[#9A968E]">
+                Оформление, объявление магазина, Берлога, новости и награды
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]">
+              {/* New Year Theme Toggle */}
+              <div className="px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-7 h-7 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                      globalNewYearThemeEnabled
+                        ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
+                        : 'border-white/10 bg-[#0B0B0E] text-[#9A968E]'
+                    }`}
+                  >
+                    <Snowflake className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-semibold text-[#F5F3EE] leading-tight">
+                      Новогоднее оформление сайта
+                    </h3>
+                    <p className="text-[11px] text-[#9A968E] leading-tight truncate">
+                      Шапочка, снежинки и гирлянда в шапке
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span
+                    className={`text-[11px] font-medium whitespace-nowrap ${
+                      globalNewYearThemeEnabled ? 'text-[#D4A853]' : 'text-[#9A968E]'
+                    }`}
+                  >
+                    {isThemeUpdating
+                      ? '...'
+                      : globalNewYearThemeEnabled
+                        ? 'Вкл'
+                        : 'Выкл'}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={globalNewYearThemeEnabled}
+                    aria-label="Переключить новогоднее оформление сайта"
+                    disabled={isThemeUpdating}
+                    onClick={handleToggleNewYearTheme}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+                      globalNewYearThemeEnabled
+                        ? 'border-[#D4A853] bg-[#D4A853]/85'
+                        : 'border-white/15 bg-[#0B0B0E]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-200 ${
+                        globalNewYearThemeEnabled
+                          ? 'translate-x-4 bg-[#0B0B0E]'
+                          : 'translate-x-0.5 bg-[#9A968E]'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Den Wall Height */}
+              <AdminDenSettingsCard compact />
+            </div>
+
+            {/* Shop Announcement */}
+            <AdminShopAnnouncementCard surface="admin" compact />
+
+            {/* News & Watched Rewards */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]">
+              <AdminNewsSettingsPanel compact />
+              <AdminWatchedRewardsPanel compact />
+            </div>
+          </section>
+
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-2xl font-semibold text-[#F5F3EE]">
                 Пользователи
@@ -1066,6 +1087,7 @@ export function AdminPage() {
                     <th className="py-3 px-4 font-medium">Посты в новостях</th>
                     <th className="py-3 px-4 font-medium text-right">Баланс</th>
                     <th className="py-3 px-4 font-medium">Изменить е-баллы</th>
+                    <th className="py-3 px-4 font-medium text-center">Пароль</th>
                     <th className="py-3 px-4 font-medium text-right">Регистрация</th>
                   </tr>
                 </thead>
@@ -1242,6 +1264,21 @@ export function AdminPage() {
                               </button>
                             </div>
                           </td>
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                            {isAdminUser ? (
+                              <span className="text-xs text-[#68655F]">—</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setResetPasswordUser(u)}
+                                aria-label={`Сбросить пароль пользователя ${u.username}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-medium text-[#D4D0C8] hover:border-[#D4A853]/60 hover:text-[#D4A853] transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                <span>Сбросить</span>
+                              </button>
+                            )}
+                          </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
                             {new Date(`${u.created_at}Z`).toLocaleDateString('ru-RU')}
                           </td>
@@ -1254,7 +1291,7 @@ export function AdminPage() {
                       : true
                   ).length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-xs text-[#9A968E]">
+                      <td colSpan={8} className="py-8 text-center text-xs text-[#9A968E]">
                         Пользователи не найдены.
                       </td>
                     </tr>
@@ -1263,146 +1300,28 @@ export function AdminPage() {
               </table>
             )}
           </div>
-        </section>
+          </section>
+
+          <div className="pt-6 border-t border-white/[0.08]">
+            <AdminVisitStatsPanel />
+          </div>
+        </div>
       )}
 
       {/* TAB 5: Audit & Coin Grants */}
       {activeTab === 'audit' && (
         <div className="space-y-8">
-          {/* Grant coins to a user */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const uid = Number(grantUserId);
-              const amt = Number(grantAmount);
-              if (uid > 0 && amt > 0) {
-                grantCoinsMutation.mutate({ userId: uid, amount: amt });
-              }
-            }}
-            className="p-6 rounded-xl border border-white/[0.08] bg-[#141419] flex flex-col sm:flex-row sm:items-end gap-4"
-          >
-            <div className="flex-1">
-              <label htmlFor="grant-user" className="block text-xs font-medium text-[#9A968E] mb-1.5">
-                Участник для изменения е-баллов
-              </label>
-              <select
-                id="grant-user"
-                required
-                value={grantUserId}
-                onChange={(e) => setGrantUserId(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 text-sm text-[#F5F3EE]"
-              >
-                <option value="">Выберите пользователя...</option>
-                {(usersQuery.data ?? []).map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.username} ({USER_ROLE_LABELS[u.role].toLowerCase()}) — баланс {u.coins_balance}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="sm:w-36">
-              <label htmlFor="grant-amount" className="block text-xs font-medium text-[#9A968E] mb-1.5">
-                Сумма е-баллов
-              </label>
-              <input
-                id="grant-amount"
-                type="number"
-                min={1}
-                max={100000}
-                required
-                value={grantAmount}
-                onChange={(e) => setGrantAmount(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-sm tabular-nums text-[#F5F3EE]"
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={grantCoinsMutation.isPending || !grantUserId}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
-              >
-                <Coins className="w-4 h-4" />
-                <span>Начислить</span>
-              </button>
-              <button
-                type="button"
-                disabled={
-                  grantCoinsMutation.isPending ||
-                  !grantUserId ||
-                  !Number.isInteger(Number(grantAmount)) ||
-                  Number(grantAmount) <= 0
-                }
-                onClick={() => {
-                  const uid = Number(grantUserId);
-                  const amt = Number(grantAmount);
-                  if (uid > 0 && Number.isInteger(amt) && amt > 0) {
-                    grantCoinsMutation.mutate({ userId: uid, amount: -amt });
-                  }
-                }}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5] text-xs font-semibold hover:bg-[#EF4444]/20 hover:border-[#EF4444]/65 disabled:opacity-45 cursor-pointer"
-              >
-                <span>Убрать</span>
-              </button>
-            </div>
-          </form>
-
-          {/* News feed settings (max images & like coin reward) */}
-          <AdminNewsSettingsPanel />
-
-          {/* Watched review rewards settings */}
-          <AdminWatchedRewardsPanel />
-
-          {/* Spins audit summary */}
-          <div className="space-y-3">
-            <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-              История розыгрышей ({(spinsQuery.data ?? []).length})
-            </h2>
-            <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-white/[0.08] text-xs text-[#9A968E]">
-                    <th className="py-3 px-4 font-medium">Аукцион</th>
-                    <th className="py-3 px-4 font-medium">Победитель</th>
-                    <th className="py-3 px-4 font-medium text-right">Вес</th>
-                    <th className="py-3 px-4 font-medium">Seed Hash</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.06]">
-                  {(spinsQuery.data ?? []).map((s) => (
-                    <tr key={s.id}>
-                      <td className="py-3 px-4 font-medium text-[#F5F3EE]">
-                        <Link to={`/auction/${s.auction_id}`} className="hover:text-[#D4A853]">
-                          {s.auction_name}
-                        </Link>
-                      </td>
-                      <td className="py-3 px-4 text-[#D4A853] font-semibold">
-                        {s.winner_title_name}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
-                        {s.result_payload.winner.effective_weight}/{s.total_weight}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-[11px] text-[#9A968E]">
-                        {s.seed_hash.slice(0, 18)}…
-                      </td>
-                    </tr>
-                  ))}
-                  {(spinsQuery.data ?? []).length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-xs text-[#9A968E]">
-                        Розыгрышей ещё не было.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
           {/* All Coin Transactions Ledger */}
           <AdminTransactionsLedger />
         </div>
       )}
       {activeTab === 'minigames' && <AdminMiniGamesPanel />}
+      {resetPasswordUser && (
+        <AdminResetPasswordModal
+          user={resetPasswordUser}
+          onClose={() => setResetPasswordUser(null)}
+        />
+      )}
     </div>
   );
 }

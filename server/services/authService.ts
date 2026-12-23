@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { AppDatabase } from '../db/database.ts';
 import type { UserDTO, UserRole } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
@@ -399,4 +400,62 @@ export function updateUserStatusForAdmin(
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
   return toUserDTO(db, updated);
+}
+
+const TEMP_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+function generateTemporaryPassword(length = 12): string {
+  let result = '';
+  for (let i = 0; i < length; i += 1) {
+    result += TEMP_PASSWORD_ALPHABET[crypto.randomInt(0, TEMP_PASSWORD_ALPHABET.length)];
+  }
+  return result;
+}
+
+export function resetUserPasswordForAdmin(
+  db: AppDatabase,
+  targetUserId: number,
+  rawNewPassword?: unknown
+): { user: UserDTO; temporary_password: string; revoked_sessions: number } {
+  const existing = db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .get(targetUserId) as UserRow | undefined;
+
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+
+  if (existing.role === 'admin') {
+    throw new AppError(400, 'Нельзя сбросить пароль учётной записи администратора.');
+  }
+
+  let nextPassword: string;
+  if (rawNewPassword === undefined || rawNewPassword === null || rawNewPassword === '') {
+    nextPassword = generateTemporaryPassword(12);
+  } else {
+    if (typeof rawNewPassword !== 'string') {
+      throw new AppError(400, 'Новый пароль должен быть строкой.');
+    }
+    if (rawNewPassword.length < 6 || rawNewPassword.length > 128) {
+      throw new AppError(400, 'Пароль должен содержать от 6 до 128 символов.');
+    }
+    nextPassword = rawNewPassword;
+  }
+
+  const passwordHash = hashPassword(nextPassword);
+
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, targetUserId);
+    const deleteResult = db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+    return Number(deleteResult.changes);
+  });
+
+  const revokedSessions = tx.immediate();
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
+
+  return {
+    user: toUserDTO(db, updated),
+    temporary_password: nextPassword,
+    revoked_sessions: revokedSessions,
+  };
 }

@@ -67,6 +67,17 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 
+    CREATE TABLE IF NOT EXISTS user_daily_visits (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date_key TEXT NOT NULL,
+      first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      hits_count INTEGER NOT NULL DEFAULT 1 CHECK (hits_count >= 1),
+      PRIMARY KEY (user_id, date_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_daily_visits_date ON user_daily_visits(date_key DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_daily_visits_last_seen ON user_daily_visits(last_seen_at DESC);
+
     CREATE TABLE IF NOT EXISTS titles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       tmdb_id INTEGER UNIQUE,
@@ -689,6 +700,9 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!userCols.some((c) => c.name === 'last_seen_release_id')) {
     db.exec('ALTER TABLE users ADD COLUMN last_seen_release_id TEXT');
+  }
+  if (!userCols.some((c) => c.name === 'last_seen_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN last_seen_at TEXT');
   }
   if (!userCols.some((c) => c.name === 'can_post_news')) {
     db.exec('ALTER TABLE users ADD COLUMN can_post_news INTEGER NOT NULL DEFAULT 0');
