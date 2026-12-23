@@ -174,6 +174,53 @@ const SNEZHOK_SLOTS_QUIPS: Readonly<Record<SlotsSnezhokMood, readonly string[]>>
   ],
 };
 
+export const SNEZHOK_SLOTS_QUIP_AUDIO_URLS: Readonly<
+  Record<SlotsSnezhokMood, readonly (string | null)[]>
+> = {
+  idle: [
+    '/assets/audio/castle_snezhok/slots_idle_01.wav',
+    '/assets/audio/castle_snezhok/slots_idle_02.wav',
+    '/assets/audio/castle_snezhok/slots_idle_03.wav',
+    '/assets/audio/castle_snezhok/slots_idle_04.wav',
+    '/assets/audio/castle_snezhok/slots_idle_05.wav',
+  ],
+  spinning: [
+    '/assets/audio/castle_snezhok/slots_spinning_01.wav',
+    '/assets/audio/castle_snezhok/slots_spinning_02.wav',
+    '/assets/audio/castle_snezhok/slots_spinning_03.wav',
+    '/assets/audio/castle_snezhok/slots_spinning_04.wav',
+    '/assets/audio/castle_snezhok/slots_spinning_05.wav',
+    '/assets/audio/castle_snezhok/slots_spinning_06.wav',
+  ],
+  jackpot: [
+    '/assets/audio/castle_snezhok/slots_jackpot_01.wav',
+    '/assets/audio/castle_snezhok/slots_jackpot_02.wav',
+    '/assets/audio/castle_snezhok/slots_jackpot_03.wav',
+    null,
+  ],
+  big_win: [
+    '/assets/audio/castle_snezhok/slots_big_win_01.wav',
+    '/assets/audio/castle_snezhok/slots_big_win_02.wav',
+    '/assets/audio/castle_snezhok/slots_big_win_03.wav',
+    null,
+  ],
+  win: [null, null, null, null],
+  small_win: [null, null, null, null],
+  skull_curse: [null, null, null, null, null],
+  lose: [null, null, null, null, null],
+  tease: [null, null, null, null, null],
+};
+
+export function getSnezhokSlotsQuipAudioUrl(
+  mood: SlotsSnezhokMood,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  const idx = SNEZHOK_SLOTS_QUIPS[mood]?.indexOf(text) ?? -1;
+  if (idx < 0) return null;
+  return SNEZHOK_SLOTS_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+}
+
 export interface SlotsQuipHistory {
   recent: string[];
 }

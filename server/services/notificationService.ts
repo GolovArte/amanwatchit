@@ -30,6 +30,14 @@ interface UnreadNewsCommentNotificationRow {
   post_title: string;
 }
 
+interface UnreadInventoryGrantNotificationRow {
+  id: number;
+  item_id: string;
+  item_name: string;
+  quantity: number;
+  actor_username: string | null;
+}
+
 const MAX_SHOP_ANNOUNCEMENT_LENGTH = 280;
 
 function mapAnnouncementRow(row: ShopAnnouncementRow): ShopAnnouncementDTO {
@@ -134,6 +142,30 @@ function buildNewsCommentNotificationMessage(
   return `Новые комментарии и ответы (${rows.length})${actorPreview} — откройте «Новости»`;
 }
 
+function buildInventoryGrantNotificationMessage(
+  rows: UnreadInventoryGrantNotificationRow[]
+): string {
+  if (rows.length === 0) {
+    return '';
+  }
+
+  const latest = rows[0];
+  if (rows.length === 1) {
+    const qtyLabel = latest.quantity > 1 ? ` ×${latest.quantity}` : '';
+    return `Вам добавлен предмет «${latest.item_name}»${qtyLabel} — откройте «Инвентарь»`;
+  }
+
+  const uniqueItemIds = new Set(rows.map((r) => r.item_id));
+  const totalUnits = rows.reduce((sum, r) => sum + r.quantity, 0);
+
+  if (uniqueItemIds.size === 1) {
+    return `В инвентарь добавлен предмет «${latest.item_name}» ×${totalUnits} — откройте «Инвентарь»`;
+  }
+
+  const latestQtyLabel = latest.quantity > 1 ? ` ×${latest.quantity}` : '';
+  return `В инвентарь добавлены предметы (${totalUnits} шт.), последнее: «${latest.item_name}»${latestQtyLabel} — откройте «Инвентарь»`;
+}
+
 export function getUserNotifications(db: AppDatabase, userId: number): SiteNotificationsDTO {
   const readState = getUserReadState(db, userId);
 
@@ -177,6 +209,20 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
   );
   const unreadPostIds = Array.from(new Set(unreadCommentRows.map((row) => row.post_id)));
 
+  const unreadInventoryGrantRows = db
+    .prepare(
+      `SELECT n.id, n.item_id, si.name AS item_name, n.quantity, u.username AS actor_username
+       FROM inventory_grant_notifications n
+       INNER JOIN shop_items si ON si.id = n.item_id
+       LEFT JOIN users u ON u.id = n.actor_user_id
+       WHERE n.recipient_user_id = ? AND n.is_read = 0
+       ORDER BY n.id DESC`
+    )
+    .all(userId) as UnreadInventoryGrantNotificationRow[];
+
+  const inventoryGrantActive = unreadInventoryGrantRows.length > 0;
+  const latestInventoryGrant = inventoryGrantActive ? unreadInventoryGrantRows[0] : null;
+
   return {
     trade_notification: {
       active: tradeActive,
@@ -200,6 +246,17 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
       unread_post_ids: unreadPostIds,
       actor_usernames: commentActorUsernames,
       message: commentActive ? buildNewsCommentNotificationMessage(unreadCommentRows) : '',
+    },
+    inventory_grant_notification: {
+      active: inventoryGrantActive,
+      unread_count: unreadInventoryGrantRows.length,
+      latest_notification_id: latestInventoryGrant?.id ?? null,
+      latest_item_id: latestInventoryGrant?.item_id ?? null,
+      latest_item_name: latestInventoryGrant?.item_name ?? null,
+      latest_quantity: latestInventoryGrant?.quantity ?? 0,
+      message: inventoryGrantActive
+        ? buildInventoryGrantNotificationMessage(unreadInventoryGrantRows)
+        : '',
     },
   };
 }
@@ -264,6 +321,19 @@ export function markNewsCommentsNotificationSeen(
        WHERE recipient_user_id = ? AND is_read = 0`
     ).run(userId);
   }
+
+  return getUserNotifications(db, userId);
+}
+
+export function markInventoryGrantsNotificationSeen(
+  db: AppDatabase,
+  userId: number
+): SiteNotificationsDTO {
+  db.prepare(
+    `UPDATE inventory_grant_notifications
+     SET is_read = 1, read_at = datetime('now')
+     WHERE recipient_user_id = ? AND is_read = 0`
+  ).run(userId);
 
   return getUserNotifications(db, userId);
 }

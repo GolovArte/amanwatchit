@@ -551,6 +551,16 @@ export interface AdminShopItemDTO extends ShopItemDefinition {
   updated_at: string;
 }
 
+export interface AdminShopGrantResponseDTO {
+  item: AdminShopItemDTO;
+  user: {
+    id: number;
+    username: string;
+  };
+  granted_quantity: number;
+  owned_quantity: number;
+}
+
 export interface ShopCraftIngredientInput {
   item_id: string;
   quantity: number;

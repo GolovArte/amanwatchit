@@ -2675,6 +2675,98 @@ export function updateShopItemForAdmin(
   return tx.immediate();
 }
 
+export function grantShopItemForAdmin(
+  db: AppDatabase,
+  rawItemId: unknown,
+  payload: {
+    user_id?: unknown;
+    quantity?: unknown;
+  },
+  actorUserId?: number | null
+): {
+  item: AdminShopItemDTO;
+  user: { id: number; username: string };
+  granted_quantity: number;
+  owned_quantity: number;
+  notification_id: number;
+} {
+  const itemId = validateItemId(rawItemId);
+  const rawUserId = Number(payload.user_id);
+  if (!Number.isInteger(rawUserId) || rawUserId <= 0) {
+    throw new AppError(400, 'Выберите корректного пользователя для выдачи предмета.');
+  }
+
+  const rawQuantity = payload.quantity === undefined ? 1 : Number(payload.quantity);
+  if (!Number.isInteger(rawQuantity) || rawQuantity < 1 || rawQuantity > 99) {
+    throw new AppError(400, 'Количество должно быть целым числом от 1 до 99.');
+  }
+
+  const tx = db.transaction(() => {
+    const targetUser = db
+      .prepare('SELECT id, username, is_active FROM users WHERE id = ?')
+      .get(rawUserId) as { id: number; username: string; is_active: number } | undefined;
+
+    if (!targetUser) {
+      throw new AppError(404, 'Пользователь не найден.');
+    }
+    if (!targetUser.is_active) {
+      throw new AppError(400, 'Нельзя выдать предмет отключённому пользователю.');
+    }
+
+    const itemRow = db
+      .prepare('SELECT id, name, stackable FROM shop_items WHERE id = ?')
+      .get(itemId) as { id: string; name: string; stackable: number } | undefined;
+
+    if (!itemRow) {
+      throw new AppError(404, 'Предмет магазина не найден.');
+    }
+
+    const currentOwned = getOwnedQuantity(db, targetUser.id, itemRow.id);
+    if (!itemRow.stackable && currentOwned + rawQuantity > 1) {
+      throw new AppError(
+        400,
+        `Предмет «${itemRow.name}» не складывается в стопку — у пользователя не может быть больше 1 шт.`
+      );
+    }
+
+    incrementInventory(db, targetUser.id, itemRow.id, rawQuantity);
+    const ownedQuantity = getOwnedQuantity(db, targetUser.id, itemRow.id);
+
+    const notifResult = db
+      .prepare(
+        `INSERT INTO inventory_grant_notifications (recipient_user_id, actor_user_id, item_id, quantity)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(targetUser.id, actorUserId ?? null, itemRow.id, rawQuantity);
+
+    const updated = db
+      .prepare(
+        `SELECT
+           ${SHOP_ITEM_COLUMNS},
+           si.admin_customized,
+           si.updated_at,
+           COALESCE((SELECT SUM(sp.quantity) FROM shop_purchases sp WHERE sp.item_id = si.id), 0) AS total_sold_units,
+           COALESCE((SELECT COUNT(*) FROM user_inventory ui WHERE ui.item_id = si.id AND ui.quantity > 0), 0) AS owners_count
+         FROM shop_items si
+         WHERE si.id = ?`
+      )
+      .get(itemRow.id) as AdminShopItemRow;
+
+    return {
+      item: mapAdminRowToDto(updated, loadShopItemNameMap(db)),
+      user: {
+        id: targetUser.id,
+        username: targetUser.username,
+      },
+      granted_quantity: rawQuantity,
+      owned_quantity: ownedQuantity,
+      notification_id: Number(notifResult.lastInsertRowid),
+    };
+  });
+
+  return tx.immediate();
+}
+
 // ---------------------------------------------------------------------------
 // Collectible Crafting Recipes & Execution
 // ---------------------------------------------------------------------------

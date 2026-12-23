@@ -5,6 +5,7 @@ import {
   Package,
   ScrollText,
   Sliders,
+  UserSearch,
   Users,
 } from 'lucide-react';
 import { ApiError, api } from '../../../api/client';
@@ -13,12 +14,13 @@ import type { IdleRpgEntityType } from '../../../types/idleRpg';
 import { AdminEldoriaFatiguePanel } from '../../admin/AdminEldoriaFatiguePanel';
 import { AdminEldoriaQuestsPanel } from '../../admin/AdminEldoriaQuestsPanel';
 import type { EldoriaWorldView } from '../useEldoriaWorld';
+import { AdminEldoriaPlayersPanel } from './AdminEldoriaPlayersPanel';
 import { EldoriaCharactersEditor } from './EldoriaCharactersEditor';
 import { EldoriaItemsEditor } from './EldoriaItemsEditor';
 import { EldoriaLocationsEditor } from './EldoriaLocationsEditor';
 import { EldoriaQuestEditor } from './EldoriaQuestEditor';
 
-type StudioTab = 'quests' | 'characters' | 'items' | 'locations' | 'balance';
+type StudioTab = 'quests' | 'characters' | 'items' | 'locations' | 'players' | 'balance';
 
 interface AdminEldoriaStudioPanelProps {
   world: EldoriaWorldView;
@@ -101,6 +103,11 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
       label: 'Локации',
       count: world.locations.length,
       icon: <Map className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'players',
+      label: 'Игроки',
+      icon: <UserSearch className="w-3.5 h-3.5" />,
     },
     {
       id: 'balance',
@@ -190,6 +197,8 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
           onDeleteOrResetEntity={handleDeleteOrResetEntity}
         />
       )}
+
+      {studioTab === 'players' && <AdminEldoriaPlayersPanel />}
 
       {studioTab === 'balance' && (
         <div className="space-y-5">

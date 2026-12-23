@@ -137,6 +137,7 @@ import {
   getInventoryPassiveBonusStatus,
   getUserInventoryOverview,
   getUserMiniGameCosmetics,
+  grantShopItemForAdmin,
   listCraftRecipesForAdmin,
   listCraftRecipesForUser,
   listInventoryUsers,
@@ -189,9 +190,11 @@ import {
   spinCastleSlots,
   startCastleDicePokerRound,
   getIdleRpgFatigueSettings,
+  getIdleRpgPlayerDetailForAdmin,
   getIdleRpgState,
   getTavernPatrons,
   leaveBattleArena,
+  listIdleRpgPlayersForAdmin,
   listIdleRpgQuestRewardsForAdmin,
   recruitCompanion,
   relocateNpcForPlayer,
@@ -217,6 +220,7 @@ import {
   clearShopAnnouncement,
   getActiveShopAnnouncement,
   getUserNotifications,
+  markInventoryGrantsNotificationSeen,
   markNewsCommentsNotificationSeen,
   markShopNotificationSeen,
   markTradesNotificationSeen,
@@ -1613,6 +1617,32 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  router.post(
+    '/admin/shop/items/:itemId/grant',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const itemId = Array.isArray(req.params.itemId) ? req.params.itemId[0] : req.params.itemId;
+        const result = grantShopItemForAdmin(
+          db,
+          itemId,
+          {
+            user_id: req.body?.user_id,
+            quantity: req.body?.quantity,
+          },
+          req.currentUser!.id
+        );
+        realtimeHub.notifyUsers([result.user.id], {
+          scope: 'inventory_grants',
+          action: 'created',
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   // Collectible crafting recipes & fusion execution
   router.get('/shop/craft-recipes', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
@@ -1823,6 +1853,23 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  router.post(
+    '/notifications/inventory-grants/seen',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = markInventoryGrantsNotificationSeen(db, req.currentUser!.id);
+        realtimeHub.notifyUsers([req.currentUser!.id], {
+          scope: 'inventory_grants',
+          action: 'seen',
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     '/notifications/news-comments/seen',
@@ -2225,6 +2272,26 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(syncCastleConstruction(db, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/admin/idle-rpg/players', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listIdleRpgPlayersForAdmin(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get(
+    '/admin/idle-rpg/players/:userId',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(getIdleRpgPlayerDetailForAdmin(db, req.params.userId));
       } catch (err) {
         next(err);
       }

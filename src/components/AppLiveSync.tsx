@@ -9,7 +9,7 @@ interface VersionPayload {
 }
 
 interface NotificationEventPayload {
-  scope?: 'shop' | 'trades' | 'news_comments' | 'all';
+  scope?: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'all';
   action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
   announcement_id?: number;
   trade_id?: number;
@@ -250,6 +250,13 @@ export function AppLiveSync() {
         if (typeof payload.post_id === 'number') {
           void queryClient.invalidateQueries({ queryKey: ['news-post-comments', payload.post_id] });
         }
+      }
+      if (payload.scope === 'inventory_grants' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-items'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-user-inventory'] });
+        void queryClient.invalidateQueries({ queryKey: ['den-state'] });
       }
     };
 

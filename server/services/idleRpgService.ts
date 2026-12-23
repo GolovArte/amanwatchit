@@ -67,6 +67,11 @@ export {
   updateIdleRpgQuestRewardsForAdmin,
 } from './idleRpg/adminRewards.ts';
 
+export {
+  getIdleRpgPlayerDetailForAdmin,
+  listIdleRpgPlayersForAdmin,
+} from './idleRpg/adminPlayers.ts';
+
 export { getTavernPatrons } from './idleRpg/npcMobility.ts';
 
 export {

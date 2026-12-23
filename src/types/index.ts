@@ -879,6 +879,15 @@ export interface SiteNotificationsDTO {
     actor_usernames: string[];
     message: string;
   };
+  inventory_grant_notification: {
+    active: boolean;
+    unread_count: number;
+    latest_notification_id: number | null;
+    latest_item_id: string | null;
+    latest_item_name: string | null;
+    latest_quantity: number;
+    message: string;
+  };
 }
 
 export interface NewsPostDTO {

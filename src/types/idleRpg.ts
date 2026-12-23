@@ -1292,3 +1292,90 @@ export interface CastleDicePokerResponseDTO {
   state: IdleRpgStateDTO;
 }
 
+export interface AdminRpgPlayerSummaryDTO {
+  user_id: number;
+  username: string;
+  role: 'user' | 'premium' | 'admin';
+  is_active: boolean;
+  character_created: boolean;
+  character_name: string;
+  gender: RpgHeroGender;
+  class_id: RpgClassId;
+  class_name: string;
+  class_accent_hex: string;
+  level: number;
+  hp: number;
+  max_hp: number;
+  fatigue: number;
+  max_fatigue: number;
+  is_sleeping: boolean;
+  in_battle_arena: boolean;
+  gold: number;
+  location_id: string;
+  location_name: string;
+  battles_won: number;
+  quests_completed_count: number;
+  active_quests_count: number;
+  companions_count: number;
+  inventory_count: number;
+  materials: CastleMaterialsStockDTO;
+  built_rooms_count: number;
+  site_coins_earned_today: number;
+  coins_balance: number;
+  updated_at: string | null;
+}
+
+export interface AdminRpgPlayerActiveQuestDTO extends ActiveQuestProgressDTO {
+  title: string;
+  npc_name: string;
+}
+
+export interface AdminRpgPlayerCompletedQuestDTO {
+  quest_id: string;
+  title: string;
+  completed_date: string | null;
+  repeatable_daily: boolean;
+}
+
+export interface AdminRpgPlayerStatisticsDTO {
+  battles_won: number;
+  quests_completed_count: number;
+  unique_quests_completed: number;
+  active_quests_count: number;
+  daily_quests_completed_today: number;
+  site_coins_earned_today: number;
+  site_coins_daily_limit: number;
+  coins_balance: number;
+  total_equipment_count: number;
+  total_consumables_count: number;
+  equipped_items_count: number;
+  companions_count: number;
+  held_talismans_count: number;
+  vaulted_talismans_count: number;
+  built_castle_rooms_count: number;
+  total_castle_materials: number;
+}
+
+export interface AdminRpgPlayerDetailDTO {
+  user: {
+    id: number;
+    username: string;
+    role: 'user' | 'premium' | 'admin';
+    is_active: boolean;
+  };
+  hero: IdleRpgHeroDTO;
+  location_name: string;
+  inventory: RpgInventoryItemDTO[];
+  companions: RpgCompanionDTO[];
+  castle: CastleConstructionStateDTO;
+  active_quests: AdminRpgPlayerActiveQuestDTO[];
+  completed_quests: AdminRpgPlayerCompletedQuestDTO[];
+  statistics: AdminRpgPlayerStatisticsDTO;
+  recent_log: RpgLogEntryDTO[];
+  created_at: string | null;
+  updated_at: string | null;
+  last_tick_at_ms: number;
+  server_time_ms: number;
+}
+
+

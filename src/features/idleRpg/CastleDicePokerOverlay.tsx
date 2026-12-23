@@ -20,6 +20,7 @@ import {
   CASTLE_DICE_POKER_BACKDROP,
   createDiceQuipHistory,
   DICE_POKER_COMBO_GUIDE,
+  getSnezhokDiceQuipAudioUrl,
   mapDiceOutcomeToMood,
   pickSnezhokDiceQuip,
   type DicePokerSnezhokMood,
@@ -29,12 +30,15 @@ import {
   playBlackjackLoseSfx,
   playBlackjackWinSfx,
   playChipBetSfx,
+  playCustomAudioTrack,
   playDiceSelectToggleSfx,
   playSlotJackpotSfx,
   setRpgSfxMuted,
+  stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
 import {
   isBlackjackBgmMuted,
+  setBlackjackBgmDucked,
   setBlackjackBgmMuted,
   startCastleGameMusicSequence,
   stopBlackjackBgm,
@@ -210,6 +214,26 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     };
   }, []);
 
+  // Play Snezhok's voiced dice poker quip (when available) and smoothly duck BGM
+  useEffect(() => {
+    const audioUrl = getSnezhokDiceQuipAudioUrl(quipState.mood, quipState.text);
+    if (!audioUrl || sfxMuted) {
+      setBlackjackBgmDucked(false);
+      return;
+    }
+    setBlackjackBgmDucked(true);
+    const started = playCustomAudioTrack(audioUrl, {
+      onEnded: () => setBlackjackBgmDucked(false),
+    });
+    if (!started) {
+      setBlackjackBgmDucked(false);
+    }
+    return () => {
+      stopDialogueAudio();
+      setBlackjackBgmDucked(false);
+    };
+  }, [quipState.seq, quipState.mood, quipState.text, sfxMuted]);
+
   const phase = round?.phase ?? 'idle';
   const isRerollPhase = phase === 'player_reroll';
   const minBet = round?.min_bet ?? 10;
@@ -222,6 +246,10 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     const next = !sfxMuted;
     setSfxMuted(next);
     setRpgSfxMuted(next);
+    if (next) {
+      stopDialogueAudio();
+      setBlackjackBgmDucked(false);
+    }
   };
 
   const handleToggleBgmMute = useCallback(() => {

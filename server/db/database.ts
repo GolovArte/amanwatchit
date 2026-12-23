@@ -783,6 +783,19 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_news_comment_notifications_recipient_unread
       ON news_comment_notifications(recipient_user_id, is_read, id DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_grant_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      read_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_grant_notifications_recipient_unread
+      ON inventory_grant_notifications(recipient_user_id, is_read, id DESC);
   `);
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind

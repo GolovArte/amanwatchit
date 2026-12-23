@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
+  ChevronRight,
   ClipboardPaste,
+  Gift,
   HardDriveDownload,
   ImagePlus,
   Loader2,
@@ -29,6 +31,7 @@ import {
   isSubwayColorEffect,
   isTargetedPassiveEffect,
   PEPEGA_SHOP_EFFECT_TYPES,
+  SHOP_CATEGORY_SECTION_LABELS,
   SHOP_ITEM_CATEGORY_LABELS,
   SHOP_ITEM_EFFECT_LABELS,
   SUBWAY_DINO_COLOR_OPTIONS,
@@ -36,6 +39,7 @@ import {
   type ShopItemCategory,
   type ShopItemEffectType,
   type SubwayDinoColorKey,
+  type UserDTO,
 } from '../../types';
 import {
   STANDARD_SHOP_ICON_PRESETS,
@@ -1320,6 +1324,300 @@ function CreateShopItemModal({
   );
 }
 
+function GrantShopItemModal({
+  items,
+  initialItemId,
+  users,
+  usersLoading,
+  usersError,
+  isPending,
+  onCancel,
+  onGrant,
+}: {
+  items: AdminShopItemDTO[];
+  initialItemId: string | null;
+  users: UserDTO[];
+  usersLoading: boolean;
+  usersError: boolean;
+  isPending: boolean;
+  onCancel: () => void;
+  onGrant: (payload: { itemId: string; user_id: number; quantity: number }) => void;
+}) {
+  const { notify } = useToast();
+  const backdropClose = useBackdropClose(onCancel, !isPending);
+
+  const activeUsers = useMemo(
+    () =>
+      [...users]
+        .filter((u) => u.is_active)
+        .sort((a, b) => a.username.localeCompare(b.username, 'ru', { sensitivity: 'base' })),
+    [users]
+  );
+
+  const [selectedItemId, setSelectedItemId] = useState<string>(
+    () => initialItemId ?? items[0]?.id ?? ''
+  );
+  const [selectedUserId, setSelectedUserId] = useState<string>('');
+  const [quantity, setQuantity] = useState<string>('1');
+
+  useEffect(() => {
+    if (!selectedItemId && items.length > 0) {
+      setSelectedItemId(initialItemId ?? items[0].id);
+    }
+  }, [initialItemId, items, selectedItemId]);
+
+  useEffect(() => {
+    if (!selectedUserId && activeUsers.length > 0) {
+      setSelectedUserId(String(activeUsers[0].id));
+    }
+  }, [activeUsers, selectedUserId]);
+
+  const selectedItem = items.find((i) => i.id === selectedItemId) ?? null;
+
+  useEffect(() => {
+    if (selectedItem && !selectedItem.stackable) {
+      setQuantity('1');
+    }
+  }, [selectedItem]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isPending) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPending, onCancel]);
+
+  const groupedOptions = useMemo(() => {
+    const map = new Map<ShopItemCategory, AdminShopItemDTO[]>();
+    for (const item of items) {
+      const list = map.get(item.category) ?? [];
+      list.push(item);
+      map.set(item.category, list);
+    }
+    return SHOP_CATEGORIES.map((category) => ({
+      category,
+      label: SHOP_CATEGORY_SECTION_LABELS[category],
+      items: map.get(category) ?? [],
+    })).filter((g) => g.items.length > 0);
+  }, [items]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedItem) {
+      notify('Выберите предмет для выдачи.', 'error');
+      return;
+    }
+    const parsedUserId = Number(selectedUserId);
+    if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) {
+      notify('Выберите пользователя.', 'error');
+      return;
+    }
+    const parsedQuantity = selectedItem.stackable ? Number(quantity) : 1;
+    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1 || parsedQuantity > 99) {
+      notify('Количество должно быть целым числом от 1 до 99.', 'error');
+      return;
+    }
+    onGrant({
+      itemId: selectedItem.id,
+      user_id: parsedUserId,
+      quantity: parsedQuantity,
+    });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      {...backdropClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="grant-shop-item-title"
+        className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#141419] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Gift className="w-5 h-5 text-[#D4A853] shrink-0" />
+            <h3
+              id="grant-shop-item-title"
+              className="font-display text-lg font-semibold text-[#F5F3EE] truncate"
+            >
+              Выдать предмет игроку
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={onCancel}
+            aria-label="Закрыть окно выдачи"
+            className="p-1.5 rounded-lg text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {selectedItem && (
+            <div className="flex items-center gap-3.5 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/60 p-3">
+              <AdminShopItemThumb
+                name={selectedItem.name}
+                iconKey={selectedItem.icon_key}
+                iconUrl={selectedItem.icon_url ?? null}
+                dimmed={!selectedItem.is_active}
+                sizeClass="w-12 h-12"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">
+                  {SHOP_ITEM_CATEGORY_LABELS[selectedItem.category] ?? 'Предмет'}
+                  {!selectedItem.is_active ? ' · скрыт в магазине' : ''}
+                </p>
+                <p className="font-display text-base font-semibold text-[#F5F3EE] truncate">
+                  {selectedItem.name}
+                </p>
+              </div>
+              <span className="font-mono text-[11px] text-[#68655F] shrink-0">
+                #{selectedItem.id}
+              </span>
+            </div>
+          )}
+
+          <div>
+            <label
+              htmlFor="grant-item-select"
+              className="block text-xs font-medium text-[#9A968E] mb-1.5"
+            >
+              Предмет
+            </label>
+            <select
+              id="grant-item-select"
+              value={selectedItemId}
+              onChange={(e) => setSelectedItemId(e.target.value)}
+              disabled={isPending || items.length === 0}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            >
+              {groupedOptions.map((group) => (
+                <optgroup key={group.category} label={group.label} className="bg-[#141419]">
+                  {group.items.map((item) => (
+                    <option key={item.id} value={item.id} className="bg-[#141419]">
+                      {item.name} ({item.is_active ? 'в магазине' : 'скрыт'})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+            <div className="sm:col-span-8">
+              <label
+                htmlFor="grant-user-select"
+                className="block text-xs font-medium text-[#9A968E] mb-1.5"
+              >
+                Пользователь
+              </label>
+              {usersLoading ? (
+                <div className="px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-xs text-[#9A968E] flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Загрузка пользователей...</span>
+                </div>
+              ) : usersError ? (
+                <div className="px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-[#FCA5A5]/30 text-xs text-[#FCA5A5]">
+                  Не удалось загрузить список пользователей.
+                </div>
+              ) : (
+                <select
+                  id="grant-user-select"
+                  value={selectedUserId}
+                  onChange={(e) => setSelectedUserId(e.target.value)}
+                  disabled={isPending || activeUsers.length === 0}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 text-sm text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+                >
+                  {activeUsers.length === 0 ? (
+                    <option value="">Нет активных пользователей</option>
+                  ) : (
+                    activeUsers.map((user) => (
+                      <option key={user.id} value={user.id} className="bg-[#141419]">
+                        {user.username}
+                        {user.role === 'admin'
+                          ? ' (админ)'
+                          : user.role === 'premium'
+                            ? ' (премиум)'
+                            : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              )}
+            </div>
+
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="grant-quantity-input"
+                className="block text-xs font-medium text-[#9A968E] mb-1.5"
+              >
+                Количество
+              </label>
+              <input
+                id="grant-quantity-input"
+                type="number"
+                min={1}
+                max={selectedItem && !selectedItem.stackable ? 1 : 99}
+                step={1}
+                value={selectedItem && !selectedItem.stackable ? '1' : quantity}
+                disabled={isPending || Boolean(selectedItem && !selectedItem.stackable)}
+                onChange={(e) => setQuantity(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0B0E]/80 border border-white/15 font-mono text-sm tabular-nums text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-[#9A968E]">
+            Предмет попадёт напрямую в инвентарь игрока без списания Е-коинов, без уменьшения
+            остатка в магазине и в обход лимита покупок.
+            {selectedItem && !selectedItem.stackable
+              ? ' Этот предмет не складывается в стопку (не более 1 шт. у игрока).'
+              : ''}
+          </p>
+
+          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-white/[0.08]">
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={onCancel}
+              className="px-4 py-2 rounded-lg border border-white/15 text-xs font-medium text-[#D1CEC7] hover:bg-white/[0.05] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              disabled={
+                isPending ||
+                !selectedItem ||
+                !selectedUserId ||
+                usersLoading ||
+                usersError ||
+                activeUsers.length === 0
+              }
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-50 text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {isPending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Gift className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{isPending ? 'Выдача...' : 'Выдать в инвентарь'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export function AdminShopPanel() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -1327,10 +1625,20 @@ export function AdminShopPanel() {
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [grantModalItemId, setGrantModalItemId] = useState<string | null | undefined>(undefined);
+  const [expandedCategories, setExpandedCategories] = useState<Set<ShopItemCategory>>(
+    () => new Set()
+  );
 
   const itemsQuery = useQuery({
     queryKey: ['admin-shop-items'],
     queryFn: api.listAdminShopItems,
+  });
+
+  const usersQuery = useQuery({
+    queryKey: ['admin-users'],
+    queryFn: api.listAdminUsers,
+    enabled: grantModalItemId !== undefined,
   });
 
   const invalidateAllShopQueries = () => {
@@ -1348,12 +1656,44 @@ export function AdminShopPanel() {
     mutationFn: api.createAdminShopItem,
     onSuccess: (created) => {
       setCreateModalOpen(false);
+      setExpandedCategories((prev) => {
+        const next = new Set(prev);
+        next.add(created.category);
+        return next;
+      });
       invalidateAllShopQueries();
       notify(`Предмет «${created.name}» добавлен в магазин.`, 'success');
     },
     onError: (err) => {
       notify(
         err instanceof ApiError ? err.detail : 'Не удалось создать предмет магазина.',
+        'error'
+      );
+    },
+  });
+
+  const grantMutation = useMutation({
+    mutationFn: ({
+      itemId,
+      user_id,
+      quantity,
+    }: {
+      itemId: string;
+      user_id: number;
+      quantity: number;
+    }) => api.grantAdminShopItem(itemId, { user_id, quantity }),
+    onSuccess: (result) => {
+      setGrantModalItemId(undefined);
+      invalidateAllShopQueries();
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      notify(
+        `Игроку «${result.user.username}» выдано: ${result.item.name} ×${result.granted_quantity} (в инвентаре: ${result.owned_quantity}).`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось выдать предмет игроку.',
         'error'
       );
     },
@@ -1637,14 +1977,26 @@ export function AdminShopPanel() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCreateModalOpen(true)}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          <span>Новый предмет</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={() => setGrantModalItemId(null)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 hover:bg-[#D4A853]/22 disabled:opacity-45 disabled:cursor-not-allowed text-[#F5F3EE] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Gift className="w-4 h-4 text-[#D4A853] shrink-0" />
+            <span>Выдать игроку</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCreateModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Новый предмет</span>
+          </button>
+        </div>
       </div>
 
       <AdminShopAnnouncementCard surface="shop" />
@@ -1673,38 +2025,148 @@ export function AdminShopPanel() {
             <span>Создать первый предмет</span>
           </button>
         </div>
-      ) : (
-        <div className="divide-y divide-white/[0.08] rounded-xl border border-white/15 bg-[#141419]/45 backdrop-blur-md overflow-hidden">
-          {items.map((item) => {
-            const draft = getDraft(item);
-            const savedLimitStr = item.max_per_user !== null ? String(item.max_per_user) : '';
-            const savedStockStr = item.stock_remaining !== null ? String(item.stock_remaining) : '';
-            const savedIconUrl = item.icon_url ?? '';
-            const savedTargetId = getEffectTargetItemId(item.effect_payload) ?? '';
-            const savedPercent = getEffectPercent(item.effect_payload);
-            const savedPercentStr = savedPercent !== null ? String(savedPercent) : '';
-            const savedColor = getEffectSubwayColor(item.effect_payload) ?? 'emerald';
-            const hasChanges =
-              draft.name.trim() !== item.name ||
-              draft.description.trim() !== (item.description ?? '') ||
-              draft.category !== item.category ||
-              draft.icon_key !== item.icon_key ||
-              draft.icon_url.trim() !== savedIconUrl ||
-              draft.price !== String(item.price) ||
-              draft.sell_price !== String(item.sell_price) ||
-              draft.daily_passive_bonus !== String(item.daily_passive_bonus) ||
-              draft.max_per_user.trim() !== savedLimitStr ||
-              draft.stock_remaining.trim() !== savedStockStr ||
-              draft.effect_type !== (item.effect_type ?? 'none') ||
-              (isTargetedPassiveEffect(draft.effect_type) &&
-                draft.target_item_id.trim() !== savedTargetId) ||
-              (isPercentPassiveEffect(draft.effect_type) &&
-                draft.effect_percent.trim() !== savedPercentStr) ||
-              (isSubwayColorEffect(draft.effect_type) && draft.effect_color !== savedColor);
-            const isSaving = savingItemId === item.id;
+      ) : (() => {
+        const groupedItems = SHOP_CATEGORIES.map((category) => ({
+          category,
+          label: SHOP_CATEGORY_SECTION_LABELS[category],
+          items: items.filter((item) => item.category === category),
+        })).filter((group) => group.items.length > 0);
 
-            return (
-              <div key={item.id} className="p-5 space-y-5">
+        const knownCategories = new Set<ShopItemCategory>(SHOP_CATEGORIES);
+        const uncategorized = items.filter((item) => !knownCategories.has(item.category));
+        if (uncategorized.length > 0) {
+          groupedItems.push({
+            category: 'collectible',
+            label: 'Прочие предметы',
+            items: uncategorized,
+          });
+        }
+
+        const allExpanded =
+          groupedItems.length > 0 &&
+          groupedItems.every((group) => expandedCategories.has(group.category));
+
+        const toggleCategory = (category: ShopItemCategory) => {
+          setExpandedCategories((prev) => {
+            const next = new Set(prev);
+            if (next.has(category)) {
+              next.delete(category);
+            } else {
+              next.add(category);
+            }
+            return next;
+          });
+        };
+
+        const checkItemHasChanges = (item: AdminShopItemDTO): boolean => {
+          const draft = getDraft(item);
+          const savedLimitStr = item.max_per_user !== null ? String(item.max_per_user) : '';
+          const savedStockStr = item.stock_remaining !== null ? String(item.stock_remaining) : '';
+          const savedIconUrl = item.icon_url ?? '';
+          const savedTargetId = getEffectTargetItemId(item.effect_payload) ?? '';
+          const savedPercent = getEffectPercent(item.effect_payload);
+          const savedPercentStr = savedPercent !== null ? String(savedPercent) : '';
+          const savedColor = getEffectSubwayColor(item.effect_payload) ?? 'emerald';
+          return (
+            draft.name.trim() !== item.name ||
+            draft.description.trim() !== (item.description ?? '') ||
+            draft.category !== item.category ||
+            draft.icon_key !== item.icon_key ||
+            draft.icon_url.trim() !== savedIconUrl ||
+            draft.price !== String(item.price) ||
+            draft.sell_price !== String(item.sell_price) ||
+            draft.daily_passive_bonus !== String(item.daily_passive_bonus) ||
+            draft.max_per_user.trim() !== savedLimitStr ||
+            draft.stock_remaining.trim() !== savedStockStr ||
+            draft.effect_type !== (item.effect_type ?? 'none') ||
+            (isTargetedPassiveEffect(draft.effect_type) &&
+              draft.target_item_id.trim() !== savedTargetId) ||
+            (isPercentPassiveEffect(draft.effect_type) &&
+              draft.effect_percent.trim() !== savedPercentStr) ||
+            (isSubwayColorEffect(draft.effect_type) && draft.effect_color !== savedColor)
+          );
+        };
+
+        return (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <p className="text-xs text-[#9A968E]">
+                Категорий:{' '}
+                <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                  {groupedItems.length}
+                </strong>
+                {' · '}
+                Предметов:{' '}
+                <strong className="font-mono tabular-nums text-[#F5F3EE]">{items.length}</strong>
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (allExpanded) {
+                    setExpandedCategories(new Set());
+                  } else {
+                    setExpandedCategories(new Set(groupedItems.map((group) => group.category)));
+                  }
+                }}
+                className="text-xs font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors cursor-pointer"
+              >
+                {allExpanded ? 'Свернуть все' : 'Развернуть все'}
+              </button>
+            </div>
+
+            {groupedItems.map((group) => {
+              const isExpanded = expandedCategories.has(group.category);
+              const activeCount = group.items.filter((i) => i.is_active).length;
+              const hasDirtyItems = group.items.some((i) => checkItemHasChanges(i));
+
+              return (
+                <div
+                  key={group.label}
+                  className="rounded-xl border border-white/15 bg-[#141419]/45 backdrop-blur-md overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleCategory(group.category)}
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ChevronRight
+                        className={`w-4 h-4 text-[#D4A853] shrink-0 transition-transform duration-150 ${
+                          isExpanded ? 'rotate-90' : ''
+                        }`}
+                      />
+                      <span className="font-display text-base sm:text-lg font-semibold text-[#F5F3EE] truncate">
+                        {group.label}
+                      </span>
+                      <span className="font-mono text-xs tabular-nums text-[#9A968E] shrink-0">
+                        {group.items.length}
+                      </span>
+                      {hasDirtyItems && (
+                        <span
+                          title="В этой категории есть несохранённые изменения"
+                          className="w-2 h-2 rounded-full bg-[#D4A853] shrink-0"
+                        />
+                      )}
+                    </div>
+                    <span className="text-xs text-[#9A968E] whitespace-nowrap shrink-0">
+                      В магазине:{' '}
+                      <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                        {activeCount}
+                      </strong>
+                      /{group.items.length}
+                    </span>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="border-t border-white/[0.08] divide-y divide-white/[0.08]">
+                      {group.items.map((item) => {
+                        const draft = getDraft(item);
+                        const hasChanges = checkItemHasChanges(item);
+                        const isSaving = savingItemId === item.id;
+
+                        return (
+                          <div key={item.id} className="p-5 space-y-5">
                 {/* Row 1: Summary + 3 capability switches */}
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-center gap-4 min-w-0">
@@ -2077,25 +2539,42 @@ export function AdminShopPanel() {
                     />
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!hasChanges || isSaving}
-                    onClick={() => handleSave(item)}
-                    className={`ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                      hasChanges && !isSaving
-                        ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] cursor-pointer'
-                        : 'bg-white/[0.05] text-[#68655F] border border-white/[0.08] cursor-not-allowed'
-                    }`}
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{isSaving ? 'Сохранение...' : 'Сохранить'}</span>
-                  </button>
+                  <div className="ml-auto flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setGrantModalItemId(item.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#D4A853]/40 bg-[#D4A853]/10 hover:bg-[#D4A853]/20 text-[#F5F3EE] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Gift className="w-3.5 h-3.5 text-[#D4A853]" />
+                      <span>Выдать</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!hasChanges || isSaving}
+                      onClick={() => handleSave(item)}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        hasChanges && !isSaving
+                          ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] cursor-pointer'
+                          : 'bg-white/[0.05] text-[#68655F] border border-white/[0.08] cursor-not-allowed'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSaving ? 'Сохранение...' : 'Сохранить'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {createModalOpen && (
         <CreateShopItemModal
@@ -2103,6 +2582,19 @@ export function AdminShopPanel() {
           isPending={createMutation.isPending}
           onCancel={() => setCreateModalOpen(false)}
           onCreate={(payload) => createMutation.mutate(payload)}
+        />
+      )}
+
+      {grantModalItemId !== undefined && (
+        <GrantShopItemModal
+          items={items}
+          initialItemId={grantModalItemId}
+          users={usersQuery.data ?? []}
+          usersLoading={usersQuery.isLoading}
+          usersError={usersQuery.isError}
+          isPending={grantMutation.isPending}
+          onCancel={() => setGrantModalItemId(undefined)}
+          onGrant={(payload) => grantMutation.mutate(payload)}
         />
       )}
     </section>

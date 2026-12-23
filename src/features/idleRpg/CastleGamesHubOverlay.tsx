@@ -4,6 +4,7 @@ import { CASTLE_BLACKJACK_TABLE_BACKDROP } from '../../idleRpg/castleLife';
 import { CASTLE_RUNIC_SLOTS_BACKDROP } from '../../idleRpg/castleSlots';
 import { CASTLE_DICE_POKER_BACKDROP } from '../../idleRpg/castleDicePoker';
 import { SnezhokFullBodyPortrait } from './SnezhokFullBodyPortrait';
+import { playCustomAudioTrack, stopDialogueAudio } from '../../idleRpg/soundEffects';
 
 export type CastleSnezhokGameId = 'blackjack' | 'slots' | 'dice_poker';
 
@@ -18,6 +19,12 @@ const HUB_GREETINGS: readonly string[] = [
   'Добро пожаловать в мой тайный игровой уголок, хозяин! Выбирай, во что сегодня будешь проигрывать мне золотые!',
   'Карты перетасованы, гномий автомат гудит, а кости уже греются в стаканчике. Во что сыграем, красавчик?',
   'У нас тут три честных развлечения: блэкджек, гномьи слоты и покер на костях. В каждом твоё золото смотрится потрясающе!',
+];
+
+const HUB_GREETING_AUDIO_URLS: readonly string[] = [
+  '/assets/audio/castle_snezhok/hub_greeting_01.wav',
+  '/assets/audio/castle_snezhok/hub_greeting_02.wav',
+  '/assets/audio/castle_snezhok/hub_greeting_03.wav',
 ];
 
 interface GameMenuItem {
@@ -93,6 +100,16 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onExit]);
+
+  // Play Snezhok's voiced parlor greeting when entering the games hub or cycling greetings
+  useEffect(() => {
+    const audioUrl = HUB_GREETING_AUDIO_URLS[greetingIndex] ?? HUB_GREETING_AUDIO_URLS[0];
+    if (!audioUrl) return;
+    playCustomAudioTrack(audioUrl);
+    return () => {
+      stopDialogueAudio();
+    };
+  }, [greetingIndex]);
 
   const handleNextGreeting = () => {
     setGreetingIndex((prev) => (prev + 1) % HUB_GREETINGS.length);

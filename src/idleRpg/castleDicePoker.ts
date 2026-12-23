@@ -316,6 +316,29 @@ const SNEZHOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[
   ],
 };
 
+export const SNEZHOK_DICE_QUIP_AUDIO_URLS: Readonly<
+  Record<DicePokerSnezhokMood, readonly (string | null)[]>
+> = {
+  idle: [null, null, null, null],
+  roll1: [null, null, null, null, null],
+  rerolling: [null, null, null, null],
+  poker_win: [null, null, null],
+  win: [null, null, null, null],
+  lose: [null, null, null, null, null],
+  draw: [null, null, null],
+  tease: [null, null, null, null],
+};
+
+export function getSnezhokDiceQuipAudioUrl(
+  mood: DicePokerSnezhokMood,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  const idx = SNEZHOK_DICE_QUIPS[mood]?.indexOf(text) ?? -1;
+  if (idx < 0) return null;
+  return SNEZHOK_DICE_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+}
+
 export interface DiceQuipHistory {
   recent: string[];
 }

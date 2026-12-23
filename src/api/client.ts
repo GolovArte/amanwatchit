@@ -1,6 +1,9 @@
 import type {
+  AdminRpgPlayerDetailDTO,
+  AdminRpgPlayerSummaryDTO,
   AdminRpgQuestRewardDTO,
   AdminRpgQuestRewardsResponseDTO,
+  AdminShopGrantResponseDTO,
   AdminShopItemDTO,
   AuctionDTO,
   AuctionType,
@@ -985,6 +988,22 @@ export const api = {
     });
   },
 
+  grantAdminShopItem(
+    itemId: string,
+    payload: {
+      user_id: number;
+      quantity: number;
+    }
+  ): Promise<AdminShopGrantResponseDTO> {
+    return requestJson<AdminShopGrantResponseDTO>(
+      `/admin/shop/items/${encodeURIComponent(itemId)}/grant`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+
   async uploadAdminShopImage(file: File): Promise<ShopImageUploadResponseDTO> {
     let response: Response;
     try {
@@ -1094,6 +1113,12 @@ export const api = {
     return requestJson<SiteNotificationsDTO>('/notifications/news-comments/seen', {
       method: 'POST',
       body: postId !== undefined ? { post_id: postId } : {},
+    });
+  },
+
+  markInventoryGrantsNotificationSeen(): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications/inventory-grants/seen', {
+      method: 'POST',
     });
   },
 
@@ -1460,6 +1485,14 @@ export const api = {
 
   listAdminIdleRpgQuests(): Promise<AdminRpgQuestRewardsResponseDTO> {
     return requestJson<AdminRpgQuestRewardsResponseDTO>('/admin/idle-rpg/quests');
+  },
+
+  listAdminIdleRpgPlayers(): Promise<AdminRpgPlayerSummaryDTO[]> {
+    return requestJson<AdminRpgPlayerSummaryDTO[]>('/admin/idle-rpg/players');
+  },
+
+  getAdminIdleRpgPlayerDetail(userId: number): Promise<AdminRpgPlayerDetailDTO> {
+    return requestJson<AdminRpgPlayerDetailDTO>(`/admin/idle-rpg/players/${userId}`);
   },
 
   updateAdminIdleRpgQuestRewards(

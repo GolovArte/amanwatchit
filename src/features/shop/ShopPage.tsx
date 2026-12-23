@@ -1425,12 +1425,16 @@ export function ShopPage() {
 
   const markedShopAnnouncementIdRef = useRef<number | null>(null);
   const markedTradeIdRef = useRef<number | null>(null);
+  const markedInventoryGrantNotifIdRef = useRef<number | null>(null);
 
   const activeShopAnnouncementId = notificationsQuery.data?.shop_notification.active
     ? (notificationsQuery.data.shop_notification.announcement?.id ?? null)
     : null;
   const activeLatestTradeId = notificationsQuery.data?.trade_notification.active
     ? notificationsQuery.data.trade_notification.latest_trade_id
+    : null;
+  const activeInventoryGrantNotifId = notificationsQuery.data?.inventory_grant_notification?.active
+    ? notificationsQuery.data.inventory_grant_notification.latest_notification_id
     : null;
 
   useEffect(() => {
@@ -1485,6 +1489,39 @@ export function ShopPage() {
       cancelled = true;
     };
   }, [activeTab, activeLatestTradeId, queryClient, user]);
+
+  useEffect(() => {
+    if (
+      !user ||
+      activeTab !== 'inventory' ||
+      isViewingOtherUser ||
+      activeInventoryGrantNotifId === null
+    ) {
+      return;
+    }
+    if (markedInventoryGrantNotifIdRef.current === activeInventoryGrantNotifId) {
+      return;
+    }
+    markedInventoryGrantNotifIdRef.current = activeInventoryGrantNotifId;
+    let cancelled = false;
+
+    api
+      .markInventoryGrantsNotificationSeen()
+      .then((updated) => {
+        if (!cancelled) {
+          queryClient.setQueryData(['site-notifications', user.id], updated);
+          queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+          queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
+        }
+      })
+      .catch(() => {
+        markedInventoryGrantNotifIdRef.current = null;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeInventoryGrantNotifId, isViewingOtherUser, queryClient, user]);
 
   const invalidateShopState = () => {
     queryClient.invalidateQueries({ queryKey: ['shop-items'] });

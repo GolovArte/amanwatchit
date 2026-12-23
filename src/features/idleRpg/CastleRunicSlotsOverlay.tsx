@@ -16,6 +16,7 @@ import { api, ApiError } from '../../api/client';
 import {
   CASTLE_RUNIC_SLOTS_BACKDROP,
   createSlotsQuipHistory,
+  getSnezhokSlotsQuipAudioUrl,
   mapSlotOutcomeToMood,
   pickSnezhokSlotsQuip,
   RUNIC_SLOT_PAYTABLE,
@@ -25,15 +26,18 @@ import {
 import {
   isRpgSfxMuted,
   playChipBetSfx,
+  playCustomAudioTrack,
   playSlotJackpotSfx,
   playSlotLeverPullSfx,
   playSlotReelStopSfx,
   playSlotReelTickSfx,
   playSlotSkullCurseSfx,
   setRpgSfxMuted,
+  stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
 import {
   isBlackjackBgmMuted,
+  setBlackjackBgmDucked,
   setBlackjackBgmMuted,
   startCastleGameMusicSequence,
   stopBlackjackBgm,
@@ -238,6 +242,26 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     };
   }, []);
 
+  // Play Snezhok's voiced slots quip and smoothly duck background music while she speaks
+  useEffect(() => {
+    const audioUrl = getSnezhokSlotsQuipAudioUrl(quipState.mood, quipState.text);
+    if (!audioUrl || sfxMuted) {
+      setBlackjackBgmDucked(false);
+      return;
+    }
+    setBlackjackBgmDucked(true);
+    const started = playCustomAudioTrack(audioUrl, {
+      onEnded: () => setBlackjackBgmDucked(false),
+    });
+    if (!started) {
+      setBlackjackBgmDucked(false);
+    }
+    return () => {
+      stopDialogueAudio();
+      setBlackjackBgmDucked(false);
+    };
+  }, [quipState.seq, quipState.mood, quipState.text, sfxMuted]);
+
   const minBet = spinData?.min_bet ?? 10;
   const maxBet = spinData?.max_bet ?? 1000;
   const effectiveGold = displayedGold;
@@ -248,6 +272,10 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     const next = !sfxMuted;
     setSfxMuted(next);
     setRpgSfxMuted(next);
+    if (next) {
+      stopDialogueAudio();
+      setBlackjackBgmDucked(false);
+    }
   };
 
   const handleToggleBgmMute = useCallback(() => {

@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeftRight, MessageSquare, Sparkles } from 'lucide-react';
+import { ArrowLeftRight, Gift, MessageSquare, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from './Layout';
 
 interface MarqueeItem {
   id: string;
-  kind: 'trade' | 'shop' | 'comment';
+  kind: 'trade' | 'shop' | 'comment' | 'inventory';
   tag: string;
   text: string;
   to: string;
@@ -22,6 +22,7 @@ export function NotificationMarqueeBar() {
   const lastShopAnnouncementIdRef = useRef<number | null>(null);
   const lastTradeIdRef = useRef<number | null>(null);
   const lastCommentNotifIdRef = useRef<number | null>(null);
+  const lastInventoryGrantNotifIdRef = useRef<number | null>(null);
 
   const notificationsQuery = useQuery({
     queryKey: ['site-notifications', user?.id ?? null],
@@ -39,6 +40,7 @@ export function NotificationMarqueeBar() {
     lastShopAnnouncementIdRef.current = null;
     lastTradeIdRef.current = null;
     lastCommentNotifIdRef.current = null;
+    lastInventoryGrantNotifIdRef.current = null;
   }, [user?.id]);
 
   // Automatically surface newly pushed notifications (reveal sticky header + show toast)
@@ -57,12 +59,16 @@ export function NotificationMarqueeBar() {
     const currentCommentNotifId = data.news_comment_notification?.active
       ? (data.news_comment_notification.latest_notification_id ?? null)
       : null;
+    const currentInventoryGrantNotifId = data.inventory_grant_notification?.active
+      ? (data.inventory_grant_notification.latest_notification_id ?? null)
+      : null;
 
     if (!initializedRef.current) {
       initializedRef.current = true;
       lastShopAnnouncementIdRef.current = currentShopId;
       lastTradeIdRef.current = currentTradeId;
       lastCommentNotifIdRef.current = currentCommentNotifId;
+      lastInventoryGrantNotifIdRef.current = currentInventoryGrantNotifId;
       return;
     }
 
@@ -94,9 +100,18 @@ export function NotificationMarqueeBar() {
       notify(`${prefix}: ${data.news_comment_notification.message}`, 'info');
     }
 
+    if (
+      currentInventoryGrantNotifId !== null &&
+      currentInventoryGrantNotifId !== lastInventoryGrantNotifIdRef.current &&
+      data.inventory_grant_notification?.message
+    ) {
+      notify(`Инвентарь: ${data.inventory_grant_notification.message}`, 'success');
+    }
+
     lastShopAnnouncementIdRef.current = currentShopId;
     lastTradeIdRef.current = currentTradeId;
     lastCommentNotifIdRef.current = currentCommentNotifId;
+    lastInventoryGrantNotifIdRef.current = currentInventoryGrantNotifId;
   }, [notificationsQuery.data, user, notify]);
 
   const items = useMemo<MarqueeItem[]>(() => {
@@ -126,6 +141,17 @@ export function NotificationMarqueeBar() {
         tag,
         text: commentNotif.message,
         to: commentNotif.latest_post_id ? `/news?post=${commentNotif.latest_post_id}` : '/news',
+      });
+    }
+
+    if (data.inventory_grant_notification?.active && data.inventory_grant_notification.message) {
+      const grantNotif = data.inventory_grant_notification;
+      next.push({
+        id: `inventory-${grantNotif.latest_notification_id ?? 'active'}`,
+        kind: 'inventory',
+        tag: 'Инвентарь',
+        text: grantNotif.message,
+        to: '/shop?tab=inventory',
       });
     }
 
@@ -164,31 +190,40 @@ export function NotificationMarqueeBar() {
   const hasTrade = items.some((item) => item.kind === 'trade');
   const hasShop = items.some((item) => item.kind === 'shop');
   const hasComment = items.some((item) => item.kind === 'comment');
+  const hasInventory = items.some((item) => item.kind === 'inventory');
+  const activeKindCount =
+    Number(hasTrade) + Number(hasShop) + Number(hasComment) + Number(hasInventory);
 
   const barToneClass =
-    hasShop && !hasTrade && !hasComment
+    activeKindCount === 1 && hasShop
       ? 'border-y border-[#FEF08A] bg-gradient-to-r from-[#F59E0B] via-[#FACC15] to-[#F59E0B] text-[#0B0B0E] shadow-[0_6px_28px_rgba(250,204,21,0.48)]'
-      : hasTrade && !hasShop && !hasComment
+      : activeKindCount === 1 && hasTrade
         ? 'border-y border-[#BAE6FD] bg-gradient-to-r from-[#0EA5E9] via-[#38BDF8] to-[#0EA5E9] text-[#06111B] shadow-[0_6px_28px_rgba(56,189,248,0.48)]'
-        : hasComment && !hasShop && !hasTrade
+        : activeKindCount === 1 && hasComment
           ? 'border-y border-[#A7F3D0] bg-gradient-to-r from-[#10B981] via-[#34D399] to-[#10B981] text-[#041C13] shadow-[0_6px_28px_rgba(52,211,153,0.45)]'
-          : 'border-y border-[#FEF08A] bg-gradient-to-r from-[#38BDF8] via-[#34D399] to-[#F59E0B] text-[#0B0B0E] shadow-[0_6px_28px_rgba(250,204,21,0.45)]';
+          : activeKindCount === 1 && hasInventory
+            ? 'border-y border-[#DDD6FE] bg-gradient-to-r from-[#8B5CF6] via-[#A78BFA] to-[#8B5CF6] text-[#140A29] shadow-[0_6px_28px_rgba(167,139,250,0.48)]'
+            : 'border-y border-[#FEF08A] bg-gradient-to-r from-[#38BDF8] via-[#A78BFA] to-[#F59E0B] text-[#0B0B0E] shadow-[0_6px_28px_rgba(250,204,21,0.45)]';
 
   const leftFadeClass =
-    hasTrade && !hasShop && !hasComment
+    activeKindCount === 1 && hasTrade
       ? 'from-[#0EA5E9]'
-      : hasComment && !hasShop && !hasTrade
+      : activeKindCount === 1 && hasComment
         ? 'from-[#10B981]'
-        : hasShop && !hasTrade && !hasComment
-          ? 'from-[#F59E0B]'
-          : 'from-[#38BDF8]';
+        : activeKindCount === 1 && hasInventory
+          ? 'from-[#8B5CF6]'
+          : activeKindCount === 1 && hasShop
+            ? 'from-[#F59E0B]'
+            : 'from-[#38BDF8]';
 
   const rightFadeClass =
-    hasTrade && !hasShop && !hasComment
+    activeKindCount === 1 && hasTrade
       ? 'from-[#0EA5E9]'
-      : hasComment && !hasShop && !hasTrade
+      : activeKindCount === 1 && hasComment
         ? 'from-[#10B981]'
-        : 'from-[#F59E0B]';
+        : activeKindCount === 1 && hasInventory
+          ? 'from-[#8B5CF6]'
+          : 'from-[#F59E0B]';
 
   const renderGroup = (groupKey: string, ariaHidden: boolean) => (
     <div
@@ -199,6 +234,7 @@ export function NotificationMarqueeBar() {
       {repeatedItems.map(({ key, item }) => {
         const isTrade = item.kind === 'trade';
         const isComment = item.kind === 'comment';
+        const isInventory = item.kind === 'inventory';
         return (
           <div key={`${groupKey}-${key}`} className="inline-flex items-center shrink-0">
             <Link
@@ -212,13 +248,17 @@ export function NotificationMarqueeBar() {
                     ? 'bg-[#06111B] text-[#7DD3FC]'
                     : isComment
                       ? 'bg-[#041C13] text-[#6EE7B7]'
-                      : 'bg-[#0B0B0E] text-[#FDE047]'
+                      : isInventory
+                        ? 'bg-[#1E1038] text-[#DDD6FE]'
+                        : 'bg-[#0B0B0E] text-[#FDE047]'
                 }`}
               >
                 {isTrade ? (
                   <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                 ) : isComment ? (
                   <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                ) : isInventory ? (
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}

@@ -55,6 +55,7 @@ const GAME_INTRO_TRACK_MAP: Record<CastleGameMusicKind, BlackjackBgmTrack> = {
 
 const BLACKJACK_BGM_MUTE_STORAGE_KEY = 'eldoria_blackjack_bgm_muted';
 const DEFAULT_BLACKJACK_BGM_VOLUME = 0.34;
+const DUCKED_BLACKJACK_BGM_VOLUME = 0.14;
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeTrack: BlackjackBgmTrack | null = null;
@@ -62,6 +63,19 @@ let activeGameKind: CastleGameMusicKind | null = null;
 let playToken = 0;
 let cachedMutedOverride: boolean | null = null;
 let pendingGestureUnlock: (() => void) | null = null;
+let activeTargetVolume = DEFAULT_BLACKJACK_BGM_VOLUME;
+let isDucked = false;
+
+function applyActiveBgmVolume(): void {
+  if (!activeAudio) return;
+  const nextVol = isDucked ? Math.min(activeTargetVolume, DUCKED_BLACKJACK_BGM_VOLUME) : activeTargetVolume;
+  activeAudio.volume = Math.max(0, Math.min(1, nextVol));
+}
+
+export function setBlackjackBgmDucked(ducked: boolean): void {
+  isDucked = ducked;
+  applyActiveBgmVolume();
+}
 
 export interface BlackjackBgmOptions {
   volume?: number;
@@ -122,6 +136,7 @@ export function setBlackjackBgmMuted(muted: boolean): void {
 export function stopBlackjackBgm(): void {
   playToken += 1;
   clearGestureUnlock();
+  isDucked = false;
   if (activeAudio) {
     try {
       activeAudio.onended = null;
@@ -154,10 +169,10 @@ function playSingleTrack(
   activeGameKind = gameKind;
   options?.onTrackChange?.(track);
 
+  activeTargetVolume = Math.max(0, Math.min(1, options?.volume ?? DEFAULT_BLACKJACK_BGM_VOLUME));
   const el = new Audio(track.url);
   el.loop = loop;
   el.preload = 'auto';
-  el.volume = Math.max(0, Math.min(1, options?.volume ?? DEFAULT_BLACKJACK_BGM_VOLUME));
   if (!loop && onFinished) {
     el.onended = () => {
       if (token !== playToken || activeAudio !== el) return;
@@ -165,6 +180,7 @@ function playSingleTrack(
     };
   }
   activeAudio = el;
+  applyActiveBgmVolume();
 
   if (isBlackjackBgmMuted()) {
     return;

@@ -276,4 +276,51 @@ describe('Система уведомлений сайта (обмены и но
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('показывает уведомление получателю при прямой выдаче предмета в инвентарь и скрывает после просмотра инвентаря', async () => {
+    const { app, adminAgent, aliceAgent, bobAgent, bobId, itemId } = await setupUsersAndShopItem();
+
+    await request(app).post('/api/v1/notifications/inventory-grants/seen').expect(401);
+
+    const initialBob = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(initialBob.body.inventory_grant_notification.active).toBe(false);
+    expect(initialBob.body.inventory_grant_notification.unread_count).toBe(0);
+
+    // Admin grants 2 units to Bob directly
+    const grant1 = await adminAgent
+      .post(`/api/v1/admin/shop/items/${itemId}/grant`)
+      .send({ user_id: bobId, quantity: 2 })
+      .expect(201);
+    expect(grant1.body.notification_id).toBeGreaterThan(0);
+
+    // Alice does not receive Bob's notification
+    const aliceCheck = await aliceAgent.get('/api/v1/notifications').expect(200);
+    expect(aliceCheck.body.inventory_grant_notification.active).toBe(false);
+
+    // Bob sees single-grant notification message with quantity
+    const bobSee1 = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobSee1.body.inventory_grant_notification.active).toBe(true);
+    expect(bobSee1.body.inventory_grant_notification.unread_count).toBe(1);
+    expect(bobSee1.body.inventory_grant_notification.latest_item_id).toBe(itemId);
+    expect(bobSee1.body.inventory_grant_notification.latest_quantity).toBe(2);
+    expect(bobSee1.body.inventory_grant_notification.message).toContain('Коллекционный значок');
+    expect(bobSee1.body.inventory_grant_notification.message).toContain('×2');
+
+    // Second grant of same item summarizes total units
+    await adminAgent
+      .post(`/api/v1/admin/shop/items/${itemId}/grant`)
+      .send({ user_id: bobId, quantity: 1 })
+      .expect(201);
+    const bobSee2 = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobSee2.body.inventory_grant_notification.unread_count).toBe(2);
+    expect(bobSee2.body.inventory_grant_notification.message).toContain('×3');
+
+    // Bob opens inventory -> notification cleared
+    const bobAfterSeen = await bobAgent
+      .post('/api/v1/notifications/inventory-grants/seen')
+      .expect(200);
+    expect(bobAfterSeen.body.inventory_grant_notification.active).toBe(false);
+    expect(bobAfterSeen.body.inventory_grant_notification.unread_count).toBe(0);
+    expect(bobAfterSeen.body.inventory_grant_notification.message).toBe('');
+  });
 });
