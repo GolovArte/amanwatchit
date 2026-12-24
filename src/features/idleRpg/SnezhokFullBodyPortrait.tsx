@@ -4,6 +4,7 @@ import {
   SnezhokLiveSpriteCanvas,
   type SnezhokLiveEnergyMode,
 } from './SnezhokLiveSpriteCanvas';
+import { sampleConcertDanceFrame } from './snezhokConcertDance';
 
 export type SnezhokFullFrameId =
   | 'idle'
@@ -151,13 +152,15 @@ export interface SnezhokFullBodyPortraitProps {
   danceTrigger?: number;
   /** Keep dancing continuously while true (e.g. during toggled dance mode). */
   dancing?: boolean;
+  /** Choose choreography: 'tavern' (classic short loop) or 'concert50s' (smooth 50s seamless concert loop). */
+  danceRoutine?: 'tavern' | 'concert50s';
   mirrored?: boolean;
   className?: string;
 }
 
 /**
  * Full-height (head-to-boots) animated Snezhok host rig with 9 unified pixel-art frames:
- * idle expressions, beckon, curtsy, victory cheer, and rhythmic left/right tavern dance steps.
+ * idle expressions, beckon, curtsy, victory cheer, and rhythmic left/right tavern & concert dances.
  */
 export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = ({
   state = 'idle',
@@ -165,6 +168,7 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
   actionTrigger = 0,
   danceTrigger = 0,
   dancing = false,
+  danceRoutine = 'tavern',
   mirrored = false,
   className = '',
 }) => {
@@ -177,7 +181,17 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
   const [danceStepIdx, setDanceStepIdx] = useState<number>(0);
   const [stepSeq, setStepSeq] = useState<number>(0);
   const [pulseSeq, setPulseSeq] = useState<number>(0);
+  const [concertCue, setConcertCue] = useState<{
+    frame: SnezhokFullFrameId;
+    energyMode: SnezhokLiveEnergyMode;
+    mirrored: boolean;
+  }>({
+    frame: 'idle',
+    energyMode: 'lively',
+    mirrored: false,
+  });
 
+  const concertMotionRef = useRef<HTMLDivElement | null>(null);
   const prevQuipRef = useRef<string | undefined>(quipTrigger);
   const prevDanceTriggerRef = useRef<number>(danceTrigger);
 
@@ -232,11 +246,56 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
     };
   }, [actionTrigger, prefersReducedMotion, state]);
 
-  const isSpinGrooving = effectiveState === 'dealing' && !prefersReducedMotion;
+  const isConcert50s = !prefersReducedMotion && dancing && danceRoutine === 'concert50s';
+  const isSpinGrooving = effectiveState === 'dealing' && !prefersReducedMotion && !isConcert50s;
   const isFullDancing =
-    !prefersReducedMotion && (dancing || danceBurstActive || jackpotDance);
+    !prefersReducedMotion &&
+    !isConcert50s &&
+    (dancing || danceBurstActive || jackpotDance);
 
-  // Advance choreographed dance frames on rhythm
+  // Seamless 50-second concert choreography driven at 60fps via direct GPU transform (zero keyframe hitch)
+  useEffect(() => {
+    if (!isConcert50s) {
+      if (concertMotionRef.current) {
+        concertMotionRef.current.style.transform = '';
+      }
+      return;
+    }
+
+    let rafId = 0;
+    const startTime = performance.now();
+    let lastCueIndex = -1;
+
+    const tick = (now: number) => {
+      const sample = sampleConcertDanceFrame(now - startTime);
+
+      if (concertMotionRef.current) {
+        concertMotionRef.current.style.transform = `translate3d(${sample.translateX.toFixed(2)}px, ${sample.translateY.toFixed(2)}px, 0) rotate(${sample.rotateDeg.toFixed(2)}deg) scale(${sample.scaleX.toFixed(4)}, ${sample.scaleY.toFixed(4)})`;
+      }
+
+      if (sample.cueIndex !== lastCueIndex) {
+        lastCueIndex = sample.cueIndex;
+        setConcertCue({
+          frame: sample.frame,
+          energyMode: sample.energyMode,
+          mirrored: sample.mirrored,
+        });
+        setStepSeq((s) => s + 1);
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (concertMotionRef.current) {
+        concertMotionRef.current.style.transform = '';
+      }
+    };
+  }, [isConcert50s]);
+
+  // Advance choreographed tavern/spin dance frames on rhythm
   useEffect(() => {
     if (!isFullDancing && !isSpinGrooving) return;
     const routine = isFullDancing ? TAVERN_DANCE_ROUTINE : SPIN_GROOVE_ROUTINE;
@@ -271,6 +330,7 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
     if (
       prefersReducedMotion ||
       effectiveState !== 'idle' ||
+      isConcert50s ||
       isFullDancing ||
       isSpinGrooving
     ) {
@@ -296,7 +356,7 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
       window.clearTimeout(timerId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveState, isFullDancing, isSpinGrooving, prefersReducedMotion]);
+  }, [effectiveState, isConcert50s, isFullDancing, isSpinGrooving, prefersReducedMotion]);
 
   // Brief lip-sync talk flutter whenever Snezhok delivers a new quip (only on standing poses)
   useEffect(() => {
@@ -325,7 +385,7 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
 
   // Occasional playful idle wink while in the base idle pose
   useEffect(() => {
-    if (prefersReducedMotion || effectiveState !== 'idle' || isFullDancing) {
+    if (prefersReducedMotion || effectiveState !== 'idle' || isConcert50s || isFullDancing) {
       setIdleWink(false);
       return;
     }
@@ -349,9 +409,18 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [effectiveState, isFullDancing, prefersReducedMotion]);
+  }, [effectiveState, isConcert50s, isFullDancing, prefersReducedMotion]);
 
   const { activeFrameId, activeMotionClass, activeEnergyMode, animKey } = useMemo(() => {
+    if (isConcert50s) {
+      return {
+        activeFrameId: concertCue.frame,
+        activeMotionClass: '',
+        activeEnergyMode: concertCue.energyMode,
+        animKey: 'concert50s-continuous',
+      };
+    }
+
     if (isFullDancing) {
       const step = TAVERN_DANCE_ROUTINE[danceStepIdx % TAVERN_DANCE_ROUTINE.length];
       return {
@@ -405,10 +474,13 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
     activeStyle.baseFrame,
     activeStyle.energyMode,
     activeStyle.motionClass,
+    concertCue.energyMode,
+    concertCue.frame,
     danceStepIdx,
     effectiveState,
     idlePoseIdx,
     idleWink,
+    isConcert50s,
     isFullDancing,
     isSpinGrooving,
     lipFrame,
@@ -416,7 +488,8 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
     stepSeq,
   ]);
 
-  const showMusicNotes = isFullDancing || isSpinGrooving;
+  const showMusicNotes = isConcert50s || isFullDancing || isSpinGrooving;
+  const effectiveMirrored = isConcert50s ? mirrored !== concertCue.mirrored : mirrored;
 
   return (
     <div
@@ -465,9 +538,11 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
         </div>
       )}
 
-      {/* Animated pose/dance wrapper */}
+      {/* Animated pose/dance wrapper (never remounts during continuous concert50s loop) */}
       <div
         key={animKey}
+        ref={concertMotionRef}
+        style={isConcert50s ? { transformOrigin: '50% 96%', willChange: 'transform' } : undefined}
         className={`relative w-full h-full flex items-end justify-center ${activeMotionClass}`}
       >
         <SnezhokLiveSpriteCanvas
@@ -475,9 +550,10 @@ export const SnezhokFullBodyPortrait: React.FC<SnezhokFullBodyPortraitProps> = (
           allFrameUrls={ALL_FULL_FRAME_URLS}
           energyMode={activeEnergyMode}
           impulseTrigger={actionTrigger + pulseSeq + stepSeq}
-          mirrored={mirrored}
+          mirrored={effectiveMirrored}
           reducedMotion={prefersReducedMotion}
           framing="full_body"
+          crossFadeMs={isConcert50s ? 180 : 0}
           alt="Снежок в полный рост"
         />
       </div>

@@ -4401,6 +4401,8 @@ export const firestoreApi = {
       return {
         new_year_theme_enabled: true,
         auction_launch_effect: 'black_hole',
+        mascot_desktop_enabled: true,
+        mascot_mobile_enabled: true,
         updated_by_username: null,
       };
     }
@@ -4411,12 +4413,16 @@ export const firestoreApi = {
         return {
           new_year_theme_enabled: true,
           auction_launch_effect: 'black_hole',
+          mascot_desktop_enabled: true,
+          mascot_mobile_enabled: true,
           updated_by_username: null,
         };
       }
       const data = snap.data() as {
         new_year_theme_enabled?: unknown;
         auction_launch_effect?: unknown;
+        mascot_desktop_enabled?: unknown;
+        mascot_mobile_enabled?: unknown;
         updated_by_username?: unknown;
       };
       return {
@@ -4428,6 +4434,10 @@ export const firestoreApi = {
           data.auction_launch_effect === 'clapperboard'
             ? data.auction_launch_effect
             : 'black_hole',
+        mascot_desktop_enabled:
+          typeof data.mascot_desktop_enabled === 'boolean' ? data.mascot_desktop_enabled : true,
+        mascot_mobile_enabled:
+          typeof data.mascot_mobile_enabled === 'boolean' ? data.mascot_mobile_enabled : true,
         updated_by_username:
           typeof data.updated_by_username === 'string' ? data.updated_by_username : null,
       };
@@ -4450,6 +4460,8 @@ export const firestoreApi = {
           onChange({
             new_year_theme_enabled: true,
             auction_launch_effect: 'black_hole',
+            mascot_desktop_enabled: true,
+            mascot_mobile_enabled: true,
             updated_by_username: null,
           });
           return;
@@ -4457,6 +4469,8 @@ export const firestoreApi = {
         const data = snap.data() as {
           new_year_theme_enabled?: unknown;
           auction_launch_effect?: unknown;
+          mascot_desktop_enabled?: unknown;
+          mascot_mobile_enabled?: unknown;
           updated_by_username?: unknown;
         };
         onChange({
@@ -4468,6 +4482,10 @@ export const firestoreApi = {
             data.auction_launch_effect === 'clapperboard'
               ? data.auction_launch_effect
               : 'black_hole',
+          mascot_desktop_enabled:
+            typeof data.mascot_desktop_enabled === 'boolean' ? data.mascot_desktop_enabled : true,
+          mascot_mobile_enabled:
+            typeof data.mascot_mobile_enabled === 'boolean' ? data.mascot_mobile_enabled : true,
           updated_by_username:
             typeof data.updated_by_username === 'string' ? data.updated_by_username : null,
         });
@@ -4487,6 +4505,8 @@ export const firestoreApi = {
       | {
           new_year_theme_enabled?: boolean;
           auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard';
+          mascot_desktop_enabled?: boolean;
+          mascot_mobile_enabled?: boolean;
         }
   ): Promise<SiteAppearanceSettingsDTO> {
     const fbUser = requireFirebaseUser();
@@ -4500,6 +4520,8 @@ export const firestoreApi = {
 
     let finalTheme = true;
     let finalEffect: 'shatter' | 'black_hole' | 'clapperboard' = 'black_hole';
+    let finalMascotDesktop = true;
+    let finalMascotMobile = true;
 
     try {
       const existingSnap = await getDoc(ref);
@@ -4507,6 +4529,8 @@ export const firestoreApi = {
         ? (existingSnap.data() as {
             new_year_theme_enabled?: unknown;
             auction_launch_effect?: unknown;
+            mascot_desktop_enabled?: unknown;
+            mascot_mobile_enabled?: unknown;
           })
         : {};
       finalTheme =
@@ -4525,11 +4549,25 @@ export const firestoreApi = {
               existingData.auction_launch_effect === 'clapperboard'
             ? existingData.auction_launch_effect
             : 'black_hole';
+      finalMascotDesktop =
+        typeof updates.mascot_desktop_enabled === 'boolean'
+          ? updates.mascot_desktop_enabled
+          : typeof existingData.mascot_desktop_enabled === 'boolean'
+            ? existingData.mascot_desktop_enabled
+            : true;
+      finalMascotMobile =
+        typeof updates.mascot_mobile_enabled === 'boolean'
+          ? updates.mascot_mobile_enabled
+          : typeof existingData.mascot_mobile_enabled === 'boolean'
+            ? existingData.mascot_mobile_enabled
+            : true;
 
       if (existingSnap.exists()) {
         await updateDoc(ref, {
           new_year_theme_enabled: finalTheme,
           auction_launch_effect: finalEffect,
+          mascot_desktop_enabled: finalMascotDesktop,
+          mascot_mobile_enabled: finalMascotMobile,
           updated_by_uid: fbUser.uid,
           updated_by_username: safeUsername,
           updatedAt: serverTimestamp(),
@@ -4538,6 +4576,8 @@ export const firestoreApi = {
         await setDoc(ref, {
           new_year_theme_enabled: finalTheme,
           auction_launch_effect: finalEffect,
+          mascot_desktop_enabled: finalMascotDesktop,
+          mascot_mobile_enabled: finalMascotMobile,
           updated_by_uid: fbUser.uid,
           updated_by_username: safeUsername,
           createdAt: serverTimestamp(),
@@ -4551,6 +4591,8 @@ export const firestoreApi = {
     return {
       new_year_theme_enabled: finalTheme,
       auction_launch_effect: finalEffect,
+      mascot_desktop_enabled: finalMascotDesktop,
+      mascot_mobile_enabled: finalMascotMobile,
       updated_by_username: safeUsername,
     };
   },

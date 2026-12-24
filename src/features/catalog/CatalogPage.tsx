@@ -25,6 +25,8 @@ import { PosterImage } from '../../components/PosterImage';
 import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { LuckyBetRoulette } from '../../components/LuckyBetRoulette';
+import { SnezhokMascotStage } from '../mascot/SnezhokMascotStage';
+import type { MascotJumpPresetEvent, MascotRouletteProgress } from '../mascot/mascotTypes';
 import { AuctionSection } from '../auction/AuctionListPage';
 import { computeDynamicBetPresets } from '../../utils/betPresets';
 import { unlockWheelAudio } from '../../utils/wheelAudio';
@@ -72,6 +74,17 @@ export function CatalogPage() {
   const luckyCommittedRef = useRef<boolean>(false);
   const [editingWhyWatchItemId, setEditingWhyWatchItemId] = useState<number | null>(null);
   const [whyWatchDraft, setWhyWatchDraft] = useState('');
+  const [mascotPresetEvent, setMascotPresetEvent] = useState<MascotJumpPresetEvent | null>(null);
+  const [mascotRegularSuccessSeq, setMascotRegularSuccessSeq] = useState<number>(0);
+  const [mascotRouletteState, setMascotRouletteState] = useState<MascotRouletteProgress>({
+    active: false,
+    speedRatio: 0,
+    progress: 0,
+    outcomeMultiplier: null,
+    spinSeq: 0,
+  });
+  const mascotRouletteSpeedRef = useRef<number>(0);
+  const mascotPresetSeqRef = useRef<number>(0);
 
   const isLuckySpinLocked = Boolean(pendingLuckyResult && !luckySpinFinished);
 
@@ -82,6 +95,14 @@ export function CatalogPage() {
     setLuckySpinFinished(false);
     setLuckyMode(false);
     setBetAmount('');
+    mascotRouletteSpeedRef.current = 0;
+    setMascotRouletteState((prev) => ({
+      ...prev,
+      active: false,
+      speedRatio: 0,
+      progress: 0,
+      outcomeMultiplier: null,
+    }));
   }, [isLuckySpinLocked]);
 
   const closeDetailModal = useCallback(() => setSelectedDetailItemId(null), []);
@@ -177,10 +198,19 @@ export function CatalogPage() {
         luckyCommittedRef.current = false;
         setLuckySpinFinished(false);
         setPendingLuckyResult(res);
+        mascotRouletteSpeedRef.current = 1;
+        setMascotRouletteState((prev) => ({
+          active: true,
+          speedRatio: 1,
+          progress: 0,
+          outcomeMultiplier: null,
+          spinSeq: prev.spinSeq + 1,
+        }));
         return;
       }
 
       commitBetResult(res, true);
+      setMascotRegularSuccessSeq((s) => s + 1);
       setActiveBetItem(null);
       setBetAmount('');
       setLuckyMode(false);
@@ -368,12 +398,27 @@ export function CatalogPage() {
     setLuckySpinFinished(false);
     setLuckyMode(false);
     setBetAmount('');
+    mascotRouletteSpeedRef.current = 0;
+    setMascotRouletteState((prev) => ({
+      ...prev,
+      active: false,
+      speedRatio: 0,
+      progress: 0,
+      outcomeMultiplier: null,
+    }));
   };
 
-  const handleAddBetPreset = (delta: number) => {
+  const triggerMascotPresetPress = (el: HTMLElement | null) => {
+    if (!el) return;
+    mascotPresetSeqRef.current += 1;
+    setMascotPresetEvent({ seq: mascotPresetSeqRef.current, element: el });
+  };
+
+  const handleAddBetPreset = (delta: number, buttonEl?: HTMLElement | null) => {
     if (availableBalance <= 0) return;
     const nextAmount = Math.min(availableBalance, currentBetNumeric + delta);
     setBetAmount(String(nextAmount));
+    triggerMascotPresetPress(buttonEl ?? null);
   };
 
   const handleConfirmBet = (e: React.FormEvent) => {
@@ -394,11 +439,26 @@ export function CatalogPage() {
     betMutation.mutate({ itemId: activeBetItem.id, amount: parsed, lucky: luckyMode });
   };
 
+  const handleLuckySpinSpeedChange = useCallback((speedRatio: number) => {
+    mascotRouletteSpeedRef.current = speedRatio;
+  }, []);
+
   const handleLuckyRevealComplete = useCallback(() => {
     if (!pendingLuckyResult || luckyCommittedRef.current) return;
     luckyCommittedRef.current = true;
     setLuckySpinFinished(true);
     setActiveBetItem(pendingLuckyResult.catalog_item);
+    mascotRouletteSpeedRef.current = 0;
+    if (pendingLuckyResult.lucky_roll) {
+      const mult = pendingLuckyResult.lucky_roll.multiplier;
+      setMascotRouletteState((prev) => ({
+        ...prev,
+        active: true,
+        speedRatio: 0,
+        progress: 1,
+        outcomeMultiplier: mult,
+      }));
+    }
     commitBetResult(pendingLuckyResult, true);
   }, [commitBetResult, pendingLuckyResult]);
 
@@ -406,6 +466,14 @@ export function CatalogPage() {
     setPendingLuckyResult(null);
     setLuckySpinFinished(false);
     setBetAmount('');
+    mascotRouletteSpeedRef.current = 0;
+    setMascotRouletteState((prev) => ({
+      ...prev,
+      active: false,
+      speedRatio: 0,
+      progress: 0,
+      outcomeMultiplier: null,
+    }));
   }, []);
 
   return (
@@ -687,6 +755,7 @@ export function CatalogPage() {
                       return (
                         <article
                           key={item.id}
+                          data-mascot-card-id={String(item.id)}
                           onClick={() => setSelectedDetailItemId(item.id)}
                           role="button"
                           tabIndex={0}
@@ -1448,6 +1517,7 @@ export function CatalogPage() {
                 updatedCoinsTotal={pendingLuckyResult.catalog_item.coins_total}
                 updatedBalance={pendingLuckyResult.coins_balance}
                 onRevealComplete={handleLuckyRevealComplete}
+                onSpinSpeedChange={handleLuckySpinSpeedChange}
                 onBetAgain={handleLuckyBetAgain}
                 onClose={closeBetModal}
               />
@@ -1496,7 +1566,7 @@ export function CatalogPage() {
                       key={preset}
                       type="button"
                       disabled={availableBalance <= 0 || currentBetNumeric >= availableBalance}
-                      onClick={() => handleAddBetPreset(preset)}
+                      onClick={(e) => handleAddBetPreset(preset, e.currentTarget)}
                       className="px-3 py-1.5 rounded-md border border-white/10 bg-[#1D1D24] text-xs font-mono tabular-nums text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#FCE199] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       +{preset.toLocaleString('ru-RU')}
@@ -1506,7 +1576,10 @@ export function CatalogPage() {
                     <button
                       type="button"
                       disabled={currentBetNumeric >= availableBalance}
-                      onClick={() => setBetAmount(String(availableBalance))}
+                      onClick={(e) => {
+                        setBetAmount(String(availableBalance));
+                        triggerMascotPresetPress(e.currentTarget);
+                      }}
                       className="px-3 py-1.5 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium font-mono tabular-nums text-[#D4A853] hover:bg-[#D4A853]/20 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       Всё ({availableBalance.toLocaleString('ru-RU')})
@@ -1601,8 +1674,11 @@ export function CatalogPage() {
               </form>
             )}
 
-            {/* Recent bets on this catalog item */}
-            <div className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/60 max-h-48 overflow-y-auto">
+            {/* Recent bets on this catalog item (also serves as the bottom panel ledge Snezhok leans on) */}
+            <div
+              data-mascot-anchor="bet-modal-ledge"
+              className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/60 max-h-48 overflow-y-auto"
+            >
               <p className="text-xs font-medium text-[#9A968E] mb-2">История ставок по тайтлу</p>
               {itemBetsQuery.isLoading ? (
                 <p className="text-xs text-[#68655F]">Загрузка...</p>
@@ -1673,6 +1749,18 @@ export function CatalogPage() {
           onClose={() => setWatchedModalItem(null)}
         />
       )}
+
+      {/* Interactive Chibi Mascot Snezhok Stage for Home Page */}
+      <SnezhokMascotStage
+        isBetModalOpen={Boolean(activeBetItem)}
+        isOtherModalOpen={Boolean(selectedDetailItemId !== null || watchedModalItem)}
+        luckyMode={luckyMode}
+        presetClickEvent={mascotPresetEvent}
+        regularBetSuccessSeq={mascotRegularSuccessSeq}
+        rouletteState={mascotRouletteState}
+        rouletteSpeedRef={mascotRouletteSpeedRef}
+        layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
+      />
       </div>
     </>
   );

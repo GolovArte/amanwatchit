@@ -18,6 +18,7 @@ interface LuckyBetRouletteProps {
   updatedCoinsTotal: number;
   updatedBalance: number;
   onRevealComplete: () => void;
+  onSpinSpeedChange?: (speedRatio: number, progress: number) => void;
   onBetAgain: () => void;
   onClose: () => void;
 }
@@ -162,6 +163,7 @@ export function LuckyBetRoulette({
   updatedCoinsTotal,
   updatedBalance,
   onRevealComplete,
+  onSpinSpeedChange,
   onBetAgain,
   onClose,
 }: LuckyBetRouletteProps) {
@@ -169,6 +171,8 @@ export function LuckyBetRoulette({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const onRevealCompleteRef = useRef(onRevealComplete);
   onRevealCompleteRef.current = onRevealComplete;
+  const onSpinSpeedChangeRef = useRef(onSpinSpeedChange);
+  onSpinSpeedChangeRef.current = onSpinSpeedChange;
 
   const [muted, setMuted] = useState<boolean>(() => readWheelSoundMuted());
   const mutedRef = useRef<boolean>(muted);
@@ -251,17 +255,20 @@ export function LuckyBetRoulette({
 
       trackEl.style.transform = `translate3d(${-currentX}px, 0, 0)`;
 
+      const speedRatio = Math.max(0.05, Math.min(1, Math.pow(1 - progress, 2.2)));
+      onSpinSpeedChangeRef.current?.(speedRatio, progress);
+
       const currentIdx = Math.round((currentX + viewportWidth / 2 - TILE_WIDTH / 2) / TILE_PITCH);
       if (currentIdx !== lastCrossedIndex) {
         lastCrossedIndex = currentIdx;
         setCenteredIndex(currentIdx);
-        const speedRatio = Math.max(0.05, Math.min(1, Math.pow(1 - progress, 2.2)));
         playWheelTickSound(mutedRef.current, speedRatio);
       }
 
       if (progress < 1) {
         rafId = window.requestAnimationFrame(tick);
       } else {
+        onSpinSpeedChangeRef.current?.(0, 1);
         finalize();
       }
     };
@@ -311,7 +318,10 @@ export function LuckyBetRoulette({
       </div>
 
       {/* Roulette window */}
-      <div className="relative rounded-xl border border-white/12 bg-[#0B0B0E] py-5 overflow-hidden select-none">
+      <div
+        data-mascot-anchor="roulette-track"
+        className="relative rounded-xl border border-white/12 bg-[#0B0B0E] py-5 overflow-hidden select-none"
+      >
         {/* Top brass pointer */}
         <div
           aria-hidden="true"

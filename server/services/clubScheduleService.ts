@@ -1570,6 +1570,8 @@ export function deleteCalendarEvent(
 
 const APPEARANCE_KEY = 'new_year_theme_enabled';
 const AUCTION_LAUNCH_EFFECT_KEY = 'auction_launch_effect';
+const MASCOT_DESKTOP_KEY = 'mascot_desktop_enabled';
+const MASCOT_MOBILE_KEY = 'mascot_mobile_enabled';
 const VALID_AUCTION_LAUNCH_EFFECTS = new Set(['shatter', 'black_hole', 'clapperboard']);
 
 function parseAuctionLaunchEffect(raw: unknown): 'shatter' | 'black_hole' | 'clapperboard' {
@@ -1579,12 +1581,22 @@ function parseAuctionLaunchEffect(raw: unknown): 'shatter' | 'black_hole' | 'cla
   return 'black_hole';
 }
 
+function parseBooleanSetting(row: { value: string } | undefined, defaultValue: boolean): boolean {
+  if (!row) return defaultValue;
+  return row.value !== 'false' && row.value !== '0';
+}
+
 export function getSiteAppearanceSettings(db: AppDatabase): SiteAppearanceSettingsDTO {
   const rows = db
     .prepare(
-      'SELECT key, value, updated_by_username FROM site_settings WHERE key IN (?, ?)'
+      'SELECT key, value, updated_by_username FROM site_settings WHERE key IN (?, ?, ?, ?)'
     )
-    .all(APPEARANCE_KEY, AUCTION_LAUNCH_EFFECT_KEY) as Array<{
+    .all(
+      APPEARANCE_KEY,
+      AUCTION_LAUNCH_EFFECT_KEY,
+      MASCOT_DESKTOP_KEY,
+      MASCOT_MOBILE_KEY
+    ) as Array<{
     key: string;
     value: string;
     updated_by_username: string | null;
@@ -1593,14 +1605,20 @@ export function getSiteAppearanceSettings(db: AppDatabase): SiteAppearanceSettin
   const map = new Map(rows.map((r) => [r.key, r]));
   const themeRow = map.get(APPEARANCE_KEY);
   const effectRow = map.get(AUCTION_LAUNCH_EFFECT_KEY);
+  const mascotDesktopRow = map.get(MASCOT_DESKTOP_KEY);
+  const mascotMobileRow = map.get(MASCOT_MOBILE_KEY);
 
   return {
-    new_year_theme_enabled: themeRow
-      ? themeRow.value !== 'false' && themeRow.value !== '0'
-      : true,
+    new_year_theme_enabled: parseBooleanSetting(themeRow, true),
     auction_launch_effect: parseAuctionLaunchEffect(effectRow?.value),
+    mascot_desktop_enabled: parseBooleanSetting(mascotDesktopRow, true),
+    mascot_mobile_enabled: parseBooleanSetting(mascotMobileRow, true),
     updated_by_username:
-      effectRow?.updated_by_username ?? themeRow?.updated_by_username ?? null,
+      mascotDesktopRow?.updated_by_username ??
+      mascotMobileRow?.updated_by_username ??
+      effectRow?.updated_by_username ??
+      themeRow?.updated_by_username ??
+      null,
   };
 }
 
@@ -1620,12 +1638,20 @@ export function updateSiteAppearanceSettings(
 
   const hasTheme = Object.prototype.hasOwnProperty.call(body, 'new_year_theme_enabled');
   const hasEffect = Object.prototype.hasOwnProperty.call(body, 'auction_launch_effect');
+  const hasMascotDesktop = Object.prototype.hasOwnProperty.call(body, 'mascot_desktop_enabled');
+  const hasMascotMobile = Object.prototype.hasOwnProperty.call(body, 'mascot_mobile_enabled');
 
-  if (!hasTheme && !hasEffect) {
+  if (!hasTheme && !hasEffect && !hasMascotDesktop && !hasMascotMobile) {
     throw new AppError(400, 'Не переданы параметры оформления для обновления.');
   }
   if (hasTheme && typeof body.new_year_theme_enabled !== 'boolean') {
     throw new AppError(400, 'Поле new_year_theme_enabled должно быть логическим значением.');
+  }
+  if (hasMascotDesktop && typeof body.mascot_desktop_enabled !== 'boolean') {
+    throw new AppError(400, 'Поле mascot_desktop_enabled должно быть логическим значением.');
+  }
+  if (hasMascotMobile && typeof body.mascot_mobile_enabled !== 'boolean') {
+    throw new AppError(400, 'Поле mascot_mobile_enabled должно быть логическим значением.');
   }
   if (
     hasEffect &&
@@ -1661,6 +1687,22 @@ export function updateSiteAppearanceSettings(
     upsert.run(
       AUCTION_LAUNCH_EFFECT_KEY,
       body.auction_launch_effect as string,
+      actorUserId,
+      safeUsername
+    );
+  }
+  if (hasMascotDesktop) {
+    upsert.run(
+      MASCOT_DESKTOP_KEY,
+      body.mascot_desktop_enabled ? 'true' : 'false',
+      actorUserId,
+      safeUsername
+    );
+  }
+  if (hasMascotMobile) {
+    upsert.run(
+      MASCOT_MOBILE_KEY,
+      body.mascot_mobile_enabled ? 'true' : 'false',
       actorUserId,
       safeUsername
     );

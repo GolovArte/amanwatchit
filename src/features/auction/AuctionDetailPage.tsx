@@ -9,6 +9,7 @@ import { useToast } from '../../components/Layout';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { EliminationHistoryList } from '../../components/EliminationHistoryList';
 import { GodzillaWheelSpinner } from '../../components/GodzillaWheelSpinner';
+import { SnezhokConcertShow } from '../../components/SnezhokConcertShow';
 import {
   DEFAULT_SPIN_DURATION_SEC,
   MAX_SPIN_DURATION_SEC,
@@ -600,6 +601,9 @@ export function AuctionDetailPage() {
           )}
         </section>
       </div>
+
+      {/* Dancing Snezhok + sweeping concert spotlights while the auction wheel spins */}
+      <SnezhokConcertShow active={isWheelAnimating && !isGodzillaWindingUp} positioning="fixed" />
     </div>
   );
 }

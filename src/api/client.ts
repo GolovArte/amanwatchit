@@ -852,6 +852,8 @@ export const api = {
       | {
           new_year_theme_enabled?: boolean;
           auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard';
+          mascot_desktop_enabled?: boolean;
+          mascot_mobile_enabled?: boolean;
         }
   ): Promise<SiteAppearanceSettingsDTO> {
     const body = typeof payload === 'boolean' ? { new_year_theme_enabled: payload } : payload;

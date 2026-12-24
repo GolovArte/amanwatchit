@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { Flame, Play, RotateCcw, Timer, Trophy, X } from 'lucide-react';
 import {
@@ -15,6 +15,8 @@ import { unlockWheelAudio } from '../utils/wheelAudio';
 import { GodzillaWheelSpinner } from './GodzillaWheelSpinner';
 import { GodzillaWinnerWave } from './GodzillaWinnerWave';
 import { PosterImage } from './PosterImage';
+import { SnezhokConcertShow } from './SnezhokConcertShow';
+import { WheelSlideDustCanvas } from './WheelSlideDustCanvas';
 import {
   DEFAULT_SPIN_DURATION_SEC,
   MAX_SPIN_DURATION_SEC,
@@ -78,7 +80,13 @@ export function AuctionWheelModal({
   const [isStageShaking, setIsStageShaking] = useState(false);
   const [wheelAutoSpinResult, setWheelAutoSpinResult] = useState<SpinStepResultDTO | null>(null);
   const [revealedSpinKey, setRevealedSpinKey] = useState<string | null>(null);
+  const [centerShiftX, setCenterShiftX] = useState(0);
+  const [dustBurstTrigger, setDustBurstTrigger] = useState(0);
+  const [dustDirection, setDustDirection] = useState<'to-center' | 'to-left'>('to-center');
 
+  const arenaRef = useRef<HTMLDivElement | null>(null);
+  const wheelSlotRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusedRef = useRef(false);
   const armedForNewSpinRef = useRef(false);
   const prevSpinKeyRef = useRef<string | null>(null);
   const pendingReplayRef = useRef(false);
@@ -100,6 +108,9 @@ export function AuctionWheelModal({
     isWaitingForNewSpin ||
     (Boolean(wheelAutoSpinResult) && revealedSpinKey !== getResultKey(wheelAutoSpinResult));
 
+  // Focus mode while spinning: hides right participants panel and slides wheel to center
+  const isSpinStageFocused = isBusy;
+
   const handleSafeClose = useCallback(() => {
     if (isBusy) return;
     onClose();
@@ -108,7 +119,7 @@ export function AuctionWheelModal({
   useBodyScrollLock(isOpen);
   useModalBackNavigation(isOpen, handleSafeClose);
 
-  // Reset all modal-local spin & Godzilla states whenever the modal closes
+  // Reset all modal-local spin, slide-dust & Godzilla states whenever the modal closes
   useEffect(() => {
     if (!isOpen) {
       setReplayTrigger(0);
@@ -117,6 +128,8 @@ export function AuctionWheelModal({
       setIsStageShaking(false);
       setWheelAutoSpinResult(null);
       setRevealedSpinKey(null);
+      setDustBurstTrigger(0);
+      prevFocusedRef.current = false;
       armedForNewSpinRef.current = false;
       prevSpinKeyRef.current = null;
       pendingReplayRef.current = false;
@@ -131,6 +144,44 @@ export function AuctionWheelModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, handleSafeClose]);
+
+  // Measure stationary wheel slot inside arena so the wheel translates smoothly to exact center
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const arena = arenaRef.current;
+    const slot = wheelSlotRef.current;
+    if (!arena || !slot) return;
+
+    const measure = () => {
+      const arenaW = arena.clientWidth;
+      const slotCenter = slot.offsetLeft + slot.offsetWidth / 2;
+      const shift = Math.max(0, Math.round(arenaW / 2 - slotCenter));
+      setCenterShiftX((prev) => (prev === shift ? prev : shift));
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(arena);
+    ro.observe(slot);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [isOpen]);
+
+  // Fire directional sand, stones, pebbles, and dust bursts both when sliding to center and back
+  useEffect(() => {
+    if (!isOpen) {
+      prevFocusedRef.current = false;
+      return;
+    }
+    if (prevFocusedRef.current !== isSpinStageFocused) {
+      prevFocusedRef.current = isSpinStageFocused;
+      setDustDirection(isSpinStageFocused ? 'to-center' : 'to-left');
+      setDustBurstTrigger((prev) => prev + 1);
+    }
+  }, [isOpen, isSpinStageFocused]);
 
   // Release the newly received spin result into WheelCanvas right as Godzilla swipes the rim
   useEffect(() => {
@@ -459,42 +510,88 @@ export function AuctionWheelModal({
           </button>
         </header>
 
-        {/* Full-Screen Main Arena: Expanded Wheel + Godzilla Stage + Dynamic Round / Outcome Panel */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-          <div className="w-full max-w-[1440px] min-h-full mx-auto px-4 sm:px-8 lg:px-12 py-6 lg:py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-center">
-            {/* Left: Full-Screen Wheel Stage with Godzilla Spinner Overlay */}
-            <motion.div
-              animate={
-                isStageShaking
-                  ? { x: [0, -5, 5, -3, 3, 0], y: [0, 3, -3, 2, -1, 0] }
-                  : { x: 0, y: 0 }
-              }
-              transition={{ duration: 0.28, ease: 'easeOut' }}
-              className="relative lg:col-span-7 min-w-0 flex flex-col items-center justify-center rounded-2xl bg-[#141419] border border-white/12 p-4 sm:p-6 lg:p-8 overflow-hidden shadow-[0_16px_48px_rgba(0,0,0,0.55)]"
+        {/* Full-Screen Main Arena: Centered-on-Spin Wheel + Slide Dust + Dynamic Round / Outcome Panel */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain">
+          <div
+            ref={arenaRef}
+            className="relative w-full max-w-[1440px] min-h-full mx-auto px-3 sm:px-6 lg:px-10 py-4 lg:py-6 flex flex-col lg:flex-row items-center justify-center gap-6 lg:gap-10"
+          >
+            {/* Flying sand, pebbles, stones, and billowing dust whenever the wheel slides to center or back */}
+            <WheelSlideDustCanvas
+              burstTrigger={dustBurstTrigger}
+              direction={dustDirection}
+              className="absolute inset-x-0 bottom-2 lg:bottom-[7%] h-[320px] sm:h-[380px] z-20"
+            />
+
+            {/* Left stationary slot: inner motion wrapper glides smoothly to horizontal center while spinning */}
+            <div
+              ref={wheelSlotRef}
+              className="relative z-10 w-full max-w-[580px] shrink-0 flex items-center justify-center"
             >
-              <WheelCanvas
-                sectors={displaySectors}
-                spinResult={null}
-                canSpin={false}
-                hideControls
-                suppressOutcomeModal
-                maxWidthClassName="max-w-[560px]"
-                replayTrigger={replayTrigger}
-                isRequestingSpin={isRequestingSpin || isGodzillaWindingUp}
-                autoSpinResult={isPreparingNextRound ? null : wheelAutoSpinResult}
-                spinDurationSec={spinDurationSec}
-                auctionType={effectiveAuctionType}
-                onAnimationStateChange={handleWheelAnimationStateChange}
-              />
+              <motion.div
+                initial={false}
+                animate={{ x: isSpinStageFocused ? centerShiftX : 0 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0.15 : 0.78,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="w-full will-change-transform"
+              >
+                <motion.div
+                  animate={
+                    isStageShaking
+                      ? { x: [0, -5, 5, -3, 3, 0], y: [0, 3, -3, 2, -1, 0] }
+                      : { x: 0, y: 0 }
+                  }
+                  transition={{ duration: 0.28, ease: 'easeOut' }}
+                  className="relative w-full min-w-0 flex flex-col items-center justify-center rounded-2xl bg-[#141419]/90 border border-white/10 p-2 sm:p-3 lg:p-3.5 overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+                >
+                  <WheelCanvas
+                    sectors={displaySectors}
+                    spinResult={null}
+                    canSpin={false}
+                    hideControls
+                    suppressOutcomeModal
+                    maxWidthClassName="max-w-[560px]"
+                    replayTrigger={replayTrigger}
+                    isRequestingSpin={isRequestingSpin || isGodzillaWindingUp}
+                    autoSpinResult={isPreparingNextRound ? null : wheelAutoSpinResult}
+                    spinDurationSec={spinDurationSec}
+                    auctionType={effectiveAuctionType}
+                    onAnimationStateChange={handleWheelAnimationStateChange}
+                  />
 
-              <GodzillaWheelSpinner
-                triggerCount={godzillaTrigger}
-                onSpinImpulse={handleGodzillaSpinImpulse}
-              />
-            </motion.div>
+                  <GodzillaWheelSpinner
+                    triggerCount={godzillaTrigger}
+                    onSpinImpulse={handleGodzillaSpinImpulse}
+                  />
+                </motion.div>
+              </motion.div>
+            </div>
 
-            {/* Right: Ready State / Live Spin Status / Elimination Controls / Final Winner Card */}
-            <div className="lg:col-span-5 min-w-0 flex flex-col justify-center space-y-4">
+            {/* Right: Participants & Controls Panel (smoothly hidden during spin so wheel & Snezhok own the stage) */}
+            <motion.div
+              initial={false}
+              animate={
+                isSpinStageFocused
+                  ? {
+                      opacity: 0,
+                      x: prefersReducedMotion ? 0 : 72,
+                      scale: prefersReducedMotion ? 1 : 0.96,
+                    }
+                  : { opacity: 1, x: 0, scale: 1 }
+              }
+              transition={{
+                duration: prefersReducedMotion ? 0.15 : 0.42,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+              aria-hidden={isSpinStageFocused}
+              className={`relative z-10 w-full lg:w-[440px] xl:w-[460px] shrink-0 min-w-0 flex-col justify-center space-y-4 ${
+                isSpinStageFocused
+                  ? 'hidden lg:flex pointer-events-none select-none'
+                  : 'flex'
+              }`}
+            >
             {isReadyToLaunch ? (
               <div className="rounded-xl border border-[#D4A853]/35 bg-[#141419] p-5 space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.55)]">
                 <div>
@@ -823,10 +920,13 @@ export function AuctionWheelModal({
                 </div>
               </div>
             )}
-            </div>
+            </motion.div>
           </div>
         </div>
       </motion.div>
+
+      {/* Enlarged Dancing Snezhok left of the centered wheel + sweeping concert spotlights during the spin */}
+      <SnezhokConcertShow active={isBusy && !isGodzillaWindingUp} positioning="absolute" />
 
       {/* Celebratory Godzilla waving to the user once the winner appears */}
       <GodzillaWinnerWave

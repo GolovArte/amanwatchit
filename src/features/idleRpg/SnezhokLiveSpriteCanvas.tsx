@@ -17,6 +17,8 @@ export interface SnezhokLiveSpriteCanvasProps {
   reducedMotion?: boolean;
   /** Sprite UV framing: 'bust' (waist-up dealer/dice) or 'full_body' (head-to-boots standing). */
   framing?: 'bust' | 'full_body';
+  /** Optional smooth WebGL crossfade duration in ms when switching sprite frames (default 0 = instant). */
+  crossFadeMs?: number;
   alt: string;
   className?: string;
 }
@@ -168,13 +170,20 @@ const FRAG_SHADER_SRC = `
 precision mediump float;
 varying vec2 v_uv;
 uniform sampler2D u_tex;
+uniform sampler2D u_texPrev;
+uniform float u_mix;
 
 void main() {
-  vec4 tex = texture2D(u_tex, v_uv);
-  if (tex.a < 0.01) discard;
+  vec4 curTex = texture2D(u_tex, v_uv);
+  vec4 prevTex = texture2D(u_texPrev, v_uv);
 
-  // Match warm candlelit castle grading cleanly (brightness 0.96, subtle warm sepia tint)
-  vec3 rgb = tex.rgb * 0.97;
+  vec4 curPremul = vec4(curTex.rgb * curTex.a, curTex.a);
+  vec4 prevPremul = vec4(prevTex.rgb * prevTex.a, prevTex.a);
+  vec4 blended = mix(prevPremul, curPremul, clamp(u_mix, 0.0, 1.0));
+
+  if (blended.a < 0.01) discard;
+
+  vec3 rgb = (blended.rgb / max(blended.a, 0.0001)) * 0.97;
   vec3 warm = vec3(
     dot(rgb, vec3(0.393, 0.769, 0.189)),
     dot(rgb, vec3(0.349, 0.686, 0.168)),
@@ -183,7 +192,7 @@ void main() {
   rgb = mix(rgb, warm, 0.08);
   rgb = clamp((rgb - 0.5) * 1.03 + 0.5, 0.0, 1.0);
 
-  gl_FragColor = vec4(rgb * tex.a, tex.a);
+  gl_FragColor = vec4(rgb * blended.a, blended.a);
 }
 `;
 
@@ -249,6 +258,7 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
   mirrored = false,
   reducedMotion = false,
   framing = 'bust',
+  crossFadeMs = 0,
   alt,
   className = '',
 }) => {
@@ -261,12 +271,14 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
     activeFrameUrl,
     energyMode,
     mirrored,
+    crossFadeMs,
   });
   useEffect(() => {
     liveStateRef.current.activeFrameUrl = activeFrameUrl;
     liveStateRef.current.energyMode = energyMode;
     liveStateRef.current.mirrored = mirrored;
-  }, [activeFrameUrl, energyMode, mirrored]);
+    liveStateRef.current.crossFadeMs = crossFadeMs;
+  }, [activeFrameUrl, energyMode, mirrored, crossFadeMs]);
 
   // Physics impulse hook called whenever impulseTrigger or energyMode spikes
   const injectImpulseRef = useRef<((strength: number) => void) | null>(null);
@@ -359,6 +371,8 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
     gl.vertexAttribPointer(aUvLoc, 2, gl.FLOAT, false, 0, 0);
 
     const uTexLoc = gl.getUniformLocation(program, 'u_tex');
+    const uTexPrevLoc = gl.getUniformLocation(program, 'u_texPrev');
+    const uMixLoc = gl.getUniformLocation(program, 'u_mix');
     const uFitScaleLoc = gl.getUniformLocation(program, 'u_fitScale');
     const uMirroredLoc = gl.getUniformLocation(program, 'u_mirrored');
     const uHairLeftLoc = gl.getUniformLocation(program, 'u_hairLeft');
@@ -369,6 +383,8 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
     const uBustBreathLoc = gl.getUniformLocation(program, 'u_bustBreath');
 
     gl.uniform1i(uTexLoc, 0);
+    gl.uniform1i(uTexPrevLoc, 1);
+    gl.uniform1f(uMixLoc, 1.0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.clearColor(0, 0, 0, 0);
@@ -450,6 +466,10 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
 
     let rafId = 0;
     let lastTime = performance.now();
+    let displayedUrl: string | null = null;
+    let prevUrl: string | null = null;
+    let prevMirrored: boolean | null = null;
+    let fadeStartMs = 0;
 
     const tick = (now: number) => {
       if (disposed) return;
@@ -457,8 +477,12 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
       lastTime = now;
       const t = now * 0.001;
 
-      const { activeFrameUrl: frameUrl, energyMode: mode, mirrored: isMirrored } =
-        liveStateRef.current;
+      const {
+        activeFrameUrl: frameUrl,
+        energyMode: mode,
+        mirrored: isMirrored,
+        crossFadeMs: fadeMs,
+      } = liveStateRef.current;
 
       // Target rhythmic drivers depending on Snezhok's current animation state
       const breathFreq = mode === 'shake' ? 5.8 : mode === 'lively' ? 3.2 : 2.25;
@@ -509,6 +533,39 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
 
       const tex = textures.get(frameUrl) ?? textures.values().next().value;
       if (tex) {
+        if (displayedUrl !== frameUrl) {
+          const mirrorChanged = prevMirrored !== null && prevMirrored !== isMirrored;
+          if (
+            fadeMs > 0 &&
+            displayedUrl &&
+            textures.has(displayedUrl) &&
+            !mirrorChanged
+          ) {
+            prevUrl = displayedUrl;
+            fadeStartMs = now;
+          } else {
+            prevUrl = null;
+          }
+          displayedUrl = frameUrl;
+        }
+        prevMirrored = isMirrored;
+
+        let mixFactor = 1.0;
+        let prevTex = tex;
+        if (fadeMs > 0 && prevUrl && prevUrl !== displayedUrl) {
+          const loadedPrev = textures.get(prevUrl);
+          if (loadedPrev) {
+            const rawProgress = Math.min(1, Math.max(0, (now - fadeStartMs) / fadeMs));
+            mixFactor = rawProgress * rawProgress * (3 - 2 * rawProgress);
+            prevTex = loadedPrev;
+            if (rawProgress >= 1) {
+              prevUrl = null;
+            }
+          } else {
+            prevUrl = null;
+          }
+        }
+
         const viewAspect = canvasW / Math.max(1, canvasH);
         let fitX = 1;
         let fitY = 1;
@@ -521,6 +578,9 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, prevTex);
+        gl.uniform1f(uMixLoc, mixFactor);
         gl.uniform2f(uFitScaleLoc, fitX, fitY);
         gl.uniform1f(uMirroredLoc, isMirrored ? 1.0 : 0.0);
         gl.uniform1f(uHairLeftLoc, hairLeft);

@@ -11,11 +11,13 @@ import {
   ExternalLink,
   KeyRound,
   Lock,
+  Monitor,
   Orbit,
   Plus,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Snowflake,
   Sparkles,
   Trash2,
@@ -59,11 +61,42 @@ export function AdminPage() {
   const {
     globalNewYearThemeEnabled,
     auctionLaunchEffect,
+    mascotDesktopEnabled,
+    mascotMobileEnabled,
     isUpdating: isThemeUpdating,
     isLaunchEffectUpdating,
+    isMascotSettingsUpdating,
     setNewYearThemeEnabled,
     setAuctionLaunchEffect,
+    setMascotSettings,
   } = useSiteTheme();
+
+  const handleToggleMascot = async (target: 'desktop' | 'mobile') => {
+    if (isMascotSettingsUpdating) return;
+    const nextValue = target === 'desktop' ? !mascotDesktopEnabled : !mascotMobileEnabled;
+    try {
+      await setMascotSettings(
+        target === 'desktop'
+          ? { mascot_desktop_enabled: nextValue }
+          : { mascot_mobile_enabled: nextValue }
+      );
+      notify(
+        target === 'desktop'
+          ? nextValue
+            ? 'Маскот Снежок включена для ПК.'
+            : 'Маскот Снежок выключена для ПК.'
+          : nextValue
+            ? 'Маскот Снежок включена для телефонов.'
+            : 'Маскот Снежок выключена для телефонов.',
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить настройки маскота.',
+        'error'
+      );
+    }
+  };
 
   const handleToggleNewYearTheme = async () => {
     const nextValue = !globalNewYearThemeEnabled;
@@ -1080,6 +1113,95 @@ export function AdminPage() {
 
               {/* Den Wall Height */}
               <AdminDenSettingsCard compact />
+            </div>
+
+            {/* Interactive Mascot Snezhok (Global Desktop & Mobile Toggles) */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-7 h-7 rounded-md border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
+                    mascotDesktopEnabled || mascotMobileEnabled
+                      ? 'border-[#D4A853]/45 bg-[#D4A853]/12'
+                      : 'border-white/10 bg-[#0B0B0E] opacity-55'
+                  }`}
+                >
+                  <img
+                    src="/assets/npcs/maid_snezhok_sit.png"
+                    alt=""
+                    aria-hidden="true"
+                    style={{ imageRendering: 'pixelated' }}
+                    className="w-6 h-6 object-contain"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-[#F5F3EE] leading-tight">
+                    Маскот Снежок на сайте
+                  </h3>
+                  <p className="text-[11px] text-[#9A968E] leading-tight">
+                    Интерактивная Снежок для всех участников (раздельно для ПК и телефонов)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 shrink-0">
+                {/* Desktop toggle */}
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+                  <span className="text-[11px] font-medium text-[#D4D0C8] whitespace-nowrap">
+                    ПК
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={mascotDesktopEnabled}
+                    aria-label="Переключить маскота Снежок для ПК"
+                    disabled={isMascotSettingsUpdating}
+                    onClick={() => handleToggleMascot('desktop')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+                      mascotDesktopEnabled
+                        ? 'border-[#D4A853] bg-[#D4A853]/85'
+                        : 'border-white/15 bg-[#0B0B0E]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-200 ${
+                        mascotDesktopEnabled
+                          ? 'translate-x-4 bg-[#0B0B0E]'
+                          : 'translate-x-0.5 bg-[#9A968E]'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Mobile toggle */}
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-3.5 h-3.5 text-[#9A968E] shrink-0" />
+                  <span className="text-[11px] font-medium text-[#D4D0C8] whitespace-nowrap">
+                    Телефоны
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={mascotMobileEnabled}
+                    aria-label="Переключить маскота Снежок для телефонов"
+                    disabled={isMascotSettingsUpdating}
+                    onClick={() => handleToggleMascot('mobile')}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:opacity-50 ${
+                      mascotMobileEnabled
+                        ? 'border-[#D4A853] bg-[#D4A853]/85'
+                        : 'border-white/15 bg-[#0B0B0E]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-200 ${
+                        mascotMobileEnabled
+                          ? 'translate-x-4 bg-[#0B0B0E]'
+                          : 'translate-x-0.5 bg-[#9A968E]'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Auction Launch Effect */}

@@ -33,6 +33,7 @@ import {
 } from '../../components/WheelCanvas';
 import { AuctionWheelModal } from '../../components/AuctionWheelModal';
 import { EliminationHistoryList } from '../../components/EliminationHistoryList';
+import { SnezhokConcertShow } from '../../components/SnezhokConcertShow';
 import { AuctionBlackHoleTransition } from '../../components/AuctionBlackHoleTransition';
 import { AuctionClapperboardTransition } from '../../components/AuctionClapperboardTransition';
 import {
@@ -1426,6 +1427,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         }}
         onClose={handleWinnerModalClose}
       />
+
+      <SnezhokConcertShow active={!isWheelModalOpen && isWheelAnimating} positioning="fixed" />
     </div>
   );
 }

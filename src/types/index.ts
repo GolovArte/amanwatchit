@@ -902,6 +902,8 @@ export type AuctionLaunchEffect = 'shatter' | 'black_hole' | 'clapperboard';
 export interface SiteAppearanceSettingsDTO {
   new_year_theme_enabled: boolean;
   auction_launch_effect: AuctionLaunchEffect;
+  mascot_desktop_enabled: boolean;
+  mascot_mobile_enabled: boolean;
   updated_by_username: string | null;
 }
 

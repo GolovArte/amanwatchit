@@ -44,6 +44,7 @@ import {
   saveNewsFeedScale,
   type NewsFeedScale,
 } from './newsFeedUtils';
+import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -1228,7 +1229,10 @@ export function NewsPage() {
               </button>
             </div>
           ) : sortedPosts.length === 0 ? (
-            <div className="max-w-3xl mx-auto p-12 rounded-xl border border-white/15 bg-[#141419]/35 backdrop-blur-md text-center space-y-3">
+            <div
+              data-mascot-news-posts-container="true"
+              className="max-w-3xl mx-auto p-12 rounded-xl border border-white/15 bg-[#141419]/35 backdrop-blur-md text-center space-y-3"
+            >
               <Newspaper className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
               <p className="font-display text-xl text-[#F5F3EE]">Постов пока нет</p>
               <p className="text-sm text-[#9A968E] max-w-md mx-auto">
@@ -1251,6 +1255,7 @@ export function NewsPage() {
             </div>
           ) : (
             <div
+              data-mascot-news-posts-container="true"
               className={`${
                 feedScale === 'compact' ? 'max-w-5xl space-y-4' : 'max-w-3xl space-y-4'
               } mx-auto`}
@@ -1633,6 +1638,12 @@ export function NewsPage() {
           </div>
         </div>
       )}
+
+      {/* Interactive Snezhok Mascot on the News Feed */}
+      <SnezhokNewsMascotStage
+        active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
+        layoutVersion={feedScale}
+      />
     </>
   );
 }
