@@ -174,6 +174,10 @@ import {
   startImageOptimizationJob,
 } from './services/imageStorageMigrationService.ts';
 import {
+  getAudioStorageStats,
+  startAudioOptimizationJob,
+} from './services/audioStorageMigrationService.ts';
+import {
   addDenWallPlacement,
   expandDenWallSegment,
   getDenCustomImageById,
@@ -2620,14 +2624,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       ],
       limit: '8mb',
     }),
-    (req: AuthenticatedRequest, res, next) => {
+    async (req: AuthenticatedRequest, res, next) => {
       try {
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const rawFilename =
           typeof req.headers['x-audio-filename'] === 'string'
             ? decodeURIComponent(req.headers['x-audio-filename'])
             : '';
-        const saved = saveUploadedEldoriaAudio(
+        const saved = await saveUploadedEldoriaAudio(
           db,
           { id: req.currentUser!.id, username: req.currentUser!.username },
           buffer,
@@ -2857,9 +2861,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         'image/webp',
         'image/gif',
         'image/avif',
+        'video/mp4',
         'application/octet-stream',
       ],
-      limit: '5mb',
+      limit: '15mb',
     }),
     async (req: AuthenticatedRequest, res, next) => {
       try {
@@ -2892,12 +2897,55 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const imageId = Array.isArray(req.params.imageId) ? req.params.imageId[0] : req.params.imageId;
       const image = getNewsImageById(db, imageId ?? '');
+      const totalBytes = image.data.length;
+
       res.setHeader('Content-Type', image.content_type);
-      res.setHeader('Content-Length', String(image.size_bytes));
-      res.setHeader('ETag', `"${image.id}-${image.size_bytes}"`);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('ETag', `"${image.id}-${totalBytes}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Content-Security-Policy', "default-src 'none'; media-src 'self'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+      if (rangeHeader && totalBytes > 0) {
+        const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+        if (!rangeMatch || (!rangeMatch[1] && !rangeMatch[2])) {
+          res.setHeader('Content-Range', `bytes */${totalBytes}`);
+          res.status(416).end();
+          return;
+        }
+
+        let start: number;
+        let end: number;
+        if (!rangeMatch[1]) {
+          const suffixLen = Number(rangeMatch[2]);
+          if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+            res.setHeader('Content-Range', `bytes */${totalBytes}`);
+            res.status(416).end();
+            return;
+          }
+          start = Math.max(0, totalBytes - suffixLen);
+          end = totalBytes - 1;
+        } else {
+          start = Number(rangeMatch[1]);
+          end = rangeMatch[2] ? Math.min(totalBytes - 1, Number(rangeMatch[2])) : totalBytes - 1;
+        }
+
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalBytes) {
+          res.setHeader('Content-Range', `bytes */${totalBytes}`);
+          res.status(416).end();
+          return;
+        }
+
+        const chunk = image.data.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalBytes}`);
+        res.setHeader('Content-Length', String(chunk.length));
+        res.send(chunk);
+        return;
+      }
+
+      res.setHeader('Content-Length', String(totalBytes));
       res.send(image.data);
     } catch (err) {
       next(err);
@@ -2924,6 +2972,30 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
           trigger: 'manual',
           vacuumOnly,
           forceVacuum,
+        });
+        res.status(result.started ? 202 : 200).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Admin: Audio storage stats & single-worker Opus migration trigger
+  router.get('/admin/storage/audio', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getAudioStorageStats(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/storage/audio/optimize',
+    requireAdmin,
+    (_req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = startAudioOptimizationJob(db, {
+          trigger: 'manual',
         });
         res.status(result.started ? 202 : 200).json(result);
       } catch (err) {

@@ -1126,3 +1126,50 @@ export interface StartImageOptimizationResponseDTO {
   started: boolean;
   status: ImageOptimizationJobStatusDTO;
 }
+
+export interface AudioStorageSectionStatsDTO {
+  key: 'disk' | 'database';
+  label: string;
+  total_count: number;
+  optimized_count: number;
+  pending_count: number;
+  failed_count: number;
+  opus_count: number;
+  total_bytes: number;
+}
+
+export interface AudioOptimizationJobStatusDTO {
+  running: boolean;
+  phase: 'idle' | 'converting' | 'vacuuming';
+  trigger: 'startup' | 'manual' | null;
+  started_at: string | null;
+  finished_at: string | null;
+  total_candidates: number;
+  processed_count: number;
+  converted_count: number;
+  skipped_count: number;
+  failed_count: number;
+  bytes_before: number;
+  bytes_after: number;
+  saved_bytes: number;
+  vacuum_ran: boolean;
+  last_error: string | null;
+}
+
+export interface AudioStorageStatsDTO {
+  ffmpeg_available: boolean;
+  voice_bitrate_kbps: number;
+  music_bitrate_kbps: number;
+  total_files: number;
+  optimized_files: number;
+  pending_files: number;
+  total_audio_bytes: number;
+  sections: AudioStorageSectionStatsDTO[];
+  job: AudioOptimizationJobStatusDTO;
+}
+
+export interface StartAudioOptimizationResponseDTO {
+  started: boolean;
+  status: AudioOptimizationJobStatusDTO;
+}
+

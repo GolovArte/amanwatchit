@@ -1466,8 +1466,20 @@ export function runMigrations(db: AppDatabase): void {
       original_name TEXT NOT NULL DEFAULT '',
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      is_optimized INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+  `);
+
+  // Idempotent migration for Opus optimization tracking on existing idle_rpg_audio tables
+  const idleRpgAudioCols = db
+    .prepare('PRAGMA table_info(idle_rpg_audio)')
+    .all() as Array<{ name: string }>;
+  if (!idleRpgAudioCols.some((c) => c.name === 'is_optimized')) {
+    db.exec('ALTER TABLE idle_rpg_audio ADD COLUMN is_optimized INTEGER NOT NULL DEFAULT 0');
+  }
+
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS idle_rpg_npc_placements (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

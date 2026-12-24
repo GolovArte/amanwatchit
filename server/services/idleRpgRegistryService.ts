@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
+import { optimizeAudioBufferToOpus } from './audioOptimizationService.ts';
 import {
   RPG_CONSUMABLE_LIST,
   RPG_EQUIPMENT_LIST,
@@ -1567,90 +1568,45 @@ export function deleteOrResetEldoriaEntity(
 
 const MAX_ELDORIA_AUDIO_BYTES = 8 * 1024 * 1024;
 
-function detectAudioContentType(buf: Buffer, headerMime?: string): string | null {
-  if (buf.length < 12) return null;
-  // WAV: "RIFF....WAVE"
-  if (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WAVE'
-  ) {
-    return 'audio/wav';
-  }
-  // OGG: "OggS"
-  if (buf.subarray(0, 4).toString('ascii') === 'OggS') {
-    return 'audio/ogg';
-  }
-  // FLAC: "fLaC"
-  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') {
-    return 'audio/flac';
-  }
-  // WebM / Matroska: 0x1A 0x45 0xDF 0xA3
-  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
-    return 'audio/webm';
-  }
-  // MP3: "ID3" or MPEG frame sync 0xFF 0xE0
-  if (
-    buf.subarray(0, 3).toString('ascii') === 'ID3' ||
-    (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
-  ) {
-    return 'audio/mpeg';
-  }
-  // MP4 / M4A: "ftyp" at byte 4
-  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
-    return 'audio/mp4';
-  }
-  // Fallback if declared MIME is an explicit safe audio type
-  const cleanMime = (headerMime ?? '').split(';')[0].trim().toLowerCase();
-  if (
-    cleanMime === 'audio/wav' ||
-    cleanMime === 'audio/wave' ||
-    cleanMime === 'audio/x-wav' ||
-    cleanMime === 'audio/mpeg' ||
-    cleanMime === 'audio/mp3' ||
-    cleanMime === 'audio/ogg' ||
-    cleanMime === 'audio/webm' ||
-    cleanMime === 'audio/mp4' ||
-    cleanMime === 'audio/aac' ||
-    cleanMime === 'audio/flac'
-  ) {
-    return cleanMime;
-  }
-  return null;
-}
-
-export function saveUploadedEldoriaAudio(
+export async function saveUploadedEldoriaAudio(
   db: AppDatabase,
   actor: { id: number; username: string },
   buffer: Buffer,
   contentTypeHint?: string,
   originalName?: string
-): EldoriaAudioUploadResponseDTO {
+): Promise<EldoriaAudioUploadResponseDTO> {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new AppError(400, 'Файл аудио пуст.');
   }
   if (buffer.length > MAX_ELDORIA_AUDIO_BYTES) {
     throw new AppError(400, 'Размер аудиофайла не должен превышать 8 МБ.');
   }
-  const contentType = detectAudioContentType(buffer, contentTypeHint);
-  if (!contentType) {
-    throw new AppError(
-      400,
-      'Поддерживаются только аудиофайлы WAV, MP3, OGG, WEBM, M4A или FLAC.'
-    );
-  }
-  const audioId = `aud_${crypto.randomUUID().replace(/-/g, '')}`;
+
   const cleanName = typeof originalName === 'string' ? originalName.trim().slice(0, 140) : '';
+  const optimized = await optimizeAudioBufferToOpus(buffer, {
+    originalName: cleanName,
+    contentTypeHint,
+  });
+
+  const audioId = `aud_${crypto.randomUUID().replace(/-/g, '')}`;
 
   db.prepare(
-    `INSERT INTO idle_rpg_audio (id, uploaded_by_user_id, content_type, original_name, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(audioId, actor.id, contentType, cleanName, buffer, buffer.length);
+    `INSERT INTO idle_rpg_audio (id, uploaded_by_user_id, content_type, original_name, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, ?, 1)`
+  ).run(
+    audioId,
+    actor.id,
+    optimized.contentType,
+    cleanName,
+    optimized.data,
+    optimized.sizeBytes
+  );
 
   return {
     id: audioId,
     url: `/api/v1/idle-rpg/audio/${audioId}`,
-    content_type: contentType,
-    size_bytes: buffer.length,
+    content_type: optimized.contentType,
+    size_bytes: optimized.sizeBytes,
   };
 }
 

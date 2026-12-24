@@ -29,6 +29,7 @@ import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminDenSettingsCard } from './AdminDenSettingsCard';
 import { AdminImageStorageCard } from './AdminImageStorageCard';
+import { AdminAudioStorageCard } from './AdminAudioStorageCard';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
 import { AdminNewsSettingsPanel } from './AdminNewsSettingsPanel';
 import { AdminResetPasswordModal } from './AdminResetPasswordModal';
@@ -1276,6 +1277,9 @@ export function AdminPage() {
 
             {/* Image WebP Auto-Conversion & DB Vacuum */}
             <AdminImageStorageCard compact />
+
+            {/* Audio Opus Auto-Conversion */}
+            <AdminAudioStorageCard compact />
           </section>
 
           <section className="space-y-4">

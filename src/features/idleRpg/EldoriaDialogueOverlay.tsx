@@ -134,7 +134,7 @@ const AMAN_PRIMARY_GREETING =
   'Садись, добрый путник! Чего налить? Сегодня за стойкой сам Aman — налью такого янтарного нектара, что даже усталость после Пепельного Хребта растворится без следа.';
 
 const AMAN_FALLBACK_AUDIO_URL =
-  '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.wav';
+  '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.ogg';
 
 // Shared horizontal reservation keeping the bottom dock strictly to the left of the enlarged NPC sprite on sm+ screens
 const PORTRAIT_SLOT_CLASS =

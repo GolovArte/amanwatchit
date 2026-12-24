@@ -12,31 +12,31 @@ export const SKIRMISH_BGM_TRACKS: readonly SkirmishBgmTrack[] = [
     id: 'tokyo_showdown',
     title: 'Tokyo Showdown',
     vibe: 'Acid-Jazz Funk',
-    url: '/assets/aistudio/Tokyo_Showdown_eb1c16fd.mp3',
+    url: '/assets/aistudio/Tokyo_Showdown_eb1c16fd.ogg',
   },
   {
     id: 'velvet_ambush',
     title: 'Velvet Ambush',
     vibe: 'Jazz-Funk',
-    url: '/assets/aistudio/Velvet_Ambush_b863c31e.mp3',
+    url: '/assets/aistudio/Velvet_Ambush_b863c31e.ogg',
   },
   {
     id: 'rebel_skirmish',
     title: 'Rebel Skirmish',
     vibe: 'Jazz-Rock Groove',
-    url: '/assets/aistudio/Rebel_Skirmish_bd714a29.mp3',
+    url: '/assets/aistudio/Rebel_Skirmish_bd714a29.ogg',
   },
   {
     id: 'falcon_flight',
     title: 'Falcon Flight',
     vibe: 'Flamenco Sky Duel',
-    url: '/assets/aistudio/Falcon_Flight_999db102.mp3',
+    url: '/assets/aistudio/Falcon_Flight_999db102.ogg',
   },
   {
     id: 'brave_frontier',
     title: 'Brave Frontier',
     vibe: 'Symphonic Rock',
-    url: '/assets/aistudio/Brave_Frontier_225bc92c.mp3',
+    url: '/assets/aistudio/Brave_Frontier_225bc92c.ogg',
   },
 ];
 
@@ -45,7 +45,7 @@ export const AMAN_FINAL_BOSS_BGM_TRACK: SkirmishBgmTrack = {
   id: 'stellar_finale',
   title: 'Stellar Finale',
   vibe: 'Symphonic Rock Opera',
-  url: '/assets/aistudio/Stellar_Finale_7b030859.mp3',
+  url: '/assets/aistudio/Stellar_Finale_7b030859.ogg',
 };
 
 const DEFAULT_BGM_VOLUME = 0.36;

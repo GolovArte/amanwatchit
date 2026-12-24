@@ -22,9 +22,9 @@ const HUB_GREETINGS: readonly string[] = [
 ];
 
 const HUB_GREETING_AUDIO_URLS: readonly string[] = [
-  '/assets/audio/castle_snezhok/hub_greeting_01.wav',
-  '/assets/audio/castle_snezhok/hub_greeting_02.wav',
-  '/assets/audio/castle_snezhok/hub_greeting_03.wav',
+  '/assets/audio/castle_snezhok/hub_greeting_01.ogg',
+  '/assets/audio/castle_snezhok/hub_greeting_02.ogg',
+  '/assets/audio/castle_snezhok/hub_greeting_03.ogg',
 ];
 
 interface GameMenuItem {

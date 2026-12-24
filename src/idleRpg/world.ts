@@ -361,7 +361,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'npc_roland',
     greeting:
       'Добро пожаловать в Дубовый Щит, путник. Твой класс определяет лишь то, что ты держишь в руках — и на наших границах пригодится любая сталь.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/commander_roland_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/commander_roland_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('commander_roland'),
     equippedIds: ['silver_longsword', 'aegis_of_dawn', 'citadel_plate', 'sun_sigil_ring'],
     canRest: true,
@@ -375,7 +375,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'npc_torin',
     greeting:
       'Ищешь топор варвара, щит воина или лук следопыта? Примеришь новое снаряжение — сразу почувствуешь, как меняется твой боевой стиль.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/blacksmith_torin_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/blacksmith_torin_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('blacksmith_torin'),
     equippedIds: ['rusty_shortsword', 'wooden_buckler', 'citadel_plate', 'iron_barbute'],
     shopItemIds: [
@@ -399,7 +399,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'npc_mira',
     greeting:
       'В Шепчущей Роще зацвели янтарные грибы, а древние руны вновь проснулись. Осторожнее — лес проверяет не только силу, но и разум.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/herbalist_mira_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/herbalist_mira_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('herbalist_mira'),
     equippedIds: ['oak_runestaff', 'apprentice_grimoire', 'astral_robe', 'runic_circlet'],
     shopConsumableIds: [
@@ -420,7 +420,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'npc_lyra',
     greeting:
       'У костра безопасно, но шаг за частокол — и туман Затопленных Руин поглотит неосторожного. У меня есть редкое снаряжение для тех, кто готов идти глубже.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/ranger_lyra_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/ranger_lyra_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('ranger_lyra'),
     equippedIds: ['starfall_bow', 'nightshade_cloak', 'scout_hood', 'amber_charm'],
     canRest: true,
@@ -454,7 +454,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'npc_vane',
     greeting:
       'Хроники Элдории не терпят спешки. Истинную награду — е-баллы и древние реликвии — получает тот, кто делает верный выбор перед лицом испытания.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/archmage_vane_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/archmage_vane_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('archmage_vane'),
     equippedIds: ['marsh_bone_staff', 'tome_of_ashes', 'ashen_archmage_vestments', 'runic_circlet'],
     shopItemIds: [
@@ -475,7 +475,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'mayor',
     greeting:
       'Тише, тише! Никому ни слова про секретный подвал под ратушей — казна и так еле выдерживает ремонт после того, как статуя дракона чихнула огнём!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/mayor_aldrick_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/mayor_aldrick_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('mayor_aldrick'),
     equippedIds: ['silver_longsword', 'travelers_tunic', 'sun_sigil_ring'],
   },
@@ -488,7 +488,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'artisan',
     greeting:
       'Сталь Торина хороша, но когда на ярмарке внезапно появляется здоровяк в маске быка и гнёт наковальни голыми руками — тут нужен особый подход!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/artisan_freya_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/artisan_freya_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('artisan_freya'),
     equippedIds: ['hunters_longbow', 'wolfskin_cuirass', 'amber_charm'],
     shopItemIds: [
@@ -510,7 +510,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'shopkeeper',
     greeting:
       'Свежие яблоки, склянки и подозрительно говорящие горшки! Клянусь фартуком, вчера с моего прилавка исчез кошелёк прямо в пустой воздух!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/shopkeeper_marta_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/shopkeeper_marta_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('shopkeeper_marta'),
     equippedIds: ['travelers_tunic', 'amber_charm'],
     shopConsumableIds: ['travellers_bread', 'purifying_herb_tea', 'spiced_ale'],
@@ -524,7 +524,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'bard',
     greeting:
       'О, герой! Ты вовремя — я как раз сочиняю балладу о том, как трое разбойников в чёрных перчатках пытались обогнать зайца и врезались в фонтан!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/bard_lucian_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/bard_lucian_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('bard_lucian'),
     equippedIds: ['shadow_daggers', 'travelers_tunic', 'sun_sigil_ring'],
   },
@@ -537,7 +537,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'innkeeper',
     greeting:
       'Добро пожаловать! Похлёбка горячая, а вот запечённая свинина сегодня подгорела сама — какой-то тип в чёрной перчатке просто прищурился на неё!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/innkeeper_bram_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/innkeeper_bram_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('innkeeper_bram'),
     equippedIds: ['iron_greataxe', 'wolfskin_cuirass'],
     shopConsumableIds: ['travellers_bread', 'spiced_ale', 'warriors_draught', 'vigor_elixir'],
@@ -552,7 +552,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'informant',
     greeting:
       'Монетка крутится — слухи множатся. «Орден Чёрной Перчатки» роет землю по всей Элдории ради двенадцати восьмиугольных камней. Интересно?',
-    greetingAudioUrl: '/assets/audio/npc_greetings/informant_silas_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/informant_silas_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('informant_silas'),
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'scout_hood'],
   },
@@ -565,7 +565,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'aman',
     greeting:
       'Приветствую тебя, искатель величия! Простые трактирщики разливают эль — я же творю историю в хрустале. В моих руках жидкое золото самой Элдории: один глоток из этой бутылки, и драконы Пепельного Хребта сами выстроятся за твоим автографом. Подними же бокал — сегодня даже звёзды пьют за твою дерзость!',
-    greetingAudioUrl: '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.wav',
+    greetingAudioUrl: '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.ogg',
     voiceProfile: getCharacterVoiceProfile('aman'),
     equippedIds: ['astral_robe', 'sun_sigil_ring'],
     shopConsumableIds: [
@@ -587,7 +587,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'priestess',
     greeting:
       'Да хранит тебя Свет, путник. В нашем храме тихо и спокойно — если не считать древнего пророчества о Каменном Драконе, которое сегодня засветилось.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/priestess_eliara_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/priestess_eliara_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('priestess_eliara'),
     equippedIds: ['oak_runestaff', 'astral_robe', 'sun_sigil_ring'],
     canRest: true,
@@ -601,7 +601,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'jeweler',
     greeting:
       'Через мою лупу прошли тысячи самоцветов, но восьмиугольный камень, который чуть не сжёг мне бороду — это точно не обычная бижутерия!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/jeweler_corvus_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/jeweler_corvus_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('jeweler_corvus'),
     equippedIds: ['astral_robe', 'runic_circlet', 'amber_charm'],
     shopItemIds: ['amber_charm', 'sun_sigil_ring', 'twilight_signet', 'runic_circlet'],
@@ -615,7 +615,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'relic_peddler',
     greeting:
       'Ш-ш-ш! Я честно нашёл этот хлам в руинах... ну, почти честно! Возьмись за дело — и я расскажу, куда Чёрная Перчатка потащила очередной камень.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/peddler_zark_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/peddler_zark_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('peddler_zark'),
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'amber_charm'],
     shopItemIds: [
@@ -636,7 +636,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'chronicler',
     greeting:
       'Ай-яй-я! Опять вы без плана лезете к древней магии! Запомни раз и навсегда: магия бьёт только магию! И ещё кое-что — сначала выпей чаю!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/chronicler_eldrin_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/chronicler_eldrin_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('chronicler_eldrin'),
     equippedIds: ['oak_runestaff', 'apprentice_grimoire', 'astral_robe', 'runic_circlet'],
     canRest: true,
@@ -650,7 +650,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'shen',
     greeting:
       'Девятьсот лет в камне — не повод терять императорский лоск! Принеси мне двенадцать печатей, смертный, или я превращу твой доспех в тёплую золу!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/shen_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/shen_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('shen'),
     equippedIds: ['obsidian_sunblade', 'dragonscale_bulwark', 'horned_warhelm', 'dragon_heart_pendant'],
     recruitable: false,
@@ -664,7 +664,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'valmont',
     greeting:
       'Какая невыносимая сырость в этих руинах! Я — лорд Вальмонт, глава ордена Чёрной Перчатки, и все двенадцать печатей по праву принадлежат моему бархатному гардеробу!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/valmont_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/valmont_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('valmont'),
     equippedIds: ['marsh_bone_staff', 'tome_of_ashes', 'ashen_archmage_vestments', 'sun_sigil_ring'],
     recruitable: false,
@@ -678,7 +678,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'finnick',
     greeting:
       'Тс-с! Не шуми, а то Вальмонт опять заставит нас таскать тяжёлые сундуки! Я Финник, лучший лазутчик ордена... ну, пока меня снова не превратили в утку.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/finnick_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/finnick_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('finnick'),
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'scout_hood', 'amber_charm'],
     recruitable: false,
@@ -692,7 +692,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'chow',
     greeting:
       'Очки протёр, отмычки на месте, руна невидимости почти не искрит! Только не смотри так пристально, я вообще-то сейчас на секретном задании!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/chow_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/chow_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('chow'),
     equippedIds: ['shadow_daggers', 'apprentice_grimoire', 'nightshade_cloak', 'runic_circlet'],
     recruitable: false,
@@ -706,7 +706,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'krys',
     greeting:
       'Привет, герой! Меня зовут Крыс, и я вообще-то грозный вышибала! Правда, вчера мой собственный дух чуть не убежал вперёд меня от испуга.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/krys_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/krys_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('krys'),
     equippedIds: ['berserker_cleaver', 'wolfskin_cuirass', 'iron_barbute'],
     recruitable: false,
@@ -720,7 +720,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'black_hand_mercenary',
     greeting:
       'Держись подальше от наших раскопок, приятель! Один косой взгляд под бандану — и тепловой луч быстро подогреет твой походный паёк!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/black_hand_mercenary_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/black_hand_mercenary_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('black_hand_mercenary'),
     equippedIds: ['iron_greataxe', 'citadel_plate', 'horned_warhelm'],
     recruitable: false,
@@ -734,7 +734,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'hero_yang',
     greeting:
       'Ого, неужели это моя скучная, вечно правильная половина? Ян на связи — смелее, быстрее и без угрызений совести! Посмотрим, кто тут главный герой!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/hero_yang_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/hero_yang_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('hero_yang'),
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'sun_sigil_ring'],
     recruitable: false,
@@ -748,7 +748,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'el_toro',
     greeting:
       'Ха-ха-ха! Перед тобой непобедимый Эль Торо! Моя маска дарит силу сотни быков — хотя талисман в ней, признаться, немного жмёт за ушами!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/el_toro_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/el_toro_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('el_toro'),
     equippedIds: ['berserker_cleaver', 'wolfskin_cuirass', 'horned_warhelm', 'amber_charm'],
   },
@@ -761,7 +761,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'sir_super_moose',
     greeting:
       'Ни шагу дальше, злодей! Ой, простите — благородный путник! Сэр Супер-Лось на страже справедливости и свежих пряников! Бойтесь моей деревянной ложки!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/sir_super_moose_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/sir_super_moose_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('sir_super_moose'),
     equippedIds: ['silver_longsword', 'aegis_of_dawn', 'citadel_plate'],
   },
@@ -774,7 +774,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'windmill_watchman',
     greeting:
       'Эге-гей, молодёжь! В свои девяносто я обогнал на мельнице трёх жуликов и даже не запыхался! Кто сказал, что возраст помеха для ночного дозора?',
-    greetingAudioUrl: '/assets/audio/npc_greetings/windmill_watchman_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/windmill_watchman_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('windmill_watchman'),
     equippedIds: ['oak_runestaff', 'travelers_tunic', 'amber_charm'],
     canRest: true,
@@ -792,7 +792,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'astrologer_selena',
     greeting:
       'Осторожнее, не заступи на внешний контур круга. Сегодня созвездие Дракона сместилось на две доли градуса — в Академии такое бывает раз в век.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/astrologer_selena_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/astrologer_selena_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('astrologer_selena'),
     equippedIds: ['oak_runestaff', 'apprentice_grimoire', 'astral_robe', 'runic_circlet'],
     shopItemIds: [
@@ -815,7 +815,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'registrar_helga',
     greeting:
       'Имя, ранг, печать поручителя — не задерживай очередь. И да, перед выходом за ворота убедись, что твоя страховка не просрочена.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/registrar_helga_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/registrar_helga_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('registrar_helga'),
     equippedIds: ['silver_longsword', 'travelers_tunic', 'amber_charm'],
   },
@@ -831,7 +831,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'horologist_gideon',
     greeting:
       'Тик-так… слышишь? Шестерня на третьем ярусе спешит на четверть вдоха! Когда город сбивается с ритма, начинаются странные события.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/horologist_gideon_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/horologist_gideon_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('horologist_gideon'),
     equippedIds: ['apprentice_grimoire', 'travelers_tunic', 'iron_barbute'],
   },
@@ -847,7 +847,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'treasurer_clara',
     greeting:
       'Добро пожаловать в Королевский банк. Здесь говорят тихо, считают точно и никогда не оставляют мешки без печати. Чем я могу помочь?',
-    greetingAudioUrl: '/assets/audio/npc_greetings/treasurer_clara_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/treasurer_clara_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('treasurer_clara'),
     equippedIds: ['astral_robe', 'sun_sigil_ring'],
   },
@@ -863,7 +863,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'bathkeeper_nerissa',
     greeting:
       'Выглядишь так, будто прошёл три перевала без привала. Вдохни тёплый пар с мятой и хвоей — наши источники снимут усталость за пару минут.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/bathkeeper_nerissa_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/bathkeeper_nerissa_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('bathkeeper_nerissa'),
     equippedIds: ['oak_runestaff', 'travelers_tunic', 'amber_charm'],
     shopConsumableIds: [
@@ -887,7 +887,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'gladiator_marcus',
     greeting:
       'На песке не спасают громкие титулы — только стойка, дыхание и выдержка. Вставай в круг, если хочешь проверить, чего стоит твой клинок.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/gladiator_marcus_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/gladiator_marcus_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('gladiator_marcus'),
     equippedIds: ['iron_greataxe', 'citadel_plate', 'iron_barbute'],
     shopItemIds: [
@@ -911,7 +911,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'virtuosa_amelia',
     greeting:
       'Прислушайся, как откликаются каменные ступени даже на одну струну. В этих песнях спрятана история Верхнего квартала куда точнее, чем в архивах.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/virtuosa_amelia_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/virtuosa_amelia_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('virtuosa_amelia'),
     equippedIds: ['travelers_tunic', 'sun_sigil_ring'],
   },
@@ -927,7 +927,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'gatekeeper_kaelen',
     greeting:
       'Держи руки при себе, путник. Рунный круг спокоен лишь потому, что я проверяю каждую нить потока трижды за смену.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/gatekeeper_kaelen_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/gatekeeper_kaelen_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('gatekeeper_kaelen'),
     equippedIds: ['oak_runestaff', 'nightshade_cloak', 'runic_circlet'],
   },
@@ -943,7 +943,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'herald_bramwell',
     greeting:
       'Слушай, народ Верхнего квартала! Сегодня в амфитеатре новая баллада, в банке пересчитали пошлины, а на арене ждут смельчаков!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/herald_bramwell_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/herald_bramwell_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('herald_bramwell'),
     equippedIds: ['silver_longsword', 'travelers_tunic', 'amber_charm'],
   },
@@ -958,7 +958,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'courier_iris',
     greeting:
       'Прости, я буквально на секунду! Три срочных письма в Академию и одно в Гильдию — если не успею до боя часов, Хельга меня испепелит взглядом!',
-    greetingAudioUrl: '/assets/audio/npc_greetings/courier_iris_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/courier_iris_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('courier_iris'),
     equippedIds: ['shadow_daggers', 'scout_hood', 'travelers_tunic'],
   },
@@ -973,7 +973,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'gardener_fiona',
     greeting:
       'Добрый денёк, милый путник! Только полюбуйся, как плющ вьётся по стенам после дождя. Красота — лучшее лекарство от суеты.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/gardener_fiona_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/gardener_fiona_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('gardener_fiona'),
     equippedIds: ['travelers_tunic', 'amber_charm'],
   },
@@ -988,7 +988,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'lamplighter_tobias',
     greeting:
       'Вот и славно, что заглянул. Хороший фонарь не только дорогу освещает, но и душу греет — особенно когда тени на площади начинают вытягиваться.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/lamplighter_tobias_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/lamplighter_tobias_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('lamplighter_tobias'),
     equippedIds: ['oak_runestaff', 'travelers_tunic'],
   },
@@ -1005,7 +1005,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'rogue_detective',
     greeting:
       'Любопытно… ты тоже чувствуешь, что в этой истории слишком много лишних совпадений? Дай мне пару минут с лупой — и правда сама выйдет из тени.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/detective_iris_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/detective_iris_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('detective_iris'),
     equippedIds: ['shadow_daggers', 'nightshade_cloak', 'scout_hood'],
     recruitable: false,
@@ -1023,7 +1023,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'hidden_cat_npc',
     greeting:
       'Мяу. Без лишних слов, приятель — покажи, кого надо встряхнуть, и я принесу свой тесак.',
-    greetingAudioUrl: '/assets/audio/npc_greetings/manya_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/manya_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('manya'),
     equippedIds: ['berserker_cleaver', 'wolfskin_cuirass', 'amber_charm'],
     recruitable: false,
@@ -1042,7 +1042,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'maid_snezhok',
     greeting:
       'Ого, сам хозяин пожаловал! Пыль протёрта, колода перетасована, а твоё золото уже само просится на зелёное сукно. Сыграем в блэкджек или просто поболтаем?',
-    greetingAudioUrl: '/assets/audio/npc_greetings/maid_snezhok_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/maid_snezhok_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('maid_snezhok'),
     equippedIds: ['shadow_daggers', 'travelers_tunic'],
     recruitable: false,
@@ -1059,7 +1059,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'captive_gnome',
     greeting:
       'Эй, когти прочь от моего колпака! Я официальный уполномоченный по Этапу 1! И вообще… я ничего не скажу! Ну разве что чуть-чуть…',
-    greetingAudioUrl: '/assets/audio/npc_greetings/gnome_scout_captive_greeting.wav',
+    greetingAudioUrl: '/assets/audio/npc_greetings/gnome_scout_captive_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('gnome_scout_captive'),
     equippedIds: ['worn_daggers', 'scout_hood'],
     recruitable: false,

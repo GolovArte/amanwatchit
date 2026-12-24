@@ -14,6 +14,8 @@ import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
 import { scheduleStartupImageOptimization } from './server/services/imageStorageMigrationService.ts';
+import { resolveFallbackOpusPath } from './server/services/audioOptimizationService.ts';
+import { scheduleStartupAudioOptimization } from './server/services/audioStorageMigrationService.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
 function resolvePort(): number {
@@ -62,6 +64,9 @@ async function startServer() {
   // Schedule gentle background WebP conversion + VACUUM for any legacy images in SQLite
   scheduleStartupImageOptimization(db);
 
+  // Schedule gentle single-worker Opus conversion 6s after boot (staggered after image optimizer)
+  scheduleStartupAudioOptimization(db);
+
   const realtimeHub = new RealtimeHub();
   const app = createApiApp(db, { realtimeHub });
 
@@ -90,7 +95,19 @@ async function startServer() {
           next();
           return;
         }
-        publicStatic(req, res, next);
+        publicStatic(req, res, () => {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            const fallbackOgg = resolveFallbackOpusPath(publicAssetsDir, req.path);
+            if (fallbackOgg) {
+              res.setHeader('Content-Type', 'audio/ogg');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=3600');
+              res.sendFile(fallbackOgg);
+              return;
+            }
+          }
+          next();
+        });
       });
     }
     const srcImagesDir = path.resolve(process.cwd(), 'src', 'assets', 'images');
@@ -133,6 +150,34 @@ async function startServer() {
         },
       })
     );
+
+    const publicDir = path.resolve(process.cwd(), 'public');
+    if (fs.existsSync(publicDir)) {
+      app.use(express.static(publicDir, { maxAge: '7d', etag: true }));
+
+      const publicAssetsDir = path.join(publicDir, 'assets');
+      if (fs.existsSync(publicAssetsDir)) {
+        app.use('/assets', (req, res, next) => {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            const fallbackOgg = resolveFallbackOpusPath(publicAssetsDir, req.path);
+            if (fallbackOgg) {
+              res.setHeader('Content-Type', 'audio/ogg');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=604800');
+              res.sendFile(fallbackOgg);
+              return;
+            }
+          }
+          next();
+        });
+      }
+    }
+
+    const srcAssetsDir = path.resolve(process.cwd(), 'src', 'assets');
+    if (fs.existsSync(srcAssetsDir)) {
+      app.use('/src/assets', express.static(srcAssetsDir, { maxAge: '7d', etag: true }));
+    }
+
     app.get('*', (_req, res) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {

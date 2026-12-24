@@ -2,6 +2,12 @@ import type { TimelineNewsPostEntry } from './NewsPostTimelineCard';
 
 export type NewsFeedScale = 'large' | 'medium' | 'compact';
 
+export function isNewsVideoUrl(url: string): boolean {
+  if (!url) return false;
+  const clean = url.split(/[?#]/)[0].trim().toLowerCase();
+  return clean.endsWith('.mp4');
+}
+
 export const NEWS_FEED_SCALE_STORAGE_KEY = 'watchlist_news_feed_scale';
 
 export const NEWS_FEED_SCALE_OPTIONS: Array<{

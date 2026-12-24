@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import type { NewsPostDTO } from '../../types';
 import { NewsPostComments } from './NewsPostComments';
-import type { NewsFeedScale } from './newsFeedUtils';
+import { isNewsVideoUrl, type NewsFeedScale } from './newsFeedUtils';
+import { NewsGifVideo } from './NewsGifVideo';
 
 export interface TimelineNewsPostEntry {
   post: NewsPostDTO;
@@ -239,6 +240,7 @@ function NewsTimelineImageGallery({
           {images.map((url, idx) => {
             const isFailed = Boolean(failedUrls[url]);
             const isNearActive = Math.abs(idx - safeIndex) <= 1;
+            const isVideo = isNewsVideoUrl(url);
             const isCensored = censoredSet.has(url);
             const isHidden = isCensored && !revealedUrls.has(url);
             return (
@@ -252,10 +254,12 @@ function NewsTimelineImageGallery({
                   onClick={handleStageClick}
                   aria-label={
                     isHidden
-                      ? `Показать скрытое изображение ${idx + 1} из ${images.length}`
+                      ? `Показать скрытое ${isVideo ? 'GIF' : 'изображение'} ${idx + 1} из ${images.length}`
                       : hasMultiple
-                        ? `Открыть изображение ${idx + 1} из ${images.length} на весь экран`
-                        : 'Открыть изображение на весь экран'
+                        ? `Открыть ${isVideo ? 'GIF' : 'изображение'} ${idx + 1} из ${images.length} на весь экран`
+                        : isVideo
+                          ? 'Открыть GIF на весь экран'
+                          : 'Открыть изображение на весь экран'
                   }
                   className="relative w-full h-full flex items-center justify-center bg-[#09090C] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D4A853] cursor-pointer"
                 >
@@ -269,7 +273,7 @@ function NewsTimelineImageGallery({
                           isCompact ? 'text-xs' : 'text-sm'
                         } font-semibold text-[#F5F3EE]`}
                       >
-                        Изображение скрыто
+                        {isVideo ? 'GIF скрыта' : 'Изображение скрыто'}
                       </span>
                       <span className="text-xs text-[#9A968E]">
                         Нажмите, чтобы показать
@@ -278,8 +282,21 @@ function NewsTimelineImageGallery({
                   ) : isFailed ? (
                     <div className="flex flex-col items-center justify-center gap-1.5 px-3 text-xs text-[#9A968E] bg-[#101015] w-full h-full">
                       <ImagePlus className="w-5 h-5 text-[#68655F]" />
-                      <span>Не удалось загрузить изображение</span>
+                      <span>Не удалось загрузить {isVideo ? 'GIF' : 'изображение'}</span>
                     </div>
+                  ) : isVideo ? (
+                    <NewsGifVideo
+                      src={url}
+                      active={idx === safeIndex}
+                      preload={isNearActive ? 'auto' : 'metadata'}
+                      ariaLabel={
+                        postTitle
+                          ? `${postTitle} — GIF ${idx + 1}`
+                          : `GIF ${idx + 1}`
+                      }
+                      onError={() => setFailedUrls((prev) => ({ ...prev, [url]: true }))}
+                      className="w-full h-full object-contain bg-[#09090C] select-none pointer-events-none"
+                    />
                   ) : (
                     <img
                       src={url}
@@ -298,6 +315,15 @@ function NewsTimelineImageGallery({
                   )}
                 </button>
 
+                {isVideo && !isHidden && !isFailed && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md border border-white/15 font-mono text-[10px] font-semibold tracking-wider text-[#F5F3EE] shadow-md"
+                  >
+                    GIF
+                  </span>
+                )}
+
                 {isCensored && !isHidden && (
                   <button
                     type="button"
@@ -305,8 +331,8 @@ function NewsTimelineImageGallery({
                       e.stopPropagation();
                       onHideImage(url);
                     }}
-                    title="Скрыть изображение"
-                    aria-label="Скрыть изображение"
+                    title={isVideo ? 'Скрыть GIF' : 'Скрыть изображение'}
+                    aria-label={isVideo ? 'Скрыть GIF' : 'Скрыть изображение'}
                     className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 text-[11px] font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors cursor-pointer"
                   >
                     <EyeOff className="w-3.5 h-3.5 shrink-0" />

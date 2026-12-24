@@ -33,7 +33,9 @@ import type {
   IdleRpgStateDTO,
   IdleRpgWorldRegistryDTO,
   IgdbSearchResultDTO,
+  AudioStorageStatsDTO,
   ImageStorageStatsDTO,
+  StartAudioOptimizationResponseDTO,
   InventoryPassiveBonusStatusDTO,
   InventoryUserSummaryDTO,
   ItemTradeDTO,
@@ -1923,6 +1925,16 @@ export const api = {
         vacuum_only: Boolean(options?.vacuum_only),
         force_vacuum: Boolean(options?.force_vacuum),
       },
+    });
+  },
+
+  getAdminAudioStorageStats(): Promise<AudioStorageStatsDTO> {
+    return requestJson<AudioStorageStatsDTO>('/admin/storage/audio');
+  },
+
+  startAdminAudioOptimization(): Promise<StartAudioOptimizationResponseDTO> {
+    return requestJson<StartAudioOptimizationResponseDTO>('/admin/storage/audio/optimize', {
+      method: 'POST',
     });
   },
 };

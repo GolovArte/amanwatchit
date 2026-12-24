@@ -227,7 +227,7 @@ export function playNpcDialogueOpenSfx(tone: NpcVoiceTone = 'warm'): void {
 }
 
 const AMAN_GREETING_AUDIO_URL =
-  '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.wav';
+  '/assets/aistudio/Generated_Audio_December_17__2026_-_8_19PM_e5552006.ogg';
 
 let activeCustomAudioEl: HTMLAudioElement | null = null;
 let activeCustomAudioUrl = '';

@@ -18,28 +18,28 @@ export const BLACKJACK_INTRO_TRACK: BlackjackBgmTrack = {
   id: 'golden_bet',
   title: 'Golden Bet',
   vibe: 'Electro-Swing Vocals',
-  url: '/assets/aistudio/Golden_Bet_a7b79626.mp3',
+  url: '/assets/aistudio/Golden_Bet_a7b79626.ogg',
 };
 
 export const SLOTS_INTRO_TRACK: BlackjackBgmTrack = {
   id: 'gnomish_jackpot',
   title: 'Gnomish Jackpot',
   vibe: 'Dwarven Electro-Folk Vocals',
-  url: '/assets/aistudio/Gnomish_Jackpot_2a788712.mp3',
+  url: '/assets/aistudio/Gnomish_Jackpot_2a788712.ogg',
 };
 
 export const DICE_POKER_INTRO_TRACK: BlackjackBgmTrack = {
   id: 'tavern_luck',
   title: 'Tavern Luck',
   vibe: 'Tavern Swing Vocals',
-  url: '/assets/aistudio/Tavern_Luck_ce7b60fc.mp3',
+  url: '/assets/aistudio/Tavern_Luck_ce7b60fc.ogg',
 };
 
 export const BLACKJACK_LOOP_TRACK: BlackjackBgmTrack = {
   id: 'high_stakes',
   title: 'High Stakes',
   vibe: 'Jazz-Funk Instrumental',
-  url: '/assets/aistudio/High_Stakes_04eec28d.mp3',
+  url: '/assets/aistudio/High_Stakes_04eec28d.ogg',
 };
 
 export const BLACKJACK_BGM_TRACKS: readonly BlackjackBgmTrack[] = [

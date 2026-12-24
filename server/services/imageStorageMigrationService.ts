@@ -120,7 +120,8 @@ function readSectionStats(
          COALESCE(SUM(CASE WHEN is_optimized = 2 THEN 1 ELSE 0 END), 0) AS failed_count,
          COALESCE(SUM(CASE WHEN content_type = 'image/webp' THEN 1 ELSE 0 END), 0) AS webp_count,
          COALESCE(SUM(size_bytes), 0) AS total_bytes
-       FROM ${table}`
+       FROM ${table}
+       WHERE content_type != 'video/mp4'`
     )
     .get() as {
     total_count: number;
@@ -242,7 +243,9 @@ export function startImageOptimizationJob(
         for (const entry of IMAGE_TABLES) {
           if (!db.open) break;
           const idRows = db
-            .prepare(`SELECT id FROM ${entry.table} WHERE is_optimized = 0 ORDER BY created_at ASC`)
+            .prepare(
+              `SELECT id FROM ${entry.table} WHERE is_optimized = 0 AND content_type != 'video/mp4' ORDER BY created_at ASC`
+            )
             .all() as Array<{ id: string }>;
           for (const row of idRows) {
             candidates.push({ table: entry.table, id: row.id });

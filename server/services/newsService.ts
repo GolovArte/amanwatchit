@@ -19,16 +19,23 @@ import {
   type ShopImageFetcher,
 } from './shopImageCacheService.ts';
 import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
+import {
+  NEWS_GIF_MAX_INPUT_BYTES,
+  NEWS_MP4_CONTENT_TYPE,
+  detectNewsAnimatedSourceType,
+  optimizeNewsAnimationToMp4,
+} from './videoOptimizationService.ts';
 
 export const NEWS_IMAGE_PREFIX = '/api/v1/news/images/';
 export const DEFAULT_MAX_NEWS_IMAGES_PER_POST = 4;
 export const MAX_ALLOWED_NEWS_IMAGES_PER_POST = 20;
 export const DEFAULT_NEWS_COINS_PER_LIKE = 1;
 export const MAX_ALLOWED_NEWS_COINS_PER_LIKE = 1000;
-export const MAX_NEWS_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB
+export const MAX_NEWS_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB for static images
+export const MAX_NEWS_GIF_BYTES = NEWS_GIF_MAX_INPUT_BYTES; // 15 MiB for GIF / MP4 before compression
 
 const NEWS_SETTINGS_KEY = 'news_settings';
-const VALID_NEWS_IMAGE_ID_RE = /^[a-f0-9]{32,64}$/;
+const VALID_NEWS_MEDIA_SEGMENT_RE = /^([a-f0-9]{32,64})(\.mp4)?$/;
 const MAX_TITLE_LENGTH = 160;
 const MAX_BODY_LENGTH = 8000;
 const MAX_COMMENT_LENGTH = 2000;
@@ -71,7 +78,7 @@ interface NewsPostCommentRow {
 export interface StoredNewsImageRow {
   id: string;
   uploaded_by_user_id: number;
-  content_type: AllowedRasterMimeType;
+  content_type: AllowedRasterMimeType | 'video/mp4';
   data: Buffer;
   size_bytes: number;
   created_at: string;
@@ -201,7 +208,7 @@ function parseImageUrlsJson(raw: string): string[] {
       (u): u is string =>
         typeof u === 'string' &&
         u.startsWith(NEWS_IMAGE_PREFIX) &&
-        VALID_NEWS_IMAGE_ID_RE.test(u.slice(NEWS_IMAGE_PREFIX.length))
+        VALID_NEWS_MEDIA_SEGMENT_RE.test(u.slice(NEWS_IMAGE_PREFIX.length))
     );
   } catch {
     return [];
@@ -337,25 +344,28 @@ function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): str
 
   const normalized: string[] = [];
   const seen = new Set<string>();
-  const existsStmt = db.prepare('SELECT id FROM news_images WHERE id = ?');
+  const existsStmt = db.prepare('SELECT id, content_type FROM news_images WHERE id = ?');
 
   for (const item of rawImages) {
     if (typeof item !== 'string') {
-      throw new AppError(400, 'Некорректная ссылка на изображение.');
+      throw new AppError(400, 'Некорректная ссылка на медиафайл.');
     }
     const trimmed = item.trim();
     if (!trimmed.startsWith(NEWS_IMAGE_PREFIX)) {
-      throw new AppError(400, 'Изображения должны быть предварительно загружены на сервер.');
+      throw new AppError(400, 'Изображения и GIF должны быть предварительно загружены на сервер.');
     }
-    const imageId = trimmed.slice(NEWS_IMAGE_PREFIX.length);
-    if (!VALID_NEWS_IMAGE_ID_RE.test(imageId)) {
-      throw new AppError(400, 'Некорректный идентификатор изображения.');
+    const segment = trimmed.slice(NEWS_IMAGE_PREFIX.length);
+    const match = VALID_NEWS_MEDIA_SEGMENT_RE.exec(segment);
+    if (!match) {
+      throw new AppError(400, 'Некорректный идентификатор медиафайла.');
     }
-    const found = existsStmt.get(imageId) as { id: string } | undefined;
+    const imageId = match[1];
+    const found = existsStmt.get(imageId) as { id: string; content_type: string } | undefined;
     if (!found) {
-      throw new AppError(400, 'Одно из прикреплённых изображений не найдено на сервере.');
+      throw new AppError(400, 'Один из прикреплённых файлов не найден на сервере.');
     }
-    const canonicalUrl = `${NEWS_IMAGE_PREFIX}${imageId}`;
+    const suffix = found.content_type === NEWS_MP4_CONTENT_TYPE ? '.mp4' : '';
+    const canonicalUrl = `${NEWS_IMAGE_PREFIX}${found.id}${suffix}`;
     if (!seen.has(canonicalUrl)) {
       seen.add(canonicalUrl);
       normalized.push(canonicalUrl);
@@ -412,8 +422,32 @@ export async function saveUploadedNewsImage(
     throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
   }
   if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
-    throw new AppError(400, 'Файл изображения пустой.');
+    throw new AppError(400, 'Файл пустой.');
   }
+
+  // GIFs, animated WebPs, and MP4 loops are transcoded into compact silent H.264 MP4 videos
+  const animatedSourceType = await detectNewsAnimatedSourceType(rawBuffer);
+  if (animatedSourceType) {
+    if (rawBuffer.length > MAX_NEWS_GIF_BYTES) {
+      throw new AppError(400, 'GIF/MP4 слишком большой (максимум 15 МБ).');
+    }
+    const optimizedVideo = await optimizeNewsAnimationToMp4(rawBuffer, animatedSourceType);
+    const id = crypto.createHash('sha256').update(optimizedVideo.data).digest('hex');
+
+    db.prepare(
+      `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
+       VALUES (?, ?, ?, ?, ?, 1)
+       ON CONFLICT(id) DO NOTHING`
+    ).run(id, user.id, optimizedVideo.contentType, optimizedVideo.data, optimizedVideo.sizeBytes);
+
+    return {
+      id,
+      url: `${NEWS_IMAGE_PREFIX}${id}.mp4`,
+      content_type: optimizedVideo.contentType,
+      size_bytes: optimizedVideo.sizeBytes,
+    };
+  }
+
   if (rawBuffer.length > MAX_NEWS_IMAGE_BYTES) {
     throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
   }
@@ -448,18 +482,21 @@ export async function saveRemoteNewsImage(
     throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
   }
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    throw new AppError(400, 'Укажите ссылку на изображение (https://...).');
+    throw new AppError(400, 'Укажите ссылку на изображение или GIF (https://...).');
   }
 
-  const fetcher = options?.imageFetcher ?? fetchRemoteShopImage;
-  const downloaded = await fetcher(rawUrl.trim());
+  const downloaded = options?.imageFetcher
+    ? await options.imageFetcher(rawUrl.trim())
+    : await fetchRemoteShopImage(rawUrl.trim(), { maxBytes: MAX_NEWS_GIF_BYTES });
   return saveUploadedNewsImage(db, user, downloaded.data);
 }
 
-export function getNewsImageById(db: AppDatabase, imageId: string): StoredNewsImageRow {
-  if (!VALID_NEWS_IMAGE_ID_RE.test(imageId)) {
+export function getNewsImageById(db: AppDatabase, rawImageId: string): StoredNewsImageRow {
+  const match = VALID_NEWS_MEDIA_SEGMENT_RE.exec(rawImageId.trim().toLowerCase());
+  if (!match) {
     throw new AppError(404, 'Изображение не найдено.');
   }
+  const imageId = match[1];
   const row = db
     .prepare(
       `SELECT id, uploaded_by_user_id, content_type, data, size_bytes, created_at

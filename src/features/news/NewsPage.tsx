@@ -40,10 +40,12 @@ import { NewsPostTimelineCard, type TimelineNewsPostEntry } from './NewsPostTime
 import {
   NEWS_FEED_SCALE_OPTIONS,
   buildNewsFeedSegments,
+  isNewsVideoUrl,
   loadSavedNewsFeedScale,
   saveNewsFeedScale,
   type NewsFeedScale,
 } from './newsFeedUtils';
+import { NewsGifVideo } from './NewsGifVideo';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
@@ -51,12 +53,14 @@ const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 const DEFAULT_MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_GIF_BYTES = 15 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
   'image/gif',
   'image/avif',
+  'video/mp4',
 ]);
 
 type FeedTab = 'posts' | 'winners';
@@ -186,11 +190,21 @@ function NewsEditorForm({
 
       for (const file of toUpload) {
         if (file.type && !ALLOWED_MIME_TYPES.has(file.type)) {
-          notify('Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.', 'error');
+          notify('Поддерживаются изображения PNG, JPEG, WebP, AVIF, а также GIF и MP4.', 'error');
           continue;
         }
-        if (file.size > MAX_IMAGE_BYTES) {
-          notify(`Файл «${file.name}» превышает лимит 5 МБ.`, 'error');
+        const lowerName = file.name.toLowerCase();
+        const isAnimatedUpload =
+          file.type === 'image/gif' ||
+          file.type === 'video/mp4' ||
+          lowerName.endsWith('.gif') ||
+          lowerName.endsWith('.mp4');
+        const maxAllowedBytes = isAnimatedUpload ? MAX_GIF_BYTES : MAX_IMAGE_BYTES;
+        if (file.size > maxAllowedBytes) {
+          notify(
+            `Файл «${file.name}» превышает лимит ${isAnimatedUpload ? '15 МБ' : '5 МБ'}.`,
+            'error'
+          );
           continue;
         }
 
@@ -250,7 +264,7 @@ function NewsEditorForm({
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pastedFiles: File[] = [];
     for (const item of Array.from(event.clipboardData.items)) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+      if (item.kind === 'file' && (item.type.startsWith('image/') || item.type === 'video/mp4')) {
         const file = item.getAsFile();
         if (file) pastedFiles.push(file);
       }
@@ -334,7 +348,7 @@ function NewsEditorForm({
           value={body}
           onChange={(e) => setBody(e.target.value)}
           onPaste={handlePaste}
-          placeholder="Напишите новость... Можно перетащить картинку сюда или вставить из буфера обмена (Ctrl+V)."
+          placeholder="Напишите новость... Можно перетащить картинку или GIF сюда, либо вставить из буфера обмена (Ctrl+V)."
           aria-label="Текст новости"
           className="w-full px-3.5 py-3 rounded-lg bg-[#0B0B0E]/85 border border-white/12 text-sm sm:text-base text-[#F5F3EE] placeholder:text-[#68655F] leading-relaxed focus:border-[#D4A853] focus:outline-none resize-y min-h-[120px]"
         />
@@ -344,6 +358,7 @@ function NewsEditorForm({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {images.map((url, idx) => {
             const isCensored = censoredImages.has(url);
+            const isVideo = isNewsVideoUrl(url);
             return (
               <div
                 key={`${url}-${idx}`}
@@ -351,14 +366,33 @@ function NewsEditorForm({
                   isCensored ? 'border-[#D4A853]/70' : 'border-white/12'
                 }`}
               >
-                <img
-                  src={url}
-                  alt={`Прикреплённое изображение ${idx + 1}`}
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-cover transition-all duration-150 ${
-                    isCensored ? 'blur-md opacity-40 scale-105' : ''
-                  }`}
-                />
+                {isVideo ? (
+                  <NewsGifVideo
+                    src={url}
+                    active
+                    ariaLabel={`Прикреплённая GIF ${idx + 1}`}
+                    className={`w-full h-full object-cover transition-all duration-150 ${
+                      isCensored ? 'blur-md opacity-40 scale-105' : ''
+                    }`}
+                  />
+                ) : (
+                  <img
+                    src={url}
+                    alt={`Прикреплённое изображение ${idx + 1}`}
+                    referrerPolicy="no-referrer"
+                    className={`w-full h-full object-cover transition-all duration-150 ${
+                      isCensored ? 'blur-md opacity-40 scale-105' : ''
+                    }`}
+                  />
+                )}
+                {isVideo && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 font-mono text-[10px] font-semibold tracking-wider text-[#F5F3EE]"
+                  >
+                    GIF
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -436,8 +470,8 @@ function NewsEditorForm({
                 void handleAddByUrl();
               }
             }}
-            placeholder="https://example.com/image.jpg"
-            aria-label="Ссылка на изображение"
+            placeholder="https://example.com/image.jpg или .gif"
+            aria-label="Ссылка на изображение или GIF"
             className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0B0E]/85 border border-white/12 text-xs sm:text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
           />
           <button
@@ -453,7 +487,7 @@ function NewsEditorForm({
 
       {exceedsImageLimit && (
         <p className="text-xs text-[#FCA5A5]">
-          Превышен текущий лимит картинок ({images.length}/{maxImages}). Удалите лишние изображения,
+          Превышен текущий лимит картинок ({images.length}/{maxImages}). Удалите лишние файлы,
           чтобы сохранить пост.
         </p>
       )}
@@ -463,7 +497,7 @@ function NewsEditorForm({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -484,7 +518,7 @@ function NewsEditorForm({
               >
                 <ImagePlus className="w-4 h-4 shrink-0" />
                 <span className="font-mono tabular-nums">
-                  Фото ({images.length}/{maxImages})
+                  Фото / GIF ({images.length}/{maxImages})
                 </span>
               </button>
 
@@ -1602,6 +1636,7 @@ export function NewsPage() {
           >
             {(() => {
               const currentLightboxUrl = lightbox.images[lightbox.index];
+              const isLightboxVideo = isNewsVideoUrl(currentLightboxUrl);
               const isLightboxHidden =
                 lightbox.censoredUrls.includes(currentLightboxUrl) &&
                 !revealedCensoredUrls.has(currentLightboxUrl);
@@ -1614,10 +1649,21 @@ export function NewsPage() {
                   >
                     <EyeOff className="w-10 h-10 text-[#D4A853]" />
                     <span className="text-base font-semibold text-[#F5F3EE]">
-                      Изображение скрыто
+                      {isLightboxVideo ? 'GIF скрыта' : 'Изображение скрыто'}
                     </span>
                     <span className="text-sm text-[#9A968E]">Нажмите, чтобы показать</span>
                   </button>
+                );
+              }
+              if (isLightboxVideo) {
+                return (
+                  <NewsGifVideo
+                    key={currentLightboxUrl}
+                    src={currentLightboxUrl}
+                    active
+                    ariaLabel={`GIF ${lightbox.index + 1} из ${lightbox.images.length}`}
+                    className="max-w-full max-h-[80vh] rounded-xl border border-white/10 object-contain shadow-2xl select-none"
+                  />
                 );
               }
               return (

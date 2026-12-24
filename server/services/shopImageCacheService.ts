@@ -253,18 +253,19 @@ export function detectRasterImageContentType(buffer: Buffer): AllowedRasterMimeT
 }
 
 async function readResponseWithSizeLimit(response: Response, maxBytes: number): Promise<Buffer> {
+  const maxMbLabel = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
   const declaredLen = response.headers.get('content-length');
   if (declaredLen) {
     const parsedLen = Number(declaredLen);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
+      throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
     }
   }
 
   if (!response.body) {
     const arr = await response.arrayBuffer();
     if (arr.byteLength > maxBytes) {
-      throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
+      throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
     }
     return Buffer.from(arr);
   }
@@ -284,7 +285,7 @@ async function readResponseWithSizeLimit(response: Response, maxBytes: number): 
         } catch {
           // ignore cancel errors
         }
-        throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
+        throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
       }
       chunks.push(Buffer.from(value));
     }
@@ -294,9 +295,13 @@ async function readResponseWithSizeLimit(response: Response, maxBytes: number): 
 }
 
 /**
- * Downloads a remote image with SSRF checks, manual redirect validation, timeout, and size cap.
+ * Downloads a remote image/GIF/MP4 with SSRF checks, manual redirect validation, timeout, and size cap.
  */
-export async function fetchRemoteShopImage(rawUrl: string): Promise<DownloadedRemoteImage> {
+export async function fetchRemoteShopImage(
+  rawUrl: string,
+  options?: { maxBytes?: number }
+): Promise<DownloadedRemoteImage> {
+  const maxBytes = options?.maxBytes ?? MAX_IMAGE_BYTES;
   let currentUrl = (await assertSafeRemoteImageUrl(rawUrl)).toString();
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -310,7 +315,7 @@ export async function fetchRemoteShopImage(rawUrl: string): Promise<DownloadedRe
         redirect: 'manual',
         signal: controller.signal,
         headers: {
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,video/mp4,*/*;q=0.5',
           'User-Agent': 'WatchlistWheel-ShopImageCache/1.0',
         },
       });
@@ -342,7 +347,7 @@ export async function fetchRemoteShopImage(rawUrl: string): Promise<DownloadedRe
     }
 
     try {
-      const data = await readResponseWithSizeLimit(response, MAX_IMAGE_BYTES);
+      const data = await readResponseWithSizeLimit(response, maxBytes);
       clearTimeout(timer);
       return {
         data,
