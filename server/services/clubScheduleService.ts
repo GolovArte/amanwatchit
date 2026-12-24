@@ -1569,22 +1569,38 @@ export function deleteCalendarEvent(
 }
 
 const APPEARANCE_KEY = 'new_year_theme_enabled';
+const AUCTION_LAUNCH_EFFECT_KEY = 'auction_launch_effect';
+const VALID_AUCTION_LAUNCH_EFFECTS = new Set(['shatter', 'black_hole', 'clapperboard']);
+
+function parseAuctionLaunchEffect(raw: unknown): 'shatter' | 'black_hole' | 'clapperboard' {
+  if (raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard') {
+    return raw;
+  }
+  return 'black_hole';
+}
 
 export function getSiteAppearanceSettings(db: AppDatabase): SiteAppearanceSettingsDTO {
-  const row = db
-    .prepare('SELECT value, updated_by_username FROM site_settings WHERE key = ?')
-    .get(APPEARANCE_KEY) as { value: string; updated_by_username: string | null } | undefined;
+  const rows = db
+    .prepare(
+      'SELECT key, value, updated_by_username FROM site_settings WHERE key IN (?, ?)'
+    )
+    .all(APPEARANCE_KEY, AUCTION_LAUNCH_EFFECT_KEY) as Array<{
+    key: string;
+    value: string;
+    updated_by_username: string | null;
+  }>;
 
-  if (!row) {
-    return {
-      new_year_theme_enabled: true,
-      updated_by_username: null,
-    };
-  }
+  const map = new Map(rows.map((r) => [r.key, r]));
+  const themeRow = map.get(APPEARANCE_KEY);
+  const effectRow = map.get(AUCTION_LAUNCH_EFFECT_KEY);
 
   return {
-    new_year_theme_enabled: row.value !== 'false' && row.value !== '0',
-    updated_by_username: row.updated_by_username ?? null,
+    new_year_theme_enabled: themeRow
+      ? themeRow.value !== 'false' && themeRow.value !== '0'
+      : true,
+    auction_launch_effect: parseAuctionLaunchEffect(effectRow?.value),
+    updated_by_username:
+      effectRow?.updated_by_username ?? themeRow?.updated_by_username ?? null,
   };
 }
 
@@ -1592,14 +1608,38 @@ export function updateSiteAppearanceSettings(
   db: AppDatabase,
   actorUserId: number,
   actorUsername: string,
-  newYearThemeEnabled: unknown
+  payload: unknown
 ): SiteAppearanceSettingsDTO {
-  if (typeof newYearThemeEnabled !== 'boolean') {
+  const isLegacyBool = typeof payload === 'boolean';
+  const body =
+    isLegacyBool
+      ? { new_year_theme_enabled: payload }
+      : payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>)
+        : {};
+
+  const hasTheme = Object.prototype.hasOwnProperty.call(body, 'new_year_theme_enabled');
+  const hasEffect = Object.prototype.hasOwnProperty.call(body, 'auction_launch_effect');
+
+  if (!hasTheme && !hasEffect) {
+    throw new AppError(400, 'Не переданы параметры оформления для обновления.');
+  }
+  if (hasTheme && typeof body.new_year_theme_enabled !== 'boolean') {
     throw new AppError(400, 'Поле new_year_theme_enabled должно быть логическим значением.');
+  }
+  if (
+    hasEffect &&
+    (typeof body.auction_launch_effect !== 'string' ||
+      !VALID_AUCTION_LAUNCH_EFFECTS.has(body.auction_launch_effect))
+  ) {
+    throw new AppError(
+      400,
+      'Поле auction_launch_effect должно быть "shatter", "black_hole" или "clapperboard".'
+    );
   }
 
   const safeUsername = actorUsername.trim().slice(0, 64) || 'Admin';
-  db.prepare(
+  const upsert = db.prepare(
     `INSERT INTO site_settings (key, value, updated_by_user_id, updated_by_username, updated_at)
      VALUES (?, ?, ?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET
@@ -1607,10 +1647,24 @@ export function updateSiteAppearanceSettings(
        updated_by_user_id = excluded.updated_by_user_id,
        updated_by_username = excluded.updated_by_username,
        updated_at = datetime('now')`
-  ).run(APPEARANCE_KEY, newYearThemeEnabled ? 'true' : 'false', actorUserId, safeUsername);
+  );
 
-  return {
-    new_year_theme_enabled: newYearThemeEnabled,
-    updated_by_username: safeUsername,
-  };
+  if (hasTheme) {
+    upsert.run(
+      APPEARANCE_KEY,
+      body.new_year_theme_enabled ? 'true' : 'false',
+      actorUserId,
+      safeUsername
+    );
+  }
+  if (hasEffect) {
+    upsert.run(
+      AUCTION_LAUNCH_EFFECT_KEY,
+      body.auction_launch_effect as string,
+      actorUserId,
+      safeUsername
+    );
+  }
+
+  return getSiteAppearanceSettings(db);
 }

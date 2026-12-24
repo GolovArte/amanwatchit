@@ -53,7 +53,7 @@ function updatePostCommentsCount(
   postId: number,
   commentsCount: number
 ) {
-  queryClient.setQueryData<NewsPostDTO[]>(['news-posts'], (prev) =>
+  queryClient.setQueriesData<NewsPostDTO[]>({ queryKey: ['news-posts'] }, (prev) =>
     prev ? prev.map((p) => (p.id === postId ? { ...p, comments_count: commentsCount } : p)) : prev
   );
 }

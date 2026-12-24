@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
+import { useSiteTheme } from '../../hooks/useSiteTheme';
 import { useToast } from '../../components/Layout';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import {
@@ -32,6 +33,8 @@ import {
 } from '../../components/WheelCanvas';
 import { AuctionWheelModal } from '../../components/AuctionWheelModal';
 import { EliminationHistoryList } from '../../components/EliminationHistoryList';
+import { AuctionBlackHoleTransition } from '../../components/AuctionBlackHoleTransition';
+import { AuctionClapperboardTransition } from '../../components/AuctionClapperboardTransition';
 import {
   AuctionShatterTransition,
   type ShatterOrigin,
@@ -47,6 +50,7 @@ import {
   hasActivePremiumPrivileges,
   isCategoryAllowedInAuction,
   isFinalSpinResult,
+  type AuctionLaunchEffect,
   type AuctionType,
   type SpinStepResultDTO,
   type TitleCategory,
@@ -54,6 +58,7 @@ import {
 
 export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const { user, updateBalanceLocal } = useAuth();
+  const { auctionLaunchEffect } = useSiteTheme();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const canManageAuction = hasActivePremiumPrivileges(user);
@@ -66,6 +71,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const [isWheelAnimating, setIsWheelAnimating] = useState(false);
   const [isWheelModalOpen, setIsWheelModalOpen] = useState(false);
   const [shatterOrigin, setShatterOrigin] = useState<ShatterOrigin | null>(null);
+  const [isBlackHoleActive, setIsBlackHoleActive] = useState(false);
+  const [isClapperboardActive, setIsClapperboardActive] = useState(false);
+  const [modalRevealVariant, setModalRevealVariant] = useState<AuctionLaunchEffect>('black_hole');
   const [modalAuctionSnapshot, setModalAuctionSnapshot] = useState<{
     id: number;
     name: string;
@@ -280,6 +288,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
   const handleWinnerModalClose = () => {
     setShatterOrigin(null);
+    setIsBlackHoleActive(false);
+    setIsClapperboardActive(false);
     setIsWheelModalOpen(false);
     setActiveSpinResult(null);
     setModalAuctionSnapshot(null);
@@ -419,6 +429,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     !isWheelAnimating &&
     !isWheelModalOpen &&
     !shatterOrigin &&
+    !isBlackHoleActive &&
+    !isClapperboardActive &&
     !activeSpinResult;
 
   return (
@@ -1007,12 +1019,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           nextRoundNumber,
                           sectors: templateWheelSectors,
                         });
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        const hasPointerCoords = event.clientX > 0 || event.clientY > 0;
-                        setShatterOrigin({
-                          x: hasPointerCoords ? event.clientX : rect.left + rect.width / 2,
-                          y: hasPointerCoords ? event.clientY : rect.top + rect.height / 2,
-                        });
+                        setModalRevealVariant(auctionLaunchEffect);
+                        if (auctionLaunchEffect === 'black_hole') {
+                          setIsBlackHoleActive(true);
+                        } else if (auctionLaunchEffect === 'clapperboard') {
+                          setIsClapperboardActive(true);
+                        } else {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const hasPointerCoords = event.clientX > 0 || event.clientY > 0;
+                          setShatterOrigin({
+                            x: hasPointerCoords ? event.clientX : rect.left + rect.width / 2,
+                            y: hasPointerCoords ? event.clientY : rect.top + rect.height / 2,
+                          });
+                        }
                       }}
                       className="w-full sm:w-auto max-w-full inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
@@ -1360,6 +1379,21 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         onComplete={() => setShatterOrigin(null)}
       />
 
+      <AuctionBlackHoleTransition
+        active={isBlackHoleActive}
+        onRevealModal={() => setIsWheelModalOpen(true)}
+        onComplete={() => setIsBlackHoleActive(false)}
+      />
+
+      <AuctionClapperboardTransition
+        active={isClapperboardActive}
+        auctionNumber={modalAuctionSnapshot?.id ?? template?.id}
+        auctionName={modalAuctionSnapshot?.name ?? template?.name ?? 'Аукцион'}
+        roundNumber={modalAuctionSnapshot?.nextRoundNumber ?? nextRoundNumber}
+        onRevealModal={() => setIsWheelModalOpen(true)}
+        onComplete={() => setIsClapperboardActive(false)}
+      />
+
       <AuctionWheelModal
         isOpen={isWheelModalOpen}
         auctionName={modalAuctionSnapshot?.name ?? template?.name ?? 'Аукцион'}
@@ -1372,6 +1406,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         isWheelAnimating={isWheelAnimating}
         spinDurationSec={effectiveSpinDurationSec}
         spinDurationDraft={spinDurationDraft}
+        revealVariant={modalRevealVariant}
         onSpinDurationDraftChange={setSpinDurationDraft}
         onSpinDurationBlur={() => {
           const clamped = clampSpinDurationSec(

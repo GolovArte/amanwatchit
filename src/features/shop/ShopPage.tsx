@@ -446,6 +446,12 @@ function PassiveBonusBar({
     return null;
   }
 
+  const blockedByMissingPrevVisit =
+    !status.claimed_today &&
+    status.total_daily_bonus > 0 &&
+    status.require_previous_day_visit === true &&
+    status.visited_previous_day === false;
+
   return (
     <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div className="min-w-0 space-y-1">
@@ -488,6 +494,11 @@ function PassiveBonusBar({
             </p>
           )
         )}
+        {blockedByMissingPrevVisit && !readOnly && (
+          <p className="text-xs text-[#D4A853]/90 leading-relaxed">
+            Сегодня бонус не начислен: не было захода на сайт вчера. Ваш сегодняшний визит уже учтён — завтра бонус начислится.
+          </p>
+        )}
       </div>
 
       <div className="shrink-0">
@@ -501,6 +512,10 @@ function PassiveBonusBar({
                   +{status.claimed_amount_today.toLocaleString('ru-RU')} Е
                 </strong>
               </span>
+            </span>
+          ) : blockedByMissingPrevVisit ? (
+            <span className="text-xs text-[#D4A853]/85 whitespace-nowrap">
+              Не заходил вчера · бонус не начислен
             </span>
           ) : status.total_daily_bonus > 0 ? (
             <span className="text-xs text-[#9A968E] whitespace-nowrap">
@@ -517,10 +532,14 @@ function PassiveBonusBar({
               </strong>
             </span>
           </span>
+        ) : blockedByMissingPrevVisit ? (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium text-[#D4A853] whitespace-nowrap">
+            Нужен был вход вчера
+          </span>
         ) : (
           <button
             type="button"
-            disabled={isClaiming || status.total_daily_bonus <= 0}
+            disabled={isClaiming || status.total_daily_bonus <= 0 || status.can_claim_today === false}
             onClick={onClaim}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-50 text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
           >
@@ -1588,6 +1607,15 @@ export function ShopPage() {
       invalidateShopState();
       if (res.granted) {
         notify(`Пассивный ежедневный бонус получен: +${res.amount} Е.`, 'success');
+      } else if (
+        res.status.require_previous_day_visit &&
+        !res.status.visited_previous_day &&
+        !res.status.claimed_today
+      ) {
+        notify(
+          'Пассивный бонус недоступен: для начисления нужно было зайти на сайт вчера.',
+          'info'
+        );
       } else {
         notify('Пассивный бонус за сегодня уже получен.', 'info');
       }

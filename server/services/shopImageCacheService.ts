@@ -3,6 +3,7 @@ import dns from 'dns/promises';
 import net from 'net';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
+import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
 
 export const CACHED_SHOP_IMAGE_PREFIX = '/api/v1/shop/images/';
 const VALID_IMAGE_ID_RE = /^[a-f0-9]{32,64}$/;
@@ -434,20 +435,13 @@ export async function resolveAndCacheShopImageUrl(
     throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
   }
 
-  const detectedMime = detectRasterImageContentType(buffer);
-  if (!detectedMime) {
-    throw new AppError(
-      400,
-      'Файл по ссылке не является поддерживаемым изображением (поддерживаются PNG, JPEG, WebP, GIF, AVIF).'
-    );
-  }
-
-  const hashId = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+  const optimized = await optimizeRasterImageToWebp(buffer);
+  const hashId = crypto.createHash('sha256').update(optimized.data).digest('hex').slice(0, 32);
 
   db.prepare(
-    `INSERT OR IGNORE INTO shop_cached_images (id, source_url, content_type, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(hashId, normalizedUrl, detectedMime, buffer, buffer.length);
+    `INSERT OR IGNORE INTO shop_cached_images (id, source_url, content_type, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, 1)`
+  ).run(hashId, normalizedUrl, optimized.contentType, optimized.data, optimized.sizeBytes);
 
   return `${CACHED_SHOP_IMAGE_PREFIX}${hashId}`;
 }
@@ -460,13 +454,13 @@ export interface UploadedShopImageResult {
 }
 
 /**
- * Validates and stores a direct raster image upload (from disk or clipboard)
+ * Validates, optimizes to WebP, and stores a direct raster image upload (from disk or clipboard)
  * into `shop_cached_images`, returning its canonical `/api/v1/shop/images/<id>` URL.
  */
-export function saveUploadedShopImage(
+export async function saveUploadedShopImage(
   db: AppDatabase,
   rawBuffer: Buffer
-): UploadedShopImageResult {
+): Promise<UploadedShopImageResult> {
   if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
     throw new AppError(400, 'Файл изображения пустой.');
   }
@@ -474,26 +468,19 @@ export function saveUploadedShopImage(
     throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
   }
 
-  const detectedMime = detectRasterImageContentType(rawBuffer);
-  if (!detectedMime) {
-    throw new AppError(
-      400,
-      'Поддерживаются только растровые изображения PNG, JPEG, WebP, GIF или AVIF.'
-    );
-  }
-
-  const hashId = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 32);
+  const optimized = await optimizeRasterImageToWebp(rawBuffer);
+  const hashId = crypto.createHash('sha256').update(optimized.data).digest('hex').slice(0, 32);
 
   db.prepare(
-    `INSERT OR IGNORE INTO shop_cached_images (id, source_url, content_type, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(hashId, `upload://${hashId}`, detectedMime, rawBuffer, rawBuffer.length);
+    `INSERT OR IGNORE INTO shop_cached_images (id, source_url, content_type, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, 1)`
+  ).run(hashId, `upload://${hashId}`, optimized.contentType, optimized.data, optimized.sizeBytes);
 
   return {
     id: hashId,
     url: `${CACHED_SHOP_IMAGE_PREFIX}${hashId}`,
-    content_type: detectedMime,
-    size_bytes: rawBuffer.length,
+    content_type: optimized.contentType,
+    size_bytes: optimized.sizeBytes,
   };
 }
 

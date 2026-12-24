@@ -223,71 +223,82 @@ export function AdminEldoriaFatiguePanel() {
 
   return (
     <section
-      className="bg-[#141418] border border-white/[0.08] rounded-xl p-5 space-y-5"
+      className="bg-[#141419] border border-white/[0.08] rounded-xl overflow-hidden divide-y divide-white/[0.06]"
       aria-label="Настройки усталости и сна в Элдории"
     >
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-        <div className="space-y-1">
+      <div className="px-4 py-2.5 bg-[#0F0F14] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <div className="flex items-center gap-2">
-            <BatteryCharging className="w-5 h-5 text-[#D4A853]" />
-            <h2 className="text-lg font-bold text-[#F5F3EE]">
-              Усталость и сон персонажей в Элдории
+            <BatteryCharging className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+              Усталость и сон
             </h2>
           </div>
-          <p className="text-xs text-[#9A968E] leading-relaxed max-w-2xl">
-            Управляйте базовым запасом усталости героев, расходом на каждое действие и реальной
-            длительностью сна в мирных городах. Предметы экипировки, талисманы и зелья дополнительно
-            увеличивают запас или восстанавливают силы.
-          </p>
-        </div>
-
-        {currentData?.updated_by_username && (
-          <div className="text-[11px] text-[#9A968E] bg-[#0B0B0E] border border-white/[0.07] rounded-lg px-3 py-2 shrink-0">
-            <div>
-              Обновил:{' '}
-              <span className="text-[#F5F3EE] font-medium">{currentData.updated_by_username}</span>
-            </div>
-            {currentData.updated_at && (
-              <div className="font-mono tabular-nums text-[10px] text-[#9A968E]/80 mt-0.5">
-                {new Date(
+          {currentData?.updated_by_username && (
+            <span className="text-[10px] text-[#6E6A63]">
+              Изм.: {currentData.updated_by_username}
+              {currentData.updated_at &&
+                ` · ${new Date(
                   currentData.updated_at.includes('T')
                     ? currentData.updated_at
                     : `${currentData.updated_at.replace(' ', 'T')}Z`
                 ).toLocaleString('ru-RU', {
                   day: '2-digit',
                   month: '2-digit',
-                  year: 'numeric',
                   hour: '2-digit',
                   minute: '2-digit',
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                })}`}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleResetDefaults}
+            disabled={saveMutation.isPending || settingsQuery.isLoading}
+            title="Подставить по умолчанию (100 / 8 ч / +2 до 50%)"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-medium bg-[#0B0B0E] border border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2] transition-colors cursor-pointer disabled:opacity-45"
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span>По умолчанию</span>
+          </button>
+
+          <button
+            type="submit"
+            form="eldoria-fatigue-form"
+            disabled={saveMutation.isPending || !isDirty || settingsQuery.isLoading}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold bg-[#D4A853] text-[#0B0B0E] hover:bg-[#e1b866] transition-colors cursor-pointer disabled:bg-white/[0.06] disabled:text-[#6E6A63] disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <Save className="w-3 h-3 shrink-0" />
+            <span>{saveMutation.isPending ? '...' : 'Сохранить'}</span>
+          </button>
+        </div>
       </div>
 
       {settingsQuery.isLoading ? (
-        <div className="text-xs text-[#9A968E] py-6">Загрузка настроек усталости…</div>
+        <div className="px-4 py-3 text-xs text-[#9A968E]">Загрузка настроек усталости…</div>
       ) : settingsQuery.isError ? (
-        <div className="text-xs text-rose-400 py-4">
+        <div className="px-4 py-3 text-xs text-rose-400">
           Не удалось загрузить настройки усталости. Попробуйте обновить страницу.
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Base fatigue + Sleep duration row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="bg-[#0B0B0E] border border-white/[0.07] rounded-lg p-4 space-y-2.5">
+        <form
+          id="eldoria-fatigue-form"
+          onSubmit={handleSubmit}
+          className="divide-y divide-white/[0.06]"
+        >
+          {/* Row 1: Base fatigue | Sleep duration | Idle recovery */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.06]">
+            <div className="lg:col-span-3 px-4 py-2.5 space-y-1.5">
               <label
                 htmlFor="eldoria-base-fatigue"
-                className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4A853]"
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]"
               >
-                <BatteryCharging className="w-4 h-4" />
-                Начальный запас усталости
+                <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Базовый запас</span>
               </label>
-              <p className="text-[11px] text-[#9A968E]">
-                Базовый максимум усталости героя без учёта экипировки, талисманов и временных бафов (от 10 до 1000).
-              </p>
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex items-center gap-2">
                 <input
                   id="eldoria-base-fatigue"
                   type="number"
@@ -296,29 +307,26 @@ export function AdminEldoriaFatiguePanel() {
                   step={1}
                   value={draft.base_fatigue}
                   onChange={(e) => setDraft((prev) => ({ ...prev, base_fatigue: e.target.value }))}
-                  className="w-32 bg-[#141418] border border-white/[0.12] rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  className="w-24 h-8 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-2.5 text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
                 />
-                <span className="text-xs text-[#9A968E]">ед. усталости</span>
+                <span className="text-[11px] text-[#9A968E]">ед. (10–1000)</span>
               </div>
             </div>
 
-            <div className="bg-[#0B0B0E] border border-white/[0.07] rounded-lg p-4 space-y-2.5">
+            <div className="lg:col-span-5 px-4 py-2.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
-                  <Moon className="w-4 h-4" />
-                  Длительность сна в городе (реальное время)
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                  <Moon className="w-3.5 h-3.5 shrink-0" />
+                  <span>Сон в городе</span>
                 </span>
                 {Number.isFinite(computedSleepMinutes) && computedSleepMinutes > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded px-2 py-0.5">
+                  <span className="text-[10px] font-mono tabular-nums text-sky-200 bg-sky-500/10 border border-sky-500/25 rounded px-1.5 py-0.5">
                     {formatMinutesLabel(computedSleepMinutes)}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#9A968E]">
-                Сколько реального времени герой спит в городе, чтобы полностью восстановить силы и здоровье (по умолчанию 8 часов).
-              </p>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <input
                     id="eldoria-sleep-hours"
                     type="number"
@@ -327,13 +335,13 @@ export function AdminEldoriaFatiguePanel() {
                     step={1}
                     value={draft.sleep_hours}
                     onChange={(e) => setDraft((prev) => ({ ...prev, sleep_hours: e.target.value }))}
-                    className="w-20 bg-[#141418] border border-white/[0.12] rounded-lg px-2.5 py-2 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                    className="w-14 h-8 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-2 text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
                   />
-                  <label htmlFor="eldoria-sleep-hours" className="text-xs text-[#9A968E]">
+                  <label htmlFor="eldoria-sleep-hours" className="text-[11px] text-[#9A968E]">
                     ч
                   </label>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <input
                     id="eldoria-sleep-minutes"
                     type="number"
@@ -344,13 +352,13 @@ export function AdminEldoriaFatiguePanel() {
                     onChange={(e) =>
                       setDraft((prev) => ({ ...prev, sleep_minutes: e.target.value }))
                     }
-                    className="w-20 bg-[#141418] border border-white/[0.12] rounded-lg px-2.5 py-2 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                    className="w-14 h-8 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-2 text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
                   />
-                  <label htmlFor="eldoria-sleep-minutes" className="text-xs text-[#9A968E]">
-                    мин
+                  <label htmlFor="eldoria-sleep-minutes" className="text-[11px] text-[#9A968E]">
+                    м
                   </label>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
                   {SLEEP_PRESETS.map((preset) => {
                     const active = computedSleepMinutes === preset.minutes;
                     return (
@@ -358,10 +366,10 @@ export function AdminEldoriaFatiguePanel() {
                         key={preset.minutes}
                         type="button"
                         onClick={() => handleApplyPreset(preset.minutes)}
-                        className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                        className={`px-1.5 py-1 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
                           active
                             ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                            : 'bg-[#141418] border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2]'
+                            : 'bg-[#0B0B0E] border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2]'
                         }`}
                       >
                         {preset.label}
@@ -371,23 +379,107 @@ export function AdminEldoriaFatiguePanel() {
                 </div>
               </div>
             </div>
+
+            <div className="lg:col-span-4 px-4 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
+                  <span>Простой</span>
+                </span>
+                {(() => {
+                  const baseVal = Number(draft.base_fatigue);
+                  const capPct = Number(draft.idle_recovery_cap_pct);
+                  const perTick = Number(draft.idle_recovery_per_tick);
+                  if (
+                    Number.isFinite(baseVal) &&
+                    baseVal > 0 &&
+                    Number.isFinite(capPct) &&
+                    capPct >= 0 &&
+                    capPct <= 100
+                  ) {
+                    const floorPct = Math.max(0, 100 - capPct);
+                    const floorUnits = Math.floor((baseVal * floorPct) / 100);
+                    return (
+                      <span className="text-[10px] font-mono tabular-nums text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded px-1.5 py-0.5 truncate">
+                        {perTick > 0 && capPct > 0
+                          ? `−${perTick}/ход · до ${floorUnits} (${floorPct}%)`
+                          : 'Выкл'}
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="flex items-center gap-1">
+                  <input
+                    id="eldoria-idle-recovery-tick"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    aria-label="Снятие усталости за ход простоя"
+                    value={draft.idle_recovery_per_tick}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, idle_recovery_per_tick: e.target.value }))
+                    }
+                    className="w-14 h-8 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-2 text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  />
+                  <span className="text-[11px] text-[#9A968E]">/ход</span>
+                </label>
+                <label className="flex items-center gap-1">
+                  <input
+                    id="eldoria-idle-recovery-cap"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    aria-label="Доля шкалы, снимаемая простоем"
+                    value={draft.idle_recovery_cap_pct}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, idle_recovery_cap_pct: e.target.value }))
+                    }
+                    className="w-14 h-8 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-2 text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  />
+                  <span className="text-[11px] text-[#9A968E]">%</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  {RECOVERY_CAP_PRESETS.map((pct) => {
+                    const active = Number(draft.idle_recovery_cap_pct) === pct;
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({ ...prev, idle_recovery_cap_pct: String(pct) }))
+                        }
+                        className={`px-1.5 py-1 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                            : 'bg-[#0B0B0E] border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2]'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
 
-          {/* Action costs grid */}
-          <div className="bg-[#0B0B0E] border border-white/[0.07] rounded-lg p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
-              <Clock className="w-4 h-4 text-[#D4A853]" />
-              Расход усталости на действия (0–200)
+          {/* Row 2: Action costs inline */}
+          <div className="px-4 py-2.5 flex flex-col md:flex-row md:items-center gap-2.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9A968E] shrink-0 md:w-36">
+              <Clock className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+              <span>Расход (0–200)</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-cost-dialogue"
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#F5F3EE]"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
-                  Разговор с NPC
-                </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1">
+              <label className="flex items-center justify-between gap-2 bg-[#0B0B0E] border border-white/[0.08] rounded-lg px-2.5 h-8">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#D4D0C8] truncate">
+                  <MessageSquare className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>Диалог</span>
+                </span>
                 <input
                   id="eldoria-cost-dialogue"
                   type="number"
@@ -396,19 +488,15 @@ export function AdminEldoriaFatiguePanel() {
                   step={1}
                   value={draft.dialogue_cost}
                   onChange={(e) => setDraft((prev) => ({ ...prev, dialogue_cost: e.target.value }))}
-                  className="w-full bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  className="w-14 bg-transparent text-right text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none"
                 />
-                <div className="text-[11px] text-[#9A968E]">За начало беседы</div>
-              </div>
+              </label>
 
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-cost-quest"
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#F5F3EE]"
-                >
-                  <ScrollText className="w-3.5 h-3.5 text-emerald-400" />
-                  Выполнение задания
-                </label>
+              <label className="flex items-center justify-between gap-2 bg-[#0B0B0E] border border-white/[0.08] rounded-lg px-2.5 h-8">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#D4D0C8] truncate">
+                  <ScrollText className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>Квест</span>
+                </span>
                 <input
                   id="eldoria-cost-quest"
                   type="number"
@@ -417,19 +505,15 @@ export function AdminEldoriaFatiguePanel() {
                   step={1}
                   value={draft.quest_cost}
                   onChange={(e) => setDraft((prev) => ({ ...prev, quest_cost: e.target.value }))}
-                  className="w-full bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  className="w-14 bg-transparent text-right text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none"
                 />
-                <div className="text-[11px] text-[#9A968E]">За выбор и завершение этапа</div>
-              </div>
+              </label>
 
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-cost-battle"
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#F5F3EE]"
-                >
-                  <Swords className="w-3.5 h-3.5 text-rose-400" />
-                  Битва
-                </label>
+              <label className="flex items-center justify-between gap-2 bg-[#0B0B0E] border border-white/[0.08] rounded-lg px-2.5 h-8">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#D4D0C8] truncate">
+                  <Swords className="w-3 h-3 text-rose-400 shrink-0" />
+                  <span>Битва</span>
+                </span>
                 <input
                   id="eldoria-cost-battle"
                   type="number"
@@ -438,19 +522,15 @@ export function AdminEldoriaFatiguePanel() {
                   step={1}
                   value={draft.battle_cost}
                   onChange={(e) => setDraft((prev) => ({ ...prev, battle_cost: e.target.value }))}
-                  className="w-full bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  className="w-14 bg-transparent text-right text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none"
                 />
-                <div className="text-[11px] text-[#9A968E]">За каждый начатый бой</div>
-              </div>
+              </label>
 
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-cost-trade"
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#F5F3EE]"
-                >
-                  <Coins className="w-3.5 h-3.5 text-[#D4A853]" />
-                  Торговля
-                </label>
+              <label className="flex items-center justify-between gap-2 bg-[#0B0B0E] border border-white/[0.08] rounded-lg px-2.5 h-8">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#D4D0C8] truncate">
+                  <Coins className="w-3 h-3 text-[#D4A853] shrink-0" />
+                  <span>Торг</span>
+                </span>
                 <input
                   id="eldoria-cost-trade"
                   type="number"
@@ -459,144 +539,10 @@ export function AdminEldoriaFatiguePanel() {
                   step={1}
                   value={draft.trade_cost}
                   onChange={(e) => setDraft((prev) => ({ ...prev, trade_cost: e.target.value }))}
-                  className="w-full bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
+                  className="w-14 bg-transparent text-right text-xs font-mono tabular-nums text-[#F5F3EE] focus:outline-none"
                 />
-                <div className="text-[11px] text-[#9A968E]">За покупку или продажу</div>
-              </div>
+              </label>
             </div>
-          </div>
-
-          {/* Passive idle fatigue recovery section */}
-          <div className="bg-[#0B0B0E] border border-white/[0.07] rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                <BatteryCharging className="w-4 h-4" />
-                Снятие усталости при простое
-              </div>
-              {(() => {
-                const baseVal = Number(draft.base_fatigue);
-                const capPct = Number(draft.idle_recovery_cap_pct);
-                const perTick = Number(draft.idle_recovery_per_tick);
-                if (
-                  Number.isFinite(baseVal) &&
-                  baseVal > 0 &&
-                  Number.isFinite(capPct) &&
-                  capPct >= 0 &&
-                  capPct <= 100
-                ) {
-                  const floorPct = Math.max(0, 100 - capPct);
-                  const floorUnits = Math.floor((baseVal * floorPct) / 100);
-                  return (
-                    <span className="text-[11px] font-mono tabular-nums text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded px-2 py-0.5">
-                      {perTick > 0 && capPct > 0
-                        ? `−${perTick}/ход · до ${floorUnits} из ${baseVal} ед. (${floorPct}%)`
-                        : 'Отключено'}
-                    </span>
-                  );
-                }
-                return null;
-              })()}
-            </div>
-            <p className="text-[11px] text-[#9A968E] leading-relaxed">
-              Усталость копится от 0 до максимума. Когда персонаж стоит без дела в мирной локации
-              (не сражается и не спит), каждый ход его усталость снижается до нижнего порога.
-              Для полного сброса усталости до 0 нужен сон (можно проснуться в любой момент) или
-              припасы.
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-idle-recovery-tick"
-                  className="block text-xs font-medium text-[#F5F3EE]"
-                >
-                  Снятие усталости за ход простоя (0–100)
-                </label>
-                <div className="flex items-center gap-2.5">
-                  <input
-                    id="eldoria-idle-recovery-tick"
-                    type="number"
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={draft.idle_recovery_per_tick}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, idle_recovery_per_tick: e.target.value }))
-                    }
-                    className="w-28 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
-                  />
-                  <span className="text-xs text-[#9A968E]">ед. усталости за ход (0 = выкл.)</span>
-                </div>
-              </div>
-
-              <div className="bg-[#141418] border border-white/[0.07] rounded-lg p-3 space-y-2">
-                <label
-                  htmlFor="eldoria-idle-recovery-cap"
-                  className="block text-xs font-medium text-[#F5F3EE]"
-                >
-                  Доля шкалы, снимаемая простоем (0–100%)
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      id="eldoria-idle-recovery-cap"
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={draft.idle_recovery_cap_pct}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, idle_recovery_cap_pct: e.target.value }))
-                      }
-                      className="w-24 bg-[#0B0B0E] border border-white/[0.12] rounded-lg px-3 py-1.5 text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]"
-                    />
-                    <span className="text-xs text-[#9A968E]">%</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {RECOVERY_CAP_PRESETS.map((pct) => {
-                      const active = Number(draft.idle_recovery_cap_pct) === pct;
-                      return (
-                        <button
-                          key={pct}
-                          type="button"
-                          onClick={() =>
-                            setDraft((prev) => ({ ...prev, idle_recovery_cap_pct: String(pct) }))
-                          }
-                          className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                              : 'bg-[#0B0B0E] border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2]'
-                          }`}
-                        >
-                          {pct}%
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button
-              type="button"
-              onClick={handleResetDefaults}
-              disabled={saveMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0B0E] border border-white/[0.1] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/[0.2] transition-colors disabled:opacity-50"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Подставить по умолчанию (100 / 8 ч / +2 до 50%)
-            </button>
-
-            <button
-              type="submit"
-              disabled={saveMutation.isPending || !isDirty}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#D4A853] text-[#0B0B0E] hover:bg-[#e1b866] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {saveMutation.isPending ? 'Сохранение…' : 'Сохранить настройки усталости'}
-            </button>
           </div>
         </form>
       )}

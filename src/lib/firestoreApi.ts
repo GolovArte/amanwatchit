@@ -4398,21 +4398,36 @@ export const firestoreApi = {
 
   async getSiteAppearanceSettings(): Promise<SiteAppearanceSettingsDTO> {
     if (!auth.currentUser) {
-      return { new_year_theme_enabled: true, updated_by_username: null };
+      return {
+        new_year_theme_enabled: true,
+        auction_launch_effect: 'black_hole',
+        updated_by_username: null,
+      };
     }
     const ref = doc(db, 'site_settings', 'appearance');
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
-        return { new_year_theme_enabled: true, updated_by_username: null };
+        return {
+          new_year_theme_enabled: true,
+          auction_launch_effect: 'black_hole',
+          updated_by_username: null,
+        };
       }
       const data = snap.data() as {
         new_year_theme_enabled?: unknown;
+        auction_launch_effect?: unknown;
         updated_by_username?: unknown;
       };
       return {
         new_year_theme_enabled:
           typeof data.new_year_theme_enabled === 'boolean' ? data.new_year_theme_enabled : true,
+        auction_launch_effect:
+          data.auction_launch_effect === 'shatter' ||
+          data.auction_launch_effect === 'black_hole' ||
+          data.auction_launch_effect === 'clapperboard'
+            ? data.auction_launch_effect
+            : 'black_hole',
         updated_by_username:
           typeof data.updated_by_username === 'string' ? data.updated_by_username : null,
       };
@@ -4432,16 +4447,27 @@ export const firestoreApi = {
       ref,
       (snap) => {
         if (!snap.exists()) {
-          onChange({ new_year_theme_enabled: true, updated_by_username: null });
+          onChange({
+            new_year_theme_enabled: true,
+            auction_launch_effect: 'black_hole',
+            updated_by_username: null,
+          });
           return;
         }
         const data = snap.data() as {
           new_year_theme_enabled?: unknown;
+          auction_launch_effect?: unknown;
           updated_by_username?: unknown;
         };
         onChange({
           new_year_theme_enabled:
             typeof data.new_year_theme_enabled === 'boolean' ? data.new_year_theme_enabled : true,
+          auction_launch_effect:
+            data.auction_launch_effect === 'shatter' ||
+            data.auction_launch_effect === 'black_hole' ||
+            data.auction_launch_effect === 'clapperboard'
+              ? data.auction_launch_effect
+              : 'black_hole',
           updated_by_username:
             typeof data.updated_by_username === 'string' ? data.updated_by_username : null,
         });
@@ -4456,28 +4482,62 @@ export const firestoreApi = {
   },
 
   async updateSiteAppearanceSettings(
-    newYearThemeEnabled: boolean
+    payload:
+      | boolean
+      | {
+          new_year_theme_enabled?: boolean;
+          auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard';
+        }
   ): Promise<SiteAppearanceSettingsDTO> {
     const fbUser = requireFirebaseUser();
     const { data: me } = await getCurrentMemberRecord();
     assertAdmin(me);
 
-    const enabled = Boolean(newYearThemeEnabled);
+    const updates: Record<string, unknown> =
+      typeof payload === 'boolean' ? { new_year_theme_enabled: payload } : { ...payload };
     const ref = doc(db, 'site_settings', 'appearance');
     const safeUsername = me.username.trim().slice(0, 64) || 'Admin';
 
+    let finalTheme = true;
+    let finalEffect: 'shatter' | 'black_hole' | 'clapperboard' = 'black_hole';
+
     try {
       const existingSnap = await getDoc(ref);
+      const existingData = existingSnap.exists()
+        ? (existingSnap.data() as {
+            new_year_theme_enabled?: unknown;
+            auction_launch_effect?: unknown;
+          })
+        : {};
+      finalTheme =
+        typeof updates.new_year_theme_enabled === 'boolean'
+          ? updates.new_year_theme_enabled
+          : typeof existingData.new_year_theme_enabled === 'boolean'
+            ? existingData.new_year_theme_enabled
+            : true;
+      finalEffect =
+        updates.auction_launch_effect === 'shatter' ||
+        updates.auction_launch_effect === 'black_hole' ||
+        updates.auction_launch_effect === 'clapperboard'
+          ? updates.auction_launch_effect
+          : existingData.auction_launch_effect === 'shatter' ||
+              existingData.auction_launch_effect === 'black_hole' ||
+              existingData.auction_launch_effect === 'clapperboard'
+            ? existingData.auction_launch_effect
+            : 'black_hole';
+
       if (existingSnap.exists()) {
         await updateDoc(ref, {
-          new_year_theme_enabled: enabled,
+          new_year_theme_enabled: finalTheme,
+          auction_launch_effect: finalEffect,
           updated_by_uid: fbUser.uid,
           updated_by_username: safeUsername,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(ref, {
-          new_year_theme_enabled: enabled,
+          new_year_theme_enabled: finalTheme,
+          auction_launch_effect: finalEffect,
           updated_by_uid: fbUser.uid,
           updated_by_username: safeUsername,
           createdAt: serverTimestamp(),
@@ -4489,7 +4549,8 @@ export const firestoreApi = {
     }
 
     return {
-      new_year_theme_enabled: enabled,
+      new_year_theme_enabled: finalTheme,
+      auction_launch_effect: finalEffect,
       updated_by_username: safeUsername,
     };
   },

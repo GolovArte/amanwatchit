@@ -14,11 +14,11 @@ import type {
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 import {
-  detectRasterImageContentType,
   fetchRemoteShopImage,
   type AllowedRasterMimeType,
   type ShopImageFetcher,
 } from './shopImageCacheService.ts';
+import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
 
 export const NEWS_IMAGE_PREFIX = '/api/v1/news/images/';
 export const DEFAULT_MAX_NEWS_IMAGES_PER_POST = 4;
@@ -46,6 +46,7 @@ interface NewsPostRow {
   title: string;
   body: string;
   image_urls_json: string;
+  censored_image_urls_json?: string;
   is_pinned: number;
   likes_count: number;
   liked_by_me: number;
@@ -239,6 +240,12 @@ function loadViewerUsernamesByPostIds(
 }
 
 function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPostDTO {
+  const imageUrls = parseImageUrlsJson(row.image_urls_json);
+  const imageUrlSet = new Set(imageUrls);
+  const censoredImageUrls = row.censored_image_urls_json
+    ? parseImageUrlsJson(row.censored_image_urls_json).filter((u) => imageUrlSet.has(u))
+    : [];
+
   return {
     id: row.id,
     author_id: row.author_id,
@@ -246,7 +253,8 @@ function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPo
     author_role: row.author_role,
     title: row.title,
     body: row.body,
-    image_urls: parseImageUrlsJson(row.image_urls_json),
+    image_urls: imageUrls,
+    censored_image_urls: censoredImageUrls,
     is_pinned: Boolean(row.is_pinned),
     likes_count: Number(row.likes_count) || 0,
     liked_by_me: Boolean(row.liked_by_me),
@@ -258,6 +266,32 @@ function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPo
   };
 }
 
+function validateCensoredImageUrls(rawCensored: unknown, allowedImageUrls: string[]): string[] {
+  if (rawCensored === undefined || rawCensored === null) {
+    return [];
+  }
+  if (!Array.isArray(rawCensored)) {
+    throw new AppError(400, 'Список скрытых изображений должен быть массивом.');
+  }
+  const allowedSet = new Set(allowedImageUrls);
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawCensored) {
+    if (typeof item !== 'string') {
+      throw new AppError(400, 'Некорректная ссылка на скрытое изображение.');
+    }
+    const trimmed = item.trim();
+    if (!allowedSet.has(trimmed)) {
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
 function getNewsPostRowById(
   db: AppDatabase,
   postId: number,
@@ -266,7 +300,7 @@ function getNewsPostRowById(
   return db
     .prepare(
       `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
-              p.title, p.body, p.image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+              p.title, p.body, p.image_urls_json, p.censored_image_urls_json, p.is_pinned, p.created_at, p.updated_at,
               (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
               (SELECT COUNT(*) FROM news_post_comments c WHERE c.post_id = p.id) AS comments_count,
               CASE
@@ -366,11 +400,11 @@ function validatePostFields(
   return { title, body, imageUrls };
 }
 
-export function saveUploadedNewsImage(
+export async function saveUploadedNewsImage(
   db: AppDatabase,
   user: UserDTO,
   rawBuffer: Buffer
-): NewsImageUploadResponseDTO {
+): Promise<NewsImageUploadResponseDTO> {
   if (!canUserPublishNews(user)) {
     throw new AppError(403, 'У вас нет прав на публикацию новостей и загрузку изображений.');
   }
@@ -384,27 +418,20 @@ export function saveUploadedNewsImage(
     throw new AppError(400, 'Изображение слишком большое (максимум 5 МБ).');
   }
 
-  const contentType = detectRasterImageContentType(rawBuffer);
-  if (!contentType) {
-    throw new AppError(
-      400,
-      'Поддерживаются только растровые изображения PNG, JPEG, WebP, GIF или AVIF.'
-    );
-  }
-
-  const id = crypto.createHash('sha256').update(rawBuffer).digest('hex');
+  const optimized = await optimizeRasterImageToWebp(rawBuffer);
+  const id = crypto.createHash('sha256').update(optimized.data).digest('hex');
 
   db.prepare(
-    `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, 1)
      ON CONFLICT(id) DO NOTHING`
-  ).run(id, user.id, contentType, rawBuffer, rawBuffer.length);
+  ).run(id, user.id, optimized.contentType, optimized.data, optimized.sizeBytes);
 
   return {
     id,
     url: `${NEWS_IMAGE_PREFIX}${id}`,
-    content_type: contentType,
-    size_bytes: rawBuffer.length,
+    content_type: optimized.contentType,
+    size_bytes: optimized.sizeBytes,
   };
 }
 
@@ -447,16 +474,23 @@ export function getNewsImageById(db: AppDatabase, imageId: string): StoredNewsIm
   return row;
 }
 
+export function countNewsPosts(db: AppDatabase): number {
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM news_posts').get() as
+    | { cnt: number }
+    | undefined;
+  return Number(row?.cnt) || 0;
+}
+
 export function listNewsPosts(
   db: AppDatabase,
   limit = 100,
   viewerUserId: number | null = null
 ): NewsPostDTO[] {
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
   const rows = db
     .prepare(
       `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
-              p.title, p.body, p.image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+              p.title, p.body, p.image_urls_json, p.censored_image_urls_json, p.is_pinned, p.created_at, p.updated_at,
               (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
               (SELECT COUNT(*) FROM news_post_comments c WHERE c.post_id = p.id) AS comments_count,
               CASE
@@ -482,21 +516,35 @@ export function listNewsPosts(
 export function createNewsPost(
   db: AppDatabase,
   actor: UserDTO,
-  input: { title?: unknown; body?: unknown; image_urls?: unknown; is_pinned?: unknown }
+  input: {
+    title?: unknown;
+    body?: unknown;
+    image_urls?: unknown;
+    censored_image_urls?: unknown;
+    is_pinned?: unknown;
+  }
 ): NewsPostDTO {
   if (!canUserPublishNews(actor)) {
     throw new AppError(403, 'Публиковать новости могут только администратор и избранные авторы.');
   }
 
   const { title, body, imageUrls } = validatePostFields(db, input);
+  const censoredImageUrls = validateCensoredImageUrls(input.censored_image_urls, imageUrls);
   const isPinned = actor.role === 'admin' && input.is_pinned === true ? 1 : 0;
 
   const result = db
     .prepare(
-      `INSERT INTO news_posts (author_id, title, body, image_urls_json, is_pinned)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO news_posts (author_id, title, body, image_urls_json, censored_image_urls_json, is_pinned)
+       VALUES (?, ?, ?, ?, ?, ?)`
     )
-    .run(actor.id, title, body, JSON.stringify(imageUrls), isPinned);
+    .run(
+      actor.id,
+      title,
+      body,
+      JSON.stringify(imageUrls),
+      JSON.stringify(censoredImageUrls),
+      isPinned
+    );
 
   const createdId = Number(result.lastInsertRowid);
   // Author has inherently seen their own newly published post
@@ -517,7 +565,13 @@ export function updateNewsPost(
   db: AppDatabase,
   actor: UserDTO,
   postId: number,
-  input: { title?: unknown; body?: unknown; image_urls?: unknown; is_pinned?: unknown }
+  input: {
+    title?: unknown;
+    body?: unknown;
+    image_urls?: unknown;
+    censored_image_urls?: unknown;
+    is_pinned?: unknown;
+  }
 ): NewsPostDTO {
   const existing = getNewsPostRowById(db, postId, actor.id);
   if (!existing) {
@@ -541,6 +595,13 @@ export function updateNewsPost(
     image_urls: nextImagesInput,
   });
 
+  const rawExistingCensored = existing.censored_image_urls_json
+    ? parseImageUrlsJson(existing.censored_image_urls_json)
+    : [];
+  const nextCensoredInput =
+    input.censored_image_urls !== undefined ? input.censored_image_urls : rawExistingCensored;
+  const censoredImageUrls = validateCensoredImageUrls(nextCensoredInput, imageUrls);
+
   let nextPinned = existing.is_pinned;
   if (input.is_pinned !== undefined) {
     if (!isAdmin) {
@@ -554,9 +615,16 @@ export function updateNewsPost(
 
   db.prepare(
     `UPDATE news_posts
-     SET title = ?, body = ?, image_urls_json = ?, is_pinned = ?, updated_at = datetime('now')
+     SET title = ?, body = ?, image_urls_json = ?, censored_image_urls_json = ?, is_pinned = ?, updated_at = datetime('now')
      WHERE id = ?`
-  ).run(title, body, JSON.stringify(imageUrls), nextPinned, postId);
+  ).run(
+    title,
+    body,
+    JSON.stringify(imageUrls),
+    JSON.stringify(censoredImageUrls),
+    nextPinned,
+    postId
+  );
 
   const updated = getNewsPostRowById(db, postId, actor.id);
   if (!updated) {
@@ -688,6 +756,7 @@ export function getUnreadNewsStatus(db: AppDatabase, userId: number): NewsUnread
   return {
     unread_count: unreadCount,
     has_unread: unreadCount > 0,
+    total_posts_count: countNewsPosts(db),
   };
 }
 

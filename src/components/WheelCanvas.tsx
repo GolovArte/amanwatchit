@@ -11,6 +11,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import {
   installWheelAudioGestureUnlock,
+  playWheelCreakyTickSound,
   playWheelEliminationSound,
   playWheelSpinStartSound,
   playWheelTickSound,
@@ -229,6 +230,78 @@ export function hasCrossedSectorBoundary(
   return false;
 }
 
+export interface WheelFakeOutPlan {
+  fakeRotation: number;
+  boundaryRotation: number;
+  holdMs: number;
+  creepMs: number;
+  longSettle: boolean;
+}
+
+/**
+ * Computes the Fake-out finale plan so the wheel nearly stops on the sector
+ * immediately preceding the target sector under the 12-o'clock pointer, pauses
+ * for a beat, and then makes one final slow, creaky tick across the boundary.
+ * Returns null if fewer than 2 sectors exist or there isn't enough spin margin.
+ */
+export function computeFakeOutPlan(
+  sectors: Array<{ start_angle: number; end_angle: number }>,
+  targetAngle: number,
+  startRotation: number,
+  targetRotation: number
+): WheelFakeOutPlan | null {
+  if (sectors.length < 2) return null;
+
+  const normalizedAngle = ((targetAngle % 360) + 360) % 360;
+  let targetIdx = sectors.findIndex(
+    (s) => normalizedAngle >= s.start_angle && normalizedAngle < s.end_angle
+  );
+  if (targetIdx === -1) {
+    // Handle exact boundary edge case at 360/0
+    targetIdx = sectors.findIndex(
+      (s) => Math.abs(s.end_angle - 360) < 0.001 && normalizedAngle < 0.001
+    );
+  }
+  if (targetIdx === -1) return null;
+
+  const targetSector = sectors[targetIdx];
+  const targetSpan = targetSector.end_angle - targetSector.start_angle;
+  if (targetSpan <= 0.5) return null;
+
+  // Increasing rotationDeg decreases pointerLocalAngle, so the sector passing
+  // immediately BEFORE targetSector is the next sector in ascending angle order.
+  const prevOnPointerSector = sectors[(targetIdx + 1) % sectors.length];
+  const prevSpan = prevOnPointerSector.end_angle - prevOnPointerSector.start_angle;
+  if (prevSpan <= 0.5) return null;
+
+  const distToBoundary = ((targetSector.end_angle - normalizedAngle) % 360 + 360) % 360;
+  const beforePegDeg = Math.min(Math.max(prevSpan * 0.28, 2.2), 8.5);
+  const boundaryRotation = targetRotation - distToBoundary;
+  const fakeRotation = boundaryRotation - beforePegDeg;
+
+  // Ensure main spin still makes at least one full turn forward before pausing.
+  if (fakeRotation <= startRotation + 360) return null;
+
+  const longSettle = distToBoundary > 22;
+  return {
+    fakeRotation,
+    boundaryRotation,
+    holdMs: 540,
+    creepMs: longSettle ? 980 : 860,
+    longSettle,
+  };
+}
+
+function easeInOutCubic(t: number): number {
+  const x = Math.min(1, Math.max(0, t));
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+function easeOutQuart(t: number): number {
+  const x = Math.min(1, Math.max(0, t));
+  return 1 - Math.pow(1 - x, 4);
+}
+
 export function WheelCanvas({
   sectors,
   spinResult,
@@ -247,6 +320,7 @@ export function WheelCanvas({
   onWinnerModalClose,
 }: WheelCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pointerRef = useRef<HTMLDivElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const rotationRef = useRef<number>(0);
   const lastAutoSpinKeyRef = useRef<string | null>(null);
@@ -504,44 +578,157 @@ export function WheelCanvas({
       const startTime = performance.now();
       let prevFrameTime = startTime;
       let prevFrameRot = startRotation;
+      const fakeOut = computeFakeOutPlan(
+        spinSectors,
+        result.result_payload.target_angle,
+        startRotation,
+        targetRotation
+      );
+      const phaseARotEnd = fakeOut ? fakeOut.fakeRotation : targetRotation;
+      const phaseADurationMs = plan.durationMs;
+      const phaseBEndMs = fakeOut ? phaseADurationMs + fakeOut.holdMs : phaseADurationMs;
+      const totalDurationMs = fakeOut ? phaseBEndMs + fakeOut.creepMs : phaseADurationMs;
+      let creakPlayed = false;
+      let snapPlayed = false;
+
+      const setPointerDeflection = (deg: number) => {
+        if (pointerRef.current) {
+          pointerRef.current.style.transform =
+            Math.abs(deg) > 0.05 ? `translateX(-50%) rotate(${deg.toFixed(2)}deg)` : '';
+        }
+      };
+
+      const finishSpin = () => {
+        animFrameRef.current = null;
+        setPointerDeflection(0);
+        rotationRef.current = targetRotation;
+        setCompletedSpinKey(resultKey);
+        setIsAnimating(false);
+        onAnimationStateChange?.(false);
+        drawWheel(targetRotation);
+        if (isFinalSpinResult(result)) {
+          playWheelVictorySound(isSoundMutedRef.current);
+        } else {
+          playWheelEliminationSound(isSoundMutedRef.current);
+        }
+        if (openModalAtEnd) {
+          setModalSpin(result);
+        }
+      };
 
       setIsAnimating(true);
       onAnimationStateChange?.(true);
+      setPointerDeflection(0);
       playWheelSpinStartSound(isSoundMutedRef.current);
 
       const step = (now: number) => {
         const elapsed = now - startTime;
-        const progress = Math.min(elapsed / plan.durationMs, 1);
-        const eased = evaluateWheelSpinProgress(progress, plan.durationSec);
-        const currentRot = startRotation + (targetRotation - startRotation) * eased;
+
+        if (!fakeOut || elapsed <= phaseADurationMs) {
+          const progress = Math.min(elapsed / phaseADurationMs, 1);
+          const eased = evaluateWheelSpinProgress(progress, plan.durationSec);
+          const currentRot = startRotation + (phaseARotEnd - startRotation) * eased;
+          rotationRef.current = currentRot;
+          drawWheel(currentRot);
+
+          if (
+            sectorBoundaries.length > 1 &&
+            hasCrossedSectorBoundary(sectorBoundaries, prevFrameRot, currentRot)
+          ) {
+            const dtMs = Math.max(1, now - prevFrameTime);
+            const degPerMs = (currentRot - prevFrameRot) / dtMs;
+            const speedRatio = Math.min(1, Math.max(0, degPerMs / 0.72));
+            playWheelTickSound(isSoundMutedRef.current, speedRatio);
+          }
+
+          prevFrameTime = now;
+          prevFrameRot = currentRot;
+
+          if (elapsed < totalDurationMs) {
+            animFrameRef.current = requestAnimationFrame(step);
+          } else {
+            finishSpin();
+          }
+          return;
+        }
+
+        if (elapsed <= phaseBEndMs) {
+          // Dramatic pause on the preceding sector with a subtle decaying peg tremor.
+          const holdT = Math.min(1, Math.max(0, (elapsed - phaseADurationMs) / fakeOut.holdMs));
+          const tremor = Math.sin(holdT * Math.PI * 5) * (1 - holdT) * 0.34;
+          const currentRot = fakeOut.fakeRotation + tremor;
+          rotationRef.current = currentRot;
+          drawWheel(currentRot);
+          setPointerDeflection(-tremor * 2.6 - holdT * 3.5);
+          prevFrameTime = now;
+          prevFrameRot = currentRot;
+          animFrameRef.current = requestAnimationFrame(step);
+          return;
+        }
+
+        // Phase C: slow, creaky final "tick" across the boundary onto the real target.
+        if (!creakPlayed) {
+          creakPlayed = true;
+          playWheelCreakyTickSound(isSoundMutedRef.current, 'creak');
+        }
+
+        const creepT = Math.min(1, Math.max(0, (elapsed - phaseBEndMs) / fakeOut.creepMs));
+        let currentRot: number;
+
+        if (!fakeOut.longSettle) {
+          // Tight sector: single deliberate creaky crawl directly from fake-out to exact targetRotation.
+          const eased = easeInOutCubic(creepT);
+          currentRot = fakeOut.fakeRotation + (targetRotation - fakeOut.fakeRotation) * eased;
+        } else {
+          // Wide sector: creep slowly just past the boundary peg first, then glide smoothly to targetRotation.
+          const postPegRot = Math.min(targetRotation, fakeOut.boundaryRotation + 4.2);
+          if (creepT < 0.62) {
+            const sub = easeInOutCubic(creepT / 0.62);
+            currentRot = fakeOut.fakeRotation + (postPegRot - fakeOut.fakeRotation) * sub;
+          } else {
+            const sub = easeOutQuart((creepT - 0.62) / 0.38);
+            currentRot = postPegRot + (targetRotation - postPegRot) * sub;
+          }
+        }
+
+        const justCrossedBoundary = !snapPlayed && currentRot >= fakeOut.boundaryRotation;
+        if (justCrossedBoundary) {
+          snapPlayed = true;
+          playWheelCreakyTickSound(isSoundMutedRef.current, 'snap');
+        }
+
+        if (!snapPlayed) {
+          const bendProgress =
+            fakeOut.boundaryRotation > fakeOut.fakeRotation
+              ? Math.min(
+                  1,
+                  Math.max(
+                    0,
+                    (currentRot - fakeOut.fakeRotation) /
+                      (fakeOut.boundaryRotation - fakeOut.fakeRotation)
+                  )
+                )
+              : 1;
+          setPointerDeflection(-3.5 - bendProgress * 12.5);
+        } else {
+          // Spring rebound right after the brass flapper snaps off the peg.
+          const afterSnapT = Math.min(1, Math.max(0, (currentRot - fakeOut.boundaryRotation) / 6));
+          const rebound = Math.sin(afterSnapT * Math.PI * 2.2) * (1 - afterSnapT) * 9.5;
+          setPointerDeflection(rebound);
+        }
+
         rotationRef.current = currentRot;
         drawWheel(currentRot);
-
-        if (sectorBoundaries.length > 1 && hasCrossedSectorBoundary(sectorBoundaries, prevFrameRot, currentRot)) {
-          const dtMs = Math.max(1, now - prevFrameTime);
-          const degPerMs = (currentRot - prevFrameRot) / dtMs;
-          const speedRatio = Math.min(1, Math.max(0, degPerMs / 0.72));
-          playWheelTickSound(isSoundMutedRef.current, speedRatio);
-        }
         prevFrameTime = now;
         prevFrameRot = currentRot;
 
-        if (progress < 1) {
+        if (elapsed < totalDurationMs) {
           animFrameRef.current = requestAnimationFrame(step);
         } else {
-          animFrameRef.current = null;
-          setCompletedSpinKey(resultKey);
-          setIsAnimating(false);
-          onAnimationStateChange?.(false);
-          drawWheel(targetRotation);
-          if (isFinalSpinResult(result)) {
-            playWheelVictorySound(isSoundMutedRef.current);
-          } else {
-            playWheelEliminationSound(isSoundMutedRef.current);
+          if (!snapPlayed) {
+            playWheelCreakyTickSound(isSoundMutedRef.current, 'snap');
           }
-          if (openModalAtEnd) {
-            setModalSpin(result);
-          }
+          finishSpin();
         }
       };
 
@@ -650,8 +837,9 @@ export function WheelCanvas({
 
         {/* Top pointer triangle */}
         <div
+          ref={pointerRef}
           aria-hidden="true"
-          className="absolute -top-1 left-1/2 -translate-x-1/2 z-20 drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+          className="absolute -top-1 left-1/2 -translate-x-1/2 z-20 origin-top drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] will-change-transform"
         >
           <svg width="28" height="32" viewBox="0 0 28 32" fill="none">
             <path

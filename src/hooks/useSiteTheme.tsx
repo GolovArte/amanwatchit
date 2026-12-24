@@ -1,9 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useAuth } from './useAuth';
-import type { SiteAppearanceSettingsDTO, UserDTO } from '../types';
+import type { AuctionLaunchEffect, SiteAppearanceSettingsDTO, UserDTO } from '../types';
 
 const STORAGE_KEY = 'aman_new_year_theme';
+const LAUNCH_EFFECT_STORAGE_KEY = 'aman_auction_launch_effect';
 
 function readCachedNewYearTheme(): boolean {
   try {
@@ -24,6 +25,24 @@ function writeCachedNewYearTheme(enabled: boolean): void {
   }
 }
 
+function readCachedLaunchEffect(): AuctionLaunchEffect {
+  try {
+    const raw = window.localStorage.getItem(LAUNCH_EFFECT_STORAGE_KEY);
+    if (raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'black_hole';
+}
+
+function writeCachedLaunchEffect(effect: AuctionLaunchEffect): void {
+  try {
+    window.localStorage.setItem(LAUNCH_EFFECT_STORAGE_KEY, effect);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 interface SiteThemeContextValue {
   /** Effective New Year theme state for the current user (global AND personal). */
   newYearThemeEnabled: boolean;
@@ -31,10 +50,14 @@ interface SiteThemeContextValue {
   globalNewYearThemeEnabled: boolean;
   /** Per-user New Year theme preference controlled by the signed-in user in Profile. */
   personalNewYearThemeEnabled: boolean;
+  /** Global launch transition animation effect when opening the auction wheel modal. */
+  auctionLaunchEffect: AuctionLaunchEffect;
   updatedByUsername: string | null;
   isUpdating: boolean;
+  isLaunchEffectUpdating: boolean;
   isPersonalUpdating: boolean;
   setNewYearThemeEnabled: (enabled: boolean) => Promise<SiteAppearanceSettingsDTO>;
+  setAuctionLaunchEffect: (effect: AuctionLaunchEffect) => Promise<SiteAppearanceSettingsDTO>;
   setPersonalNewYearThemeEnabled: (enabled: boolean) => Promise<UserDTO>;
 }
 
@@ -45,8 +68,12 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
   const [globalNewYearThemeEnabled, setGlobalNewYearThemeState] = useState<boolean>(() =>
     readCachedNewYearTheme()
   );
+  const [auctionLaunchEffect, setAuctionLaunchEffectState] = useState<AuctionLaunchEffect>(() =>
+    readCachedLaunchEffect()
+  );
   const [updatedByUsername, setUpdatedByUsername] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isLaunchEffectUpdating, setIsLaunchEffectUpdating] = useState(false);
   const [isPersonalUpdating, setIsPersonalUpdating] = useState(false);
 
   const personalNewYearThemeEnabled = user ? user.new_year_theme_enabled !== false : true;
@@ -73,6 +100,14 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
       setGlobalNewYearThemeState(settings.new_year_theme_enabled);
       setUpdatedByUsername(settings.updated_by_username);
       writeCachedNewYearTheme(settings.new_year_theme_enabled);
+      if (
+        settings.auction_launch_effect === 'shatter' ||
+        settings.auction_launch_effect === 'black_hole' ||
+        settings.auction_launch_effect === 'clapperboard'
+      ) {
+        setAuctionLaunchEffectState(settings.auction_launch_effect);
+        writeCachedLaunchEffect(settings.auction_launch_effect);
+      }
     });
 
     return () => {
@@ -83,13 +118,32 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
   const setNewYearThemeEnabled = useCallback(async (enabled: boolean) => {
     setIsUpdating(true);
     try {
-      const updated = await api.updateSiteAppearanceSettings(enabled);
+      const updated = await api.updateSiteAppearanceSettings({ new_year_theme_enabled: enabled });
       setGlobalNewYearThemeState(updated.new_year_theme_enabled);
       setUpdatedByUsername(updated.updated_by_username);
       writeCachedNewYearTheme(updated.new_year_theme_enabled);
       return updated;
     } finally {
       setIsUpdating(false);
+    }
+  }, []);
+
+  const setAuctionLaunchEffect = useCallback(async (effect: AuctionLaunchEffect) => {
+    setIsLaunchEffectUpdating(true);
+    try {
+      const updated = await api.updateSiteAppearanceSettings({ auction_launch_effect: effect });
+      const resolvedEffect =
+        updated.auction_launch_effect === 'shatter' ||
+        updated.auction_launch_effect === 'black_hole' ||
+        updated.auction_launch_effect === 'clapperboard'
+          ? updated.auction_launch_effect
+          : effect;
+      setAuctionLaunchEffectState(resolvedEffect);
+      setUpdatedByUsername(updated.updated_by_username);
+      writeCachedLaunchEffect(resolvedEffect);
+      return updated;
+    } finally {
+      setIsLaunchEffectUpdating(false);
     }
   }, []);
 
@@ -113,10 +167,13 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
         newYearThemeEnabled,
         globalNewYearThemeEnabled,
         personalNewYearThemeEnabled,
+        auctionLaunchEffect,
         updatedByUsername,
         isUpdating,
+        isLaunchEffectUpdating,
         isPersonalUpdating,
         setNewYearThemeEnabled,
+        setAuctionLaunchEffect,
         setPersonalNewYearThemeEnabled,
       }}
     >

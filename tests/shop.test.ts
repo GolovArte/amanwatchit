@@ -3,6 +3,8 @@ import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase, runMigrations, type AppDatabase } from '../server/db/database.ts';
+import { getTodayDateKey } from '../server/services/coinService.ts';
+import { grantInventoryPassiveBonusToAllActiveUsers } from '../server/services/shopService.ts';
 import type { IgdbClient } from '../server/integrations/igdbClient.ts';
 import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
 
@@ -532,11 +534,21 @@ describe('Магазин и инвентарь пользователей', () =
       .expect(201);
     const balanceBeforeClaim = buyRes.body.coins_balance as number;
 
+    // Seed previous-day visit so the user is eligible for today's passive bonus
+    const yesterdayKey = getTodayDateKey(new Date(Date.now() - 86_400_000));
+    db.prepare(
+      `INSERT INTO user_daily_visits (user_id, date_key, first_seen_at, last_seen_at, hits_count)
+       VALUES (?, ?, '2026-01-01 12:00:00', '2026-01-01 12:00:00', 1)`
+    ).run(userId, yesterdayKey);
+
     const statusBefore = await userAgent.get('/api/v1/shop/inventory/passive-bonus').expect(200);
     expect(statusBefore.body).toMatchObject({
       total_daily_bonus: 6,
       claimed_today: false,
       claimed_amount_today: 0,
+      require_previous_day_visit: true,
+      visited_previous_day: true,
+      can_claim_today: true,
     });
 
     // First claim grants +6
@@ -571,6 +583,145 @@ describe('Магазин и инвентарь пользователей', () =
     );
     expect(passiveTxs).toHaveLength(1);
     expect(passiveTxs[0].amount).toBe(6);
+  });
+
+  it('начисляет пассивный бонус только при заходе вчера и позволяет админу включать/выключать правило для отдельных пользователей', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'passive_bob', password: 'BobPassword123!' })
+      .expect(201);
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    const adminMe = await adminAgent.get('/api/v1/me').expect(200);
+    const adminId = adminMe.body.id as number;
+
+    // Configure Pepega passive bonus = 5 / day and give both users coins + 1 Pepega each
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/pepega')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ daily_passive_bonus: 5 })
+      .expect(200);
+
+    for (const uid of [aliceId, bobId]) {
+      await adminAgent
+        .post('/api/v1/admin/grant-coins')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ user_id: uid, amount: 50 })
+        .expect(201);
+    }
+
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'pepega', quantity: 1 })
+      .expect(201);
+    await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'pepega', quantity: 1 })
+      .expect(201);
+
+    // Neither user visited yesterday -> both are blocked by default
+    const aliceStatusBlocked = await aliceAgent
+      .get('/api/v1/shop/inventory/passive-bonus')
+      .expect(200);
+    expect(aliceStatusBlocked.body).toMatchObject({
+      total_daily_bonus: 5,
+      claimed_today: false,
+      require_previous_day_visit: true,
+      visited_previous_day: false,
+      can_claim_today: false,
+    });
+
+    const blockedClaim = await aliceAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(blockedClaim.body.granted).toBe(false);
+    expect(blockedClaim.body.amount).toBe(0);
+
+    // Background scheduler for a date without previous-day visits grants to 0 users
+    const schedBlocked = grantInventoryPassiveBonusToAllActiveUsers(db, '2026-11-20');
+    expect(schedBlocked.grantedCount).toBe(0);
+
+    // Non-admin cannot change the setting
+    await aliceAgent
+      .patch(`/api/v1/admin/users/${aliceId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ passive_bonus_require_prev_day_visit: false })
+      .expect(403);
+
+    // Invalid payload type rejected with 400
+    await adminAgent
+      .patch(`/api/v1/admin/users/${aliceId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ passive_bonus_require_prev_day_visit: 'no' })
+      .expect(400);
+
+    // Admin can toggle the setting even for their own admin account without touching role
+    const adminToggleRes = await adminAgent
+      .patch(`/api/v1/admin/users/${adminId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ passive_bonus_require_prev_day_visit: false })
+      .expect(200);
+    expect(adminToggleRes.body.passive_bonus_require_prev_day_visit).toBe(false);
+
+    // Admin disables previous-day visit requirement for Alice only (Bob keeps it enabled)
+    const disableForAlice = await adminAgent
+      .patch(`/api/v1/admin/users/${aliceId}`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ passive_bonus_require_prev_day_visit: false })
+      .expect(200);
+    expect(disableForAlice.body.passive_bonus_require_prev_day_visit).toBe(false);
+
+    // Scheduler for 2026-11-20 now grants ONLY to Alice (Bob is still blocked)
+    const schedOnlyAlice = grantInventoryPassiveBonusToAllActiveUsers(db, '2026-11-20');
+    expect(schedOnlyAlice.grantedCount).toBe(1);
+
+    // Today's manual claim succeeds for Alice without yesterday's visit, while Bob is still blocked
+    const aliceClaimOk = await aliceAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(aliceClaimOk.body.granted).toBe(true);
+    expect(aliceClaimOk.body.amount).toBe(5);
+    expect(aliceClaimOk.body.status.require_previous_day_visit).toBe(false);
+
+    const bobClaimBlocked = await bobAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(bobClaimBlocked.body.granted).toBe(false);
+    expect(bobClaimBlocked.body.status.require_previous_day_visit).toBe(true);
+    expect(bobClaimBlocked.body.status.visited_previous_day).toBe(false);
+
+    // Once Bob has a recorded visit yesterday, Bob can claim today's bonus
+    const yesterdayKey = getTodayDateKey(new Date(Date.now() - 86_400_000));
+    db.prepare(
+      `INSERT INTO user_daily_visits (user_id, date_key, first_seen_at, last_seen_at, hits_count)
+       VALUES (?, ?, '2026-01-01 12:00:00', '2026-01-01 12:00:00', 1)`
+    ).run(bobId, yesterdayKey);
+
+    const bobClaimOk = await bobAgent
+      .post('/api/v1/shop/inventory/claim-passive-bonus')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(bobClaimOk.body.granted).toBe(true);
+    expect(bobClaimOk.body.amount).toBe(5);
+    expect(bobClaimOk.body.status.visited_previous_day).toBe(true);
   });
 
   it('поддерживает обмен предметами между игроками, блокировку зарезервированных предметов, проверку прав и запрет обмена в админке', async () => {
@@ -929,12 +1080,14 @@ describe('Магазин и инвентарь пользователей', () =
     // Unauthenticated request to cached image is blocked
     await request(app).get(cachedPath).expect(401);
 
-    // Authenticated user receives the cached PNG directly from our server with strict headers
+    // Authenticated user receives the auto-optimized WebP directly from our server with strict headers
     const imgRes = await userAgent.get(cachedPath).expect(200);
-    expect(imgRes.headers['content-type']).toMatch(/^image\/png/);
+    expect(imgRes.headers['content-type']).toMatch(/^image\/webp/);
     expect(imgRes.headers['x-content-type-options']).toBe('nosniff');
     expect(imgRes.headers['content-security-policy']).toContain("default-src 'none'");
-    expect(Buffer.compare(imgRes.body as Buffer, SAMPLE_PNG)).toBe(0);
+    const bodyBuf = imgRes.body as Buffer;
+    expect(bodyBuf.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(bodyBuf.subarray(8, 12).toString('ascii')).toBe('WEBP');
   });
 
   it('поддерживает общий лимит количества товара в магазине без ограничений на игрока и оставляет карточку «Распродано» после выкупа', async () => {

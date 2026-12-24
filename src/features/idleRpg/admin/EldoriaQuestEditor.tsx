@@ -1,9 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowDown,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Compass,
+  CornerDownRight,
+  FileText,
+  Gift,
   GitBranch,
   MapPin,
   MessageSquare,
@@ -16,6 +23,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../../../api/client';
+import { getQuestPrerequisiteIds } from '../../../idleRpg/quests';
 import type {
   IdleRpgEntityType,
   QuestChoice,
@@ -32,12 +40,231 @@ import {
   CLASS_ID_OPTIONS,
   EDITOR_INPUT_CLASS,
   EDITOR_LABEL_CLASS,
-  EDITOR_SECTION_CLASS,
   formatOriginLabel,
   slugifyEntityId,
   SPEAKER_ROLE_OPTIONS,
 } from './eldoriaEditorConstants';
 import { EldoriaAudioField } from './EldoriaAudioField';
+
+type QuestSectionKey = 'basic' | 'objectives' | 'intro' | 'npcMoves' | 'stages' | 'rewards';
+type QuestFilterKind = 'all' | 'chan' | 'new_year' | 'repeatable' | 'other';
+
+function isChanQuest(q: QuestDefinition): boolean {
+  return q.storylineId === 'twelve_seals' || q.id.startsWith('talisman_');
+}
+
+function isNewYearQuest(q: QuestDefinition): boolean {
+  return q.id.startsWith('newyear_');
+}
+
+function getQuestBucketRank(q: QuestDefinition): number {
+  if (isChanQuest(q)) return 0;
+  if (isNewYearQuest(q)) return 1;
+  if (q.repeatableDaily) return 3;
+  return 2;
+}
+
+function matchesQuestFilter(q: QuestDefinition, filter: QuestFilterKind): boolean {
+  switch (filter) {
+    case 'chan':
+      return isChanQuest(q);
+    case 'new_year':
+      return isNewYearQuest(q);
+    case 'repeatable':
+      return Boolean(q.repeatableDaily);
+    case 'other':
+      return !isChanQuest(q) && !isNewYearQuest(q) && !q.repeatableDaily;
+    case 'all':
+    default:
+      return true;
+  }
+}
+
+interface OrderedQuestEntry {
+  quest: QuestDefinition;
+  /** True when this quest immediately follows its primary prerequisite row. */
+  linkedFromPrev: boolean;
+  /** True when this quest participates in a visible multi-quest chain. */
+  inChain: boolean;
+  /** Titles of extra or out-of-filter prerequisite quests. */
+  extraLinkHint: string | null;
+}
+
+function orderQuestsByLinks(
+  items: QuestDefinition[],
+  questMap: Record<string, QuestDefinition>
+): OrderedQuestEntry[] {
+  const inList = new Map<string, QuestDefinition>();
+  const indexMap = new Map<string, number>();
+  items.forEach((q, idx) => {
+    inList.set(q.id, q);
+    indexMap.set(q.id, idx);
+  });
+
+  const primaryParent = new Map<string, string>();
+  const children = new Map<string, QuestDefinition[]>();
+  const extraPrereqIds = new Map<string, string[]>();
+
+  for (const q of items) {
+    const allPrereqs = getQuestPrerequisiteIds(q).filter((pid) => pid !== q.id);
+    const localPrereqs = allPrereqs.filter((pid) => inList.has(pid));
+    const externalPrereqs = allPrereqs.filter((pid) => !inList.has(pid));
+
+    if (localPrereqs.length > 0) {
+      const qRank = getQuestBucketRank(q);
+      const preferred =
+        localPrereqs.find((pid) => {
+          const parent = inList.get(pid);
+          return parent ? getQuestBucketRank(parent) === qRank : false;
+        }) ?? localPrereqs[0];
+
+      primaryParent.set(q.id, preferred);
+      const list = children.get(preferred) ?? [];
+      list.push(q);
+      children.set(preferred, list);
+
+      const secondary = localPrereqs.filter((pid) => pid !== preferred);
+      const extras = [...secondary, ...externalPrereqs];
+      if (extras.length > 0) extraPrereqIds.set(q.id, extras);
+    } else if (externalPrereqs.length > 0) {
+      extraPrereqIds.set(q.id, externalPrereqs);
+    }
+  }
+
+  const compareQuests = (a: QuestDefinition, b: QuestDefinition) => {
+    const rankDiff = getQuestBucketRank(a) - getQuestBucketRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const stepA = a.storylineStep ?? Number.POSITIVE_INFINITY;
+    const stepB = b.storylineStep ?? Number.POSITIVE_INFINITY;
+    if (stepA !== stepB) return stepA - stepB;
+    return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+  };
+
+  for (const list of children.values()) {
+    list.sort(compareQuests);
+  }
+
+  const roots = items.filter((q) => !primaryParent.has(q.id)).sort(compareQuests);
+  const visited = new Set<string>();
+  const result: OrderedQuestEntry[] = [];
+
+  const visit = (q: QuestDefinition, parentId: string | null) => {
+    if (visited.has(q.id)) return;
+    visited.add(q.id);
+
+    const prevId = result.length > 0 ? result[result.length - 1].quest.id : null;
+    const linkedFromPrev = Boolean(parentId && prevId === parentId);
+    const hasKids = (children.get(q.id)?.length ?? 0) > 0;
+    const inChain = Boolean(parentId) || hasKids;
+
+    const hintIds = [...(extraPrereqIds.get(q.id) ?? [])];
+    if (parentId && !linkedFromPrev && !hintIds.includes(parentId)) {
+      hintIds.unshift(parentId);
+    }
+    const hintTitles = hintIds
+      .map((pid) => questMap[pid]?.title ?? pid)
+      .filter(Boolean);
+
+    result.push({
+      quest: q,
+      linkedFromPrev,
+      inChain,
+      extraLinkHint: hintTitles.length > 0 ? `После: ${hintTitles.join(', ')}` : null,
+    });
+
+    for (const child of children.get(q.id) ?? []) {
+      visit(child, q.id);
+    }
+  };
+
+  for (const root of roots) {
+    visit(root, null);
+  }
+  for (const q of items) {
+    if (!visited.has(q.id)) {
+      visit(q, null);
+    }
+  }
+
+  return result;
+}
+
+const ALL_SECTION_KEYS: QuestSectionKey[] = [
+  'basic',
+  'objectives',
+  'intro',
+  'npcMoves',
+  'stages',
+  'rewards',
+];
+
+const BLOCK_STYLES: Record<
+  QuestSectionKey,
+  {
+    wrapper: string;
+    headerHover: string;
+    icon: string;
+    title: string;
+    badge: string;
+    divider: string;
+    chevron: string;
+  }
+> = {
+  basic: {
+    wrapper: 'rounded-xl border border-[#D4A853]/35 bg-[#D4A853]/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-[#D4A853]/[0.08]',
+    icon: 'text-[#E5BC6B]',
+    title: 'text-[#F0D18A]',
+    badge: 'bg-[#D4A853]/15 text-[#F0D18A] border-[#D4A853]/30',
+    divider: 'border-[#D4A853]/20',
+    chevron: 'text-[#D4A853]',
+  },
+  objectives: {
+    wrapper: 'rounded-xl border border-sky-500/35 bg-sky-500/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-sky-500/[0.08]',
+    icon: 'text-sky-400',
+    title: 'text-sky-200',
+    badge: 'bg-sky-500/15 text-sky-200 border-sky-400/30',
+    divider: 'border-sky-500/20',
+    chevron: 'text-sky-400',
+  },
+  intro: {
+    wrapper: 'rounded-xl border border-violet-500/35 bg-violet-500/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-violet-500/[0.08]',
+    icon: 'text-violet-400',
+    title: 'text-violet-200',
+    badge: 'bg-violet-500/15 text-violet-200 border-violet-400/30',
+    divider: 'border-violet-500/20',
+    chevron: 'text-violet-400',
+  },
+  npcMoves: {
+    wrapper: 'rounded-xl border border-teal-500/35 bg-teal-500/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-teal-500/[0.08]',
+    icon: 'text-teal-400',
+    title: 'text-teal-200',
+    badge: 'bg-teal-500/15 text-teal-200 border-teal-400/30',
+    divider: 'border-teal-500/20',
+    chevron: 'text-teal-400',
+  },
+  stages: {
+    wrapper: 'rounded-xl border border-indigo-500/35 bg-indigo-500/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-indigo-500/[0.08]',
+    icon: 'text-indigo-400',
+    title: 'text-indigo-200',
+    badge: 'bg-indigo-500/15 text-indigo-200 border-indigo-400/30',
+    divider: 'border-indigo-500/20',
+    chevron: 'text-indigo-400',
+  },
+  rewards: {
+    wrapper: 'rounded-xl border border-emerald-500/35 bg-emerald-500/[0.04] overflow-hidden',
+    headerHover: 'hover:bg-emerald-500/[0.08]',
+    icon: 'text-emerald-400',
+    title: 'text-emerald-200',
+    badge: 'bg-emerald-500/15 text-emerald-200 border-emerald-400/30',
+    divider: 'border-emerald-500/20',
+    chevron: 'text-emerald-400',
+  },
+};
 
 interface EldoriaQuestEditorProps {
   world: EldoriaWorldView;
@@ -128,21 +355,21 @@ function QuestNpcMovesEditor({
   };
 
   return (
-    <div className="space-y-1.5 rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 p-2.5">
+    <div className="space-y-1.5 rounded-lg border border-teal-500/25 bg-teal-950/20 p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#E5BC6B]">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-teal-300">
             <MapPin className="w-3 h-3 shrink-0" />
             <span>
               {title} ({moves.length})
             </span>
           </div>
-          {hint && <p className="text-[10px] text-[#7A766E]">{hint}</p>}
+          {hint && <p className="text-[10px] text-[#8E9B9A]">{hint}</p>}
         </div>
         <button
           type="button"
           onClick={addMove}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.12] text-[11px] text-[#E5BC6B] hover:bg-white/[0.05] cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-teal-400/35 text-[11px] text-teal-200 hover:bg-teal-500/15 cursor-pointer whitespace-nowrap"
         >
           <Plus className="w-3 h-3" />
           Переместить NPC
@@ -157,7 +384,7 @@ function QuestNpcMovesEditor({
             return (
               <div
                 key={`mv-${idx}`}
-                className="rounded-md border border-white/[0.07] bg-[#14141A] p-2 space-y-1.5"
+                className="rounded-md border border-teal-500/20 bg-[#0D1314] p-2 space-y-1.5"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
                   <select
@@ -546,7 +773,7 @@ export function EldoriaQuestEditor({
   onDeleteOrResetEntity,
 }: EldoriaQuestEditorProps) {
   const [search, setSearch] = useState('');
-  const [filterKind, setFilterKind] = useState<'all' | 'story' | 'side' | 'custom'>('all');
+  const [filterKind, setFilterKind] = useState<QuestFilterKind>('all');
 
   const eligibleRewardsQuery = useQuery({
     queryKey: ['admin-idle-rpg-quests'],
@@ -567,14 +794,53 @@ export function EldoriaQuestEditor({
         )
   );
   const [isNew, setIsNew] = useState(false);
+  const [openSections, setOpenSections] = useState<Partial<Record<QuestSectionKey, boolean>>>({});
+  const [openStages, setOpenStages] = useState<Record<number, boolean>>({});
 
-  const filteredQuests = useMemo(() => {
+  const toggleSection = (key: QuestSectionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleStage = (idx: number) => {
+    setOpenStages((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
+
+  const allSectionsOpen = ALL_SECTION_KEYS.every((k) => Boolean(openSections[k]));
+
+  const toggleAllSections = () => {
+    if (allSectionsOpen) {
+      setOpenSections({});
+      setOpenStages({});
+    } else {
+      const next: Partial<Record<QuestSectionKey, boolean>> = {};
+      for (const k of ALL_SECTION_KEYS) next[k] = true;
+      setOpenSections(next);
+    }
+  };
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<QuestFilterKind, number> = {
+      all: world.quests.length,
+      chan: 0,
+      new_year: 0,
+      repeatable: 0,
+      other: 0,
+    };
+    for (const item of world.quests) {
+      if (isChanQuest(item)) counts.chan += 1;
+      if (isNewYearQuest(item)) counts.new_year += 1;
+      if (item.repeatableDaily) counts.repeatable += 1;
+      if (!isChanQuest(item) && !isNewYearQuest(item) && !item.repeatableDaily) {
+        counts.other += 1;
+      }
+    }
+    return counts;
+  }, [world.quests]);
+
+  const orderedFilteredQuests = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return world.quests.filter((item) => {
-      const origin = world.entityOrigins.quest[item.id];
-      if (filterKind === 'story' && !item.storylineId) return false;
-      if (filterKind === 'side' && item.storylineId) return false;
-      if (filterKind === 'custom' && origin !== 'custom' && origin !== 'overridden') return false;
+    const matched = world.quests.filter((item) => {
+      if (!matchesQuestFilter(item, filterKind)) return false;
       if (!q) return true;
       const npcName = world.npcMap[item.npcId]?.name ?? '';
       return (
@@ -583,12 +849,15 @@ export function EldoriaQuestEditor({
         npcName.toLowerCase().includes(q)
       );
     });
-  }, [filterKind, search, world.entityOrigins.quest, world.npcMap, world.quests]);
+    return orderQuestsByLinks(matched, world.questMap);
+  }, [filterKind, search, world.npcMap, world.questMap, world.quests]);
 
   const selectQuest = (q: QuestDefinition) => {
     setSelectedQuestId(q.id);
     setDraft(questToDraft(q));
     setIsNew(false);
+    setOpenSections({});
+    setOpenStages({});
   };
 
   const startNewQuest = () => {
@@ -601,6 +870,8 @@ export function EldoriaQuestEditor({
       )
     );
     setIsNew(true);
+    setOpenSections({});
+    setOpenStages({});
   };
 
   const origin = isNew ? 'custom' : world.entityOrigins.quest[draft.id];
@@ -611,6 +882,10 @@ export function EldoriaQuestEditor({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!draft.id.trim() || !draft.title.trim() || !draft.summary.trim()) {
+      setOpenSections((prev) => ({ ...prev, basic: true }));
+      return;
+    }
     const payload = draftToPayload(draft);
     await onSaveEntity('quest', payload);
     setSelectedQuestId(payload.id);
@@ -629,6 +904,7 @@ export function EldoriaQuestEditor({
   // Dialogue helpers
   const addIntroLine = () => {
     const giverName = world.npcMap[draft.npcId]?.name ?? 'Наставник';
+    setOpenSections((prev) => ({ ...prev, intro: true }));
     setDraft((d) => ({
       ...d,
       introDialogue: [
@@ -639,7 +915,10 @@ export function EldoriaQuestEditor({
   };
 
   const addStage = () => {
-    const newId = `stage_${draft.stagesList.length + 1}`;
+    const nextIdx = draft.stagesList.length;
+    const newId = `stage_${nextIdx + 1}`;
+    setOpenSections((prev) => ({ ...prev, stages: true }));
+    setOpenStages((prev) => ({ ...prev, [nextIdx]: true }));
     setDraft((d) => ({
       ...d,
       stagesList: [
@@ -732,10 +1011,11 @@ export function EldoriaQuestEditor({
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0B0E] border border-white/[0.08]">
           {(
             [
-              ['all', `Все (${world.quests.length})`],
-              ['story', 'Сюжет'],
-              ['side', 'Побочные'],
-              ['custom', 'Новые / изменённые'],
+              ['all', `Все (${filterCounts.all})`],
+              ['chan', `Чан (${filterCounts.chan})`],
+              ['new_year', `Новый год (${filterCounts.new_year})`],
+              ['repeatable', `Повторяемые (${filterCounts.repeatable})`],
+              ['other', `Прочее (${filterCounts.other})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -779,55 +1059,92 @@ export function EldoriaQuestEditor({
             </div>
           </div>
 
-          <div className="max-h-[760px] overflow-y-auto divide-y divide-white/[0.06]">
-            {filteredQuests.map((q) => {
+          <div className="max-h-[760px] overflow-y-auto">
+            {orderedFilteredQuests.map((entry, idx) => {
+              const q = entry.quest;
               const active = !isNew && selectedQuestId === q.id;
               const originMeta = formatOriginLabel(world.entityOrigins.quest[q.id]);
               const npcName = world.npcMap[q.npcId]?.name ?? q.npcId;
               const stageCount = Object.keys(q.stages).length;
               return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => selectQuest(q)}
-                  className={`w-full text-left px-3 py-2.5 space-y-0.5 transition-colors cursor-pointer ${
-                    active ? 'bg-[#D4A853]/12' : 'hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#F5F3EE] truncate">
-                      {q.storylineStep ? `${q.storylineStep}. ` : ''}
-                      {q.title}
-                    </span>
-                    <span className={`text-[10px] font-medium shrink-0 ${originMeta.className}`}>
-                      {originMeta.text}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#9A968E] truncate">
-                    {npcName} · Ур. {q.minLevel}+ · Стадий: {stageCount}
-                    {q.repeatableDaily ? ' · Ежедн.' : ''}
-                  </p>
-                </button>
+                <React.Fragment key={q.id}>
+                  {entry.linkedFromPrev ? (
+                    <div
+                      className="flex items-center gap-1.5 pl-4 pr-3 py-0.5 bg-[#0F0F14]/70 border-l-2 border-[#D4A853]/45"
+                      aria-hidden="true"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                      <div className="flex-1 h-px bg-[#D4A853]/20" />
+                    </div>
+                  ) : idx > 0 ? (
+                    <div className="border-t border-white/[0.06]" />
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => selectQuest(q)}
+                    className={`w-full text-left px-3 py-2.5 space-y-0.5 transition-colors cursor-pointer ${
+                      entry.inChain ? 'border-l-2 border-[#D4A853]/45' : 'border-l-2 border-transparent'
+                    } ${active ? 'bg-[#D4A853]/12' : 'hover:bg-white/[0.03]'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#F5F3EE] truncate">
+                        {q.storylineStep ? `${q.storylineStep}. ` : ''}
+                        {q.title}
+                      </span>
+                      <span className={`text-[10px] font-medium shrink-0 ${originMeta.className}`}>
+                        {originMeta.text}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#9A968E] truncate">
+                      {npcName} · Ур. {q.minLevel}+ · Стадий: {stageCount}
+                      {q.repeatableDaily ? ' · Ежедн.' : ''}
+                    </p>
+                    {entry.extraLinkHint && (
+                      <p className="inline-flex items-center gap-1 text-[10px] text-[#D4A853]/80 max-w-full">
+                        <CornerDownRight className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{entry.extraLinkHint}</span>
+                      </p>
+                    )}
+                  </button>
+                </React.Fragment>
               );
             })}
-            {filteredQuests.length === 0 && (
+            {orderedFilteredQuests.length === 0 && (
               <p className="p-4 text-xs text-[#7A766E] text-center">Квесты не найдены.</p>
             )}
           </div>
         </div>
 
         {/* Right Full Quest Builder */}
-        <form onSubmit={handleSave} className="lg:col-span-8 space-y-4">
+        <form onSubmit={handleSave} className="lg:col-span-8 space-y-2.5">
           {/* Header & Basic Info */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-              <div>
-                <h3 className="text-sm font-semibold text-[#F5F3EE]">
+          <div className={BLOCK_STYLES.basic.wrapper}>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[#141419]/80 border-b border-[#D4A853]/15">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#F5F3EE] truncate">
                   {isNew ? 'Конструктор нового квеста' : draft.title || draft.id}
                 </h3>
-                <p className="text-[11px] font-mono text-[#9A968E]">{draft.id}</p>
+                <p className="text-[11px] font-mono text-[#9A968E] truncate">{draft.id}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleAllSections}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/[0.12] text-[#C7C2B8] hover:bg-white/[0.06] text-[11px] whitespace-nowrap cursor-pointer"
+                  title={allSectionsOpen ? 'Свернуть все блоки' : 'Развернуть все блоки'}
+                >
+                  {allSectionsOpen ? (
+                    <>
+                      <ChevronsDownUp className="w-3.5 h-3.5" />
+                      Свернуть всё
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsUpDown className="w-3.5 h-3.5" />
+                      Развернуть всё
+                    </>
+                  )}
+                </button>
                 {!isNew && origin !== 'builtin' && (
                   <button
                     type="button"
@@ -859,262 +1176,340 @@ export function EldoriaQuestEditor({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>ID квеста</label>
-                <input
-                  type="text"
-                  value={draft.id}
-                  disabled={!isNew}
-                  onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value.toLowerCase() }))}
-                  className={`${EDITOR_INPUT_CLASS} font-mono disabled:opacity-60`}
-                  required
-                />
+            <button
+              type="button"
+              onClick={() => toggleSection('basic')}
+              aria-expanded={Boolean(openSections.basic)}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors cursor-pointer ${BLOCK_STYLES.basic.headerHover}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {openSections.basic ? (
+                  <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.basic.chevron}`} />
+                ) : (
+                  <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.basic.chevron}`} />
+                )}
+                <FileText className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.basic.icon}`} />
+                <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.basic.title}`}>
+                  Основная информация
+                </h4>
               </div>
-              <div className="sm:col-span-2">
-                <label className={EDITOR_LABEL_CLASS}>Название квеста</label>
-                <input
-                  type="text"
-                  value={draft.title}
-                  onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
-                  placeholder="Например, Тайна Заброшенного Маяка"
-                  className={EDITOR_INPUT_CLASS}
-                  required
-                />
-              </div>
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>NPC-выдающий</label>
-                <select
-                  value={draft.npcId}
-                  onChange={(e) => {
-                    const nextNpc = world.npcMap[e.target.value];
-                    setDraft((d) => ({
-                      ...d,
-                      npcId: e.target.value,
-                      locationId: nextNpc?.locationId ?? d.locationId,
-                    }));
-                  }}
-                  className={EDITOR_INPUT_CLASS}
-                >
-                  {world.npcs.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Локация выдачи</label>
-                <select
-                  value={draft.locationId}
-                  onChange={(e) => setDraft((d) => ({ ...d, locationId: e.target.value }))}
-                  className={EDITOR_INPUT_CLASS}
-                >
-                  {world.locations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Мин. уровень</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={draft.minLevel}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, minLevel: Number(e.target.value) || 1 }))
-                  }
-                  className={`${EDITOR_INPUT_CLASS} font-mono tabular-nums`}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className={EDITOR_LABEL_CLASS}>
-                  Предыдущий квест в цепочке (опционально)
-                </label>
-                <select
-                  value={draft.prerequisiteQuestId}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, prerequisiteQuestId: e.target.value }))
-                  }
-                  className={EDITOR_INPUT_CLASS}
-                >
-                  <option value="">Без предварительного квеста</option>
-                  {world.quests
-                    .filter((q) => q.id !== draft.id)
-                    .map((q) => (
-                      <option key={q.id} value={q.id}>
-                        {q.title} ({q.id})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div className="flex items-end pb-1">
-                <label className="inline-flex items-center gap-2 text-xs text-[#D5D1C8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.repeatableDaily}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, repeatableDaily: e.target.checked }))
-                    }
-                    className="accent-[#D4A853]"
-                  />
-                  Повторяемый (ежедневный)
-                </label>
-              </div>
-            </div>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.basic.badge}`}
+              >
+                ур. {draft.minLevel}
+                {draft.repeatableDaily ? ' · ежедневный' : ''}
+              </span>
+            </button>
 
-            <div>
-              <label className={EDITOR_LABEL_CLASS}>Краткое описание (журнал заданий)</label>
-              <textarea
-                rows={2}
-                value={draft.summary}
-                onChange={(e) => setDraft((d) => ({ ...d, summary: e.target.value }))}
-                className={EDITOR_INPUT_CLASS}
-                required
-              />
-            </div>
+            {openSections.basic && (
+              <div className={`px-3.5 pb-3.5 pt-3 space-y-3 border-t ${BLOCK_STYLES.basic.divider}`}>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>ID квеста</label>
+                    <input
+                      type="text"
+                      value={draft.id}
+                      disabled={!isNew}
+                      onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value.toLowerCase() }))}
+                      className={`${EDITOR_INPUT_CLASS} font-mono disabled:opacity-60`}
+                      required
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={EDITOR_LABEL_CLASS}>Название квеста</label>
+                    <input
+                      type="text"
+                      value={draft.title}
+                      onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
+                      placeholder="Например, Тайна Заброшенного Маяка"
+                      className={EDITOR_INPUT_CLASS}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>NPC-выдающий</label>
+                    <select
+                      value={draft.npcId}
+                      onChange={(e) => {
+                        const nextNpc = world.npcMap[e.target.value];
+                        setDraft((d) => ({
+                          ...d,
+                          npcId: e.target.value,
+                          locationId: nextNpc?.locationId ?? d.locationId,
+                        }));
+                      }}
+                      className={EDITOR_INPUT_CLASS}
+                    >
+                      {world.npcs.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Локация выдачи</label>
+                    <select
+                      value={draft.locationId}
+                      onChange={(e) => setDraft((d) => ({ ...d, locationId: e.target.value }))}
+                      className={EDITOR_INPUT_CLASS}
+                    >
+                      {world.locations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Мин. уровень</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={draft.minLevel}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, minLevel: Number(e.target.value) || 1 }))
+                      }
+                      className={`${EDITOR_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={EDITOR_LABEL_CLASS}>
+                      Предыдущий квест в цепочке (опционально)
+                    </label>
+                    <select
+                      value={draft.prerequisiteQuestId}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, prerequisiteQuestId: e.target.value }))
+                      }
+                      className={EDITOR_INPUT_CLASS}
+                    >
+                      <option value="">Без предварительного квеста</option>
+                      {world.quests
+                        .filter((q) => q.id !== draft.id)
+                        .map((q) => (
+                          <option key={q.id} value={q.id}>
+                            {q.title} ({q.id})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D5D1C8] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={draft.repeatableDaily}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, repeatableDaily: e.target.checked }))
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                      Повторяемый (ежедневный)
+                    </label>
+                  </div>
+                </div>
+
+                <div>
+                  <label className={EDITOR_LABEL_CLASS}>Краткое описание (журнал заданий)</label>
+                  <textarea
+                    rows={2}
+                    value={draft.summary}
+                    onChange={(e) => setDraft((d) => ({ ...d, summary: e.target.value }))}
+                    className={EDITOR_INPUT_CLASS}
+                    required
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Quest Objectives: Go To Location, Talk To NPC, Kill Enemies */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <div className="flex items-center gap-2">
-              <Compass className="w-4 h-4 text-[#D4A853]" />
-              <h4 className="text-xs font-semibold text-[#E5BC6B]">
-                Цели квеста (куда сходить, с кем поговорить, кого победить)
-              </h4>
-            </div>
-            <p className="text-[11px] text-[#9A968E]">
-              Все заданные цели должны быть выполнены перед тем, как герой сможет сделать выбор на
-              стадиях квеста. Оставьте поля пустыми, если цель не нужна.
-            </p>
+          <div className={BLOCK_STYLES.objectives.wrapper}>
+            <button
+              type="button"
+              onClick={() => toggleSection('objectives')}
+              aria-expanded={Boolean(openSections.objectives)}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors cursor-pointer ${BLOCK_STYLES.objectives.headerHover}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {openSections.objectives ? (
+                  <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.objectives.chevron}`} />
+                ) : (
+                  <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.objectives.chevron}`} />
+                )}
+                <Compass className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.objectives.icon}`} />
+                <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.objectives.title}`}>
+                  Цели квеста (куда сходить, с кем поговорить, кого победить)
+                </h4>
+              </div>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.objectives.badge}`}
+              >
+                {[
+                  draft.requiredVisitLocationId ? 'локация' : null,
+                  draft.requiredTalkNpcId ? 'NPC' : null,
+                  draft.requiredKills > 0 ? `бой ×${draft.requiredKills}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'нет целей'}
+              </span>
+            </button>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Куда сходить (посетить локацию)</label>
-                <select
-                  value={draft.requiredVisitLocationId}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, requiredVisitLocationId: e.target.value }))
-                  }
-                  className={EDITOR_INPUT_CLASS}
-                >
-                  <option value="">Не требуется</option>
-                  {world.locations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {openSections.objectives && (
+              <div
+                className={`px-3.5 pb-3.5 pt-3 space-y-3 border-t ${BLOCK_STYLES.objectives.divider}`}
+              >
+                <p className="text-[11px] text-[#9A968E]">
+                  Все заданные цели должны быть выполнены перед тем, как герой сможет сделать выбор
+                  на стадиях квеста. Оставьте поля пустыми, если цель не нужна.
+                </p>
 
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>С кем поговорить (NPC)</label>
-                <select
-                  value={draft.requiredTalkNpcId}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, requiredTalkNpcId: e.target.value }))
-                  }
-                  className={EDITOR_INPUT_CLASS}
-                >
-                  <option value="">Не требуется</option>
-                  {world.npcs.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.name} ({world.locationMap[n.locationId]?.name ?? n.locationId})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Куда сходить (посетить локацию)</label>
+                    <select
+                      value={draft.requiredVisitLocationId}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, requiredVisitLocationId: e.target.value }))
+                      }
+                      className={EDITOR_INPUT_CLASS}
+                    >
+                      <option value="">Не требуется</option>
+                      {world.locations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-            <div className="pt-2 border-t border-white/[0.06] grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>
-                  <span className="inline-flex items-center gap-1">
-                    <Swords className="w-3 h-3 text-[#FB923C]" />
-                    Сколько побед (0 = без боя)
-                  </span>
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  value={draft.requiredKills}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, requiredKills: Number(e.target.value) || 0 }))
-                  }
-                  className={`${EDITOR_INPUT_CLASS} font-mono tabular-nums`}
-                />
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>С кем поговорить (NPC)</label>
+                    <select
+                      value={draft.requiredTalkNpcId}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, requiredTalkNpcId: e.target.value }))
+                      }
+                      className={EDITOR_INPUT_CLASS}
+                    >
+                      <option value="">Не требуется</option>
+                      {world.npcs.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name} ({world.locationMap[n.locationId]?.name ?? n.locationId})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-sky-500/15 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>
+                      <span className="inline-flex items-center gap-1">
+                        <Swords className="w-3 h-3 text-[#FB923C]" />
+                        Сколько побед (0 = без боя)
+                      </span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={draft.requiredKills}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, requiredKills: Number(e.target.value) || 0 }))
+                      }
+                      className={`${EDITOR_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Локация боя</label>
+                    <select
+                      value={draft.requiredBattleLocationId}
+                      disabled={draft.requiredKills <= 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, requiredBattleLocationId: e.target.value }))
+                      }
+                      className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
+                    >
+                      <option value="">Любая (если выбран враг)</option>
+                      {world.locations
+                        .filter((l) => l.type === 'hostile')
+                        .map((loc) => (
+                          <option key={loc.id} value={loc.id}>
+                            {loc.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Конкретный враг (опционально)</label>
+                    <select
+                      value={draft.requiredEnemyId}
+                      disabled={draft.requiredKills <= 0}
+                      onChange={(e) => setDraft((d) => ({ ...d, requiredEnemyId: e.target.value }))}
+                      className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
+                    >
+                      <option value="">Любой враг в локации</option>
+                      {world.enemies.map((en) => (
+                        <option key={en.id} value={en.id}>
+                          {en.name} (ур. {en.level})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Локация боя</label>
-                <select
-                  value={draft.requiredBattleLocationId}
-                  disabled={draft.requiredKills <= 0}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, requiredBattleLocationId: e.target.value }))
-                  }
-                  className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
-                >
-                  <option value="">Любая (если выбран враг)</option>
-                  {world.locations
-                    .filter((l) => l.type === 'hostile')
-                    .map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {loc.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Конкретный враг (опционально)</label>
-                <select
-                  value={draft.requiredEnemyId}
-                  disabled={draft.requiredKills <= 0}
-                  onChange={(e) => setDraft((d) => ({ ...d, requiredEnemyId: e.target.value }))}
-                  className={`${EDITOR_INPUT_CLASS} disabled:opacity-50`}
-                >
-                  <option value="">Любой враг в локации</option>
-                  {world.enemies.map((en) => (
-                    <option key={en.id} value={en.id}>
-                      {en.name} (ур. {en.level})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Intro Dialogue */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#D4A853]" />
-                <h4 className="text-xs font-semibold text-[#E5BC6B]">
-                  Вводный диалог при выдаче ({draft.introDialogue.length})
-                </h4>
-              </div>
+          <div className={BLOCK_STYLES.intro.wrapper}>
+            <div className={`flex items-center justify-between gap-2 pr-3 ${BLOCK_STYLES.intro.headerHover}`}>
+              <button
+                type="button"
+                onClick={() => toggleSection('intro')}
+                aria-expanded={Boolean(openSections.intro)}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {openSections.intro ? (
+                    <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.intro.chevron}`} />
+                  ) : (
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.intro.chevron}`} />
+                  )}
+                  <MessageSquare className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.intro.icon}`} />
+                  <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.intro.title}`}>
+                    Вводный диалог при выдаче
+                  </h4>
+                </div>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.intro.badge}`}
+                >
+                  {draft.introDialogue.length} репл.
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={addIntroLine}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.12] hover:bg-white/[0.05] text-[11px] text-[#F5F3EE] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-violet-400/35 hover:bg-violet-500/15 text-[11px] text-violet-200 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
                 Добавить реплику
               </button>
             </div>
 
-            {draft.introDialogue.length === 0 ? (
-              <p className="text-[11px] text-[#7A766E]">Вводных реплик нет.</p>
-            ) : (
-              <div className="space-y-2">
-                {draft.introDialogue.map((line, idx) => (
-                  <div
-                    key={`intro-${idx}`}
-                    className="rounded-lg border border-white/[0.08] bg-[#0B0B0E] p-2.5 space-y-2"
-                  >
+            {openSections.intro && (
+              <div className={`px-3.5 pb-3.5 pt-3 border-t ${BLOCK_STYLES.intro.divider}`}>
+                {draft.introDialogue.length === 0 ? (
+                  <p className="text-[11px] text-[#7A766E]">Вводных реплик нет.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {draft.introDialogue.map((line, idx) => (
+                      <div
+                        key={`intro-${idx}`}
+                        className="rounded-lg border border-violet-500/20 bg-[#100D17] p-2.5 space-y-2"
+                      >
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
@@ -1253,103 +1648,168 @@ export function EldoriaQuestEditor({
                 ))}
               </div>
             )}
+              </div>
+            )}
           </div>
 
           {/* Quest-Level NPC Relocations */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-[#D4A853]" />
-              <h4 className="text-xs font-semibold text-[#E5BC6B]">
-                Перемещение NPC по квесту (автоматически)
-              </h4>
-            </div>
-            <p className="text-[11px] text-[#9A968E]">
-              Персонажи автоматически сменят локацию у игрока при принятии или завершении задания,
-              чтобы встретиться с героем в нужной точке мира или вернуться домой.
-            </p>
-            <div className="space-y-2.5">
-              <QuestNpcMovesEditor
-                title="При принятии квеста"
-                hint="Срабатывает сразу после того, как герой берет задание."
-                moves={draft.npcMovesOnAccept}
-                world={world}
-                onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnAccept: next }))}
-              />
-              <QuestNpcMovesEditor
-                title="При завершении квеста"
-                hint="Срабатывает после финала задания (удобно вернуть NPC домой или перевести в следующую главу)."
-                moves={draft.npcMovesOnComplete}
-                world={world}
-                onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnComplete: next }))}
-              />
-            </div>
+          <div className={BLOCK_STYLES.npcMoves.wrapper}>
+            <button
+              type="button"
+              onClick={() => toggleSection('npcMoves')}
+              aria-expanded={Boolean(openSections.npcMoves)}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors cursor-pointer ${BLOCK_STYLES.npcMoves.headerHover}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {openSections.npcMoves ? (
+                  <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.npcMoves.chevron}`} />
+                ) : (
+                  <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.npcMoves.chevron}`} />
+                )}
+                <MapPin className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.npcMoves.icon}`} />
+                <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.npcMoves.title}`}>
+                  Перемещение NPC по квесту (автоматически)
+                </h4>
+              </div>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.npcMoves.badge}`}
+              >
+                {draft.npcMovesOnAccept.length + draft.npcMovesOnComplete.length} перем.
+              </span>
+            </button>
+
+            {openSections.npcMoves && (
+              <div
+                className={`px-3.5 pb-3.5 pt-3 space-y-2.5 border-t ${BLOCK_STYLES.npcMoves.divider}`}
+              >
+                <p className="text-[11px] text-[#9A968E]">
+                  Персонажи автоматически сменят локацию у игрока при принятии или завершении
+                  задания, чтобы встретиться с героем в нужной точке мира или вернуться домой.
+                </p>
+                <div className="space-y-2.5">
+                  <QuestNpcMovesEditor
+                    title="При принятии квеста"
+                    hint="Срабатывает сразу после того, как герой берет задание."
+                    moves={draft.npcMovesOnAccept}
+                    world={world}
+                    onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnAccept: next }))}
+                  />
+                  <QuestNpcMovesEditor
+                    title="При завершении квеста"
+                    hint="Срабатывает после финала задания (удобно вернуть NPC домой или перевести в следующую главу)."
+                    moves={draft.npcMovesOnComplete}
+                    world={world}
+                    onChange={(next) => setDraft((d) => ({ ...d, npcMovesOnComplete: next }))}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Stages, Stage Dialogues, Branching Choices & Where to Choose */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-              <div className="flex items-center gap-2">
-                <GitBranch className="w-4 h-4 text-[#D4A853]" />
-                <h4 className="text-xs font-semibold text-[#E5BC6B]">
-                  Стадии, диалоги, выборы и развилки ({draft.stagesList.length})
-                </h4>
-              </div>
-              <div className="flex items-center gap-2">
-                <select
-                  value={draft.initialStageId}
-                  onChange={(e) => setDraft((d) => ({ ...d, initialStageId: e.target.value }))}
-                  className="rounded-md bg-[#0B0B0E] border border-white/[0.12] px-2.5 py-1 text-xs text-[#F5F3EE]"
-                  title="Начальная стадия"
+          <div className={BLOCK_STYLES.stages.wrapper}>
+            <div className={`flex flex-wrap items-center justify-between gap-2 pr-3 ${BLOCK_STYLES.stages.headerHover}`}>
+              <button
+                type="button"
+                onClick={() => toggleSection('stages')}
+                aria-expanded={Boolean(openSections.stages)}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {openSections.stages ? (
+                    <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.stages.chevron}`} />
+                  ) : (
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.stages.chevron}`} />
+                  )}
+                  <GitBranch className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.stages.icon}`} />
+                  <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.stages.title}`}>
+                    Стадии, диалоги, выборы и развилки
+                  </h4>
+                </div>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.stages.badge}`}
                 >
-                  {stageIdOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      Старт: {opt.title} ({opt.id})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={addStage}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-xs text-[#F5F3EE] whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Добавить стадию
-                </button>
-              </div>
+                  {draft.stagesList.length} ст.
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={addStage}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-indigo-400/35 hover:bg-indigo-500/15 text-[11px] text-indigo-200 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                Добавить стадию
+              </button>
             </div>
 
-            <div className="space-y-4">
-              {draft.stagesList.map((st, sIdx) => (
-                <div
-                  key={`stage-card-${sIdx}`}
-                  className="rounded-xl border border-white/[0.10] bg-[#0E0E13] p-3.5 space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono font-semibold text-[#D4A853]">
-                        #{sIdx + 1}
-                      </span>
-                      <span className="text-xs font-semibold text-[#F5F3EE]">
-                        {st.title || st.id}
-                      </span>
-                      {draft.initialStageId === st.id && (
-                        <span className="text-[10px] font-semibold text-[#4ADE80]">
-                          · Начальная
-                        </span>
-                      )}
-                    </div>
-                    {draft.stagesList.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => removeStage(sIdx)}
-                        className="inline-flex items-center gap-1 text-[11px] text-red-400 hover:text-red-300 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        Удалить стадию
-                      </button>
-                    )}
-                  </div>
+            {openSections.stages && (
+              <div className={`px-3.5 pb-3.5 pt-3 space-y-3 border-t ${BLOCK_STYLES.stages.divider}`}>
+                <div className="flex items-center justify-end">
+                  <select
+                    value={draft.initialStageId}
+                    onChange={(e) => setDraft((d) => ({ ...d, initialStageId: e.target.value }))}
+                    className="rounded-md bg-[#0B0B0E] border border-indigo-400/30 px-2.5 py-1 text-xs text-[#F5F3EE]"
+                    title="Начальная стадия"
+                  >
+                    {stageIdOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        Старт: {opt.title} ({opt.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
+                <div className="space-y-2.5">
+                  {draft.stagesList.map((st, sIdx) => {
+                    const isStageOpen = Boolean(openStages[sIdx]);
+                    return (
+                      <div
+                        key={`stage-card-${sIdx}`}
+                        className="rounded-xl border border-indigo-500/30 bg-[#0D0F18] overflow-hidden"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pr-3 hover:bg-indigo-500/[0.08] transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => toggleStage(sIdx)}
+                            aria-expanded={isStageOpen}
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {isStageOpen ? (
+                                <ChevronDown className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                              )}
+                              <span className="text-xs font-mono font-semibold text-indigo-300">
+                                #{sIdx + 1}
+                              </span>
+                              <span className="text-xs font-semibold text-[#F5F3EE] truncate">
+                                {st.title || st.id}
+                              </span>
+                              {draft.initialStageId === st.id && (
+                                <span className="text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
+                                  · Начальная
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-mono text-indigo-200/80 whitespace-nowrap">
+                              {st.dialogue.length} репл. · {st.choices.length} выб.
+                            </span>
+                          </button>
+                          {draft.stagesList.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeStage(sIdx)}
+                              className="inline-flex items-center gap-1 text-[11px] text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Удалить
+                            </button>
+                          )}
+                        </div>
+
+                        {isStageOpen && (
+                          <div className="p-3.5 pt-3 space-y-3 border-t border-indigo-500/20">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className={EDITOR_LABEL_CLASS}>ID стадии</label>
@@ -1501,9 +1961,10 @@ export function EldoriaQuestEditor({
                   </div>
 
                   {/* Stage Dialogue Lines */}
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-2 rounded-lg border border-violet-500/25 bg-violet-950/15 p-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-[#C7C2B8]">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-violet-300">
+                        <MessageSquare className="w-3 h-3" />
                         Диалог сцены ({st.dialogue.length})
                       </span>
                       <button
@@ -1521,7 +1982,7 @@ export function EldoriaQuestEditor({
                             ],
                           }))
                         }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.12] text-[11px] text-[#E5BC6B] hover:bg-white/[0.04] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-violet-400/35 text-[11px] text-violet-200 hover:bg-violet-500/15 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                         Реплика
@@ -1530,7 +1991,7 @@ export function EldoriaQuestEditor({
                     {st.dialogue.map((line, dIdx) => (
                       <div
                         key={`st-${sIdx}-d-${dIdx}`}
-                        className="rounded-lg border border-white/[0.07] bg-[#14141A] p-2 space-y-1.5"
+                        className="rounded-lg border border-violet-500/20 bg-[#120E1A] p-2 space-y-1.5"
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           <input
@@ -1669,9 +2130,9 @@ export function EldoriaQuestEditor({
                   </div>
 
                   {/* Stage Choices & Branching */}
-                  <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
+                  <div className="space-y-2.5 rounded-lg border border-orange-500/25 bg-orange-950/15 p-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-[#D4A853]">
+                      <span className="text-[11px] font-semibold text-orange-300">
                         Варианты выбора и развилки ({st.choices.length})
                       </span>
                       <button
@@ -1702,7 +2163,7 @@ export function EldoriaQuestEditor({
                             ],
                           }))
                         }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D4A853]/40 text-[11px] text-[#D4A853] hover:bg-[#D4A853]/10 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-orange-400/40 text-[11px] text-orange-200 hover:bg-orange-500/15 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                         Добавить выбор
@@ -1724,10 +2185,10 @@ export function EldoriaQuestEditor({
                       return (
                         <div
                           key={`st-${sIdx}-ch-${cIdx}`}
-                          className="rounded-lg border border-white/[0.09] bg-[#14141A] p-3 space-y-2.5"
+                          className="rounded-lg border border-orange-500/20 bg-[#17110D] p-3 space-y-2.5"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-mono text-[#9A968E]">
+                            <span className="text-[11px] font-mono text-orange-200/80">
                               Выбор #{cIdx + 1} ({ch.id})
                             </span>
                             {st.choices.length > 1 && (
@@ -2031,22 +2492,63 @@ export function EldoriaQuestEditor({
                       );
                     })}
                   </div>
+                        </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Rewards */}
-          <div className={EDITOR_SECTION_CLASS}>
-            <h4 className="text-xs font-semibold text-[#E5BC6B]">Награды за завершение квеста</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className={EDITOR_LABEL_CLASS}>Опыт (XP)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100000}
-                  value={draft.rewards.xp}
+          <div className={BLOCK_STYLES.rewards.wrapper}>
+            <button
+              type="button"
+              onClick={() => toggleSection('rewards')}
+              aria-expanded={Boolean(openSections.rewards)}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors cursor-pointer ${BLOCK_STYLES.rewards.headerHover}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {openSections.rewards ? (
+                  <ChevronDown className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.rewards.chevron}`} />
+                ) : (
+                  <ChevronRight className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.rewards.chevron}`} />
+                )}
+                <Gift className={`w-4 h-4 shrink-0 ${BLOCK_STYLES.rewards.icon}`} />
+                <h4 className={`text-xs font-semibold truncate ${BLOCK_STYLES.rewards.title}`}>
+                  Награды за завершение квеста
+                </h4>
+              </div>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap ${BLOCK_STYLES.rewards.badge}`}
+              >
+                {[
+                  `${draft.rewards.xp} XP`,
+                  `${draft.rewards.gold} зол.`,
+                  draft.rewards.siteCoins > 0 ? `${draft.rewards.siteCoins} е-б.` : null,
+                  draft.rewards.rpgItemIds.length > 0
+                    ? `${draft.rewards.rpgItemIds.length} предм.`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </button>
+
+            {openSections.rewards && (
+              <div
+                className={`px-3.5 pb-3.5 pt-3 space-y-3 border-t ${BLOCK_STYLES.rewards.divider}`}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className={EDITOR_LABEL_CLASS}>Опыт (XP)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000}
+                      value={draft.rewards.xp}
                   onChange={(e) =>
                     setDraft((d) => ({
                       ...d,
@@ -2144,6 +2646,8 @@ export function EldoriaQuestEditor({
                 })}
               </div>
             </div>
+              </div>
+            )}
           </div>
         </form>
       </div>

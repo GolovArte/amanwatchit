@@ -13,6 +13,7 @@ import {
 import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
+import { scheduleStartupImageOptimization } from './server/services/imageStorageMigrationService.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
 function resolvePort(): number {
@@ -57,6 +58,9 @@ async function startServer() {
 
   // Start idempotent daily bonus scheduler
   startDailyBonusScheduler(db);
+
+  // Schedule gentle background WebP conversion + VACUUM for any legacy images in SQLite
+  scheduleStartupImageOptimization(db);
 
   const realtimeHub = new RealtimeHub();
   const app = createApiApp(db, { realtimeHub });

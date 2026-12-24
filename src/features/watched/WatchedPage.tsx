@@ -22,10 +22,12 @@ import {
   Star,
   Trash2,
   Trophy,
+  Tv,
   Users,
   X,
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
+import { WatchAlsoSection } from './WatchAlsoSection';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
 import { PosterImage } from '../../components/PosterImage';
@@ -599,8 +601,13 @@ export function WatchedPage() {
   const [mediaDomain, setMediaDomain] = useState<MediaDomain>(() =>
     parseMediaDomainParam(searchParams.get('mode'))
   );
-  const isGamesDomain = mediaDomain === 'game';
-  const isReadingDomain = mediaDomain === 'reading';
+  const [isAlsoTab, setIsAlsoTab] = useState<boolean>(() => {
+    const raw = searchParams.get('mode');
+    return raw === 'also' || raw === 'watch_also';
+  });
+  const [showAlsoAddForm, setShowAlsoAddForm] = useState(false);
+  const isGamesDomain = !isAlsoTab && mediaDomain === 'game';
+  const isReadingDomain = !isAlsoTab && mediaDomain === 'reading';
   const [activeStatus, setActiveStatus] = useState<WatchStatus>(() =>
     parseWatchTabParam(searchParams.get('tab'))
   );
@@ -737,7 +744,9 @@ export function WatchedPage() {
 
   const switchMediaDomain = useCallback(
     (nextDomain: MediaDomain) => {
-      if (nextDomain === mediaDomain) return;
+      if (!isAlsoTab && nextDomain === mediaDomain) return;
+      setIsAlsoTab(false);
+      setShowAlsoAddForm(false);
       setMediaDomain(nextDomain);
       setSearchParams(
         (prev) => {
@@ -779,8 +788,23 @@ export function WatchedPage() {
       setManualSeasonsCount('');
       setManualEpisodesCount('');
     },
-    [mediaDomain, setSearchParams]
+    [isAlsoTab, mediaDomain, setSearchParams]
   );
+
+  const switchToAlsoTab = useCallback(() => {
+    if (isAlsoTab) return;
+    setIsAlsoTab(true);
+    setShowAddForm(false);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('mode', 'also');
+        next.delete('tab');
+        return next;
+      },
+      { replace: true }
+    );
+  }, [isAlsoTab, setSearchParams]);
 
   const runTmdbSearch = useCallback(async (rawQuery: string) => {
     const q = rawQuery.trim();
@@ -1032,6 +1056,11 @@ export function WatchedPage() {
   const watchedCollectionsQuery = useQuery({
     queryKey: ['watched-collections', mediaDomain],
     queryFn: () => api.listWatchedCollections(undefined, mediaDomain),
+  });
+
+  const watchRecommendationsQuery = useQuery({
+    queryKey: ['watch-recommendations'],
+    queryFn: () => api.listWatchRecommendations(),
   });
 
   const reviewsQuery = useQuery({
@@ -2700,53 +2729,61 @@ export function WatchedPage() {
             Просмотр
           </h1>
           <p className="mt-1.5 text-sm text-[#9A968E] max-w-2xl">
-            {isGamesDomain
-              ? activeStatus === 'watched'
-                ? isViewingAll
-                  ? 'Списки пройденных игр всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
-                  : isViewingOwnList
-                    ? 'Ваш личный архив пройденных игр. Нажмите на карточку, чтобы читать все отзывы участников.'
-                    : `Список пройденных игр участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
-                : activeStatus === 'watching'
-                  ? 'Игры, которые участники проходят прямо сейчас. Переносите завершённые игры в «Пройдено» с оценкой и отзывом.'
-                  : 'Игры в планах. В один клик переносите игры в «Играю» или сразу в «Пройдено» с оценкой и отзывом.'
-              : isReadingDomain
+            {isAlsoTab
+              ? 'Общая подборка рекомендаций от участников: ролики с YouTube, интересные блогеры, стримы и прочие находки, на которые стоит обратить внимание.'
+              : isGamesDomain
                 ? activeStatus === 'watched'
                   ? isViewingAll
-                    ? 'Списки прочитанной манги и комиксов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                    ? 'Списки пройденных игр всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
                     : isViewingOwnList
-                      ? 'Ваш личный архив прочитанной манги и комиксов. Нажмите на карточку, чтобы читать все отзывы участников.'
-                      : `Список прочитанного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                      ? 'Ваш личный архив пройденных игр. Нажмите на карточку, чтобы читать все отзывы участников.'
+                      : `Список пройденных игр участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
                   : activeStatus === 'watching'
-                    ? 'Манга и комиксы, которые участники читают прямо сейчас. Отмечайте том, главу или выпуск и переносите завершённое в «Прочитано».'
-                    : 'Планы на чтение манги и комиксов. В один клик переносите тайтлы в «Читаю» или сразу в «Прочитано» с оценкой и отзывом.'
-                : activeStatus === 'watched'
-                  ? isViewingAll
-                    ? 'Списки просмотренных тайтлов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
-                    : isViewingOwnList
-                      ? 'Ваш личный архив просмотренных тайтлов. Нажмите на карточку, чтобы читать все отзывы участников.'
-                      : `Список просмотренного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
-                  : activeStatus === 'watching'
-                    ? 'Тайтлы, которые участники смотрят прямо сейчас. Переносите завершённые тайтлы в «Просмотрено» с оценкой и отзывом.'
-                    : 'Планы на просмотр. В один клик переносите тайтлы в «Смотрю» или сразу в «Просмотрено» с оценкой и отзывом.'}
+                    ? 'Игры, которые участники проходят прямо сейчас. Переносите завершённые игры в «Пройдено» с оценкой и отзывом.'
+                    : 'Игры в планах. В один клик переносите игры в «Играю» или сразу в «Пройдено» с оценкой и отзывом.'
+                : isReadingDomain
+                  ? activeStatus === 'watched'
+                    ? isViewingAll
+                      ? 'Списки прочитанной манги и комиксов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                      : isViewingOwnList
+                        ? 'Ваш личный архив прочитанной манги и комиксов. Нажмите на карточку, чтобы читать все отзывы участников.'
+                        : `Список прочитанного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                    : activeStatus === 'watching'
+                      ? 'Манга и комиксы, которые участники читают прямо сейчас. Отмечайте том, главу или выпуск и переносите завершённое в «Прочитано».'
+                      : 'Планы на чтение манги и комиксов. В один клик переносите тайтлы в «Читаю» или сразу в «Прочитано» с оценкой и отзывом.'
+                  : activeStatus === 'watched'
+                    ? isViewingAll
+                      ? 'Списки просмотренных тайтлов всех участников. Выберите пользователя в фильтре или нажмите на карточку для чтения всех отзывов.'
+                      : isViewingOwnList
+                        ? 'Ваш личный архив просмотренных тайтлов. Нажмите на карточку, чтобы читать все отзывы участников.'
+                        : `Список просмотренного участника ${selectedUser?.username ?? ''}. Нажмите на карточку, чтобы увидеть отзывы всех участников.`
+                    : activeStatus === 'watching'
+                      ? 'Тайтлы, которые участники смотрят прямо сейчас. Переносите завершённые тайтлы в «Просмотрено» с оценкой и отзывом.'
+                      : 'Планы на просмотр. В один клик переносите тайтлы в «Смотрю» или сразу в «Просмотрено» с оценкой и отзывом.'}
           </p>
         </div>
 
         <div className="flex items-center justify-between gap-3 sm:gap-5 w-full md:w-[376px] shrink-0">
           <div className="min-w-0 flex-1">
             <p className="text-xs text-[#9A968E] truncate">
-              {isViewingAll || isViewingOwnList
-                ? 'В моём списке'
-                : `У ${selectedUser?.username ?? 'участника'}`}
+              {isAlsoTab
+                ? 'Всего находок'
+                : isViewingAll || isViewingOwnList
+                  ? 'В моём списке'
+                  : `У ${selectedUser?.username ?? 'участника'}`}
             </p>
             <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#D4A853] leading-7">
-              {tabCounts[activeStatus]}
+              {isAlsoTab
+                ? (watchRecommendationsQuery.data?.length ?? 0)
+                : tabCounts[activeStatus]}
             </p>
           </div>
           <button
             type="button"
             onClick={() => {
-              if (showAddForm) {
+              if (isAlsoTab) {
+                setShowAlsoAddForm((prev) => !prev);
+              } else if (showAddForm) {
                 resetFormState();
               } else {
                 handleOpenAddFormForStatus(activeStatus);
@@ -2754,20 +2791,28 @@ export function WatchedPage() {
             }}
             className="inline-flex items-center justify-center gap-1.5 sm:gap-2 w-[224px] sm:w-[236px] h-10 px-2.5 sm:px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {showAddForm ? (
+            {(isAlsoTab ? showAlsoAddForm : showAddForm) ? (
               <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             ) : (
               <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             )}
-            <span className="truncate">{showAddForm ? 'Скрыть форму' : primaryAddButtonLabel}</span>
+            <span className="truncate">
+              {isAlsoTab
+                ? showAlsoAddForm
+                  ? 'Скрыть форму'
+                  : 'Добавить рекомендацию'
+                : showAddForm
+                  ? 'Скрыть форму'
+                  : primaryAddButtonLabel}
+            </span>
           </button>
         </div>
       </div>
 
       {/* Watched Review Reward Progress Banner */}
-      <WatchedRewardProgressBanner progress={rewardStatusQuery.data} />
+      {!isAlsoTab && <WatchedRewardProgressBanner progress={rewardStatusQuery.data} />}
 
-      {/* Top-Level Domain Switcher (Фильмы / Игры / Манга и комиксы) + 3-Tab Status Switcher */}
+      {/* Top-Level Domain Switcher (Фильмы / Игры / Манга и комиксы / Че ещё взглянуть) + 3-Tab Status Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
@@ -2777,10 +2822,10 @@ export function WatchedPage() {
           <button
             type="button"
             role="tab"
-            aria-selected={mediaDomain === 'video'}
+            aria-selected={!isAlsoTab && mediaDomain === 'video'}
             onClick={() => switchMediaDomain('video')}
             className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              mediaDomain === 'video'
+              !isAlsoTab && mediaDomain === 'video'
                 ? 'bg-[#D4A853] text-[#0B0B0E]'
                 : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
             }`}
@@ -2816,57 +2861,91 @@ export function WatchedPage() {
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
             <span>Манга и комиксы</span>
           </button>
-        </div>
-
-        <div
-          role="tablist"
-          aria-label={
-            isGamesDomain
-              ? 'Раздел списка игр'
-              : isReadingDomain
-                ? 'Раздел списка чтения'
-                : 'Раздел списка просмотра'
-          }
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-white/15 w-full sm:w-auto"
-        >
-          {(
-            [
-              { key: 'watched' as const, icon: CheckCircle2 },
-              { key: 'watching' as const, icon: Play },
-              { key: 'plan_to_watch' as const, icon: Bookmark },
-            ] as const
-          ).map(({ key, icon: Icon }) => {
-            const isActive = activeStatus === key;
-            const count = tabCounts[key];
-            const label = getWatchStatusLabel(key, mediaDomain);
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => switchWatchStatus(key)}
-                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? 'bg-[#D4A853] text-[#0B0B0E]'
-                    : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isAlsoTab}
+            onClick={switchToAlsoTab}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              isAlsoTab
+                ? 'bg-[#D4A853] text-[#0B0B0E]'
+                : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
+            }`}
+          >
+            <Tv className="w-3.5 h-3.5 shrink-0" />
+            <span>Че ещё взглянуть</span>
+            {(watchRecommendationsQuery.data?.length ?? 0) > 0 && (
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  isAlsoTab ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    isActive ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
+                {watchRecommendationsQuery.data?.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {!isAlsoTab && (
+          <div
+            role="tablist"
+            aria-label={
+              isGamesDomain
+                ? 'Раздел списка игр'
+                : isReadingDomain
+                  ? 'Раздел списка чтения'
+                  : 'Раздел списка просмотра'
+            }
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141419]/30 backdrop-blur-md border border-white/15 w-full sm:w-auto"
+          >
+            {(
+              [
+                { key: 'watched' as const, icon: CheckCircle2 },
+                { key: 'watching' as const, icon: Play },
+                { key: 'plan_to_watch' as const, icon: Bookmark },
+              ] as const
+            ).map(({ key, icon: Icon }) => {
+              const isActive = activeStatus === key;
+              const count = tabCounts[key];
+              const label = getWatchStatusLabel(key, mediaDomain);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => switchWatchStatus(key)}
+                  className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-[#D4A853] text-[#0B0B0E]'
+                      : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
                   }`}
                 >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      isActive ? 'text-[#0B0B0E]/75' : 'text-[#68655F]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
+      {isAlsoTab ? (
+        <WatchAlsoSection
+          items={watchRecommendationsQuery.data ?? []}
+          isLoading={watchRecommendationsQuery.isLoading}
+          showAddForm={showAlsoAddForm}
+          onShowAddFormChange={setShowAlsoAddForm}
+        />
+      ) : (
+        <>
       {/* Add / Move Entry Form */}
       {showAddForm && (
         <form
@@ -5592,6 +5671,8 @@ export function WatchedPage() {
           }}
           onClose={() => setQuickAddModalState(null)}
         />
+      )}
+        </>
       )}
       </div>
     </>

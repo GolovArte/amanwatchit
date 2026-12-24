@@ -14,7 +14,7 @@ import {
 } from '../../src/types/den.ts';
 import { resolveCharacterClass } from '../../src/idleRpg/classes.ts';
 import { getEldoriaWorldRegistry } from './idleRpgRegistryService.ts';
-import { detectRasterImageContentType } from './shopImageCacheService.ts';
+import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
 import { AppError } from '../core/errors.ts';
 
 const VALID_FRAME_STYLES = new Set<DenFrameStyle>(DEN_FRAME_STYLES);
@@ -211,11 +211,11 @@ function validateCustomImageUrl(
   return `${DEN_CUSTOM_IMAGE_PREFIX}${imageId}`;
 }
 
-export function saveUploadedDenImage(
+export async function saveUploadedDenImage(
   db: AppDatabase,
   userId: number,
   rawBuffer: Buffer
-): DenCustomImageUploadResponseDTO {
+): Promise<DenCustomImageUploadResponseDTO> {
   const ownsShapeshifter = db
     .prepare(
       `SELECT 1 AS ok
@@ -244,25 +244,18 @@ export function saveUploadedDenImage(
     throw new AppError(413, 'Размер изображения превышает лимит 5 МБ.');
   }
 
-  const contentType = detectRasterImageContentType(rawBuffer);
-  if (!contentType) {
-    throw new AppError(
-      400,
-      'Поддерживаются только изображения PNG, JPEG, WebP, GIF или AVIF.'
-    );
-  }
-
-  const id = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 40);
+  const optimized = await optimizeRasterImageToWebp(rawBuffer);
+  const id = crypto.createHash('sha256').update(optimized.data).digest('hex').slice(0, 40);
   db.prepare(
-    `INSERT OR IGNORE INTO den_custom_images (id, uploaded_by_user_id, content_type, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(id, userId, contentType, rawBuffer, rawBuffer.length);
+    `INSERT OR IGNORE INTO den_custom_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, 1)`
+  ).run(id, userId, optimized.contentType, optimized.data, optimized.sizeBytes);
 
   return {
     id,
     url: `${DEN_CUSTOM_IMAGE_PREFIX}${id}`,
-    content_type: contentType,
-    size_bytes: rawBuffer.length,
+    content_type: optimized.contentType,
+    size_bytes: optimized.sizeBytes,
   };
 }
 

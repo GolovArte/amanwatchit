@@ -5,6 +5,7 @@ import {
   CATEGORY_LABELS,
   getAuctionModeDefinition,
   isFinalSpinResult,
+  type AuctionLaunchEffect,
   type AuctionType,
   type SpinStepResultDTO,
 } from '../types';
@@ -36,6 +37,7 @@ interface AuctionWheelModalProps {
   isWheelAnimating: boolean;
   spinDurationSec: number;
   spinDurationDraft: string;
+  revealVariant?: AuctionLaunchEffect;
   onSpinDurationDraftChange: (next: string) => void;
   onSpinDurationBlur: () => void;
   onAnimationStateChange: (animating: boolean) => void;
@@ -63,6 +65,7 @@ export function AuctionWheelModal({
   isWheelAnimating,
   spinDurationSec,
   spinDurationDraft,
+  revealVariant = 'shatter',
   onSpinDurationDraftChange,
   onSpinDurationBlur,
   onAnimationStateChange,
@@ -377,18 +380,32 @@ export function AuctionWheelModal({
         initial={
           prefersReducedMotion
             ? { opacity: 0 }
-            : { opacity: 0, scale: 0.44 }
+            : revealVariant === 'black_hole'
+              ? { opacity: 0, scale: 0.04, rotate: -10, borderRadius: '50%' }
+              : revealVariant === 'clapperboard'
+                ? { opacity: 0, scale: 0.84, y: 28 }
+                : { opacity: 0, scale: 0.44 }
         }
         animate={
           prefersReducedMotion
             ? { opacity: 1 }
-            : { opacity: 1, scale: 1 }
+            : revealVariant === 'black_hole'
+              ? { opacity: 1, scale: 1, rotate: 0, borderRadius: '0px' }
+              : revealVariant === 'clapperboard'
+                ? { opacity: 1, scale: 1, y: 0 }
+                : { opacity: 1, scale: 1 }
         }
         transition={{
-          duration: prefersReducedMotion ? 0.2 : 0.82,
+          duration: prefersReducedMotion
+            ? 0.2
+            : revealVariant === 'black_hole'
+              ? 0.78
+              : revealVariant === 'clapperboard'
+                ? 0.56
+                : 0.82,
           ease: [0.16, 1, 0.3, 1],
         }}
-        className="w-full h-full flex flex-col bg-[#0B0B0E] bg-[radial-gradient(circle_at_35%_48%,rgba(212,168,83,0.12),transparent_55%)] text-[#F5F3EE] origin-center will-change-transform"
+        className="w-full h-full flex flex-col bg-[#0B0B0E] bg-[radial-gradient(circle_at_35%_48%,rgba(212,168,83,0.12),transparent_55%)] text-[#F5F3EE] origin-center will-change-transform overflow-hidden"
       >
         {/* Full-Screen Top Bar */}
         <header className="shrink-0 px-5 sm:px-8 lg:px-10 py-4 border-b border-white/10 bg-[#141419] flex items-center justify-between gap-4">

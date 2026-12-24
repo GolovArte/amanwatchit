@@ -117,21 +117,18 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
   ];
 
   return (
-    <section className="space-y-4">
-      <div className="rounded-xl border border-white/[0.08] bg-[#14141A] p-4 flex flex-col gap-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-[#F5F3EE]">
-              Мастерская Элдории
-            </h2>
-            <p className="text-xs text-[#9A968E] mt-0.5">
-              Создавайте новые квесты с диалогами и развилками, персонажей, предметы и локации, а
-              также редактируйте любые уже существующие сущности игры.
-            </p>
-          </div>
+    <section className="space-y-3">
+      <div className="rounded-xl border border-white/[0.08] bg-[#14141A] overflow-hidden divide-y divide-white/[0.06]">
+        <div className="px-3.5 py-2 bg-[#0F0F14] flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+          <h2 className="font-display text-sm font-semibold text-[#F5F3EE]">
+            Мастерская Элдории
+          </h2>
+          <p className="text-[11px] text-[#9A968E]">
+            Квесты, персонажи, предметы, локации, игроки и баланс
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0B0E] border border-white/[0.08]">
+        <div className="flex flex-wrap items-center gap-1 p-1.5 bg-[#14141A]">
           {tabs.map((tab) => {
             const active = studioTab === tab.id;
             return (
@@ -139,7 +136,7 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
                 key={tab.id}
                 type="button"
                 onClick={() => setStudioTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                     : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.04]'
@@ -149,7 +146,7 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
                   <span
-                    className={`font-mono text-[11px] tabular-nums ${
+                    className={`font-mono text-[10px] tabular-nums ${
                       active ? 'text-[#0B0B0E]/80' : 'text-[#7A766E]'
                     }`}
                   >
@@ -201,7 +198,7 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
       {studioTab === 'players' && <AdminEldoriaPlayersPanel />}
 
       {studioTab === 'balance' && (
-        <div className="space-y-5">
+        <div className="space-y-3">
           <AdminEldoriaFatiguePanel />
           <AdminEldoriaQuestsPanel />
         </div>

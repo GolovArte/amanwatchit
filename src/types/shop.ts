@@ -470,6 +470,10 @@ export interface InventoryPassiveBonusStatusDTO {
   total_pepega_items?: number;
   global_percent_bonus?: number;
   subtotal_before_multiplier?: number;
+  require_previous_day_visit?: boolean;
+  visited_previous_day?: boolean;
+  previous_date_key?: string;
+  can_claim_today?: boolean;
   breakdown: PassiveBonusBreakdownItemDTO[];
 }
 

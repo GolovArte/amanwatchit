@@ -1197,6 +1197,22 @@ export function getUserMiniGameCosmetics(
 // Passive daily bonus for inventory items
 // ---------------------------------------------------------------------------
 
+function getPreviousDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function hasVisitedOnDate(db: AppDatabase, userId: number, dateKey: string): boolean {
+  const row = db
+    .prepare('SELECT 1 FROM user_daily_visits WHERE user_id = ? AND date_key = ?')
+    .get(userId, dateKey);
+  return Boolean(row);
+}
+
 function buildPassiveBonusStatus(
   db: AppDatabase,
   userId: number,
@@ -1253,16 +1269,33 @@ function buildPassiveBonusStatus(
     )
     .get(userId, dateKey) as { amount: number } | undefined;
 
+  const userSettingRow = db
+    .prepare('SELECT passive_bonus_require_prev_day_visit FROM users WHERE id = ?')
+    .get(userId) as { passive_bonus_require_prev_day_visit?: number } | undefined;
+
+  const requirePrevDayVisit = (userSettingRow?.passive_bonus_require_prev_day_visit ?? 1) !== 0;
+  const previousDateKey = getPreviousDateKey(dateKey);
+  const visitedPreviousDay = hasVisitedOnDate(db, userId, previousDateKey);
+  const claimedToday = Boolean(claimedRow);
+  const canClaimToday =
+    !claimedToday &&
+    calculated.total_daily_bonus > 0 &&
+    (!requirePrevDayVisit || visitedPreviousDay);
+
   return {
     date_key: dateKey,
     total_daily_bonus: calculated.total_daily_bonus,
-    claimed_today: Boolean(claimedRow),
+    claimed_today: claimedToday,
     claimed_amount_today: claimedRow?.amount ?? 0,
     total_inventory_items: calculated.total_inventory_items,
     total_pepega_items: calculated.total_pepega_items,
     global_percent_bonus: calculated.global_percent_bonus,
     subtotal_before_multiplier: calculated.subtotal_before_multiplier,
     breakdown: calculated.breakdown,
+    require_previous_day_visit: requirePrevDayVisit,
+    visited_previous_day: visitedPreviousDay,
+    previous_date_key: previousDateKey,
+    can_claim_today: canClaimToday,
   };
 }
 
@@ -1299,7 +1332,11 @@ export function claimInventoryPassiveBonus(
     }
 
     const statusBefore = buildPassiveBonusStatus(db, userId, dateKey);
-    if (statusBefore.claimed_today || statusBefore.total_daily_bonus <= 0) {
+    if (
+      statusBefore.claimed_today ||
+      statusBefore.total_daily_bonus <= 0 ||
+      !statusBefore.can_claim_today
+    ) {
       return {
         granted: false,
         amount: 0,

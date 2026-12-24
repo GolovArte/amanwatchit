@@ -56,6 +56,7 @@ export function runMigrations(db: AppDatabase): void {
       new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
       last_seen_release_id TEXT,
       can_post_news INTEGER NOT NULL DEFAULT 0,
+      passive_bonus_require_prev_day_visit INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -307,6 +308,36 @@ export function runMigrations(db: AppDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_watched_collection_items_collection_id
       ON watched_collection_items(collection_id);
 
+    CREATE TABLE IF NOT EXISTS watch_recommendations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL DEFAULT 'youtube' CHECK (kind IN ('youtube', 'blogger', 'stream', 'other')),
+      url TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      comment TEXT,
+      thumbnail_url TEXT,
+      channel_name TEXT,
+      channel_url TEXT,
+      youtube_video_id TEXT,
+      duration_seconds INTEGER,
+      view_count INTEGER,
+      published_at TEXT,
+      added_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_watch_recommendations_created_at
+      ON watch_recommendations(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_recommendations_user_id
+      ON watch_recommendations(added_by_user_id);
+
+    CREATE TABLE IF NOT EXISTS watch_recommendation_likes (
+      recommendation_id INTEGER NOT NULL REFERENCES watch_recommendations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (recommendation_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS calendar_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       calendar_scope TEXT NOT NULL DEFAULT 'personal' CHECK (calendar_scope IN ('personal', 'auction')),
@@ -454,6 +485,7 @@ export function runMigrations(db: AppDatabase): void {
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      is_optimized INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_shop_cached_images_source_url
@@ -518,6 +550,7 @@ export function runMigrations(db: AppDatabase): void {
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      is_optimized INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_den_custom_images_uploader
@@ -707,6 +740,11 @@ export function runMigrations(db: AppDatabase): void {
   if (!userCols.some((c) => c.name === 'can_post_news')) {
     db.exec('ALTER TABLE users ADD COLUMN can_post_news INTEGER NOT NULL DEFAULT 0');
   }
+  if (!userCols.some((c) => c.name === 'passive_bonus_require_prev_day_visit')) {
+    db.exec(
+      'ALTER TABLE users ADD COLUMN passive_bonus_require_prev_day_visit INTEGER NOT NULL DEFAULT 1'
+    );
+  }
 
   // News feed posts & server-stored raster image attachments
   db.exec(`
@@ -716,6 +754,7 @@ export function runMigrations(db: AppDatabase): void {
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      is_optimized INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -725,6 +764,7 @@ export function runMigrations(db: AppDatabase): void {
       title TEXT NOT NULL DEFAULT '',
       body TEXT NOT NULL,
       image_urls_json TEXT NOT NULL DEFAULT '[]',
+      censored_image_urls_json TEXT NOT NULL DEFAULT '[]',
       is_pinned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1033,6 +1073,27 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!coinTxCols.some((c) => c.name === 'related_news_post_id')) {
     db.exec('ALTER TABLE coin_transactions ADD COLUMN related_news_post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL');
+  }
+
+  const newsPostCols = db
+    .prepare('PRAGMA table_info(news_posts)')
+    .all() as Array<{ name: string }>;
+  if (!newsPostCols.some((c) => c.name === 'censored_image_urls_json')) {
+    db.exec(
+      "ALTER TABLE news_posts ADD COLUMN censored_image_urls_json TEXT NOT NULL DEFAULT '[]'"
+    );
+  }
+
+  // Idempotent migration for WebP optimization tracking across all DB image tables
+  for (const imageTable of ['news_images', 'shop_cached_images', 'den_custom_images'] as const) {
+    const imgCols = db
+      .prepare(`PRAGMA table_info(${imageTable})`)
+      .all() as Array<{ name: string }>;
+    if (!imgCols.some((c) => c.name === 'is_optimized')) {
+      db.exec(
+        `ALTER TABLE ${imageTable} ADD COLUMN is_optimized INTEGER NOT NULL DEFAULT 0`
+      );
+    }
   }
 
   // Idempotent column migration for watched_review_rewards (separate milestone credit for 'watched' tab only)

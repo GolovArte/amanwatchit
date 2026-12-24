@@ -413,11 +413,17 @@ describe('Категория «Пепега» и механики пассивн
     expect(demoted.body.category).toBe('cosmetic');
     expect(demoted.body.effect_type).toBe('none');
 
-    // Игрок покупает 1× Счётную Пепегу -> автоначисление работает даже с daily_passive_bonus = 0
+    // Игрок покупает 1× Счётную Пепегу -> автоначисление работает даже с daily_passive_bonus = 0 (при наличии захода вчера)
     await playerAgent
       .post('/api/v1/shop/purchase')
       .send({ item_id: addPerItem.body.id, quantity: 1 })
       .expect(201);
+    const yesterdayUtc = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    db.prepare(
+      `INSERT OR IGNORE INTO user_daily_visits (user_id, date_key, first_seen_at, last_seen_at, hits_count)
+       VALUES (?, '2026-12-10', '2026-12-10 12:00:00', '2026-12-10 12:00:00', 1),
+              (?, ?, '2026-01-01 12:00:00', '2026-01-01 12:00:00', 1)`
+    ).run(playerRow.id, playerRow.id, yesterdayUtc);
     const autoGrant = grantInventoryPassiveBonusToAllActiveUsers(db, '2026-12-11');
     expect(autoGrant.grantedCount).toBe(1);
 

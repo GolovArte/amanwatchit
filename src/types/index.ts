@@ -53,6 +53,7 @@ export interface UserDTO {
   new_year_theme_enabled?: boolean;
   last_seen_release_id?: string | null;
   can_post_news?: boolean;
+  passive_bonus_require_prev_day_visit?: boolean;
 }
 
 export interface AdminPasswordResetResponseDTO {
@@ -395,6 +396,53 @@ export interface WatchedUserSummaryDTO {
   watched_count: number;
   watching_count: number;
   plan_to_watch_count: number;
+}
+
+export type WatchRecommendationKind = 'youtube' | 'blogger' | 'stream' | 'other';
+
+export const WATCH_RECOMMENDATION_KIND_LABELS: Record<WatchRecommendationKind, string> = {
+  youtube: 'YouTube видео',
+  blogger: 'Блогер / канал',
+  stream: 'Стрим',
+  other: 'Прочее',
+};
+
+export interface YouTubePreviewDTO {
+  is_youtube: boolean;
+  url: string;
+  youtube_video_id: string | null;
+  suggested_kind: WatchRecommendationKind;
+  title: string | null;
+  description: string | null;
+  thumbnail_url: string | null;
+  channel_name: string | null;
+  channel_url: string | null;
+  duration_seconds: number | null;
+  view_count: number | null;
+  published_at: string | null;
+  is_live: boolean;
+}
+
+export interface WatchRecommendationDTO {
+  id: number;
+  kind: WatchRecommendationKind;
+  url: string;
+  title: string;
+  description: string | null;
+  comment: string | null;
+  thumbnail_url: string | null;
+  channel_name: string | null;
+  channel_url: string | null;
+  youtube_video_id: string | null;
+  duration_seconds: number | null;
+  view_count: number | null;
+  published_at: string | null;
+  likes_count: number;
+  liked_by_me: boolean;
+  added_by_user_id: number;
+  added_by_username: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export type CalendarScope = 'personal' | 'auction';
@@ -849,8 +897,11 @@ export function formatAuctionCategoriesLabel(categories: TitleCategory[]): strin
   return Array.from(new Set(categories.map((c) => CATEGORY_LABELS[c]))).join(' · ');
 }
 
+export type AuctionLaunchEffect = 'shatter' | 'black_hole' | 'clapperboard';
+
 export interface SiteAppearanceSettingsDTO {
   new_year_theme_enabled: boolean;
+  auction_launch_effect: AuctionLaunchEffect;
   updated_by_username: string | null;
 }
 
@@ -954,6 +1005,7 @@ export interface NewsPostDTO {
   title: string;
   body: string;
   image_urls: string[];
+  censored_image_urls?: string[];
   is_pinned: boolean;
   likes_count: number;
   liked_by_me: boolean;
@@ -986,6 +1038,7 @@ export interface ToggleNewsCommentLikeResponseDTO {
 export interface NewsUnreadStatusDTO {
   unread_count: number;
   has_unread: boolean;
+  total_posts_count?: number;
 }
 
 export interface MarkNewsViewsResponseDTO {
@@ -1024,5 +1077,50 @@ export interface NewsImageUploadResponseDTO {
 
 export type ShopImageUploadResponseDTO = NewsImageUploadResponseDTO;
 
+export interface ImageStorageSectionStatsDTO {
+  key: 'news' | 'shop' | 'den';
+  label: string;
+  total_count: number;
+  optimized_count: number;
+  pending_count: number;
+  failed_count: number;
+  webp_count: number;
+  total_bytes: number;
+}
 
+export interface ImageOptimizationJobStatusDTO {
+  running: boolean;
+  phase: 'idle' | 'converting' | 'vacuuming';
+  trigger: 'startup' | 'manual' | null;
+  started_at: string | null;
+  finished_at: string | null;
+  total_candidates: number;
+  processed_count: number;
+  converted_count: number;
+  skipped_count: number;
+  failed_count: number;
+  bytes_before: number;
+  bytes_after: number;
+  saved_bytes: number;
+  vacuum_ran: boolean;
+  db_bytes_before: number | null;
+  db_bytes_after: number | null;
+  last_error: string | null;
+}
 
+export interface ImageStorageStatsDTO {
+  db_file_bytes: number;
+  wal_file_bytes: number;
+  reclaimable_bytes: number;
+  total_images: number;
+  optimized_images: number;
+  pending_images: number;
+  total_images_bytes: number;
+  sections: ImageStorageSectionStatsDTO[];
+  job: ImageOptimizationJobStatusDTO;
+}
+
+export interface StartImageOptimizationResponseDTO {
+  started: boolean;
+  status: ImageOptimizationJobStatusDTO;
+}

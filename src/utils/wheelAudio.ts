@@ -264,6 +264,136 @@ export function playWheelTickSound(muted: boolean, speedRatio = 0.5): void {
 }
 
 /**
+ * Dramatic slow mechanical creak & heavy final peg snap for the fake-out wheel finale.
+ * - `phase: 'creak'`: stick-slip wooden/brass tension groan as the wheel drags onto the peg.
+ * - `phase: 'snap'`: weighty delayed wooden-brass flapper clack when the boundary gives way.
+ */
+export function playWheelCreakyTickSound(
+  muted: boolean,
+  phase: 'creak' | 'snap' = 'snap'
+): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    if (phase === 'creak') {
+      // Subtle stick-slip wooden/brass tension groan (380ms)
+      const groanOsc = ctx.createOscillator();
+      const groanFilter = ctx.createBiquadFilter();
+      const groanGain = ctx.createGain();
+      groanOsc.type = 'sawtooth';
+      groanOsc.frequency.setValueAtTime(92, now);
+      groanOsc.frequency.linearRampToValueAtTime(118, now + 0.14);
+      groanOsc.frequency.linearRampToValueAtTime(104, now + 0.24);
+      groanOsc.frequency.linearRampToValueAtTime(146, now + 0.36);
+
+      groanFilter.type = 'bandpass';
+      groanFilter.frequency.setValueAtTime(520, now);
+      groanFilter.frequency.exponentialRampToValueAtTime(860, now + 0.36);
+      groanFilter.Q.value = 5.5;
+
+      // Micro stick-slip stutter envelope
+      groanGain.gain.setValueAtTime(0.0001, now);
+      groanGain.gain.linearRampToValueAtTime(0.065, now + 0.04);
+      groanGain.gain.linearRampToValueAtTime(0.022, now + 0.11);
+      groanGain.gain.linearRampToValueAtTime(0.075, now + 0.19);
+      groanGain.gain.linearRampToValueAtTime(0.03, now + 0.27);
+      groanGain.gain.linearRampToValueAtTime(0.095, now + 0.34);
+      groanGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+
+      groanOsc.connect(groanFilter);
+      groanFilter.connect(groanGain);
+      groanGain.connect(bus);
+      groanOsc.start(now);
+      groanOsc.stop(now + 0.44);
+
+      // Dry friction scrape over brass rim
+      const scrapeSrc = ctx.createBufferSource();
+      scrapeSrc.buffer = getNoiseBuffer(ctx);
+      const scrapeFilter = ctx.createBiquadFilter();
+      scrapeFilter.type = 'bandpass';
+      scrapeFilter.frequency.setValueAtTime(1450, now);
+      scrapeFilter.frequency.exponentialRampToValueAtTime(2050, now + 0.22);
+      scrapeFilter.Q.value = 6.2;
+
+      const scrapeGain = ctx.createGain();
+      scrapeGain.gain.setValueAtTime(0.0001, now);
+      scrapeGain.gain.linearRampToValueAtTime(0.038, now + 0.08);
+      scrapeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+      scrapeSrc.connect(scrapeFilter);
+      scrapeFilter.connect(scrapeGain);
+      scrapeGain.connect(bus);
+      scrapeSrc.start(now);
+      scrapeSrc.stop(now + 0.25);
+      return;
+    }
+
+    // phase === 'snap': heavy, deliberate wooden-brass final peg clack
+    const bodyOsc = ctx.createOscillator();
+    const bodyGain = ctx.createGain();
+    bodyOsc.type = 'triangle';
+    bodyOsc.frequency.setValueAtTime(340, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(102, now + 0.055);
+
+    bodyGain.gain.setValueAtTime(0.0001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.32, now + 0.003);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+    bodyOsc.connect(bodyGain);
+    bodyGain.connect(bus);
+    bodyOsc.start(now);
+    bodyOsc.stop(now + 0.085);
+
+    // Low resonant thud confirming the final notch lock-in
+    const thudOsc = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(132, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(58, now + 0.11);
+
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(0.19, now + 0.004);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+    thudOsc.connect(thudGain);
+    thudGain.connect(bus);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.14);
+
+    // Crisp leather/brass flapper snap transient
+    const snapSrc = ctx.createBufferSource();
+    snapSrc.buffer = getNoiseBuffer(ctx);
+    const snapFilter = ctx.createBiquadFilter();
+    snapFilter.type = 'bandpass';
+    snapFilter.frequency.setValueAtTime(1850, now);
+    snapFilter.Q.value = 2.6;
+
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.0001, now);
+    snapGain.gain.linearRampToValueAtTime(0.22, now + 0.002);
+    snapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
+
+    snapSrc.connect(snapFilter);
+    snapFilter.connect(snapGain);
+    snapGain.connect(bus);
+    snapSrc.start(now);
+    snapSrc.stop(now + 0.042);
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
+
+/**
  * Dramatic low-cinema double-tone when a non-final elimination round knocks out a lot.
  */
 export function playWheelEliminationSound(muted: boolean): void {
@@ -691,6 +821,276 @@ export function playGlassShatterTransitionSound(muted: boolean): void {
       osc.start(t0);
       osc.stop(t0 + chime.dur + 0.02);
     }
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
+/**
+ * Multi-stage gravity drop, deep gravitational singularity rumble, swirling vortex
+ * suction, and golden emergence bloom synchronized with AuctionBlackHoleTransition.
+ */
+export function playBlackHoleTransitionSound(muted: boolean): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    // 1. Gravity drop whoosh + soft low floor thuds (0.00s -> 0.85s)
+    const dropNoise = ctx.createBufferSource();
+    dropNoise.buffer = getNoiseBuffer(ctx);
+    const dropFilter = ctx.createBiquadFilter();
+    dropFilter.type = 'bandpass';
+    dropFilter.frequency.setValueAtTime(1100, now);
+    dropFilter.frequency.exponentialRampToValueAtTime(140, now + 0.58);
+    dropFilter.Q.value = 1.4;
+    const dropGain = ctx.createGain();
+    dropGain.gain.setValueAtTime(0.0001, now);
+    dropGain.gain.linearRampToValueAtTime(0.16, now + 0.06);
+    dropGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+    dropNoise.connect(dropFilter);
+    dropFilter.connect(dropGain);
+    dropGain.connect(bus);
+    dropNoise.start(now);
+    dropNoise.stop(now + 0.65);
+
+    [0.44, 0.52, 0.60, 0.68].forEach((delay, idx) => {
+      const t0 = now + delay;
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(98 - idx * 8, t0);
+      thud.frequency.exponentialRampToValueAtTime(36, t0 + 0.14);
+      thudGain.gain.setValueAtTime(0.0001, t0);
+      thudGain.gain.linearRampToValueAtTime(0.11 - idx * 0.015, t0 + 0.008);
+      thudGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      thud.connect(thudGain);
+      thudGain.connect(bus);
+      thud.start(t0);
+      thud.stop(t0 + 0.18);
+    });
+
+    // 2. Deep singularity opening rumble & vortex suction build (0.68s -> 2.25s)
+    const bhStart = now + 0.68;
+    const subA = ctx.createOscillator();
+    const subB = ctx.createOscillator();
+    const subFilter = ctx.createBiquadFilter();
+    const subGain = ctx.createGain();
+
+    subA.type = 'sawtooth';
+    subA.frequency.setValueAtTime(42, bhStart);
+    subA.frequency.exponentialRampToValueAtTime(76, bhStart + 1.48);
+
+    subB.type = 'triangle';
+    subB.frequency.setValueAtTime(63, bhStart);
+    subB.frequency.exponentialRampToValueAtTime(114, bhStart + 1.48);
+
+    subFilter.type = 'lowpass';
+    subFilter.frequency.setValueAtTime(120, bhStart);
+    subFilter.frequency.exponentialRampToValueAtTime(960, bhStart + 1.48);
+    subFilter.Q.value = 3.2;
+
+    subGain.gain.setValueAtTime(0.0001, bhStart);
+    subGain.gain.linearRampToValueAtTime(0.18, bhStart + 0.55);
+    subGain.gain.linearRampToValueAtTime(0.24, bhStart + 1.45);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, bhStart + 1.58);
+
+    subA.connect(subFilter);
+    subB.connect(subFilter);
+    subFilter.connect(subGain);
+    subGain.connect(bus);
+    subA.start(bhStart);
+    subB.start(bhStart);
+    subA.stop(bhStart + 1.6);
+    subB.stop(bhStart + 1.6);
+
+    // Swirling suction wind curving up toward the event horizon
+    const suctionSrc = ctx.createBufferSource();
+    suctionSrc.buffer = getNoiseBuffer(ctx);
+    const suctionFilter = ctx.createBiquadFilter();
+    suctionFilter.type = 'bandpass';
+    suctionFilter.frequency.setValueAtTime(180, now + 0.95);
+    suctionFilter.frequency.exponentialRampToValueAtTime(2200, now + 2.22);
+    suctionFilter.Q.value = 2.6;
+    const suctionGain = ctx.createGain();
+    suctionGain.gain.setValueAtTime(0.0001, now + 0.95);
+    suctionGain.gain.linearRampToValueAtTime(0.17, now + 2.15);
+    suctionGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.28);
+    suctionSrc.connect(suctionFilter);
+    suctionFilter.connect(suctionGain);
+    suctionGain.connect(bus);
+    suctionSrc.start(now + 0.95);
+    suctionSrc.stop(now + 2.3);
+
+    // 3. Emergence bloom burst when the auction window spawns out of the black hole (2.24s)
+    const burstAt = now + 2.24;
+    const boomOsc = ctx.createOscillator();
+    const boomGain = ctx.createGain();
+    boomOsc.type = 'sine';
+    boomOsc.frequency.setValueAtTime(130, burstAt);
+    boomOsc.frequency.exponentialRampToValueAtTime(42, burstAt + 0.55);
+    boomGain.gain.setValueAtTime(0.0001, burstAt);
+    boomGain.gain.linearRampToValueAtTime(0.28, burstAt + 0.015);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, burstAt + 0.58);
+    boomOsc.connect(boomGain);
+    boomGain.connect(bus);
+    boomOsc.start(burstAt);
+    boomOsc.stop(burstAt + 0.62);
+
+    // Harmonic golden chord as the modal expands
+    [261.63, 392.0, 523.25].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, burstAt + idx * 0.025);
+      g.gain.setValueAtTime(0.0001, burstAt + idx * 0.025);
+      g.gain.linearRampToValueAtTime(0.055, burstAt + idx * 0.025 + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, burstAt + 0.72);
+      osc.connect(g);
+      g.connect(bus);
+      osc.start(burstAt + idx * 0.025);
+      osc.stop(burstAt + 0.76);
+    });
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
+/**
+ * Synchronized director's clapperboard sweep, sharp wooden CLAP impact,
+ * scattering air burst, and cinema reveal chord for AuctionClapperboardTransition.
+ */
+export function playClapperboardTransitionSound(muted: boolean): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    // 1. Swoop-in slide as the giant slate enters (0.00s -> 0.50s)
+    const swoopSrc = ctx.createBufferSource();
+    swoopSrc.buffer = getNoiseBuffer(ctx);
+    const swoopFilter = ctx.createBiquadFilter();
+    swoopFilter.type = 'bandpass';
+    swoopFilter.frequency.setValueAtTime(260, now);
+    swoopFilter.frequency.exponentialRampToValueAtTime(980, now + 0.42);
+    swoopFilter.Q.value = 1.6;
+    const swoopGain = ctx.createGain();
+    swoopGain.gain.setValueAtTime(0.0001, now);
+    swoopGain.gain.linearRampToValueAtTime(0.13, now + 0.08);
+    swoopGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    swoopSrc.connect(swoopFilter);
+    swoopFilter.connect(swoopGain);
+    swoopGain.connect(bus);
+    swoopSrc.start(now);
+    swoopSrc.stop(now + 0.52);
+
+    // Subtle hinge click at anticipation lift (0.56s)
+    const tickAt = now + 0.56;
+    const tickOsc = ctx.createOscillator();
+    const tickGain = ctx.createGain();
+    tickOsc.type = 'square';
+    tickOsc.frequency.setValueAtTime(1240, tickAt);
+    tickOsc.frequency.exponentialRampToValueAtTime(420, tickAt + 0.03);
+    tickGain.gain.setValueAtTime(0.0001, tickAt);
+    tickGain.gain.linearRampToValueAtTime(0.055, tickAt + 0.003);
+    tickGain.gain.exponentialRampToValueAtTime(0.0001, tickAt + 0.04);
+    tickOsc.connect(tickGain);
+    tickGain.connect(bus);
+    tickOsc.start(tickAt);
+    tickOsc.stop(tickAt + 0.05);
+
+    // 2. Sharp wooden CLAP impact + sub punch (0.88s)
+    const clapAt = now + 0.88;
+    const clapNoise = ctx.createBufferSource();
+    clapNoise.buffer = getNoiseBuffer(ctx);
+    const clapFilter = ctx.createBiquadFilter();
+    clapFilter.type = 'bandpass';
+    clapFilter.frequency.setValueAtTime(1650, clapAt);
+    clapFilter.Q.value = 1.2;
+    const clapGain = ctx.createGain();
+    clapGain.gain.setValueAtTime(0.0001, clapAt);
+    clapGain.gain.linearRampToValueAtTime(0.42, clapAt + 0.003);
+    clapGain.gain.exponentialRampToValueAtTime(0.0001, clapAt + 0.14);
+    clapNoise.connect(clapFilter);
+    clapFilter.connect(clapGain);
+    clapGain.connect(bus);
+    clapNoise.start(clapAt);
+    clapNoise.stop(clapAt + 0.18);
+
+    // Woody slap transient body
+    const woodOsc = ctx.createOscillator();
+    const woodGain = ctx.createGain();
+    woodOsc.type = 'triangle';
+    woodOsc.frequency.setValueAtTime(480, clapAt);
+    woodOsc.frequency.exponentialRampToValueAtTime(135, clapAt + 0.085);
+    woodGain.gain.setValueAtTime(0.0001, clapAt);
+    woodGain.gain.linearRampToValueAtTime(0.28, clapAt + 0.004);
+    woodGain.gain.exponentialRampToValueAtTime(0.0001, clapAt + 0.11);
+    woodOsc.connect(woodGain);
+    woodGain.connect(bus);
+    woodOsc.start(clapAt);
+    woodOsc.stop(clapAt + 0.12);
+
+    // Screen-shake sub-bass thump
+    const subOsc = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(115, clapAt);
+    subOsc.frequency.exponentialRampToValueAtTime(34, clapAt + 0.36);
+    subGain.gain.setValueAtTime(0.0001, clapAt);
+    subGain.gain.linearRampToValueAtTime(0.32, clapAt + 0.008);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, clapAt + 0.38);
+    subOsc.connect(subGain);
+    subGain.connect(bus);
+    subOsc.start(clapAt);
+    subOsc.stop(clapAt + 0.42);
+
+    // 3. Scatter air burst as the old UI blows away (0.90s -> 1.48s)
+    const burstSrc = ctx.createBufferSource();
+    burstSrc.buffer = getNoiseBuffer(ctx);
+    const burstFilter = ctx.createBiquadFilter();
+    burstFilter.type = 'highpass';
+    burstFilter.frequency.setValueAtTime(620, clapAt + 0.02);
+    burstFilter.frequency.exponentialRampToValueAtTime(2200, clapAt + 0.56);
+    const burstGain = ctx.createGain();
+    burstGain.gain.setValueAtTime(0.0001, clapAt + 0.02);
+    burstGain.gain.linearRampToValueAtTime(0.14, clapAt + 0.06);
+    burstGain.gain.exponentialRampToValueAtTime(0.0001, clapAt + 0.58);
+    burstSrc.connect(burstFilter);
+    burstFilter.connect(burstGain);
+    burstGain.connect(bus);
+    burstSrc.start(clapAt + 0.02);
+    burstSrc.stop(clapAt + 0.62);
+
+    // 4. Warm golden cinema chord when the wheel appears (1.46s)
+    const revealAt = now + 1.46;
+    [220.0, 329.63, 440.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, revealAt + idx * 0.03);
+      g.gain.setValueAtTime(0.0001, revealAt + idx * 0.03);
+      g.gain.linearRampToValueAtTime(0.052, revealAt + idx * 0.03 + 0.045);
+      g.gain.exponentialRampToValueAtTime(0.0001, revealAt + 0.72);
+      osc.connect(g);
+      g.connect(bus);
+      osc.start(revealAt + idx * 0.03);
+      osc.stop(revealAt + 0.76);
+    });
   } catch {
     // ignore Web Audio failure
   }

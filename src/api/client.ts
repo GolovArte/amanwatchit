@@ -33,6 +33,7 @@ import type {
   IdleRpgStateDTO,
   IdleRpgWorldRegistryDTO,
   IgdbSearchResultDTO,
+  ImageStorageStatsDTO,
   InventoryPassiveBonusStatusDTO,
   InventoryUserSummaryDTO,
   ItemTradeDTO,
@@ -58,6 +59,7 @@ import type {
   ShopAnnouncementDTO,
   ShopCraftExecuteResponseDTO,
   ShopCraftIngredientInput,
+  StartImageOptimizationResponseDTO,
   ShopCraftRecipeDTO,
   ShopImageUploadResponseDTO,
   ShopItemCategory,
@@ -88,8 +90,11 @@ import type {
   WatchedReviewRewardProgressDTO,
   WatchedReviewRewardSettingsDTO,
   WatchedUserSummaryDTO,
+  WatchRecommendationDTO,
+  WatchRecommendationKind,
   WatchStatus,
   WinnerDTO,
+  YouTubePreviewDTO,
 } from '../types';
 
 export class ApiError extends Error {
@@ -655,6 +660,69 @@ export const api = {
     });
   },
 
+  previewWatchRecommendationUrl(url: string): Promise<YouTubePreviewDTO> {
+    return requestJson<YouTubePreviewDTO>('/watch-recommendations/preview', {
+      method: 'POST',
+      body: { url },
+    });
+  },
+
+  listWatchRecommendations(): Promise<WatchRecommendationDTO[]> {
+    return requestJson<WatchRecommendationDTO[]>('/watch-recommendations');
+  },
+
+  createWatchRecommendation(payload: {
+    url: string;
+    kind?: WatchRecommendationKind;
+    title?: string;
+    description?: string | null;
+    comment?: string | null;
+    thumbnail_url?: string | null;
+    channel_name?: string | null;
+    channel_url?: string | null;
+    youtube_video_id?: string | null;
+    duration_seconds?: number | null;
+    view_count?: number | null;
+    published_at?: string | null;
+  }): Promise<WatchRecommendationDTO> {
+    return requestJson<WatchRecommendationDTO>('/watch-recommendations', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateWatchRecommendation(
+    recommendationId: number,
+    payload: {
+      url?: string;
+      kind?: WatchRecommendationKind;
+      title?: string;
+      description?: string | null;
+      comment?: string | null;
+      channel_name?: string | null;
+      channel_url?: string | null;
+      thumbnail_url?: string | null;
+    }
+  ): Promise<WatchRecommendationDTO> {
+    return requestJson<WatchRecommendationDTO>(`/watch-recommendations/${recommendationId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteWatchRecommendation(recommendationId: number): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/watch-recommendations/${recommendationId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  toggleWatchRecommendationLike(recommendationId: number): Promise<WatchRecommendationDTO> {
+    return requestJson<WatchRecommendationDTO>(
+      `/watch-recommendations/${recommendationId}/like`,
+      { method: 'POST' }
+    );
+  },
+
   listCalendarEvents(): Promise<CalendarEventDTO[]> {
     return requestJson<CalendarEventDTO[]>('/calendar');
   },
@@ -710,7 +778,12 @@ export const api = {
 
   updateAdminUser(
     userId: number,
-    updates: { role?: 'user' | 'premium'; premium_active?: boolean; can_post_news?: boolean }
+    updates: {
+      role?: 'user' | 'premium';
+      premium_active?: boolean;
+      can_post_news?: boolean;
+      passive_bonus_require_prev_day_visit?: boolean;
+    }
   ): Promise<UserDTO> {
     return requestJson<UserDTO>(`/admin/users/${userId}`, {
       method: 'PATCH',
@@ -773,10 +846,18 @@ export const api = {
     };
   },
 
-  updateSiteAppearanceSettings(newYearThemeEnabled: boolean): Promise<SiteAppearanceSettingsDTO> {
+  updateSiteAppearanceSettings(
+    payload:
+      | boolean
+      | {
+          new_year_theme_enabled?: boolean;
+          auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard';
+        }
+  ): Promise<SiteAppearanceSettingsDTO> {
+    const body = typeof payload === 'boolean' ? { new_year_theme_enabled: payload } : payload;
     return requestJson<SiteAppearanceSettingsDTO>('/settings/appearance', {
       method: 'PATCH',
-      body: { new_year_theme_enabled: newYearThemeEnabled },
+      body,
     });
   },
 
@@ -1658,6 +1739,7 @@ export const api = {
     title?: string;
     body: string;
     image_urls?: string[];
+    censored_image_urls?: string[];
     is_pinned?: boolean;
   }): Promise<NewsPostDTO> {
     return requestJson<NewsPostDTO>('/news', {
@@ -1672,6 +1754,7 @@ export const api = {
       title?: string;
       body?: string;
       image_urls?: string[];
+      censored_image_urls?: string[];
       is_pinned?: boolean;
     }
   ): Promise<NewsPostDTO> {
@@ -1822,5 +1905,22 @@ export const api = {
     }
 
     return parsed as EldoriaAudioUploadResponseDTO;
+  },
+
+  getAdminImageStorageStats(): Promise<ImageStorageStatsDTO> {
+    return requestJson<ImageStorageStatsDTO>('/admin/storage/images');
+  },
+
+  startAdminImageOptimization(options?: {
+    vacuum_only?: boolean;
+    force_vacuum?: boolean;
+  }): Promise<StartImageOptimizationResponseDTO> {
+    return requestJson<StartImageOptimizationResponseDTO>('/admin/storage/images/optimize', {
+      method: 'POST',
+      body: {
+        vacuum_only: Boolean(options?.vacuum_only),
+        force_vacuum: Boolean(options?.force_vacuum),
+      },
+    });
   },
 };

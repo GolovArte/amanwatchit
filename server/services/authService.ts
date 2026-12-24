@@ -24,6 +24,7 @@ interface UserRow {
   new_year_theme_enabled?: number;
   last_seen_release_id?: string | null;
   can_post_news?: number;
+  passive_bonus_require_prev_day_visit?: number;
   created_at: string;
 }
 
@@ -63,6 +64,7 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     new_year_theme_enabled: row.new_year_theme_enabled !== 0,
     last_seen_release_id: row.last_seen_release_id ?? null,
     can_post_news: row.role === 'admin' || Boolean(row.can_post_news),
+    passive_bonus_require_prev_day_visit: row.passive_bonus_require_prev_day_visit !== 0,
   };
 }
 
@@ -356,7 +358,12 @@ export function listUsersForAdmin(db: AppDatabase): UserDTO[] {
 export function updateUserStatusForAdmin(
   db: AppDatabase,
   targetUserId: number,
-  updates: { role?: unknown; premium_active?: unknown; can_post_news?: unknown }
+  updates: {
+    role?: unknown;
+    premium_active?: unknown;
+    can_post_news?: unknown;
+    passive_bonus_require_prev_day_visit?: unknown;
+  }
 ): UserDTO {
   const existing = db
     .prepare('SELECT * FROM users WHERE id = ?')
@@ -366,8 +373,33 @@ export function updateUserStatusForAdmin(
     throw new AppError(404, 'Пользователь не найден.');
   }
 
+  let nextRequirePrevDayVisit = existing.passive_bonus_require_prev_day_visit !== 0;
+  if (updates.passive_bonus_require_prev_day_visit !== undefined) {
+    if (typeof updates.passive_bonus_require_prev_day_visit !== 'boolean') {
+      throw new AppError(
+        400,
+        'Флаг требования захода в предыдущий день должен быть логическим значением.'
+      );
+    }
+    nextRequirePrevDayVisit = updates.passive_bonus_require_prev_day_visit;
+  }
+
   if (existing.role === 'admin') {
-    throw new AppError(400, 'Нельзя изменить статус учётной записи администратора.');
+    const triesToEditProtectedFields =
+      updates.role !== undefined ||
+      updates.premium_active !== undefined ||
+      updates.can_post_news !== undefined;
+    if (triesToEditProtectedFields) {
+      throw new AppError(400, 'Нельзя изменить статус учётной записи администратора.');
+    }
+
+    db.prepare('UPDATE users SET passive_bonus_require_prev_day_visit = ? WHERE id = ?').run(
+      nextRequirePrevDayVisit ? 1 : 0,
+      targetUserId
+    );
+
+    const updatedAdmin = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
+    return toUserDTO(db, updatedAdmin);
   }
 
   let nextRole: 'user' | 'premium' = existing.role === 'premium' ? 'premium' : 'user';
@@ -395,8 +427,16 @@ export function updateUserStatusForAdmin(
   }
 
   db.prepare(
-    'UPDATE users SET role = ?, premium_active = ?, can_post_news = ? WHERE id = ?'
-  ).run(nextRole, nextPremiumActive ? 1 : 0, nextCanPostNews ? 1 : 0, targetUserId);
+    `UPDATE users
+     SET role = ?, premium_active = ?, can_post_news = ?, passive_bonus_require_prev_day_visit = ?
+     WHERE id = ?`
+  ).run(
+    nextRole,
+    nextPremiumActive ? 1 : 0,
+    nextCanPostNews ? 1 : 0,
+    nextRequirePrevDayVisit ? 1 : 0,
+    targetUserId
+  );
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
   return toUserDTO(db, updated);

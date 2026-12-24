@@ -12,12 +12,15 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   ImagePlus,
   Link2,
   Loader2,
   Newspaper,
   Plus,
   Send,
+  SlidersHorizontal,
   Trophy,
   X,
 } from 'lucide-react';
@@ -34,6 +37,13 @@ import {
 import { WinnerTimelineCard, type TimelineWinnerEntry } from '../winners/WinnerTimelineCard';
 import { WinnerDetailModal } from '../winners/WinnerDetailModal';
 import { NewsPostTimelineCard, type TimelineNewsPostEntry } from './NewsPostTimelineCard';
+import {
+  NEWS_FEED_SCALE_OPTIONS,
+  buildNewsFeedSegments,
+  loadSavedNewsFeedScale,
+  saveNewsFeedScale,
+  type NewsFeedScale,
+} from './newsFeedUtils';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -83,6 +93,14 @@ function formatFullDate(date: Date): string {
     .replace(/\s*г\.?$/, '');
 }
 
+function formatShortDate(date: Date): string {
+  return date.toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+  });
+}
+
 function formatTime(date: Date): string {
   return date.toLocaleTimeString('ru-RU', {
     hour: '2-digit',
@@ -102,6 +120,7 @@ interface NewsEditorFormProps {
   initialTitle?: string;
   initialBody?: string;
   initialImages?: string[];
+  initialCensoredImages?: string[];
   initialPinned?: boolean;
   isAdmin: boolean;
   isSubmitting: boolean;
@@ -110,6 +129,7 @@ interface NewsEditorFormProps {
     title: string;
     body: string;
     image_urls: string[];
+    censored_image_urls: string[];
     is_pinned?: boolean;
   }) => void;
 }
@@ -120,6 +140,7 @@ function NewsEditorForm({
   initialTitle = '',
   initialBody = '',
   initialImages = [],
+  initialCensoredImages = [],
   initialPinned = false,
   isAdmin,
   isSubmitting,
@@ -132,6 +153,9 @@ function NewsEditorForm({
   const [title, setTitle] = useState(initialTitle);
   const [body, setBody] = useState(initialBody);
   const [images, setImages] = useState<string[]>(initialImages);
+  const [censoredImages, setCensoredImages] = useState<Set<string>>(
+    () => new Set(initialCensoredImages)
+  );
   const [isPinned, setIsPinned] = useState(initialPinned);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [showUrlInput, setShowUrlInput] = useState(false);
@@ -258,6 +282,7 @@ function NewsEditorForm({
       title: title.trim(),
       body: body.trim(),
       image_urls: images,
+      censored_image_urls: images.filter((u) => censoredImages.has(u)),
       ...(isAdmin ? { is_pinned: isPinned } : {}),
     });
   };
@@ -316,27 +341,79 @@ function NewsEditorForm({
 
       {(images.length > 0 || uploadingCount > 0) && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {images.map((url, idx) => (
-            <div
-              key={`${url}-${idx}`}
-              className="relative aspect-[4/3] rounded-lg overflow-hidden border border-white/12 bg-[#0B0B0E]"
-            >
-              <img
-                src={url}
-                alt={`Прикреплённое изображение ${idx + 1}`}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-              <button
-                type="button"
-                onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
-                aria-label="Удалить изображение"
-                className="absolute top-1.5 right-1.5 w-7 h-7 rounded-md bg-black/80 text-[#F5F3EE] hover:bg-[#EF4444] flex items-center justify-center transition-colors cursor-pointer"
+          {images.map((url, idx) => {
+            const isCensored = censoredImages.has(url);
+            return (
+              <div
+                key={`${url}-${idx}`}
+                className={`relative aspect-[4/3] rounded-lg overflow-hidden border bg-[#0B0B0E] ${
+                  isCensored ? 'border-[#D4A853]/70' : 'border-white/12'
+                }`}
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
+                <img
+                  src={url}
+                  alt={`Прикреплённое изображение ${idx + 1}`}
+                  referrerPolicy="no-referrer"
+                  className={`w-full h-full object-cover transition-all duration-150 ${
+                    isCensored ? 'blur-md opacity-40 scale-105' : ''
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCensoredImages((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(url)) {
+                        next.delete(url);
+                      } else {
+                        next.add(url);
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-pressed={isCensored}
+                  aria-label={
+                    isCensored
+                      ? `Убрать цензуру с изображения ${idx + 1}`
+                      : `Поставить цензуру на изображение ${idx + 1}`
+                  }
+                  title={isCensored ? 'Убрать цензуру' : 'Скрыть под цензуру'}
+                  className={`absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium backdrop-blur-md border transition-colors cursor-pointer ${
+                    isCensored
+                      ? 'bg-[#D4A853] text-[#0B0B0E] border-[#F5E0B3]/70'
+                      : 'bg-black/75 text-[#F5F3EE] border-white/15 hover:border-[#D4A853] hover:text-[#D4A853]'
+                  }`}
+                >
+                  {isCensored ? (
+                    <>
+                      <EyeOff className="w-3 h-3 shrink-0" />
+                      <span>Скрыто</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3 h-3 shrink-0" />
+                      <span>Цензура</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImages((prev) => prev.filter((_, i) => i !== idx));
+                    setCensoredImages((prev) => {
+                      const next = new Set(prev);
+                      next.delete(url);
+                      return next;
+                    });
+                  }}
+                  aria-label="Удалить изображение"
+                  className="absolute top-1.5 right-1.5 w-7 h-7 rounded-md bg-black/80 text-[#F5F3EE] hover:bg-[#EF4444] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
           {uploadingCount > 0 && (
             <div className="aspect-[4/3] rounded-lg border border-dashed border-[#D4A853]/45 bg-[#0B0B0E]/70 flex flex-col items-center justify-center gap-1.5 text-xs text-[#D4A853]">
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -494,9 +571,38 @@ export function NewsPage() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    images: string[];
+    index: number;
+    censoredUrls: string[];
+  } | null>(null);
+  const [revealedCensoredUrls, setRevealedCensoredUrls] = useState<Set<string>>(() => new Set());
+  const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
   const [autoOpenedPostId, setAutoOpenedPostId] = useState<number | null>(null);
+  const [feedScale, setFeedScale] = useState<NewsFeedScale>(() => loadSavedNewsFeedScale());
+  const [postsLimit, setPostsLimit] = useState(100);
+
+  const revealCensoredImage = useCallback((url: string) => {
+    setRevealedCensoredUrls((prev) => {
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
+
+  const hideCensoredImage = useCallback((url: string) => {
+    setRevealedCensoredUrls((prev) => {
+      const next = new Set(prev);
+      next.delete(url);
+      return next;
+    });
+  }, []);
+
+  const handleSelectFeedScale = useCallback((nextScale: NewsFeedScale) => {
+    setFeedScale(nextScale);
+    saveNewsFeedScale(nextScale);
+  }, []);
 
   const paramPostIdRaw = searchParams.get('post');
   const paramPostId =
@@ -534,10 +640,11 @@ export function NewsPage() {
   const coinsPerLike = newsSettingsQuery.data?.coins_per_like ?? 1;
 
   const newsQuery = useQuery({
-    queryKey: ['news-posts'],
-    queryFn: () => api.listNewsPosts(100),
+    queryKey: ['news-posts', postsLimit],
+    queryFn: () => api.listNewsPosts(postsLimit),
     staleTime: 0,
     refetchOnWindowFocus: true,
+    placeholderData: (prev) => prev,
   });
 
   const winnersQuery = useQuery({
@@ -614,9 +721,11 @@ export function NewsPage() {
 
   const hasUnreadPosts = Boolean(newsUnreadQuery.data?.has_unread);
   const markedPostIdsRef = useRef<Set<number>>(new Set());
+  const [sessionUnreadPostIds, setSessionUnreadPostIds] = useState<Set<number>>(() => new Set());
 
   useEffect(() => {
     markedPostIdsRef.current.clear();
+    setSessionUnreadPostIds(new Set());
   }, [user?.id]);
 
   useEffect(() => {
@@ -628,12 +737,17 @@ export function NewsPage() {
   const markViewsMutation = useMutation({
     mutationFn: api.markNewsPostsViewed,
     onSuccess: (res) => {
-      queryClient.setQueryData(['news-unread', user?.id ?? null], {
+      queryClient.setQueryData<{
+        unread_count: number;
+        has_unread: boolean;
+        total_posts_count?: number;
+      }>(['news-unread', user?.id ?? null], (prev) => ({
         unread_count: res.unread_count,
         has_unread: res.has_unread,
-      });
+        total_posts_count: prev?.total_posts_count,
+      }));
       if (Object.keys(res.views_by_post).length > 0) {
-        queryClient.setQueryData<NewsPostDTO[]>(['news-posts'], (prev) =>
+        queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
           prev
             ? prev.map((p) => {
                 const updatedViews = res.views_by_post[p.id];
@@ -661,13 +775,27 @@ export function NewsPage() {
     }
 
     const unseenIds: number[] = [];
+    const newForDivider: number[] = [];
     for (const post of newsQuery.data) {
       if (
         !post.viewer_usernames.includes(user.username) &&
         !markedPostIdsRef.current.has(post.id)
       ) {
         unseenIds.push(post.id);
+        if (post.author_id !== user.id) {
+          newForDivider.push(post.id);
+        }
       }
+    }
+
+    if (newForDivider.length > 0) {
+      setSessionUnreadPostIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newForDivider) {
+          next.add(id);
+        }
+        return next;
+      });
     }
 
     if (unseenIds.length === 0) return;
@@ -700,6 +828,7 @@ export function NewsPage() {
         title?: string;
         body?: string;
         image_urls?: string[];
+        censored_image_urls?: string[];
         is_pinned?: boolean;
       };
     }) => api.updateNewsPost(postId, payload),
@@ -727,7 +856,7 @@ export function NewsPage() {
   const likeMutation = useMutation({
     mutationFn: api.toggleNewsPostLike,
     onSuccess: (res) => {
-      queryClient.setQueryData<NewsPostDTO[]>(['news-posts'], (prev) =>
+      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
         prev ? prev.map((p) => (p.id === res.post.id ? res.post : p)) : prev
       );
       if (res.coins_awarded > 0) {
@@ -790,12 +919,13 @@ export function NewsPage() {
         post,
         date,
         formattedDate: formatFullDate(date),
+        formattedShortDate: formatShortDate(date),
         formattedTime: formatTime(date),
       };
     });
   }, [newsQuery.data]);
 
-  const sortedPosts = useMemo<TimelineNewsPostEntry[]>(() => {
+  const { pinnedPosts, regularPosts, sortedPosts } = useMemo(() => {
     const pinned: TimelineNewsPostEntry[] = [];
     const regular: TimelineNewsPostEntry[] = [];
     for (const entry of indexedPosts) {
@@ -807,8 +937,17 @@ export function NewsPage() {
     }
     pinned.sort((a, b) => b.date.getTime() - a.date.getTime());
     regular.sort((a, b) => b.date.getTime() - a.date.getTime());
-    return [...pinned, ...regular];
+    return {
+      pinnedPosts: pinned,
+      regularPosts: regular,
+      sortedPosts: [...pinned, ...regular],
+    };
   }, [indexedPosts]);
+
+  const feedSegments = useMemo(
+    () => buildNewsFeedSegments(pinnedPosts, regularPosts, sessionUnreadPostIds),
+    [pinnedPosts, regularPosts, sessionUnreadPostIds]
+  );
 
   const winnerChapters = useMemo<WinnerTimelineChapter[]>(() => {
     const sorted = [...indexedWinners].sort((a, b) => b.date.getTime() - a.date.getTime());
@@ -836,7 +975,10 @@ export function NewsPage() {
     [indexedWinners, selectedSpinId]
   );
 
-  const totalPosts = indexedPosts.length;
+  const totalPosts = Math.max(
+    newsUnreadQuery.data?.total_posts_count ?? 0,
+    indexedPosts.length
+  );
   const totalWinners = indexedWinners.length;
   const totalAll = totalPosts + totalWinners;
 
@@ -1000,6 +1142,41 @@ export function NewsPage() {
                 );
               })}
             </div>
+
+            {feedTab === 'posts' && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1.5 text-xs text-[#9A968E] whitespace-nowrap shrink-0">
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">На экране:</span>
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Масштаб ленты новостей"
+                  className="inline-flex items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0"
+                >
+                  {NEWS_FEED_SCALE_OPTIONS.map((opt) => {
+                    const active = feedScale === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        title={opt.description}
+                        onClick={() => handleSelectFeedScale(opt.value)}
+                        className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                            : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Chapter Quick-Jump Rail for Winners */}
@@ -1073,79 +1250,148 @@ export function NewsPage() {
               )}
             </div>
           ) : (
-            <div className="max-w-3xl mx-auto space-y-5">
-              <AnimatePresence mode="popLayout">
-                {sortedPosts.map((entry) => {
-                  const post = entry.post;
-                  if (editingPostId === post.id) {
-                    return (
-                      <div key={`post-${post.id}`}>
-                        <NewsEditorForm
-                          mode="edit"
-                          maxImages={maxImagesPerPost}
-                          initialTitle={post.title}
-                          initialBody={post.body}
-                          initialImages={post.image_urls}
-                          initialPinned={post.is_pinned}
-                          isAdmin={Boolean(isAdmin)}
-                          isSubmitting={updateMutation.isPending}
-                          onCancel={() => setEditingPostId(null)}
-                          onSubmit={(payload) =>
-                            updateMutation.mutate({ postId: post.id, payload })
-                          }
-                        />
-                      </div>
-                    );
-                  }
-
-                  const isOwnPost = user?.id !== undefined && post.author_id === user.id;
-                  const canEdit = Boolean(isAdmin || (isOwnPost && canPublish));
-                  const canDelete = Boolean(isAdmin || isOwnPost);
-
+            <div
+              className={`${
+                feedScale === 'compact' ? 'max-w-5xl space-y-4' : 'max-w-3xl space-y-4'
+              } mx-auto`}
+            >
+              {feedSegments.map((segment) => {
+                if (segment.type === 'date-divider') {
                   return (
-                    <NewsPostTimelineCard
-                      key={`post-${post.id}`}
-                      entry={entry}
-                      isAdmin={Boolean(isAdmin)}
-                      isOwnPost={isOwnPost}
-                      canEdit={canEdit}
-                      canDelete={canDelete}
-                      coinsPerLike={coinsPerLike}
-                      isLiking={
-                        likeMutation.isPending && likeMutation.variables === post.id
-                      }
-                      isConfirmingDelete={confirmDeleteId === post.id}
-                      isUpdating={updateMutation.isPending}
-                      isDeleting={deleteMutation.isPending}
-                      hasUnreadCommentNotif={unreadCommentPostIds.has(post.id)}
-                      forceOpenComments={autoOpenedPostId === post.id}
-                      onCommentsOpened={(targetPostId) => {
-                        if (unreadCommentPostIds.has(targetPostId)) {
-                          markPostCommentNotificationsSeen(targetPostId);
-                        }
-                      }}
-                      onToggleLike={(postId) => likeMutation.mutate(postId)}
-                      onTogglePin={(target) =>
-                        updateMutation.mutate({
-                          postId: target.id,
-                          payload: { is_pinned: !target.is_pinned },
-                        })
-                      }
-                      onStartEdit={(target) => {
-                        setComposerOpen(false);
-                        setConfirmDeleteId(null);
-                        setEditingPostId(target.id);
-                      }}
-                      onRequestDelete={(postId) => setConfirmDeleteId(postId)}
-                      onCancelDelete={() => setConfirmDeleteId(null)}
-                      onConfirmDelete={(postId) => deleteMutation.mutate(postId)}
-                      onOpenLightbox={(imgs, index) => setLightbox({ images: imgs, index })}
-                    />
+                    <div
+                      key={segment.key}
+                      role="separator"
+                      aria-label={`Публикации за ${segment.label}`}
+                      className="flex items-center gap-3 pt-2 pb-0.5 select-none"
+                    >
+                      <div className="h-px flex-1 bg-gradient-to-r from-transparent via-white/15 to-white/15" />
+                      <time
+                        dateTime={segment.dayKey}
+                        className="text-xs font-medium text-[#9A968E] tracking-wide whitespace-nowrap shrink-0"
+                      >
+                        {segment.label}
+                      </time>
+                      <div className="h-px flex-1 bg-gradient-to-l from-transparent via-white/15 to-white/15" />
+                    </div>
                   );
-                })}
-              </AnimatePresence>
+                }
 
-              <div className="pt-4 flex justify-center">
+                if (segment.type === 'unread-divider') {
+                  return (
+                    <div
+                      key={segment.key}
+                      role="separator"
+                      aria-label="Новые посты выше, ранее просмотренные ниже"
+                      className="flex items-center gap-3 py-2 select-none"
+                    >
+                      <div className="h-[1.5px] flex-1 bg-gradient-to-r from-transparent via-[#D4A853]/75 to-[#D4A853]/75" />
+                      <div className="flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
+                        <span className="text-[#D4A853] font-semibold">
+                          Новые посты выше
+                        </span>
+                        <span aria-hidden="true" className="text-[#68655F]">
+                          ·
+                        </span>
+                        <span className="text-[#9A968E]">Просмотренные ниже</span>
+                      </div>
+                      <div className="h-[1.5px] flex-1 bg-gradient-to-l from-transparent via-[#D4A853]/75 to-[#D4A853]/75" />
+                    </div>
+                  );
+                }
+
+                const chunkContainerClass =
+                  feedScale === 'compact'
+                    ? 'grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start'
+                    : feedScale === 'medium'
+                      ? 'space-y-3.5'
+                      : 'space-y-5';
+
+                return (
+                  <div key={segment.key} className={chunkContainerClass}>
+                    {segment.entries.map((entry) => {
+                      const post = entry.post;
+                      if (editingPostId === post.id) {
+                        return (
+                          <div
+                            key={`post-${post.id}`}
+                            className={feedScale === 'compact' ? 'md:col-span-2' : undefined}
+                          >
+                            <NewsEditorForm
+                              mode="edit"
+                              maxImages={maxImagesPerPost}
+                              initialTitle={post.title}
+                              initialBody={post.body}
+                              initialImages={post.image_urls}
+                              initialCensoredImages={post.censored_image_urls ?? []}
+                              initialPinned={post.is_pinned}
+                              isAdmin={Boolean(isAdmin)}
+                              isSubmitting={updateMutation.isPending}
+                              onCancel={() => setEditingPostId(null)}
+                              onSubmit={(payload) =>
+                                updateMutation.mutate({ postId: post.id, payload })
+                              }
+                            />
+                          </div>
+                        );
+                      }
+
+                      const isOwnPost = user?.id !== undefined && post.author_id === user.id;
+                      const canEdit = Boolean(isAdmin || (isOwnPost && canPublish));
+                      const canDelete = Boolean(isAdmin || isOwnPost);
+
+                      return (
+                        <NewsPostTimelineCard
+                          key={`post-${post.id}`}
+                          entry={entry}
+                          scale={feedScale}
+                          isUnread={sessionUnreadPostIds.has(post.id)}
+                          isAdmin={Boolean(isAdmin)}
+                          isOwnPost={isOwnPost}
+                          canEdit={canEdit}
+                          canDelete={canDelete}
+                          coinsPerLike={coinsPerLike}
+                          isLiking={
+                            likeMutation.isPending && likeMutation.variables === post.id
+                          }
+                          isConfirmingDelete={confirmDeleteId === post.id}
+                          isUpdating={updateMutation.isPending}
+                          isDeleting={deleteMutation.isPending}
+                          hasUnreadCommentNotif={unreadCommentPostIds.has(post.id)}
+                          forceOpenComments={autoOpenedPostId === post.id}
+                          onCommentsOpened={(targetPostId) => {
+                            if (unreadCommentPostIds.has(targetPostId)) {
+                              markPostCommentNotificationsSeen(targetPostId);
+                            }
+                          }}
+                          onToggleLike={(postId) => likeMutation.mutate(postId)}
+                          onTogglePin={(target) =>
+                            updateMutation.mutate({
+                              postId: target.id,
+                              payload: { is_pinned: !target.is_pinned },
+                            })
+                          }
+                          onStartEdit={(target) => {
+                            setComposerOpen(false);
+                            setConfirmDeleteId(null);
+                            setEditingPostId(target.id);
+                          }}
+                          onRequestDelete={(postId) => setConfirmDeleteId(postId)}
+                          onCancelDelete={() => setConfirmDeleteId(null)}
+                          onConfirmDelete={(postId) => deleteMutation.mutate(postId)}
+                          onOpenLightbox={(imgs, index, censoredUrls) =>
+                            setLightbox({ images: imgs, index, censoredUrls })
+                          }
+                          revealedCensoredUrls={revealedCensoredUrls}
+                          onRevealCensoredImage={revealCensoredImage}
+                          onHideCensoredImage={hideCensoredImage}
+                        />
+                      );
+                    })}
+                  </div>
+                );
+              })}
+
+              <div className="pt-4 flex flex-col items-center gap-2.5">
                 <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-white/15 bg-[#141419]/35 backdrop-blur-md text-xs text-[#9A968E]">
                   <Newspaper className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
                   <span>
@@ -1153,8 +1399,27 @@ export function NewsPage() {
                     <span className="font-mono tabular-nums text-[#F5F3EE] font-semibold">
                       {sortedPosts.length}
                     </span>
+                    {totalPosts > sortedPosts.length && (
+                      <>
+                        {' '}
+                        из{' '}
+                        <span className="font-mono tabular-nums text-[#F5F3EE] font-semibold">
+                          {totalPosts}
+                        </span>
+                      </>
+                    )}
                   </span>
                 </div>
+                {totalPosts > sortedPosts.length && postsLimit < 1000 && (
+                  <button
+                    type="button"
+                    disabled={newsQuery.isFetching}
+                    onClick={() => setPostsLimit((prev) => Math.min(1000, prev + 100))}
+                    className="px-4 py-2 rounded-lg border border-[#D4A853]/45 bg-[#141419]/60 backdrop-blur-md text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {newsQuery.isFetching ? 'Загрузка...' : 'Показать ещё посты'}
+                  </button>
+                )}
               </div>
             </div>
           )
@@ -1303,15 +1568,63 @@ export function NewsPage() {
           )}
 
           <div
-            className="relative max-w-5xl max-h-[86vh] flex flex-col items-center gap-3"
+            className="relative max-w-5xl max-h-[86vh] flex flex-col items-center gap-3 touch-pan-y select-none"
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              if (lightbox.images.length <= 1 || e.touches.length !== 1) return;
+              lightboxTouchStartRef.current = {
+                x: e.touches[0].clientX,
+                y: e.touches[0].clientY,
+              };
+            }}
+            onTouchEnd={(e) => {
+              const start = lightboxTouchStartRef.current;
+              lightboxTouchStartRef.current = null;
+              if (!start || lightbox.images.length <= 1 || e.changedTouches.length === 0) return;
+              const dx = e.changedTouches[0].clientX - start.x;
+              const dy = e.changedTouches[0].clientY - start.y;
+              if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                setLightbox((prev) => {
+                  if (!prev) return null;
+                  const delta = dx < 0 ? 1 : -1;
+                  return {
+                    ...prev,
+                    index: (prev.index + delta + prev.images.length) % prev.images.length,
+                  };
+                });
+              }
+            }}
           >
-            <img
-              src={lightbox.images[lightbox.index]}
-              alt={`Изображение ${lightbox.index + 1} из ${lightbox.images.length}`}
-              referrerPolicy="no-referrer"
-              className="max-w-full max-h-[80vh] rounded-xl border border-white/10 object-contain shadow-2xl"
-            />
+            {(() => {
+              const currentLightboxUrl = lightbox.images[lightbox.index];
+              const isLightboxHidden =
+                lightbox.censoredUrls.includes(currentLightboxUrl) &&
+                !revealedCensoredUrls.has(currentLightboxUrl);
+              if (isLightboxHidden) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => revealCensoredImage(currentLightboxUrl)}
+                    className="w-[min(86vw,640px)] h-[min(64vh,420px)] rounded-xl border border-[#D4A853]/35 bg-[radial-gradient(ellipse_at_center,rgba(212,168,83,0.12)_0%,rgba(14,14,19,0.98)_70%)] flex flex-col items-center justify-center gap-3 px-6 text-center cursor-pointer"
+                  >
+                    <EyeOff className="w-10 h-10 text-[#D4A853]" />
+                    <span className="text-base font-semibold text-[#F5F3EE]">
+                      Изображение скрыто
+                    </span>
+                    <span className="text-sm text-[#9A968E]">Нажмите, чтобы показать</span>
+                  </button>
+                );
+              }
+              return (
+                <img
+                  src={currentLightboxUrl}
+                  alt={`Изображение ${lightbox.index + 1} из ${lightbox.images.length}`}
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  className="max-w-full max-h-[80vh] rounded-xl border border-white/10 object-contain shadow-2xl select-none"
+                />
+              );
+            })()}
             {lightbox.images.length > 1 && (
               <span className="font-mono text-xs tabular-nums text-[#9A968E]">
                 {lightbox.index + 1} / {lightbox.images.length}

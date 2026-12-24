@@ -4,12 +4,14 @@ import {
   MAX_SPIN_DURATION_SEC,
   MIN_SPIN_DURATION_SEC,
   clampSpinDurationSec,
+  computeFakeOutPlan,
   computeTargetRotation,
   computeWheelSpinPlan,
   evaluateWheelSpinProgress,
   hasCrossedSectorBoundary,
 } from '../src/components/WheelCanvas.tsx';
 import {
+  playWheelCreakyTickSound,
   playWheelEliminationSound,
   playWheelSpinStartSound,
   playWheelTickSound,
@@ -111,5 +113,41 @@ describe('Анимация колеса аукциона: адаптивная �
       readWheelSoundMuted();
     }).not.toThrow();
   });
-});
 
+  it('рассчитывает ложную остановку (fake-out) на соседнем секторе перед границей победителя и безопасно обрабатывает звук скрипа', () => {
+    const sectors = [
+      { start_angle: 0, end_angle: 120 },
+      { start_angle: 120, end_angle: 240 },
+      { start_angle: 240, end_angle: 360 },
+    ];
+    const pointerAngleAt = (rot: number) => (((270 - (rot % 360)) % 360) + 360) % 360;
+
+    // Normal sector target (120..240, target=160) -> fake-out must pause inside (240..360)
+    const targetRot = computeTargetRotation(160, 0, 5);
+    const plan = computeFakeOutPlan(sectors, 160, 0, targetRot);
+    expect(plan).not.toBeNull();
+    expect(plan!.fakeRotation).toBeLessThan(plan!.boundaryRotation);
+    expect(plan!.boundaryRotation).toBeLessThan(targetRot);
+    const fakePointer = pointerAngleAt(plan!.fakeRotation);
+    expect(fakePointer).toBeGreaterThan(240);
+    expect(fakePointer).toBeLessThan(360);
+    expect(pointerAngleAt(plan!.boundaryRotation)).toBeCloseTo(240, 4);
+
+    // Wrap-around target in last sector (240..360, target=350) -> fake-out pauses in first sector (0..120)
+    const wrapTargetRot = computeTargetRotation(350, 0, 5);
+    const wrapPlan = computeFakeOutPlan(sectors, 350, 0, wrapTargetRot);
+    expect(wrapPlan).not.toBeNull();
+    const wrapFakePointer = pointerAngleAt(wrapPlan!.fakeRotation);
+    expect(wrapFakePointer).toBeGreaterThan(0);
+    expect(wrapFakePointer).toBeLessThan(120);
+
+    // Single sector skips fake-out
+    expect(computeFakeOutPlan([{ start_angle: 0, end_angle: 360 }], 90, 0, computeTargetRotation(90, 0, 5))).toBeNull();
+
+    // Audio helper safe in Node
+    expect(() => {
+      playWheelCreakyTickSound(false, 'creak');
+      playWheelCreakyTickSound(false, 'snap');
+    }).not.toThrow();
+  });
+});

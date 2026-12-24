@@ -5,16 +5,19 @@ import {
   AlertTriangle,
   Archive,
   Check,
+  Clapperboard,
   Coins,
   Crown,
   ExternalLink,
   KeyRound,
   Lock,
+  Orbit,
   Plus,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Snowflake,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +26,7 @@ import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import { AdminDenSettingsCard } from './AdminDenSettingsCard';
+import { AdminImageStorageCard } from './AdminImageStorageCard';
 import { AdminMiniGamesPanel } from './AdminMiniGamesPanel';
 import { AdminNewsSettingsPanel } from './AdminNewsSettingsPanel';
 import { AdminResetPasswordModal } from './AdminResetPasswordModal';
@@ -40,6 +44,7 @@ import {
   getAuctionModeDefinition,
   isCategoryAllowedInAuction,
   normalizeTitleCategory,
+  type AuctionLaunchEffect,
   type AuctionType,
   type TitleCategory,
   type UserDTO,
@@ -51,8 +56,14 @@ export function AdminPage() {
   const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
-  const { globalNewYearThemeEnabled, isUpdating: isThemeUpdating, setNewYearThemeEnabled } =
-    useSiteTheme();
+  const {
+    globalNewYearThemeEnabled,
+    auctionLaunchEffect,
+    isUpdating: isThemeUpdating,
+    isLaunchEffectUpdating,
+    setNewYearThemeEnabled,
+    setAuctionLaunchEffect,
+  } = useSiteTheme();
 
   const handleToggleNewYearTheme = async () => {
     const nextValue = !globalNewYearThemeEnabled;
@@ -69,6 +80,28 @@ export function AdminPage() {
         err instanceof ApiError
           ? err.detail
           : 'Не удалось сохранить настройку оформления сайта.',
+        'error'
+      );
+    }
+  };
+
+  const handleChangeLaunchEffect = async (nextEffect: AuctionLaunchEffect) => {
+    if (nextEffect === auctionLaunchEffect || isLaunchEffectUpdating) return;
+    try {
+      await setAuctionLaunchEffect(nextEffect);
+      notify(
+        nextEffect === 'black_hole'
+          ? 'Эффект запуска аукциона: «Чёрная дыра».'
+          : nextEffect === 'clapperboard'
+            ? 'Эффект запуска аукциона: «Хлопушка режиссёра».'
+            : 'Эффект запуска аукциона: «Осколки стекла».',
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof ApiError
+          ? err.detail
+          : 'Не удалось сохранить эффект запуска аукциона.',
         'error'
       );
     }
@@ -276,10 +309,22 @@ export function AdminPage() {
       updates,
     }: {
       userId: number;
-      updates: { role?: 'user' | 'premium'; premium_active?: boolean; can_post_news?: boolean };
+      updates: {
+        role?: 'user' | 'premium';
+        premium_active?: boolean;
+        can_post_news?: boolean;
+        passive_bonus_require_prev_day_visit?: boolean;
+      };
     }) => api.updateAdminUser(userId, updates),
     onSuccess: (updated, variables) => {
-      if (variables.updates.can_post_news !== undefined) {
+      if (variables.updates.passive_bonus_require_prev_day_visit !== undefined) {
+        notify(
+          updated.passive_bonus_require_prev_day_visit !== false
+            ? `Для ${updated.username} включено требование захода в предыдущий день для пассивного бонуса.`
+            : `Для ${updated.username} отключено требование захода в предыдущий день — пассивный бонус начисляется всегда.`,
+          'success'
+        );
+      } else if (variables.updates.can_post_news !== undefined) {
         notify(
           updated.can_post_news
             ? `Пользователю ${updated.username} выдан доступ к публикации новостей.`
@@ -1037,6 +1082,67 @@ export function AdminPage() {
               <AdminDenSettingsCard compact />
             </div>
 
+            {/* Auction Launch Effect */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-md border border-violet-400/40 bg-violet-500/12 text-violet-300 flex items-center justify-center shrink-0">
+                  {auctionLaunchEffect === 'black_hole' ? (
+                    <Orbit className="w-3.5 h-3.5" />
+                  ) : auctionLaunchEffect === 'clapperboard' ? (
+                    <Clapperboard className="w-3.5 h-3.5" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-[#F5F3EE] leading-tight">
+                    Эффект запуска аукциона
+                  </h3>
+                  <p className="text-[11px] text-[#9A968E] leading-tight">
+                    Анимация перехода при нажатии «Запустить аукцион»
+                  </p>
+                </div>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Эффект запуска аукциона"
+                className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg border border-white/12 bg-[#0B0B0E] shrink-0"
+              >
+                {(
+                  [
+                    { key: 'black_hole', label: 'Чёрная дыра', icon: Orbit },
+                    { key: 'clapperboard', label: 'Хлопушка', icon: Clapperboard },
+                    { key: 'shatter', label: 'Осколки стекла', icon: Sparkles },
+                  ] as const
+                ).map(({ key, label, icon: Icon }) => {
+                  const active = auctionLaunchEffect === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={isLaunchEffectUpdating}
+                      onClick={() => handleChangeLaunchEffect(key)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? key === 'black_hole'
+                            ? 'bg-violet-500/25 text-violet-100 border border-violet-400/45'
+                            : key === 'clapperboard'
+                              ? 'bg-[#F5F3EE] text-[#0B0B0E] border border-[#F5F3EE] font-semibold'
+                              : 'bg-[#D4A853] text-[#0B0B0E] border border-[#D4A853] font-semibold'
+                          : 'border border-transparent text-[#9A968E] hover:text-[#F5F3EE]'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Shop Announcement */}
             <AdminShopAnnouncementCard surface="admin" compact />
 
@@ -1045,6 +1151,9 @@ export function AdminPage() {
               <AdminNewsSettingsPanel compact />
               <AdminWatchedRewardsPanel compact />
             </div>
+
+            {/* Image WebP Auto-Conversion & DB Vacuum */}
+            <AdminImageStorageCard compact />
           </section>
 
           <section className="space-y-4">
@@ -1085,6 +1194,7 @@ export function AdminPage() {
                     <th className="py-3 px-4 font-medium">Статус</th>
                     <th className="py-3 px-4 font-medium">Активность Премиум</th>
                     <th className="py-3 px-4 font-medium">Посты в новостях</th>
+                    <th className="py-3 px-4 font-medium">Пассивный бонус</th>
                     <th className="py-3 px-4 font-medium text-right">Баланс</th>
                     <th className="py-3 px-4 font-medium">Изменить е-баллы</th>
                     <th className="py-3 px-4 font-medium text-center">Пароль</th>
@@ -1214,6 +1324,39 @@ export function AdminPage() {
                                 </span>
                               </label>
                             )}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <label
+                              className="inline-flex items-center gap-2.5 text-xs select-none cursor-pointer text-[#F5F3EE]"
+                              title="Если включено, пассивный бонус инвентаря начисляется только при наличии захода на сайт в предыдущий день"
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`Требовать заход вчера для пассивного бонуса пользователя ${u.username}`}
+                                checked={u.passive_bonus_require_prev_day_visit !== false}
+                                disabled={updateUserMutation.isPending}
+                                onChange={(e) =>
+                                  updateUserMutation.mutate({
+                                    userId: u.id,
+                                    updates: {
+                                      passive_bonus_require_prev_day_visit: e.target.checked,
+                                    },
+                                  })
+                                }
+                                className="w-4 h-4 rounded border-white/20 bg-[#0B0B0E] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                              />
+                              <span
+                                className={
+                                  u.passive_bonus_require_prev_day_visit !== false
+                                    ? 'text-[#D4A853]'
+                                    : 'text-[#22C55E]'
+                                }
+                              >
+                                {u.passive_bonus_require_prev_day_visit !== false
+                                  ? 'Нужен вход вчера'
+                                  : 'Всегда начислять'}
+                              </span>
+                            </label>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#D4A853] whitespace-nowrap">
                             {u.coins_balance.toLocaleString('ru-RU')}

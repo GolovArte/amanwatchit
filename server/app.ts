@@ -61,6 +61,7 @@ import {
   getNewsSettings,
   getUnreadNewsStatus,
   listNewsPostComments,
+  countNewsPosts,
   listNewsPosts,
   markNewsPostsViewed,
   saveRemoteNewsImage,
@@ -106,6 +107,14 @@ import {
   updateWatchedCollection,
   updateWatchedEntry,
 } from './services/clubScheduleService.ts';
+import {
+  createWatchRecommendation,
+  deleteWatchRecommendation,
+  fetchYouTubePreview,
+  listWatchRecommendations,
+  toggleWatchRecommendationLike,
+  updateWatchRecommendation,
+} from './services/watchRecommendationsService.ts';
 import {
   listMiniGameConfigsForAdmin,
   listMiniGamesForUser,
@@ -160,6 +169,10 @@ import {
   saveUploadedShopImage,
   type ShopImageFetcher,
 } from './services/shopImageCacheService.ts';
+import {
+  getImageStorageStats,
+  startImageOptimizationJob,
+} from './services/imageStorageMigrationService.ts';
 import {
   addDenWallPlacement,
   expandDenWallSegment,
@@ -1196,6 +1209,105 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  // Watch recommendations ("Че ещё взглянуть" — shared YouTube videos, bloggers, streams, links)
+  router.post(
+    '/watch-recommendations/preview',
+    requireAuth,
+    metadataRateLimiter,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+        const preview = await fetchYouTubePreview(rawUrl);
+        res.json(preview);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/watch-recommendations', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(listWatchRecommendations(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/watch-recommendations',
+    requireAuth,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const created = await createWatchRecommendation(db, req.currentUser!.id, req.body ?? {});
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch(
+    '/watch-recommendations/:recommendationId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const recommendationId = parsePositiveIntParam(
+          req.params.recommendationId,
+          'recommendation_id'
+        );
+        const updated = updateWatchRecommendation(
+          db,
+          recommendationId,
+          req.currentUser!.id,
+          req.currentUser!.role,
+          req.body ?? {}
+        );
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/watch-recommendations/:recommendationId',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const recommendationId = parsePositiveIntParam(
+          req.params.recommendationId,
+          'recommendation_id'
+        );
+        res.json(
+          deleteWatchRecommendation(
+            db,
+            recommendationId,
+            req.currentUser!.id,
+            req.currentUser!.role
+          )
+        );
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/watch-recommendations/:recommendationId/like',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const recommendationId = parsePositiveIntParam(
+          req.params.recommendationId,
+          'recommendation_id'
+        );
+        res.json(toggleWatchRecommendationLike(db, recommendationId, req.currentUser!.id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   // Watch calendar
   router.get('/calendar', requireAuth, (_req, res) => {
     res.json(listCalendarEvents(db));
@@ -1245,7 +1357,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         db,
         req.currentUser!.id,
         req.currentUser!.username,
-        req.body?.new_year_theme_enabled
+        req.body ?? {}
       );
       res.json(updated);
     } catch (err) {
@@ -1295,6 +1407,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         role: req.body?.role,
         premium_active: req.body?.premium_active,
         can_post_news: req.body?.can_post_news,
+        passive_bonus_require_prev_day_visit: req.body?.passive_bonus_require_prev_day_visit,
       });
       res.json(updated);
     } catch (err) {
@@ -1581,6 +1694,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const image = getCachedShopImage(db, imageId ?? '');
       res.setHeader('Content-Type', image.content_type);
       res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('ETag', `"${image.id}-${image.size_bytes}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
@@ -1606,10 +1720,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       ],
       limit: '5mb',
     }),
-    (req: AuthenticatedRequest, res, next) => {
+    async (req: AuthenticatedRequest, res, next) => {
       try {
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const saved = saveUploadedShopImage(db, buffer);
+        const saved = await saveUploadedShopImage(db, buffer);
         res.status(201).json(saved);
       } catch (err) {
         next(err);
@@ -1807,10 +1921,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       ],
       limit: '5mb',
     }),
-    (req: AuthenticatedRequest, res, next) => {
+    async (req: AuthenticatedRequest, res, next) => {
       try {
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const saved = saveUploadedDenImage(db, req.currentUser!.id, buffer);
+        const saved = await saveUploadedDenImage(db, req.currentUser!.id, buffer);
         res.status(201).json(saved);
       } catch (err) {
         next(err);
@@ -1829,6 +1943,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       }
       res.setHeader('Content-Type', image.content_type);
       res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('ETag', `"${image.id}-${image.size_bytes}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
@@ -2596,6 +2711,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
       const limit = Number.isFinite(rawLimit) ? rawLimit : 100;
+      const totalCount = countNewsPosts(db);
+      res.setHeader('X-Total-Count', String(totalCount));
       res.json(listNewsPosts(db, limit, req.currentUser!.id));
     } catch (err) {
       next(err);
@@ -2612,6 +2729,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
           title: req.body?.title,
           body: req.body?.body,
           image_urls: req.body?.image_urls,
+          censored_image_urls: req.body?.censored_image_urls,
           is_pinned: req.body?.is_pinned,
         });
         res.status(201).json(created);
@@ -2628,6 +2746,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         title: req.body?.title,
         body: req.body?.body,
         image_urls: req.body?.image_urls,
+        censored_image_urls: req.body?.censored_image_urls,
         is_pinned: req.body?.is_pinned,
       });
       res.json(updated);
@@ -2742,10 +2861,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       ],
       limit: '5mb',
     }),
-    (req: AuthenticatedRequest, res, next) => {
+    async (req: AuthenticatedRequest, res, next) => {
       try {
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const saved = saveUploadedNewsImage(db, req.currentUser!, buffer);
+        const saved = await saveUploadedNewsImage(db, req.currentUser!, buffer);
         res.status(201).json(saved);
       } catch (err) {
         next(err);
@@ -2775,6 +2894,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const image = getNewsImageById(db, imageId ?? '');
       res.setHeader('Content-Type', image.content_type);
       res.setHeader('Content-Length', String(image.size_bytes));
+      res.setHeader('ETag', `"${image.id}-${image.size_bytes}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
@@ -2783,6 +2903,34 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  // Admin: DB image storage stats & WebP migration + SQLite VACUUM trigger
+  router.get('/admin/storage/images', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getImageStorageStats(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/storage/images/optimize',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const vacuumOnly = req.body?.vacuum_only === true;
+        const forceVacuum = req.body?.force_vacuum === true;
+        const result = startImageOptimizationJob(db, {
+          trigger: 'manual',
+          vacuumOnly,
+          forceVacuum,
+        });
+        res.status(result.started ? 202 : 200).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   app.use('/api/v1', router);
 
