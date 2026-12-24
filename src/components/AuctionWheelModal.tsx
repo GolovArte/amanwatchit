@@ -5,7 +5,7 @@ import {
   CATEGORY_LABELS,
   getAuctionModeDefinition,
   isFinalSpinResult,
-  type AuctionLaunchEffect,
+  type AuctionLaunchEffectVariant,
   type AuctionType,
   type SpinStepResultDTO,
 } from '../types';
@@ -39,7 +39,7 @@ interface AuctionWheelModalProps {
   isWheelAnimating: boolean;
   spinDurationSec: number;
   spinDurationDraft: string;
-  revealVariant?: AuctionLaunchEffect;
+  revealVariant?: AuctionLaunchEffectVariant;
   onSpinDurationDraftChange: (next: string) => void;
   onSpinDurationBlur: () => void;
   onAnimationStateChange: (animating: boolean) => void;

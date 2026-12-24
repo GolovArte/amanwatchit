@@ -194,7 +194,7 @@ export function CalendarPage() {
   const canManageAuctionCalendar = hasActivePremiumPrivileges(user);
 
   const initialTab: CalendarScope =
-    searchParams.get('tab') === 'auction' ? 'auction' : 'personal';
+    searchParams.get('tab') === 'personal' ? 'personal' : 'auction';
   const [activeTab, setActiveTab] = useState<CalendarScope>(initialTab);
 
   const paramUserId = Number(searchParams.get('user'));
@@ -249,6 +249,8 @@ export function CalendarPage() {
   const [titleSearch, setTitleSearch] = useState('');
   const [auctionPickerFilter, setAuctionPickerFilter] = useState<'all' | 'winner' | 'lot'>('all');
   const [selectedOptionKey, setSelectedOptionKey] = useState('');
+  const [auctionPickerOpen, setAuctionPickerOpen] = useState(false);
+  const auctionPickerRef = useRef<HTMLDivElement | null>(null);
   const [eventTitle, setEventTitle] = useState('');
   const [eventTime, setEventTime] = useState('20:00');
   const [description, setDescription] = useState('');
@@ -455,6 +457,20 @@ export function CalendarPage() {
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [personalPickerOpen]);
+
+  useEffect(() => {
+    if (!auctionPickerOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        auctionPickerRef.current &&
+        !auctionPickerRef.current.contains(event.target as Node)
+      ) {
+        setAuctionPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [auctionPickerOpen]);
 
   // Queries
   const eventsQuery = useQuery({
@@ -1050,7 +1066,9 @@ export function CalendarPage() {
     if (!optionKey) return;
     const found = auctionTitleOptions.find((o) => o.optionKey === optionKey);
     if (found) {
+      setTitleSearch(found.name);
       setEventTitle(found.name);
+      setAuctionPickerOpen(false);
     }
   };
 
@@ -1198,24 +1216,6 @@ export function CalendarPage() {
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'personal'}
-            onClick={() => handleSwitchTab('personal')}
-            className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
-              activeTab === 'personal'
-                ? 'border-[#D4A853] text-[#F5F3EE]'
-                : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE]'
-            }`}
-          >
-            <User className="w-4 h-4 text-[#D4A853]" />
-            <span>Личный календарь</span>
-            <span className="font-mono text-xs tabular-nums text-[#9A968E]">
-              {activeTab === 'personal' ? personalCalendarItems.length : myPersonalCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeTab === 'auction'}
             onClick={() => handleSwitchTab('auction')}
             className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
@@ -1228,6 +1228,24 @@ export function CalendarPage() {
             <span>Календарь аукционов</span>
             <span className="font-mono text-xs tabular-nums text-[#9A968E]">
               {auctionCalendarItems.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'personal'}
+            onClick={() => handleSwitchTab('personal')}
+            className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
+              activeTab === 'personal'
+                ? 'border-[#D4A853] text-[#F5F3EE]'
+                : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE]'
+            }`}
+          >
+            <User className="w-4 h-4 text-[#D4A853]" />
+            <span>Личный календарь</span>
+            <span className="font-mono text-xs tabular-nums text-[#9A968E]">
+              {activeTab === 'personal' ? personalCalendarItems.length : myPersonalCount}
             </span>
           </button>
         </div>
@@ -2875,51 +2893,165 @@ export function CalendarPage() {
                 ))}
               </div>
 
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#68655F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="cal-auction-search"
-                  type="text"
-                  value={titleSearch}
-                  onChange={(e) => setTitleSearch(e.target.value)}
-                  placeholder="Поиск среди победителей и лотов..."
-                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
-                />
-              </div>
-
-              <div>
+              <div ref={auctionPickerRef} className="relative">
                 <label
                   htmlFor="cal-auction-pick"
                   className="block text-xs font-medium text-[#9A968E] mb-1"
                 >
                   Победитель аукциона или лот участника
                 </label>
-                <select
-                  id="cal-auction-pick"
-                  value={selectedOptionKey}
-                  onChange={(e) => handlePickOption(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
-                >
-                  <option value="">Выберите тайтл (или укажите своё название ниже)</option>
-                  {winnerOptionsFiltered.length > 0 && (
-                    <optgroup label="Победители аукционов">
-                      {winnerOptionsFiltered.map((opt) => (
-                        <option key={opt.optionKey} value={opt.optionKey}>
-                          {opt.optionLabel}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {lotOptionsFiltered.length > 0 && (
-                    <optgroup label="Лоты участников">
-                      {lotOptionsFiltered.map((opt) => (
-                        <option key={opt.optionKey} value={opt.optionKey}>
-                          {opt.optionLabel}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#68655F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="cal-auction-pick"
+                    type="text"
+                    role="combobox"
+                    aria-expanded={auctionPickerOpen}
+                    aria-controls="cal-auction-pick-listbox"
+                    aria-autocomplete="list"
+                    autoComplete="off"
+                    value={titleSearch}
+                    onFocus={() => setAuctionPickerOpen(true)}
+                    onClick={() => setAuctionPickerOpen(true)}
+                    onChange={(e) => {
+                      setTitleSearch(e.target.value);
+                      if (selectedOptionKey) setSelectedOptionKey('');
+                      setAuctionPickerOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setAuctionPickerOpen(false);
+                      }
+                    }}
+                    placeholder="Поиск и выбор победителя или лота..."
+                    className="w-full pl-8 pr-14 py-2 rounded-lg bg-[#0B0B0E]/45 border border-white/12 text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none"
+                  />
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                    {(titleSearch || selectedOptionKey) && (
+                      <button
+                        type="button"
+                        aria-label="Очистить выбор"
+                        onClick={() => {
+                          setTitleSearch('');
+                          setSelectedOptionKey('');
+                          setAuctionPickerOpen(true);
+                        }}
+                        className="p-0.5 rounded text-[#68655F] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={auctionPickerOpen ? 'Скрыть список' : 'Открыть список'}
+                      onClick={() => setAuctionPickerOpen((prev) => !prev)}
+                      className="p-0.5 rounded text-[#68655F] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          auctionPickerOpen ? 'rotate-180 text-[#D4A853]' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {auctionPickerOpen && (
+                  <div
+                    id="cal-auction-pick-listbox"
+                    role="listbox"
+                    className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-lg border border-white/15 bg-[#141419]/92 backdrop-blur-xl shadow-2xl max-h-60 overflow-y-auto divide-y divide-white/[0.06]"
+                  >
+                    {winnerOptionsFiltered.length === 0 && lotOptionsFiltered.length === 0 ? (
+                      <div className="px-3.5 py-3 text-xs text-[#9A968E]">
+                        Ничего не найдено. Можно указать своё название события ниже.
+                      </div>
+                    ) : (
+                      <>
+                        {winnerOptionsFiltered.length > 0 && (
+                          <div className="py-1">
+                            <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                              Победители аукционов
+                            </p>
+                            {winnerOptionsFiltered.map((opt) => {
+                              const isSelected = opt.optionKey === selectedOptionKey;
+                              return (
+                                <button
+                                  key={opt.optionKey}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={() => handlePickOption(opt.optionKey)}
+                                  className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-[#D4A853]/18 text-[#FCE199]'
+                                      : 'text-[#F5F3EE] hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <div className="w-6 aspect-[2/3] rounded overflow-hidden bg-[#0B0B0E] shrink-0">
+                                    <PosterImage
+                                      src={opt.posterUrl}
+                                      alt={opt.name}
+                                      compact
+                                      isGame={opt.isGame}
+                                      isReading={opt.isReading}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-medium truncate">{opt.name}</p>
+                                    <p className="text-[10px] text-[#9A968E] truncate">
+                                      {opt.badgeText}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {lotOptionsFiltered.length > 0 && (
+                          <div className="py-1">
+                            <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                              Лоты участников
+                            </p>
+                            {lotOptionsFiltered.map((opt) => {
+                              const isSelected = opt.optionKey === selectedOptionKey;
+                              return (
+                                <button
+                                  key={opt.optionKey}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={() => handlePickOption(opt.optionKey)}
+                                  className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-[#D4A853]/18 text-[#FCE199]'
+                                      : 'text-[#F5F3EE] hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <div className="w-6 aspect-[2/3] rounded overflow-hidden bg-[#0B0B0E] shrink-0">
+                                    <PosterImage
+                                      src={opt.posterUrl}
+                                      alt={opt.name}
+                                      compact
+                                      isGame={opt.isGame}
+                                      isReading={opt.isReading}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-medium truncate">{opt.name}</p>
+                                    <p className="text-[10px] text-[#9A968E] truncate">
+                                      {opt.badgeText}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               {selectedOption && (

@@ -2951,7 +2951,7 @@ export function WatchedPage() {
         <form
           ref={addFormRef}
           onSubmit={handleSubmit}
-          className="p-5 sm:p-6 rounded-xl border border-white/[0.08] bg-[#141419] space-y-4 scroll-mt-24"
+          className="p-5 sm:p-6 rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl shadow-2xl space-y-4 scroll-mt-24"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div className="flex flex-wrap items-baseline gap-2.5">

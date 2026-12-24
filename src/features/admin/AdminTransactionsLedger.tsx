@@ -149,7 +149,7 @@ export function AdminTransactionsLedger() {
         {/* Day picker filter */}
         <div
           aria-label="Фильтр транзакций по дню"
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141419] p-1.5"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-white/15 bg-[#141419]/55 backdrop-blur-xl p-1.5"
         >
           <label
             htmlFor="admin-tx-date-filter"
@@ -195,7 +195,7 @@ export function AdminTransactionsLedger() {
       <div
         role="tablist"
         aria-label="Категории транзакций е-баллов"
-        className="flex flex-wrap lg:flex-nowrap items-center gap-1 w-full p-1 rounded-lg bg-[#141419] border border-white/[0.08]"
+        className="flex flex-wrap lg:flex-nowrap items-center gap-1 w-full p-1 rounded-lg bg-[#141419]/55 backdrop-blur-xl border border-white/15"
       >
         {CATEGORY_TABS.map((tab) => {
           const isActive = categoryTab === tab.key;
@@ -227,7 +227,7 @@ export function AdminTransactionsLedger() {
       </div>
 
       {/* Table + Summary Strip */}
-      <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
+      <div className="overflow-x-auto rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl">
         <div className="px-4 py-2.5 border-b border-white/[0.06] bg-[#0B0B0E]/45 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9A968E]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span>

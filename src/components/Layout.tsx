@@ -12,6 +12,7 @@ import {
   NewYearSnowflakeIcon,
   SantaHatLogoAccent,
 } from './NewYearDecorations';
+import { AdminOnlineBadge } from './AdminOnlineBadge';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
 import { USER_ROLE_LABELS } from '../types';
 
@@ -176,7 +177,7 @@ export function Layout() {
             : 'border-white/[0.1] bg-[#0B0B0E]/50'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-6 xl:gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <Link
             to={user ? '/catalog' : '/login'}
@@ -231,9 +232,10 @@ export function Layout() {
           )}
 
           {/* Zone 3: Single compact action / account balance zone */}
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
             {user ? (
               <>
+                {user.role === 'admin' && <AdminOnlineBadge />}
                 <Link
                   to="/den#profile"
                   className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"

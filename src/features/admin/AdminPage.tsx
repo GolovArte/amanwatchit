@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Shuffle,
   SlidersHorizontal,
   Smartphone,
   Snowflake,
@@ -128,7 +129,9 @@ export function AdminPage() {
           ? 'Эффект запуска аукциона: «Чёрная дыра».'
           : nextEffect === 'clapperboard'
             ? 'Эффект запуска аукциона: «Хлопушка режиссёра».'
-            : 'Эффект запуска аукциона: «Осколки стекла».',
+            : nextEffect === 'random'
+              ? 'Эффект запуска аукциона: «Случайно».'
+              : 'Эффект запуска аукциона: «Осколки стекла».',
         'success'
       );
     } catch (err) {
@@ -1213,6 +1216,8 @@ export function AdminPage() {
                     <Orbit className="w-3.5 h-3.5" />
                   ) : auctionLaunchEffect === 'clapperboard' ? (
                     <Clapperboard className="w-3.5 h-3.5" />
+                  ) : auctionLaunchEffect === 'random' ? (
+                    <Shuffle className="w-3.5 h-3.5" />
                   ) : (
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
@@ -1227,43 +1232,26 @@ export function AdminPage() {
                 </div>
               </div>
 
-              <div
-                role="radiogroup"
+              <select
                 aria-label="Эффект запуска аукциона"
-                className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg border border-white/12 bg-[#0B0B0E] shrink-0"
+                disabled={isLaunchEffectUpdating}
+                value={auctionLaunchEffect}
+                onChange={(e) => handleChangeLaunchEffect(e.target.value as AuctionLaunchEffect)}
+                className="px-3 py-1.5 rounded-lg bg-[#0B0B0E]/70 border border-white/15 text-xs font-medium text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none cursor-pointer disabled:opacity-50 shrink-0"
               >
-                {(
-                  [
-                    { key: 'black_hole', label: 'Чёрная дыра', icon: Orbit },
-                    { key: 'clapperboard', label: 'Хлопушка', icon: Clapperboard },
-                    { key: 'shatter', label: 'Осколки стекла', icon: Sparkles },
-                  ] as const
-                ).map(({ key, label, icon: Icon }) => {
-                  const active = auctionLaunchEffect === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      disabled={isLaunchEffectUpdating}
-                      onClick={() => handleChangeLaunchEffect(key)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
-                        active
-                          ? key === 'black_hole'
-                            ? 'bg-violet-500/25 text-violet-100 border border-violet-400/45'
-                            : key === 'clapperboard'
-                              ? 'bg-[#F5F3EE] text-[#0B0B0E] border border-[#F5F3EE] font-semibold'
-                              : 'bg-[#D4A853] text-[#0B0B0E] border border-[#D4A853] font-semibold'
-                          : 'border border-transparent text-[#9A968E] hover:text-[#F5F3EE]'
-                      }`}
-                    >
-                      <Icon className="w-3 h-3 shrink-0" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                <option value="black_hole" className="bg-[#141419]">
+                  Чёрная дыра
+                </option>
+                <option value="clapperboard" className="bg-[#141419]">
+                  Хлопушка
+                </option>
+                <option value="shatter" className="bg-[#141419]">
+                  Осколки стекла
+                </option>
+                <option value="random" className="bg-[#141419]">
+                  Случайно
+                </option>
+              </select>
             </div>
 
             {/* Shop Announcement */}

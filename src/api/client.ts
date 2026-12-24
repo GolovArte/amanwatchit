@@ -853,7 +853,7 @@ export const api = {
       | boolean
       | {
           new_year_theme_enabled?: boolean;
-          auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard';
+          auction_launch_effect?: 'shatter' | 'black_hole' | 'clapperboard' | 'random';
           mascot_desktop_enabled?: boolean;
           mascot_mobile_enabled?: boolean;
         }

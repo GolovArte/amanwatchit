@@ -51,7 +51,7 @@ import {
   hasActivePremiumPrivileges,
   isCategoryAllowedInAuction,
   isFinalSpinResult,
-  type AuctionLaunchEffect,
+  type AuctionLaunchEffectVariant,
   type AuctionType,
   type SpinStepResultDTO,
   type TitleCategory,
@@ -74,7 +74,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const [shatterOrigin, setShatterOrigin] = useState<ShatterOrigin | null>(null);
   const [isBlackHoleActive, setIsBlackHoleActive] = useState(false);
   const [isClapperboardActive, setIsClapperboardActive] = useState(false);
-  const [modalRevealVariant, setModalRevealVariant] = useState<AuctionLaunchEffect>('black_hole');
+  const [modalRevealVariant, setModalRevealVariant] =
+    useState<AuctionLaunchEffectVariant>('black_hole');
   const [modalAuctionSnapshot, setModalAuctionSnapshot] = useState<{
     id: number;
     name: string;
@@ -1020,10 +1021,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           nextRoundNumber,
                           sectors: templateWheelSectors,
                         });
-                        setModalRevealVariant(auctionLaunchEffect);
-                        if (auctionLaunchEffect === 'black_hole') {
+                        const concreteEffects: readonly AuctionLaunchEffectVariant[] = [
+                          'black_hole',
+                          'clapperboard',
+                          'shatter',
+                        ];
+                        const resolvedEffect: AuctionLaunchEffectVariant =
+                          auctionLaunchEffect === 'random'
+                            ? concreteEffects[Math.floor(Math.random() * concreteEffects.length)]
+                            : auctionLaunchEffect;
+                        setModalRevealVariant(resolvedEffect);
+                        if (resolvedEffect === 'black_hole') {
                           setIsBlackHoleActive(true);
-                        } else if (auctionLaunchEffect === 'clapperboard') {
+                        } else if (resolvedEffect === 'clapperboard') {
                           setIsClapperboardActive(true);
                         } else {
                           const rect = event.currentTarget.getBoundingClientRect();

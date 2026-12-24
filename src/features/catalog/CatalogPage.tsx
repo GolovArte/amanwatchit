@@ -1473,12 +1473,12 @@ export function CatalogPage() {
       {/* Bet modal */}
       {activeBetItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overscroll-contain"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="bet-modal-title"
         >
-          <div className="w-full max-w-lg rounded-xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl">
+          <div className="w-full max-w-lg rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl">
             <div className="p-5 border-b border-white/[0.08] flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs text-[#9A968E]">
@@ -1556,18 +1556,18 @@ export function CatalogPage() {
                     placeholder="0"
                     value={betAmount}
                     onChange={(e) => setBetAmount(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 font-mono text-base tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853]"
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0B0E]/45 border border-white/12 font-mono text-base tabular-nums text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {dynamicBetPresets.map((preset) => (
                     <button
                       key={preset}
                       type="button"
                       disabled={availableBalance <= 0 || currentBetNumeric >= availableBalance}
                       onClick={(e) => handleAddBetPreset(preset, e.currentTarget)}
-                      className="px-3 py-1.5 rounded-md border border-white/10 bg-[#1D1D24] text-xs font-mono tabular-nums text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#FCE199] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      className="px-2 py-1 rounded-md border border-white/10 bg-[#1D1D24]/60 text-xs font-mono tabular-nums text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#FCE199] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       +{preset.toLocaleString('ru-RU')}
                     </button>
@@ -1580,7 +1580,7 @@ export function CatalogPage() {
                         setBetAmount(String(availableBalance));
                         triggerMascotPresetPress(e.currentTarget);
                       }}
-                      className="px-3 py-1.5 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium font-mono tabular-nums text-[#D4A853] hover:bg-[#D4A853]/20 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      className="px-2 py-1 rounded-md border border-[#D4A853]/30 bg-[#D4A853]/10 text-xs font-medium font-mono tabular-nums text-[#D4A853] hover:bg-[#D4A853]/20 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       Всё ({availableBalance.toLocaleString('ru-RU')})
                     </button>
@@ -1596,7 +1596,7 @@ export function CatalogPage() {
                   className={`w-full text-left px-3.5 py-3 rounded-lg border transition-colors cursor-pointer ${
                     luckyMode
                       ? 'border-[#D4A853] bg-[#D4A853]/14 text-[#F5F3EE]'
-                      : 'border-white/10 bg-[#1A1A21] text-[#D4D0C8] hover:border-white/25'
+                      : 'border-white/10 bg-[#1A1A21]/50 text-[#D4D0C8] hover:border-white/25 hover:bg-[#1A1A21]/70'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3">
@@ -1605,7 +1605,7 @@ export function CatalogPage() {
                         className={`inline-flex items-center justify-center w-7 h-7 rounded-md border shrink-0 transition-colors ${
                           luckyMode
                             ? 'border-[#D4A853]/60 bg-[#D4A853]/25 text-[#FCE199]'
-                            : 'border-white/10 bg-[#0B0B0E] text-[#9A968E]'
+                            : 'border-white/10 bg-[#0B0B0E]/45 text-[#9A968E]'
                         }`}
                       >
                         <Dices className="w-4 h-4" />
@@ -1614,7 +1614,7 @@ export function CatalogPage() {
                         <p className="text-xs font-semibold text-[#F5F3EE] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span>Удача</span>
                           <span
-                            className={`text-[10px] font-mono tabular-nums ${
+                            className={`hidden sm:inline text-[10px] font-mono tabular-nums ${
                               luckyMode ? 'text-[#F5D27B]' : 'text-[#9A968E]'
                             }`}
                           >
@@ -1677,7 +1677,7 @@ export function CatalogPage() {
             {/* Recent bets on this catalog item (also serves as the bottom panel ledge Snezhok leans on) */}
             <div
               data-mascot-anchor="bet-modal-ledge"
-              className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/60 max-h-48 overflow-y-auto"
+              className="px-5 py-4 border-t border-white/[0.08] bg-[#0B0B0E]/35 max-h-48 overflow-y-auto"
             >
               <p className="text-xs font-medium text-[#9A968E] mb-2">История ставок по тайтлу</p>
               {itemBetsQuery.isLoading ? (

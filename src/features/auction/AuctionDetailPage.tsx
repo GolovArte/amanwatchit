@@ -291,7 +291,7 @@ export function AuctionDetailPage() {
       {/* Main 2-column stage: Wheel + Lot Weights */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Wheel primary anchor */}
-        <section className="lg:col-span-7 min-w-0 rounded-xl border border-white/[0.08] bg-[#141419] p-6 sm:p-8 space-y-4">
+        <section className="lg:col-span-7 min-w-0 rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl p-6 sm:p-8 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-[#9A968E]">
               Режим: <strong className="text-[#D4A853]">{auctionMode.label}</strong> ·{' '}
@@ -375,7 +375,7 @@ export function AuctionDetailPage() {
 
         {/* Lots & probabilities + rounds log + audit */}
         <section className="lg:col-span-5 space-y-5">
-          <div className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+          <div className="rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden">
             <div className="p-5 border-b border-white/[0.08] flex items-center justify-between gap-2">
               <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
                 Лоты и {isEliminationMode ? 'выбывание' : 'вероятности'}
@@ -502,7 +502,7 @@ export function AuctionDetailPage() {
           {/* Elimination rounds history */}
           {isEliminationMode &&
             ((auction.spin?.elimination_history?.length ?? 0) > 0 || rounds.length > 0) && (
-              <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+              <div className="rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
                     <Flame className="w-4 h-4 text-[#F87171]" />
@@ -562,7 +562,7 @@ export function AuctionDetailPage() {
 
           {/* Cryptographic Spin Audit Box */}
           {isWinnerRevealed && auction.spin && (
-            <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 space-y-3">
+            <div className="rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F3EE]">
                 <ShieldCheck className="w-4 h-4 text-[#22C55E]" />
                 <span>Протокол честности розыгрыша</span>

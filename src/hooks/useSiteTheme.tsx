@@ -27,10 +27,14 @@ function writeCachedBool(key: string, enabled: boolean): void {
   }
 }
 
+function isAuctionLaunchEffect(raw: unknown): raw is AuctionLaunchEffect {
+  return raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard' || raw === 'random';
+}
+
 function readCachedLaunchEffect(): AuctionLaunchEffect {
   try {
     const raw = window.localStorage.getItem(LAUNCH_EFFECT_STORAGE_KEY);
-    if (raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard') return raw;
+    if (isAuctionLaunchEffect(raw)) return raw;
   } catch {
     // Ignore storage access errors
   }
@@ -118,11 +122,7 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
       setGlobalNewYearThemeState(settings.new_year_theme_enabled);
       setUpdatedByUsername(settings.updated_by_username);
       writeCachedBool(STORAGE_KEY, settings.new_year_theme_enabled);
-      if (
-        settings.auction_launch_effect === 'shatter' ||
-        settings.auction_launch_effect === 'black_hole' ||
-        settings.auction_launch_effect === 'clapperboard'
-      ) {
+      if (isAuctionLaunchEffect(settings.auction_launch_effect)) {
         setAuctionLaunchEffectState(settings.auction_launch_effect);
         writeCachedLaunchEffect(settings.auction_launch_effect);
       }
@@ -156,12 +156,9 @@ export function SiteThemeProvider({ children }: { children: React.ReactNode }) {
     setIsLaunchEffectUpdating(true);
     try {
       const updated = await api.updateSiteAppearanceSettings({ auction_launch_effect: effect });
-      const resolvedEffect =
-        updated.auction_launch_effect === 'shatter' ||
-        updated.auction_launch_effect === 'black_hole' ||
-        updated.auction_launch_effect === 'clapperboard'
-          ? updated.auction_launch_effect
-          : effect;
+      const resolvedEffect = isAuctionLaunchEffect(updated.auction_launch_effect)
+        ? updated.auction_launch_effect
+        : effect;
       setAuctionLaunchEffectState(resolvedEffect);
       setUpdatedByUsername(updated.updated_by_username);
       writeCachedLaunchEffect(resolvedEffect);

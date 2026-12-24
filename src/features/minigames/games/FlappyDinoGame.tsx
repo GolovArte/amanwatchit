@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Coins,
   Feather,
-  Flag,
   Play,
   RotateCcw,
   Sparkles,
+  Star,
+  TreePine,
   Trophy,
 } from 'lucide-react';
 import {
@@ -468,11 +469,6 @@ export function FlappyDinoGame({
       });
     }
   }, [spawnPillar]);
-
-  const handleEarlyFinish = useCallback(() => {
-    if (phaseRef.current !== 'PLAYING') return;
-    void finishRun(simRef.current.score, false);
-  }, [finishRun]);
 
   // Keyboard controls
   useEffect(() => {
@@ -2013,49 +2009,36 @@ export function FlappyDinoGame({
       {/* Unobtrusive Top HUD */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/[0.08] bg-[#0B0B0E]/65">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E] text-xs uppercase tracking-wider">Очки</span>
+          <div className="flex items-center gap-1.5" title="Очки">
+            <Star className="w-3.5 h-3.5 text-[#F5F3EE]/85" aria-label="Очки" />
             <span className="font-mono text-base font-bold tabular-nums text-[#F5F3EE]">
               {score.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9A968E] text-xs uppercase tracking-wider">Деревья</span>
+          <div className="flex items-center gap-1.5" title="Деревья">
+            <TreePine className="w-3.5 h-3.5 text-[#4ADE80]" aria-label="Деревья" />
             <span className="font-mono text-sm font-semibold tabular-nums text-[#E5E1D8]">
               {gatesPassed}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Янтарь">
             <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
             <span className="font-mono text-sm font-semibold tabular-nums text-[#FDE68A]">
               {ambersCollected}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Рекорд">
             <Trophy className="w-3.5 h-3.5 text-[#D4A853]" />
             <span className="font-mono text-sm font-semibold tabular-nums text-[#D4A853]">
               {bestScore.toLocaleString('ru-RU')}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Награда">
             <Coins className="w-3.5 h-3.5 text-[#34D399]" />
             <span className="font-mono text-sm font-semibold tabular-nums text-[#34D399]">
               +{rewardPreview.coins_awarded} Е
             </span>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {phase === 'PLAYING' && score > 0 && (
-            <button
-              type="button"
-              onClick={handleEarlyFinish}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-[#F5F3EE] transition-colors cursor-pointer"
-            >
-              <Flag className="w-3.5 h-3.5 text-[#D4A853]" />
-              Закончить
-            </button>
-          )}
         </div>
       </div>
 

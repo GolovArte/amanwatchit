@@ -297,13 +297,41 @@ export const SNEZHOK_ROOM_COMMENT_AUDIO_URLS: Readonly<
     '/assets/audio/castle_snezhok/room_castle_treasury_05.ogg',
     '/assets/audio/castle_snezhok/room_castle_treasury_06.ogg',
   ],
-  castle_mushroom_cellar: [null, null, null],
-  castle_alchemy_lab: [null, null, null],
-  castle_training_hall: [null, null, null],
-  castle_forge: [null, null, null],
-  castle_library: [null, null, null],
-  castle_map_room: [null, null, null],
-  castle_observatory: [null, null, null],
+  castle_mushroom_cellar: [
+    '/assets/audio/castle_snezhok/room_castle_mushroom_cellar_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_mushroom_cellar_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_mushroom_cellar_03.ogg',
+  ],
+  castle_alchemy_lab: [
+    '/assets/audio/castle_snezhok/room_castle_alchemy_lab_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_alchemy_lab_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_alchemy_lab_03.ogg',
+  ],
+  castle_training_hall: [
+    '/assets/audio/castle_snezhok/room_castle_training_hall_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_training_hall_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_training_hall_03.ogg',
+  ],
+  castle_forge: [
+    '/assets/audio/castle_snezhok/room_castle_forge_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_forge_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_forge_03.ogg',
+  ],
+  castle_library: [
+    '/assets/audio/castle_snezhok/room_castle_library_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_library_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_library_03.ogg',
+  ],
+  castle_map_room: [
+    '/assets/audio/castle_snezhok/room_castle_map_room_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_map_room_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_map_room_03.ogg',
+  ],
+  castle_observatory: [
+    null,
+    '/assets/audio/castle_snezhok/room_castle_observatory_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_observatory_03.ogg',
+  ],
   castle_command_room: [null, null, null],
 };
 
