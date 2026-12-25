@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { motion } from 'motion/react';
 import { Flame, Play, RotateCcw, Timer, Trophy, X } from 'lucide-react';
 import {
@@ -12,10 +12,10 @@ import {
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import { unlockWheelAudio } from '../utils/wheelAudio';
-import { GodzillaWheelSpinner } from './GodzillaWheelSpinner';
 import { GodzillaWinnerWave } from './GodzillaWinnerWave';
 import { PosterImage } from './PosterImage';
 import { SnezhokConcertShow } from './SnezhokConcertShow';
+import { SnezhokWheelRunner } from './SnezhokWheelRunner';
 import { WheelSlideDustCanvas } from './WheelSlideDustCanvas';
 import {
   DEFAULT_SPIN_DURATION_SEC,
@@ -25,6 +25,7 @@ import {
   clampSpinDurationSec,
   saveSpinDurationSec,
   type WheelSectorInput,
+  type WheelSpinTelemetry,
 } from './WheelCanvas';
 
 interface AuctionWheelModalProps {
@@ -40,6 +41,7 @@ interface AuctionWheelModalProps {
   spinDurationSec: number;
   spinDurationDraft: string;
   revealVariant?: AuctionLaunchEffectVariant;
+  dragStageRef?: RefObject<HTMLDivElement | null>;
   onSpinDurationDraftChange: (next: string) => void;
   onSpinDurationBlur: () => void;
   onAnimationStateChange: (animating: boolean) => void;
@@ -68,6 +70,7 @@ export function AuctionWheelModal({
   spinDurationSec,
   spinDurationDraft,
   revealVariant = 'shatter',
+  dragStageRef,
   onSpinDurationDraftChange,
   onSpinDurationBlur,
   onAnimationStateChange,
@@ -86,6 +89,15 @@ export function AuctionWheelModal({
 
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const wheelSlotRef = useRef<HTMLDivElement | null>(null);
+  const wheelSpinTelemetryRef = useRef<WheelSpinTelemetry>({
+    active: false,
+    phase: 'idle',
+    progress: 0,
+    isDecelerating: false,
+    speedRatio: 0,
+    angularSpeedDegPerMs: 0,
+    rotationDeg: 0,
+  });
   const prevFocusedRef = useRef(false);
   const armedForNewSpinRef = useRef(false);
   const prevSpinKeyRef = useRef<string | null>(null);
@@ -134,6 +146,15 @@ export function AuctionWheelModal({
       prevSpinKeyRef.current = null;
       pendingReplayRef.current = false;
       wasRequestingRef.current = false;
+      wheelSpinTelemetryRef.current = {
+        active: false,
+        phase: 'idle',
+        progress: 0,
+        isDecelerating: false,
+        speedRatio: 0,
+        angularSpeedDegPerMs: 0,
+        rotationDeg: 0,
+      };
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -422,6 +443,7 @@ export function AuctionWheelModal({
 
   return (
     <div
+      ref={dragStageRef}
       className="fixed inset-0 z-50 w-full h-[100dvh] overflow-hidden overscroll-contain"
       role="dialog"
       aria-modal="true"
@@ -431,14 +453,16 @@ export function AuctionWheelModal({
         initial={
           prefersReducedMotion
             ? { opacity: 0 }
-            : revealVariant === 'black_hole'
-              ? { opacity: 0, scale: 0.04, rotate: -10, borderRadius: '50%' }
-              : revealVariant === 'clapperboard'
-                ? { opacity: 0, scale: 0.84, y: 28 }
-                : { opacity: 0, scale: 0.44 }
+            : revealVariant === 'snezhok_drag'
+              ? false
+              : revealVariant === 'black_hole'
+                ? { opacity: 0, scale: 0.04, rotate: -10, borderRadius: '50%' }
+                : revealVariant === 'clapperboard'
+                  ? { opacity: 0, scale: 0.84, y: 28 }
+                  : { opacity: 0, scale: 0.44 }
         }
         animate={
-          prefersReducedMotion
+          prefersReducedMotion || revealVariant === 'snezhok_drag'
             ? { opacity: 1 }
             : revealVariant === 'black_hole'
               ? { opacity: 1, scale: 1, rotate: 0, borderRadius: '0px' }
@@ -447,13 +471,14 @@ export function AuctionWheelModal({
                 : { opacity: 1, scale: 1 }
         }
         transition={{
-          duration: prefersReducedMotion
-            ? 0.2
-            : revealVariant === 'black_hole'
-              ? 0.78
-              : revealVariant === 'clapperboard'
-                ? 0.56
-                : 0.82,
+          duration:
+            prefersReducedMotion || revealVariant === 'snezhok_drag'
+              ? 0.2
+              : revealVariant === 'black_hole'
+                ? 0.78
+                : revealVariant === 'clapperboard'
+                  ? 0.56
+                  : 0.82,
           ease: [0.16, 1, 0.3, 1],
         }}
         className="w-full h-full flex flex-col bg-[#0B0B0E] bg-[radial-gradient(circle_at_35%_48%,rgba(212,168,83,0.12),transparent_55%)] text-[#F5F3EE] origin-center will-change-transform overflow-hidden"
@@ -544,7 +569,7 @@ export function AuctionWheelModal({
                       : { x: 0, y: 0 }
                   }
                   transition={{ duration: 0.28, ease: 'easeOut' }}
-                  className="relative w-full min-w-0 flex flex-col items-center justify-center rounded-2xl bg-[#141419]/90 border border-white/10 p-2 sm:p-3 lg:p-3.5 overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+                  className="relative w-full min-w-0 flex flex-col items-center justify-center rounded-2xl bg-[#141419]/90 border border-white/10 p-2 sm:p-3 lg:p-3.5 overflow-visible shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
                 >
                   <WheelCanvas
                     sectors={displaySectors}
@@ -558,12 +583,15 @@ export function AuctionWheelModal({
                     autoSpinResult={isPreparingNextRound ? null : wheelAutoSpinResult}
                     spinDurationSec={spinDurationSec}
                     auctionType={effectiveAuctionType}
+                    spinTelemetryRef={wheelSpinTelemetryRef}
+                    wheelOverlay={
+                      <SnezhokWheelRunner
+                        triggerCount={godzillaTrigger}
+                        spinTelemetryRef={wheelSpinTelemetryRef}
+                        onSpinImpulse={handleGodzillaSpinImpulse}
+                      />
+                    }
                     onAnimationStateChange={handleWheelAnimationStateChange}
-                  />
-
-                  <GodzillaWheelSpinner
-                    triggerCount={godzillaTrigger}
-                    onSpinImpulse={handleGodzillaSpinImpulse}
                   />
                 </motion.div>
               </motion.div>
@@ -673,7 +701,7 @@ export function AuctionWheelModal({
                 <div>
                   <p className="text-sm font-semibold text-[#F5F3EE]">
                     {isGodzillaWindingUp
-                      ? 'Годзилла выходит и раскручивает колесо...'
+                      ? 'Снежок запрыгивает и раскручивает колесо...'
                       : isRequestingSpin
                       ? isEliminationMode
                         ? 'Определяем выбывший лот...'
@@ -925,8 +953,12 @@ export function AuctionWheelModal({
         </div>
       </motion.div>
 
-      {/* Enlarged Dancing Snezhok left of the centered wheel + sweeping concert spotlights during the spin */}
-      <SnezhokConcertShow active={isBusy && !isGodzillaWindingUp} positioning="absolute" />
+      {/* Sweeping concert arena spotlights during the spin (left dancer hidden while Snezhok runs inside the wheel) */}
+      <SnezhokConcertShow
+        active={isBusy && !isGodzillaWindingUp}
+        positioning="absolute"
+        hideDancer
+      />
 
       {/* Celebratory Godzilla waving to the user once the winner appears */}
       <GodzillaWinnerWave

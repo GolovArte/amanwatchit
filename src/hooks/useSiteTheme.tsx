@@ -28,7 +28,13 @@ function writeCachedBool(key: string, enabled: boolean): void {
 }
 
 function isAuctionLaunchEffect(raw: unknown): raw is AuctionLaunchEffect {
-  return raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard' || raw === 'random';
+  return (
+    raw === 'shatter' ||
+    raw === 'black_hole' ||
+    raw === 'clapperboard' ||
+    raw === 'snezhok_drag' ||
+    raw === 'random'
+  );
 }
 
 function readCachedLaunchEffect(): AuctionLaunchEffect {

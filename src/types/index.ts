@@ -897,7 +897,7 @@ export function formatAuctionCategoriesLabel(categories: TitleCategory[]): strin
   return Array.from(new Set(categories.map((c) => CATEGORY_LABELS[c]))).join(' · ');
 }
 
-export type AuctionLaunchEffectVariant = 'shatter' | 'black_hole' | 'clapperboard';
+export type AuctionLaunchEffectVariant = 'shatter' | 'black_hole' | 'clapperboard' | 'snezhok_drag';
 export type AuctionLaunchEffect = AuctionLaunchEffectVariant | 'random';
 
 export interface SiteAppearanceSettingsDTO {

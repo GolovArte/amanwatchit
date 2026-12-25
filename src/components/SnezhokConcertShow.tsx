@@ -10,6 +10,8 @@ export interface SnezhokConcertShowProps {
    * scrollable pages (AuctionDetailPage, AuctionListPage) so beams light up the whole viewport.
    */
   positioning?: 'fixed' | 'absolute';
+  /** Keep the concert arena spotlights active while hiding the left-side dancing Snezhok portrait. */
+  hideDancer?: boolean;
 }
 
 const STAGE_MOTES = [
@@ -37,6 +39,7 @@ const TRUSS_FIXTURES = [
 export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
   active,
   positioning = 'fixed',
+  hideDancer = false,
 }) => {
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
@@ -133,6 +136,7 @@ export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
           </div>
 
           {/* Layer 2: Dedicated intersecting follow-spot beams locked directly onto Snezhok left of the wheel */}
+          {!hideDancer && (
           <div className="absolute bottom-0 left-0 lg:left-[max(0px,calc(50%-670px))] xl:left-[max(0px,calc(50%-745px))] 2xl:left-[max(0px,calc(50%-785px))] w-[340px] sm:w-[440px] lg:w-[480px] xl:w-[540px] 2xl:w-[580px] h-full mix-blend-screen">
             {/* Follow-spot 1: Bright champagne-gold beam streaming straight onto Snezhok */}
             <div
@@ -155,8 +159,10 @@ export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
               }}
             />
           </div>
+          )}
 
           {/* Layer 3: Enlarged Dancing Snezhok positioned directly to the left of the centered wheel */}
+          {!hideDancer && (
           <motion.div
             initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 90, scale: 0.9 }}
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
@@ -212,6 +218,7 @@ export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
               />
             </div>
           </motion.div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>

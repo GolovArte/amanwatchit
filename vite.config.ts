@@ -72,8 +72,8 @@ export default defineConfig(({command}) => {
             if (id.includes('/motion/') || id.includes('/framer-motion/')) {
               return 'vendor-motion';
             }
-            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
-              return 'vendor-firebase';
+            if (id.includes('/three/')) {
+              return 'vendor-three';
             }
             return undefined;
           },

@@ -9,6 +9,7 @@ import {
   Coins,
   Crown,
   ExternalLink,
+  Footprints,
   KeyRound,
   Lock,
   Monitor,
@@ -129,9 +130,11 @@ export function AdminPage() {
           ? 'Эффект запуска аукциона: «Чёрная дыра».'
           : nextEffect === 'clapperboard'
             ? 'Эффект запуска аукциона: «Хлопушка режиссёра».'
-            : nextEffect === 'random'
-              ? 'Эффект запуска аукциона: «Случайно».'
-              : 'Эффект запуска аукциона: «Осколки стекла».',
+            : nextEffect === 'snezhok_drag'
+              ? 'Эффект запуска аукциона: «Снежок с верёвкой».'
+              : nextEffect === 'random'
+                ? 'Эффект запуска аукциона: «Случайно».'
+                : 'Эффект запуска аукциона: «Осколки стекла».',
         'success'
       );
     } catch (err) {
@@ -1216,6 +1219,8 @@ export function AdminPage() {
                     <Orbit className="w-3.5 h-3.5" />
                   ) : auctionLaunchEffect === 'clapperboard' ? (
                     <Clapperboard className="w-3.5 h-3.5" />
+                  ) : auctionLaunchEffect === 'snezhok_drag' ? (
+                    <Footprints className="w-3.5 h-3.5" />
                   ) : auctionLaunchEffect === 'random' ? (
                     <Shuffle className="w-3.5 h-3.5" />
                   ) : (
@@ -1247,6 +1252,9 @@ export function AdminPage() {
                 </option>
                 <option value="shatter" className="bg-[#141419]">
                   Осколки стекла
+                </option>
+                <option value="snezhok_drag" className="bg-[#141419]">
+                  Снежок с верёвкой
                 </option>
                 <option value="random" className="bg-[#141419]">
                   Случайно

@@ -1096,6 +1096,417 @@ export function playClapperboardTransitionSound(muted: boolean): void {
   }
 }
 
+/**
+ * Synchronized Snezhok rope-drag soundscape:
+ * - 5 rhythmic heavy stick-slip wooden creaks + floor scrape + boot steps (0.0s -> 2.70s)
+ * - Final heroic creaking pull + heavy settling thud as the auction window locks in (2.75s -> 3.55s)
+ * - Cushioned horizontal flop thump when Snezhok collapses (3.86s)
+ * - Soft rhythmic panting inhales/exhales while she catches her breath (4.15s -> 6.05s)
+ * Returns a cleanup callback that smoothly silences any remaining scheduled audio if aborted early.
+ */
+export function playSnezhokDragTransitionSound(muted: boolean): () => void {
+  if (muted) return () => {};
+  const audio = getInputBus();
+  if (!audio) return () => {};
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  let master: GainNode | null = null;
+
+  try {
+    const now = ctx.currentTime;
+    master = ctx.createGain();
+    master.gain.setValueAtTime(1, now);
+    master.connect(bus);
+
+    const scheduleCreak = (
+      startOffsetSec: number,
+      durationSec: number,
+      baseFreq: number,
+      peakFreq: number,
+      volume: number
+    ) => {
+      if (!master) return;
+      const t0 = now + startOffsetSec;
+      const tEnd = t0 + durationSec;
+
+      // Stick-slip wooden groan: sawtooth modulated by chatter LFO through tight formant bandpass
+      const carrier = ctx.createOscillator();
+      carrier.type = 'sawtooth';
+      carrier.frequency.setValueAtTime(baseFreq, t0);
+      carrier.frequency.exponentialRampToValueAtTime(peakFreq, t0 + durationSec * 0.58);
+      carrier.frequency.exponentialRampToValueAtTime(baseFreq * 0.84, tEnd);
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(19, t0);
+      lfo.frequency.linearRampToValueAtTime(31, t0 + durationSec * 0.65);
+      lfo.frequency.linearRampToValueAtTime(14, tEnd);
+
+      const lfoDepth = ctx.createGain();
+      lfoDepth.gain.setValueAtTime(baseFreq * 0.28, t0);
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(carrier.frequency);
+
+      const formant = ctx.createBiquadFilter();
+      formant.type = 'bandpass';
+      formant.frequency.setValueAtTime(560, t0);
+      formant.frequency.exponentialRampToValueAtTime(920, t0 + durationSec * 0.55);
+      formant.frequency.exponentialRampToValueAtTime(480, tEnd);
+      formant.Q.value = 4.2;
+
+      const creakGain = ctx.createGain();
+      creakGain.gain.setValueAtTime(0.0001, t0);
+      creakGain.gain.linearRampToValueAtTime(volume, t0 + Math.min(0.06, durationSec * 0.2));
+      creakGain.gain.setValueAtTime(volume * 0.86, t0 + durationSec * 0.72);
+      creakGain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      carrier.connect(formant);
+      formant.connect(creakGain);
+      creakGain.connect(master);
+
+      carrier.start(t0);
+      lfo.start(t0);
+      carrier.stop(tEnd + 0.03);
+      lfo.stop(tEnd + 0.03);
+
+      // Heavy floor friction scrape noise underneath the creak
+      const scrapeSrc = ctx.createBufferSource();
+      scrapeSrc.buffer = getNoiseBuffer(ctx);
+      const scrapeFilter = ctx.createBiquadFilter();
+      scrapeFilter.type = 'bandpass';
+      scrapeFilter.frequency.setValueAtTime(300, t0);
+      scrapeFilter.frequency.linearRampToValueAtTime(440, t0 + durationSec * 0.5);
+      scrapeFilter.Q.value = 1.4;
+      const scrapeGain = ctx.createGain();
+      scrapeGain.gain.setValueAtTime(0.0001, t0);
+      scrapeGain.gain.linearRampToValueAtTime(volume * 0.55, t0 + 0.05);
+      scrapeGain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      scrapeSrc.connect(scrapeFilter);
+      scrapeFilter.connect(scrapeGain);
+      scrapeGain.connect(master);
+      scrapeSrc.start(t0);
+      scrapeSrc.stop(tEnd + 0.04);
+    };
+
+    const scheduleStep = (startOffsetSec: number, gainLevel = 0.075) => {
+      if (!master) return;
+      const t0 = now + startOffsetSec;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(145, t0);
+      osc.frequency.exponentialRampToValueAtTime(52, t0 + 0.075);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(gainLevel, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.085);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + 0.095);
+    };
+
+    // 1. Five rhythmic stick-slip dragging heaves (0.00s -> 2.70s, 540ms per heave)
+    const heavePitchVariants: ReadonlyArray<[number, number]> = [
+      [158, 224],
+      [172, 248],
+      [150, 214],
+      [182, 266],
+      [164, 244],
+    ];
+    heavePitchVariants.forEach(([lo, hi], idx) => {
+      const cycleStart = idx * 0.54;
+      scheduleStep(cycleStart + 0.04, 0.065);
+      scheduleStep(cycleStart + 0.31, 0.06);
+      scheduleCreak(cycleStart + 0.09, 0.34, lo, hi, 0.145);
+    });
+
+    // 2. Smooth elastic whoosh + soft settling click as the auction frame stretches itself across the remaining gap (2.74s -> 3.24s)
+    const stretchAt = now + 2.74;
+    const stretchSrc = ctx.createBufferSource();
+    stretchSrc.buffer = getNoiseBuffer(ctx);
+    const stretchFilter = ctx.createBiquadFilter();
+    stretchFilter.type = 'bandpass';
+    stretchFilter.frequency.setValueAtTime(280, stretchAt);
+    stretchFilter.frequency.exponentialRampToValueAtTime(760, stretchAt + 0.36);
+    stretchFilter.Q.value = 1.6;
+    const stretchGain = ctx.createGain();
+    stretchGain.gain.setValueAtTime(0.0001, stretchAt);
+    stretchGain.gain.linearRampToValueAtTime(0.085, stretchAt + 0.08);
+    stretchGain.gain.exponentialRampToValueAtTime(0.0001, stretchAt + 0.46);
+    stretchSrc.connect(stretchFilter);
+    stretchFilter.connect(stretchGain);
+    stretchGain.connect(master);
+    stretchSrc.start(stretchAt);
+    stretchSrc.stop(stretchAt + 0.5);
+
+    const lockAt = now + 3.22;
+    const lockOsc = ctx.createOscillator();
+    const lockGain = ctx.createGain();
+    lockOsc.type = 'sine';
+    lockOsc.frequency.setValueAtTime(118, lockAt);
+    lockOsc.frequency.exponentialRampToValueAtTime(42, lockAt + 0.18);
+    lockGain.gain.setValueAtTime(0.0001, lockAt);
+    lockGain.gain.linearRampToValueAtTime(0.16, lockAt + 0.008);
+    lockGain.gain.exponentialRampToValueAtTime(0.0001, lockAt + 0.21);
+    lockOsc.connect(lockGain);
+    lockGain.connect(master);
+    lockOsc.start(lockAt);
+    lockOsc.stop(lockAt + 0.24);
+
+    // 3. Cushioned horizontal flop thud when Snezhok collapses onto the floor (2.98s)
+    const flopAt = now + 2.98;
+    const flopOsc = ctx.createOscillator();
+    const flopGain = ctx.createGain();
+    flopOsc.type = 'sine';
+    flopOsc.frequency.setValueAtTime(138, flopAt);
+    flopOsc.frequency.exponentialRampToValueAtTime(46, flopAt + 0.18);
+    flopGain.gain.setValueAtTime(0.0001, flopAt);
+    flopGain.gain.linearRampToValueAtTime(0.19, flopAt + 0.008);
+    flopGain.gain.exponentialRampToValueAtTime(0.0001, flopAt + 0.21);
+    flopOsc.connect(flopGain);
+    flopGain.connect(master);
+    flopOsc.start(flopAt);
+    flopOsc.stop(flopAt + 0.24);
+
+    const flopPuff = ctx.createBufferSource();
+    flopPuff.buffer = getNoiseBuffer(ctx);
+    const flopFilter = ctx.createBiquadFilter();
+    flopFilter.type = 'bandpass';
+    flopFilter.frequency.setValueAtTime(460, flopAt);
+    flopFilter.Q.value = 1.1;
+    const flopPuffGain = ctx.createGain();
+    flopPuffGain.gain.setValueAtTime(0.0001, flopAt);
+    flopPuffGain.gain.linearRampToValueAtTime(0.085, flopAt + 0.014);
+    flopPuffGain.gain.exponentialRampToValueAtTime(0.0001, flopAt + 0.16);
+    flopPuff.connect(flopFilter);
+    flopFilter.connect(flopPuffGain);
+    flopPuffGain.connect(master);
+    flopPuff.start(flopAt);
+    flopPuff.stop(flopAt + 0.2);
+
+    // 4. Rhythmic tired panting (4 soft inhales & exhales from 3.24s -> 5.35s)
+    const breathStarts = [3.24, 3.8, 4.36, 4.92];
+    breathStarts.forEach((offset, idx) => {
+      if (!master) return;
+      const decay = 1 - idx * 0.14;
+      const tIn = now + offset;
+      const tOut = tIn + 0.22;
+
+      // Quick light inhale
+      const inSrc = ctx.createBufferSource();
+      inSrc.buffer = getNoiseBuffer(ctx);
+      const inFilter = ctx.createBiquadFilter();
+      inFilter.type = 'bandpass';
+      inFilter.frequency.setValueAtTime(880, tIn);
+      inFilter.frequency.linearRampToValueAtTime(1180, tIn + 0.16);
+      inFilter.Q.value = 2.6;
+      const inGain = ctx.createGain();
+      inGain.gain.setValueAtTime(0.0001, tIn);
+      inGain.gain.linearRampToValueAtTime(0.036 * decay, tIn + 0.07);
+      inGain.gain.exponentialRampToValueAtTime(0.0001, tIn + 0.19);
+      inSrc.connect(inFilter);
+      inFilter.connect(inGain);
+      inGain.connect(master);
+      inSrc.start(tIn);
+      inSrc.stop(tIn + 0.21);
+
+      // Warm tired exhale ("хааах...")
+      const outSrc = ctx.createBufferSource();
+      outSrc.buffer = getNoiseBuffer(ctx);
+      const outFilter = ctx.createBiquadFilter();
+      outFilter.type = 'bandpass';
+      outFilter.frequency.setValueAtTime(720, tOut);
+      outFilter.frequency.exponentialRampToValueAtTime(410, tOut + 0.26);
+      outFilter.Q.value = 2.2;
+      const outGain = ctx.createGain();
+      outGain.gain.setValueAtTime(0.0001, tOut);
+      outGain.gain.linearRampToValueAtTime(0.056 * decay, tOut + 0.05);
+      outGain.gain.exponentialRampToValueAtTime(0.0001, tOut + 0.28);
+      outSrc.connect(outFilter);
+      outFilter.connect(outGain);
+      outGain.connect(master);
+      outSrc.start(tOut);
+      outSrc.stop(tOut + 0.31);
+    });
+  } catch {
+    // ignore Web Audio failure
+  }
+
+  return () => {
+    if (!master) return;
+    try {
+      const stopAt = ctx.currentTime;
+      master.gain.cancelScheduledValues(stopAt);
+      master.gain.setValueAtTime(master.gain.value, stopAt);
+      master.gain.linearRampToValueAtTime(0.0001, stopAt + 0.06);
+    } catch {
+      // ignore
+    }
+  };
+}
+
+/**
+ * Light springy hop-in sound + soft boot landing tap when Snezhok jumps into the wheel to spin it.
+ */
+export function playSnezhokWheelHopInSound(muted: boolean): void {
+  if (muted) return;
+  const audio = getInputBus();
+  if (!audio) return;
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  try {
+    const now = ctx.currentTime;
+
+    // 1. Cute cartoon upward hop boing (0.00s -> 0.22s)
+    const hopOsc = ctx.createOscillator();
+    const hopGain = ctx.createGain();
+    hopOsc.type = 'triangle';
+    hopOsc.frequency.setValueAtTime(240, now);
+    hopOsc.frequency.exponentialRampToValueAtTime(520, now + 0.16);
+    hopOsc.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+    hopGain.gain.setValueAtTime(0.0001, now);
+    hopGain.gain.linearRampToValueAtTime(0.11, now + 0.025);
+    hopGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
+    hopOsc.connect(hopGain);
+    hopGain.connect(bus);
+    hopOsc.start(now);
+    hopOsc.stop(now + 0.25);
+
+    // 2. Soft boot landing tap on the inner rim (0.34s)
+    const landAt = now + 0.34;
+    const landOsc = ctx.createOscillator();
+    const landGain = ctx.createGain();
+    landOsc.type = 'sine';
+    landOsc.frequency.setValueAtTime(165, landAt);
+    landOsc.frequency.exponentialRampToValueAtTime(62, landAt + 0.085);
+    landGain.gain.setValueAtTime(0.0001, landAt);
+    landGain.gain.linearRampToValueAtTime(0.12, landAt + 0.008);
+    landGain.gain.exponentialRampToValueAtTime(0.0001, landAt + 0.095);
+    landOsc.connect(landGain);
+    landGain.connect(bus);
+    landOsc.start(landAt);
+    landOsc.stop(landAt + 0.11);
+  } catch {
+    // ignore Web Audio failure
+  }
+}
+
+/**
+ * Comic stumble squeak + cartoon slide-whistle fly-off + distant soft thud
+ * when Snezhok trips on the slowing wheel and gets flung off.
+ */
+export function playSnezhokWheelTripAndFlingSound(muted: boolean): () => void {
+  if (muted) return () => {};
+  const audio = getInputBus();
+  if (!audio) return () => {};
+  const { ctx, bus } = audio;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  let master: GainNode | null = null;
+
+  try {
+    const now = ctx.currentTime;
+    master = ctx.createGain();
+    master.gain.setValueAtTime(1, now);
+    master.connect(bus);
+
+    // 1. Comic slip / trip squeak (0.00s -> 0.22s)
+    const slipOsc = ctx.createOscillator();
+    const slipGain = ctx.createGain();
+    slipOsc.type = 'sawtooth';
+    slipOsc.frequency.setValueAtTime(580, now);
+    slipOsc.frequency.exponentialRampToValueAtTime(290, now + 0.08);
+    slipOsc.frequency.exponentialRampToValueAtTime(840, now + 0.19);
+    const slipFilter = ctx.createBiquadFilter();
+    slipFilter.type = 'bandpass';
+    slipFilter.frequency.setValueAtTime(780, now);
+    slipFilter.Q.value = 2.6;
+    slipGain.gain.setValueAtTime(0.0001, now);
+    slipGain.gain.linearRampToValueAtTime(0.11, now + 0.015);
+    slipGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    slipOsc.connect(slipFilter);
+    slipFilter.connect(slipGain);
+    slipGain.connect(master);
+    slipOsc.start(now);
+    slipOsc.stop(now + 0.24);
+
+    // 2. Whoosh + classic cartoon arc whistle as Snezhok gets catapulted off the wheel (0.44s -> 1.38s)
+    const flingAt = now + 0.44;
+    const whistleOsc = ctx.createOscillator();
+    const whistleGain = ctx.createGain();
+    whistleOsc.type = 'sine';
+    whistleOsc.frequency.setValueAtTime(520, flingAt);
+    whistleOsc.frequency.exponentialRampToValueAtTime(980, flingAt + 0.24);
+    whistleOsc.frequency.exponentialRampToValueAtTime(250, flingAt + 0.92);
+    whistleGain.gain.setValueAtTime(0.0001, flingAt);
+    whistleGain.gain.linearRampToValueAtTime(0.075, flingAt + 0.06);
+    whistleGain.gain.setValueAtTime(0.065, flingAt + 0.45);
+    whistleGain.gain.exponentialRampToValueAtTime(0.0001, flingAt + 0.94);
+    whistleOsc.connect(whistleGain);
+    whistleGain.connect(master);
+    whistleOsc.start(flingAt);
+    whistleOsc.stop(flingAt + 0.96);
+
+    const whooshSrc = ctx.createBufferSource();
+    whooshSrc.buffer = getNoiseBuffer(ctx);
+    const whooshFilter = ctx.createBiquadFilter();
+    whooshFilter.type = 'bandpass';
+    whooshFilter.frequency.setValueAtTime(420, flingAt);
+    whooshFilter.frequency.exponentialRampToValueAtTime(1400, flingAt + 0.22);
+    whooshFilter.frequency.exponentialRampToValueAtTime(340, flingAt + 0.65);
+    whooshFilter.Q.value = 1.6;
+    const whooshGain = ctx.createGain();
+    whooshGain.gain.setValueAtTime(0.0001, flingAt);
+    whooshGain.gain.linearRampToValueAtTime(0.09, flingAt + 0.05);
+    whooshGain.gain.exponentialRampToValueAtTime(0.0001, flingAt + 0.68);
+    whooshSrc.connect(whooshFilter);
+    whooshFilter.connect(whooshGain);
+    whooshGain.connect(master);
+    whooshSrc.start(flingAt);
+    whooshSrc.stop(flingAt + 0.72);
+
+    // 3. Soft distant comedic thud off-screen (1.40s)
+    const thudAt = now + 1.4;
+    const thudOsc = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(128, thudAt);
+    thudOsc.frequency.exponentialRampToValueAtTime(42, thudAt + 0.16);
+    thudGain.gain.setValueAtTime(0.0001, thudAt);
+    thudGain.gain.linearRampToValueAtTime(0.11, thudAt + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, thudAt + 0.18);
+    thudOsc.connect(thudGain);
+    thudGain.connect(master);
+    thudOsc.start(thudAt);
+    thudOsc.stop(thudAt + 0.2);
+  } catch {
+    // ignore Web Audio failure
+  }
+
+  return () => {
+    if (!master) return;
+    try {
+      const stopAt = ctx.currentTime;
+      master.gain.cancelScheduledValues(stopAt);
+      master.gain.setValueAtTime(master.gain.value, stopAt);
+      master.gain.linearRampToValueAtTime(0.0001, stopAt + 0.05);
+    } catch {
+      // ignore
+    }
+  };
+}
+
 export function resetWheelAudioForTests(): void {
   lastTickTimestampMs = 0;
 }

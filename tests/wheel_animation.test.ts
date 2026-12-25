@@ -122,24 +122,51 @@ describe('Анимация колеса аукциона: адаптивная �
     ];
     const pointerAngleAt = (rot: number) => (((270 - (rot % 360)) % 360) + 360) % 360;
 
-    // Normal sector target (120..240, target=160) -> fake-out must pause inside (240..360)
+    // Normal sector target (120..240, target=160) -> fake-out must pause right at the end of (240..360)
+    // and gently roll just slightly past the 240 boundary into (120..240)
     const targetRot = computeTargetRotation(160, 0, 5);
     const plan = computeFakeOutPlan(sectors, 160, 0, targetRot);
     expect(plan).not.toBeNull();
     expect(plan!.fakeRotation).toBeLessThan(plan!.boundaryRotation);
-    expect(plan!.boundaryRotation).toBeLessThan(targetRot);
+    expect(plan!.finalRotation).toBeGreaterThan(plan!.boundaryRotation);
+    expect(plan!.boundaryRotation - plan!.fakeRotation).toBeLessThanOrEqual(1.4);
+    expect(plan!.finalRotation - plan!.boundaryRotation).toBeLessThanOrEqual(3.0);
     const fakePointer = pointerAngleAt(plan!.fakeRotation);
     expect(fakePointer).toBeGreaterThan(240);
-    expect(fakePointer).toBeLessThan(360);
+    expect(fakePointer).toBeLessThan(242);
     expect(pointerAngleAt(plan!.boundaryRotation)).toBeCloseTo(240, 4);
+    const finalPointer = pointerAngleAt(plan!.finalRotation);
+    expect(finalPointer).toBeGreaterThan(120);
+    expect(finalPointer).toBeLessThan(240);
+    expect(240 - finalPointer).toBeLessThanOrEqual(3.0);
 
-    // Wrap-around target in last sector (240..360, target=350) -> fake-out pauses in first sector (0..120)
+    // Wrap-around target in last sector (240..360, target=350) -> fake-out pauses near 0 in (0..120)
+    // and rolls gently into the top edge of (240..360)
     const wrapTargetRot = computeTargetRotation(350, 0, 5);
     const wrapPlan = computeFakeOutPlan(sectors, 350, 0, wrapTargetRot);
     expect(wrapPlan).not.toBeNull();
     const wrapFakePointer = pointerAngleAt(wrapPlan!.fakeRotation);
     expect(wrapFakePointer).toBeGreaterThan(0);
-    expect(wrapFakePointer).toBeLessThan(120);
+    expect(wrapFakePointer).toBeLessThan(2);
+    const wrapFinalPointer = pointerAngleAt(wrapPlan!.finalRotation);
+    expect(wrapFinalPointer).toBeGreaterThan(240);
+    expect(wrapFinalPointer).toBeLessThan(360);
+
+    // Narrow sectors stay strictly inside both preceding and target sectors
+    const narrowSectors = [
+      { start_angle: 0, end_angle: 4 },
+      { start_angle: 4, end_angle: 8 },
+      { start_angle: 8, end_angle: 360 },
+    ];
+    const narrowTargetRot = computeTargetRotation(2, 0, 5);
+    const narrowPlan = computeFakeOutPlan(narrowSectors, 2, 0, narrowTargetRot);
+    expect(narrowPlan).not.toBeNull();
+    const narrowFakePointer = pointerAngleAt(narrowPlan!.fakeRotation);
+    const narrowFinalPointer = pointerAngleAt(narrowPlan!.finalRotation);
+    expect(narrowFakePointer).toBeGreaterThan(4);
+    expect(narrowFakePointer).toBeLessThan(4.5);
+    expect(narrowFinalPointer).toBeGreaterThan(0);
+    expect(narrowFinalPointer).toBeLessThan(4);
 
     // Single sector skips fake-out
     expect(computeFakeOutPlan([{ start_angle: 0, end_angle: 360 }], 90, 0, computeTargetRotation(90, 0, 5))).toBeNull();

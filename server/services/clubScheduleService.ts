@@ -1572,12 +1572,24 @@ const APPEARANCE_KEY = 'new_year_theme_enabled';
 const AUCTION_LAUNCH_EFFECT_KEY = 'auction_launch_effect';
 const MASCOT_DESKTOP_KEY = 'mascot_desktop_enabled';
 const MASCOT_MOBILE_KEY = 'mascot_mobile_enabled';
-const VALID_AUCTION_LAUNCH_EFFECTS = new Set(['shatter', 'black_hole', 'clapperboard', 'random']);
+const VALID_AUCTION_LAUNCH_EFFECTS = new Set([
+  'shatter',
+  'black_hole',
+  'clapperboard',
+  'snezhok_drag',
+  'random',
+]);
 
 function parseAuctionLaunchEffect(
   raw: unknown
-): 'shatter' | 'black_hole' | 'clapperboard' | 'random' {
-  if (raw === 'shatter' || raw === 'black_hole' || raw === 'clapperboard' || raw === 'random') {
+): 'shatter' | 'black_hole' | 'clapperboard' | 'snezhok_drag' | 'random' {
+  if (
+    raw === 'shatter' ||
+    raw === 'black_hole' ||
+    raw === 'clapperboard' ||
+    raw === 'snezhok_drag' ||
+    raw === 'random'
+  ) {
     return raw;
   }
   return 'black_hole';
@@ -1662,7 +1674,7 @@ export function updateSiteAppearanceSettings(
   ) {
     throw new AppError(
       400,
-      'Поле auction_launch_effect должно быть "shatter", "black_hole", "clapperboard" или "random".'
+      'Поле auction_launch_effect должно быть "shatter", "black_hole", "clapperboard", "snezhok_drag" или "random".'
     );
   }
 

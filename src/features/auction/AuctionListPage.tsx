@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -36,6 +36,7 @@ import { EliminationHistoryList } from '../../components/EliminationHistoryList'
 import { SnezhokConcertShow } from '../../components/SnezhokConcertShow';
 import { AuctionBlackHoleTransition } from '../../components/AuctionBlackHoleTransition';
 import { AuctionClapperboardTransition } from '../../components/AuctionClapperboardTransition';
+import { AuctionSnezhokDragTransition } from '../../components/AuctionSnezhokDragTransition';
 import {
   AuctionShatterTransition,
   type ShatterOrigin,
@@ -74,6 +75,8 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const [shatterOrigin, setShatterOrigin] = useState<ShatterOrigin | null>(null);
   const [isBlackHoleActive, setIsBlackHoleActive] = useState(false);
   const [isClapperboardActive, setIsClapperboardActive] = useState(false);
+  const [isSnezhokDragActive, setIsSnezhokDragActive] = useState(false);
+  const wheelModalDragStageRef = useRef<HTMLDivElement | null>(null);
   const [modalRevealVariant, setModalRevealVariant] =
     useState<AuctionLaunchEffectVariant>('black_hole');
   const [modalAuctionSnapshot, setModalAuctionSnapshot] = useState<{
@@ -292,6 +295,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     setShatterOrigin(null);
     setIsBlackHoleActive(false);
     setIsClapperboardActive(false);
+    setIsSnezhokDragActive(false);
     setIsWheelModalOpen(false);
     setActiveSpinResult(null);
     setModalAuctionSnapshot(null);
@@ -433,6 +437,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     !shatterOrigin &&
     !isBlackHoleActive &&
     !isClapperboardActive &&
+    !isSnezhokDragActive &&
     !activeSpinResult;
 
   return (
@@ -1025,6 +1030,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           'black_hole',
                           'clapperboard',
                           'shatter',
+                          'snezhok_drag',
                         ];
                         const resolvedEffect: AuctionLaunchEffectVariant =
                           auctionLaunchEffect === 'random'
@@ -1035,6 +1041,9 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           setIsBlackHoleActive(true);
                         } else if (resolvedEffect === 'clapperboard') {
                           setIsClapperboardActive(true);
+                        } else if (resolvedEffect === 'snezhok_drag') {
+                          setIsWheelModalOpen(true);
+                          setIsSnezhokDragActive(true);
                         } else {
                           const rect = event.currentTarget.getBoundingClientRect();
                           const hasPointerCoords = event.clientX > 0 || event.clientY > 0;
@@ -1405,6 +1414,12 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         onComplete={() => setIsClapperboardActive(false)}
       />
 
+      <AuctionSnezhokDragTransition
+        active={isSnezhokDragActive}
+        modalStageRef={wheelModalDragStageRef}
+        onComplete={() => setIsSnezhokDragActive(false)}
+      />
+
       <AuctionWheelModal
         isOpen={isWheelModalOpen}
         auctionName={modalAuctionSnapshot?.name ?? template?.name ?? 'Аукцион'}
@@ -1418,6 +1433,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
         spinDurationSec={effectiveSpinDurationSec}
         spinDurationDraft={spinDurationDraft}
         revealVariant={modalRevealVariant}
+        dragStageRef={wheelModalDragStageRef}
         onSpinDurationDraftChange={setSpinDurationDraft}
         onSpinDurationBlur={() => {
           const clamped = clampSpinDurationSec(

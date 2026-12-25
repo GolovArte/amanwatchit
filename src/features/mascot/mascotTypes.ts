@@ -41,7 +41,10 @@ export type MascotSpritePose =
   | 'sweep_1'
   | 'sweep_2'
   | 'gaze_normal'
-  | 'gaze_shock';
+  | 'gaze_shock'
+  | 'pull_1'
+  | 'pull_2'
+  | 'pant_lying';
 
 /**
  * Dedicated Snezhok chibi mascot frames (100% independent of Eldoria assets).
@@ -72,6 +75,9 @@ export const MASCOT_SPRITE_URLS: Record<MascotSpritePose, string> = {
   sweep_2: '/assets/mascot/snezhok_sweep_2.png',
   gaze_normal: '/assets/mascot/snezhok_gaze_normal.png',
   gaze_shock: '/assets/mascot/snezhok_gaze_shock.png',
+  pull_1: '/assets/mascot/snezhok_pull_1.png',
+  pull_2: '/assets/mascot/snezhok_pull_2.png',
+  pant_lying: '/assets/mascot/snezhok_pant_lying.png',
 };
 
 export const MASCOT_RUN_POSES: readonly MascotSpritePose[] = [
