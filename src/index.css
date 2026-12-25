@@ -89,6 +89,10 @@
     width: 0;
     height: 0;
   }
+
+  body[data-news-agreement-open="true"] header[data-site-header="true"] {
+    display: none;
+  }
 }
 
 @keyframes watch-carousel-rise-up {

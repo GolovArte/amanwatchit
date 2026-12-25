@@ -165,6 +165,7 @@ export function Layout() {
 
       {/* Strict 3-zone top bar contract */}
       <header
+        data-site-header="true"
         className={`${
           isEldoriaRoute ? 'md:hidden ' : ''
         }sticky top-0 z-40 border-b backdrop-blur-xl backdrop-saturate-150 transition-[transform,opacity,background-color,border-color] duration-300 ease-out will-change-transform ${
