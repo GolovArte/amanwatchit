@@ -29,6 +29,7 @@ import {
   spinCastleSlots,
   startCastleDicePokerRound,
   startCastleRoomConstruction,
+  startQuestSkirmish,
   syncCastleConstruction,
   talkToNpc,
   tickIdleRpg,
@@ -167,21 +168,30 @@ describe('Idle RPG — Многоэтапная проверка после де
     expect(accepted.active_quests.some((q) => q.quest_id === 'aman_skirmish_tutorial')).toBe(true);
 
     now += 1000;
-    const afterSkirmish = completeQuestSkirmish(db, userId, 'aman_skirmish_tutorial', now);
-    const activeTut = afterSkirmish.active_quests.find(
-      (q) => q.quest_id === 'aman_skirmish_tutorial'
-    );
-    expect(activeTut?.skirmish_completed).toBe(true);
-
-    now += 1000;
-    let tutState = afterSkirmish;
+    let tutState = accepted;
     for (let step = 0; step < 10; step++) {
       const aq = tutState.active_quests.find((q) => q.quest_id === 'aman_skirmish_tutorial');
       if (!aq) break;
       const stage = tutQuest.stages[aq.stage_id];
-      const choiceId = stage.choices[0].id;
-      const res = resolveQuestChoice(db, userId, 'aman_skirmish_tutorial', choiceId, (now += 1000));
+      const choice = stage.choices[0];
+      const res = resolveQuestChoice(db, userId, 'aman_skirmish_tutorial', choice.id, (now += 1000));
       tutState = res.state;
+      if (choice.triggersSkirmishOnSuccess && res.skirmish_session_token) {
+        // Стадия не должна перескакивать до подтверждённой победы
+        const pendingAq = tutState.active_quests.find(
+          (q) => q.quest_id === 'aman_skirmish_tutorial'
+        );
+        expect(pendingAq?.stage_id).toBe(stage.id);
+        expect(pendingAq?.skirmish_completed).toBe(false);
+
+        tutState = completeQuestSkirmish(
+          db,
+          userId,
+          'aman_skirmish_tutorial',
+          res.skirmish_session_token,
+          (now += 5000)
+        );
+      }
       if (tutState.completed_quest_ids.includes('aman_skirmish_tutorial')) break;
     }
     expect(tutState.completed_quest_ids).toContain('aman_skirmish_tutorial');
@@ -266,9 +276,21 @@ describe('Idle RPG — Многоэтапная проверка после де
       )
     ).toBe(true);
 
+    // Нельзя завершить стычку с Аманом до нужного этапа и без токена
+    expect(() =>
+      completeQuestSkirmish(
+        db!,
+        userId,
+        'newyear_gnomes_07_observatory_finale',
+        'fake-token',
+        (now += 1000)
+      )
+    ).toThrow(/этап/i);
+
     // Проходим все этапы главы 7 динамически до финала
     const finaleQuest = NEW_YEAR_GNOME_QUESTS[6];
     let curState = stateBeforeFinale;
+    let bossSkirmishVerified = false;
     for (let step = 0; step < 10; step++) {
       const aq = curState.active_quests.find(
         (q) => q.quest_id === 'newyear_gnomes_07_observatory_finale'
@@ -279,11 +301,19 @@ describe('Idle RPG — Многоэтапная проверка после де
         curState = travelToLocation(db, userId, stage.requiredLocationId, (now += 1000));
       }
       if (stage.requiredSkirmishComplete && !aq.skirmish_completed) {
-        curState = completeQuestSkirmish(
+        const started = startQuestSkirmish(
           db,
           userId,
           'newyear_gnomes_07_observatory_finale',
           (now += 1000)
+        );
+        expect(started.skirmish_session_token).toBeTruthy();
+        curState = completeQuestSkirmish(
+          db,
+          userId,
+          'newyear_gnomes_07_observatory_finale',
+          started.skirmish_session_token,
+          (now += 5000)
         );
       }
       const nextChoice = stage.choices[0];
@@ -295,8 +325,55 @@ describe('Idle RPG — Многоэтапная проверка после де
         (now += 1000)
       );
       curState = res.state;
+      if (nextChoice.id === 'start_aman_boss_skirmish') {
+        expect(res.skirmish_session_token).toBeTruthy();
+        // Стадия не должна перескочить на послебоевую до подтверждённой победы
+        const pendingBoss = curState.active_quests.find(
+          (q) => q.quest_id === 'newyear_gnomes_07_observatory_finale'
+        );
+        expect(pendingBoss?.stage_id).toBe('observatory_third_personality_reveal');
+        expect(pendingBoss?.skirmish_completed).toBe(false);
+
+        // Неверный токен отклоняется
+        expect(() =>
+          completeQuestSkirmish(
+            db!,
+            userId,
+            'newyear_gnomes_07_observatory_finale',
+            'wrong-token',
+            now + 5000
+          )
+        ).toThrow(/токен/i);
+
+        // Слишком быстрое завершение отклоняется
+        expect(() =>
+          completeQuestSkirmish(
+            db!,
+            userId,
+            'newyear_gnomes_07_observatory_finale',
+            res.skirmish_session_token,
+            now + 500
+          )
+        ).toThrow(/быстро/i);
+
+        // Корректная победа засчитывается и переводит на стадию Второй личности
+        curState = completeQuestSkirmish(
+          db,
+          userId,
+          'newyear_gnomes_07_observatory_finale',
+          res.skirmish_session_token,
+          (now += 5000)
+        );
+        const afterBoss = curState.active_quests.find(
+          (q) => q.quest_id === 'newyear_gnomes_07_observatory_finale'
+        );
+        expect(afterBoss?.stage_id).toBe('observatory_second_personality_whiteout');
+        expect(afterBoss?.skirmish_completed).toBe(true);
+        bossSkirmishVerified = true;
+      }
       if (curState.completed_quest_ids.includes('newyear_gnomes_07_observatory_finale')) break;
     }
+    expect(bossSkirmishVerified).toBe(true);
 
     expect(curState.completed_quest_ids).toContain('newyear_gnomes_07_observatory_finale');
     expect(curState.hero.level).toBe(12);

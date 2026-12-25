@@ -207,6 +207,7 @@ import {
 import {
   acceptQuest,
   completeQuestSkirmish,
+  startQuestSkirmish,
   buyNpcShopItem,
   createIdleRpgCharacter,
   dismissCompanion,
@@ -2478,11 +2479,30 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   router.post(
+    '/idle-rpg/quests/skirmish-start',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(startQuestSkirmish(db, req.currentUser!.id, req.body?.quest_id));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
     '/idle-rpg/quests/skirmish-complete',
     requireAuth,
     (req: AuthenticatedRequest, res, next) => {
       try {
-        res.json(completeQuestSkirmish(db, req.currentUser!.id, req.body?.quest_id));
+        res.json(
+          completeQuestSkirmish(
+            db,
+            req.currentUser!.id,
+            req.body?.quest_id,
+            req.body?.session_token
+          )
+        );
       } catch (err) {
         next(err);
       }

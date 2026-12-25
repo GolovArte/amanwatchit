@@ -216,6 +216,11 @@ export interface StoredQuestProgress {
   talked_npc_ids: string[];
   skirmish_completed?: boolean;
   rested_to_zero?: boolean;
+  skirmish_session_token?: string | null;
+  skirmish_started_at_ms?: number | null;
+  skirmish_pending_next_stage_id?: string | null;
+  skirmish_pending_choice_outcome_json?: string | null;
+  skirmish_pending_teleport_location_id?: string | null;
 }
 
 export function parseQuestProgress(raw: string | null | undefined): StoredQuestProgress {
@@ -235,11 +240,41 @@ export function parseQuestProgress(raw: string | null | undefined): StoredQuestP
     const talked = Array.isArray(parsed.talked_npc_ids)
       ? parsed.talked_npc_ids.filter((x): x is string => typeof x === 'string')
       : [];
+    const sessionToken =
+      typeof parsed.skirmish_session_token === 'string' && parsed.skirmish_session_token.length > 0
+        ? parsed.skirmish_session_token
+        : null;
+    const startedAtMs =
+      typeof parsed.skirmish_started_at_ms === 'number' &&
+      Number.isFinite(parsed.skirmish_started_at_ms) &&
+      parsed.skirmish_started_at_ms > 0
+        ? Math.floor(parsed.skirmish_started_at_ms)
+        : null;
+    const pendingNextStageId =
+      typeof parsed.skirmish_pending_next_stage_id === 'string' &&
+      parsed.skirmish_pending_next_stage_id.length > 0
+        ? parsed.skirmish_pending_next_stage_id
+        : null;
+    const pendingOutcomeJson =
+      typeof parsed.skirmish_pending_choice_outcome_json === 'string' &&
+      parsed.skirmish_pending_choice_outcome_json.length > 0
+        ? parsed.skirmish_pending_choice_outcome_json
+        : null;
+    const pendingTeleportLocId =
+      typeof parsed.skirmish_pending_teleport_location_id === 'string' &&
+      parsed.skirmish_pending_teleport_location_id.length > 0
+        ? parsed.skirmish_pending_teleport_location_id
+        : null;
     return {
       visited_location_ids: Array.from(new Set(visited)),
       talked_npc_ids: Array.from(new Set(talked)),
       skirmish_completed: Boolean(parsed.skirmish_completed),
       rested_to_zero: Boolean(parsed.rested_to_zero),
+      ...(sessionToken ? { skirmish_session_token: sessionToken } : {}),
+      ...(startedAtMs !== null ? { skirmish_started_at_ms: startedAtMs } : {}),
+      ...(pendingNextStageId ? { skirmish_pending_next_stage_id: pendingNextStageId } : {}),
+      ...(pendingOutcomeJson ? { skirmish_pending_choice_outcome_json: pendingOutcomeJson } : {}),
+      ...(pendingTeleportLocId ? { skirmish_pending_teleport_location_id: pendingTeleportLocId } : {}),
     };
   } catch {
     return {

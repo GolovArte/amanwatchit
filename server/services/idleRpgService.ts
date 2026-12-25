@@ -59,6 +59,7 @@ export {
   acceptQuest,
   completeQuestSkirmish,
   resolveQuestChoice,
+  startQuestSkirmish,
 } from './idleRpg/quests.ts';
 
 export {

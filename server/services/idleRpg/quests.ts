@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AppDatabase } from '../../db/database.ts';
 import { AppError } from '../../core/errors.ts';
 import { getTodayDateKey } from '../coinService.ts';
@@ -19,6 +20,8 @@ import type {
   IdleRpgStateDTO,
   QuestCheckOutcomeDTO,
   QuestCompletionRewardDTO,
+  QuestDefinition,
+  QuestStage,
   RpgTalismanId,
 } from '../../../src/types/idleRpg.ts';
 import {
@@ -222,10 +225,154 @@ export function acceptQuest(
   return tx.immediate();
 }
 
+export const MIN_QUEST_SKIRMISH_DURATION_MS = 4000;
+
+function isStageEligibleForSkirmish(stage: QuestStage): boolean {
+  return Boolean(
+    stage.requiredSkirmishComplete || stage.choices.some((c) => c.triggersSkirmishOnSuccess)
+  );
+}
+
+function assertStagePlacementInTx(
+  db: AppDatabase,
+  userId: number,
+  world: ReturnType<typeof getEldoriaWorldRegistry>,
+  hero: HeroRow,
+  quest: QuestDefinition,
+  stage: QuestStage,
+  nowMs: number
+): void {
+  const placements = getUserNpcPlacements(db, userId);
+  const effectiveNpcId =
+    stage.requiredNpcId ?? (!stage.requiredLocationId ? quest.npcId : undefined);
+  const effectiveLocId =
+    stage.requiredLocationId ?? (!effectiveNpcId ? quest.locationId : undefined);
+
+  if (effectiveLocId && hero.location_id !== effectiveLocId) {
+    const stageLocName =
+      world.getLocationByIdStrict(effectiveLocId)?.name ?? effectiveLocId;
+    throw new AppError(
+      400,
+      `Чтобы продолжить, перейдите в локацию «${stageLocName}».`
+    );
+  }
+
+  if (effectiveNpcId && !isCompanionInParty(db, userId, effectiveNpcId)) {
+    const reqNpc = world.npcMap[effectiveNpcId];
+    const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
+    const reqNpcLoc = resolveEffectiveNpcLocation(world, placements, effectiveNpcId, npcRuntime);
+    const expectedLocId = reqNpcLoc?.locationId ?? reqNpc?.locationId ?? quest.locationId;
+    if (expectedLocId && hero.location_id !== expectedLocId) {
+      const npcLocName =
+        world.getLocationByIdStrict(expectedLocId)?.name ?? expectedLocId;
+      throw new AppError(
+        400,
+        reqNpc
+          ? `Это действие доступно у «${reqNpc.name}» в локации «${npcLocName}».`
+          : `Чтобы продолжить, перейдите в локацию «${npcLocName}».`
+      );
+    }
+  }
+}
+
+function timingSafeTokenMatch(expected: string, provided: string): boolean {
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function generateSkirmishSessionToken(): string {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+export function startQuestSkirmish(
+  db: AppDatabase,
+  userId: number,
+  questId: unknown,
+  nowMs = Date.now()
+): {
+  state: IdleRpgStateDTO;
+  skirmish_session_token: string | null;
+  started_at_ms: number | null;
+  min_duration_ms: number;
+} {
+  if (typeof questId !== 'string' || !questId.trim()) {
+    throw new AppError(400, 'Укажите идентификатор задания.');
+  }
+  const world = getEldoriaWorldRegistry(db);
+  const quest = world.getQuestById(questId.trim());
+  if (!quest || !quest.skirmishChallenge) {
+    throw new AppError(404, 'Задание со стычкой не найдено.');
+  }
+
+  const tx = db.transaction(() => {
+    const initial = ensureHeroExists(db, userId, nowMs);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireNotSleeping(hero, nowMs);
+
+    const qRow = db
+      .prepare(`SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? AND status = 'active'`)
+      .get(userId, quest.id) as QuestRow | undefined;
+
+    if (!qRow) {
+      throw new AppError(404, 'Задание не активно.');
+    }
+
+    const stage = quest.stages[qRow.stage_id];
+    if (!stage) {
+      throw new AppError(500, 'Этап задания не найден.');
+    }
+    if (!isStageEligibleForSkirmish(stage)) {
+      throw new AppError(400, 'На текущем этапе этого задания стычка ещё недоступна.');
+    }
+
+    assertStagePlacementInTx(db, userId, world, hero, quest, stage, nowMs);
+
+    const progress = parseQuestProgress(qRow.progress_json);
+    if (progress.skirmish_completed) {
+      const updatedHero = db
+        .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+        .get(userId) as HeroRow;
+      return {
+        state: buildStateDto(db, updatedHero, nowMs, null),
+        skirmish_session_token: null,
+        started_at_ms: null,
+        min_duration_ms: MIN_QUEST_SKIRMISH_DURATION_MS,
+      };
+    }
+
+    const token = generateSkirmishSessionToken();
+    const nextProgress: StoredQuestProgress = {
+      ...progress,
+      skirmish_session_token: token,
+      skirmish_started_at_ms: Math.floor(nowMs),
+    };
+    db.prepare(
+      `UPDATE idle_rpg_quests
+       SET progress_json = ?, updated_at = datetime('now')
+       WHERE user_id = ? AND quest_id = ?`
+    ).run(JSON.stringify(nextProgress), userId, quest.id);
+
+    const updatedHero = db
+      .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as HeroRow;
+    return {
+      state: buildStateDto(db, updatedHero, nowMs, null),
+      skirmish_session_token: token,
+      started_at_ms: Math.floor(nowMs),
+      min_duration_ms: MIN_QUEST_SKIRMISH_DURATION_MS,
+    };
+  });
+
+  return tx.immediate();
+}
+
 export function completeQuestSkirmish(
   db: AppDatabase,
   userId: number,
   questId: unknown,
+  sessionToken: unknown,
   nowMs = Date.now()
 ): IdleRpgStateDTO {
   if (typeof questId !== 'string' || !questId.trim()) {
@@ -250,38 +397,106 @@ export function completeQuestSkirmish(
     }
 
     const progress = parseQuestProgress(qRow.progress_json);
-    if (!progress.skirmish_completed) {
-      const nextProgress: StoredQuestProgress = {
-        ...progress,
-        skirmish_completed: true,
-      };
+    if (progress.skirmish_completed) {
+      const updatedHero = db
+        .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+        .get(userId) as HeroRow;
+      return buildStateDto(db, updatedHero, nowMs, null);
+    }
+
+    const stage = quest.stages[qRow.stage_id];
+    if (!stage) {
+      throw new AppError(500, 'Этап задания не найден.');
+    }
+    if (!isStageEligibleForSkirmish(stage)) {
+      throw new AppError(400, 'На текущем этапе этого задания стычка ещё недоступна.');
+    }
+
+    assertStagePlacementInTx(db, userId, world, hero, quest, stage, nowMs);
+
+    if (!progress.skirmish_session_token || typeof progress.skirmish_started_at_ms !== 'number') {
+      throw new AppError(400, 'Стычка не была запущена. Начните бой заново.');
+    }
+    if (
+      typeof sessionToken !== 'string' ||
+      !sessionToken.trim() ||
+      !timingSafeTokenMatch(progress.skirmish_session_token, sessionToken.trim())
+    ) {
+      throw new AppError(403, 'Недействительный токен стычки. Начните бой заново.');
+    }
+    const elapsedMs = nowMs - progress.skirmish_started_at_ms;
+    if (elapsedMs < MIN_QUEST_SKIRMISH_DURATION_MS) {
+      throw new AppError(400, 'Стычка завершилась слишком быстро. Повторите попытку.');
+    }
+
+    const pendingNextStageId =
+      progress.skirmish_pending_next_stage_id && quest.stages[progress.skirmish_pending_next_stage_id]
+        ? progress.skirmish_pending_next_stage_id
+        : null;
+    const pendingOutcomeJson = progress.skirmish_pending_choice_outcome_json ?? null;
+    const pendingTeleportLocId =
+      progress.skirmish_pending_teleport_location_id &&
+      world.getLocationByIdStrict(progress.skirmish_pending_teleport_location_id)
+        ? progress.skirmish_pending_teleport_location_id
+        : null;
+
+    const nextProgress: StoredQuestProgress = {
+      visited_location_ids: progress.visited_location_ids,
+      talked_npc_ids: progress.talked_npc_ids,
+      skirmish_completed: true,
+      rested_to_zero: progress.rested_to_zero,
+    };
+
+    if (pendingNextStageId) {
+      db.prepare(
+        `UPDATE idle_rpg_quests
+         SET stage_id = ?, last_outcome_json = COALESCE(?, last_outcome_json), progress_json = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND quest_id = ?`
+      ).run(pendingNextStageId, pendingOutcomeJson, JSON.stringify(nextProgress), userId, quest.id);
+    } else {
       db.prepare(
         `UPDATE idle_rpg_quests
          SET progress_json = ?, updated_at = datetime('now')
          WHERE user_id = ? AND quest_id = ?`
       ).run(JSON.stringify(nextProgress), userId, quest.id);
+    }
 
-      let nextLogs = appendLog(
-        parseLog(hero.log_json),
-        'quest',
-        quest.skirmishChallenge!.victoryNotice ??
-          `Победа в стычке «${quest.skirmishChallenge!.title}»! Вернитесь к NPC, чтобы завершить задание «${quest.title}».`
-      );
-      if (quest.skirmishChallenge!.npcMovesOnSkirmishComplete?.length) {
+    let nextLogs = appendLog(
+      parseLog(hero.log_json),
+      'quest',
+      quest.skirmishChallenge!.victoryNotice ??
+        `Победа в стычке «${quest.skirmishChallenge!.title}»! Вернитесь к NPC, чтобы завершить задание «${quest.title}».`
+    );
+    if (pendingNextStageId) {
+      const nextStageDef = quest.stages[pendingNextStageId];
+      if (nextStageDef?.npcMovesOnEnter?.length) {
         nextLogs = applyQuestNpcMovesInTx(
           db,
           userId,
           world,
-          quest.skirmishChallenge!.npcMovesOnSkirmishComplete,
+          nextStageDef.npcMovesOnEnter,
           quest.id,
           nextLogs,
           nowMs
         );
       }
-      db.prepare(
-        `UPDATE idle_rpg_heroes SET log_json = ?, updated_at = datetime('now') WHERE user_id = ?`
-      ).run(JSON.stringify(nextLogs), userId);
     }
+    if (quest.skirmishChallenge!.npcMovesOnSkirmishComplete?.length) {
+      nextLogs = applyQuestNpcMovesInTx(
+        db,
+        userId,
+        world,
+        quest.skirmishChallenge!.npcMovesOnSkirmishComplete,
+        quest.id,
+        nextLogs,
+        nowMs
+      );
+    }
+    db.prepare(
+      `UPDATE idle_rpg_heroes
+       SET log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).run(JSON.stringify(nextLogs), pendingTeleportLocId ?? hero.location_id, userId);
 
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -298,7 +513,13 @@ export function resolveQuestChoice(
   questId: unknown,
   choiceId: unknown,
   nowMs = Date.now()
-): { state: IdleRpgStateDTO; completion: QuestCompletionRewardDTO | null; outcome: QuestCheckOutcomeDTO } {
+): {
+  state: IdleRpgStateDTO;
+  completion: QuestCompletionRewardDTO | null;
+  outcome: QuestCheckOutcomeDTO;
+  skirmish_session_token?: string | null;
+  skirmish_started_at_ms?: number | null;
+} {
   if (typeof questId !== 'string' || typeof choiceId !== 'string') {
     throw new AppError(400, 'Укажите задание и выбранное действие.');
   }
@@ -378,37 +599,7 @@ export function resolveQuestChoice(
       );
     }
 
-    const placements = getUserNpcPlacements(db, userId);
-    const effectiveNpcId =
-      stage.requiredNpcId ?? (!stage.requiredLocationId ? quest.npcId : undefined);
-    const effectiveLocId =
-      stage.requiredLocationId ?? (!effectiveNpcId ? quest.locationId : undefined);
-
-    if (effectiveLocId && hero.location_id !== effectiveLocId) {
-      const stageLocName =
-        world.getLocationByIdStrict(effectiveLocId)?.name ?? effectiveLocId;
-      throw new AppError(
-        400,
-        `Чтобы сделать этот выбор, перейдите в локацию «${stageLocName}».`
-      );
-    }
-
-    if (effectiveNpcId && !isCompanionInParty(db, userId, effectiveNpcId)) {
-      const reqNpc = world.npcMap[effectiveNpcId];
-      const npcRuntime = buildUserNpcRuntimeMap(db, userId, world, hero.level, nowMs, placements);
-      const reqNpcLoc = resolveEffectiveNpcLocation(world, placements, effectiveNpcId, npcRuntime);
-      const expectedLocId = reqNpcLoc?.locationId ?? reqNpc?.locationId ?? quest.locationId;
-      if (expectedLocId && hero.location_id !== expectedLocId) {
-        const npcLocName =
-          world.getLocationByIdStrict(expectedLocId)?.name ?? expectedLocId;
-        throw new AppError(
-          400,
-          reqNpc
-            ? `Этот выбор делается у «${reqNpc.name}» в локации «${npcLocName}».`
-            : `Чтобы сделать этот выбор, перейдите в локацию «${npcLocName}».`
-        );
-      }
-    }
+    assertStagePlacementInTx(db, userId, world, hero, quest, stage, nowMs);
 
     const choice = stage.choices.find((c) => c.id === choiceId.trim());
     if (!choice) {
@@ -491,39 +682,16 @@ export function resolveQuestChoice(
       logs = applyQuestNpcMovesInTx(db, userId, world, choiceNpcMoves, quest.id, logs, nowMs);
     }
 
+    let issuedSkirmishToken: string | null = null;
+    let issuedSkirmishStartedAtMs: number | null = null;
+
     if (nextStageId && quest.stages[nextStageId]) {
-      // Advance to next branching stage
-      db.prepare(
-        `UPDATE idle_rpg_quests
-         SET stage_id = ?, last_outcome_json = ?, updated_at = datetime('now')
-         WHERE user_id = ? AND quest_id = ?`
-      ).run(nextStageId, JSON.stringify(outcome), userId, quest.id);
-
-      const nextStageDef = quest.stages[nextStageId];
-      if (nextStageDef?.npcMovesOnEnter?.length) {
-        logs = applyQuestNpcMovesInTx(
-          db,
-          userId,
-          world,
-          nextStageDef.npcMovesOnEnter,
-          quest.id,
-          logs,
-          nowMs
-        );
-      }
-
-      logs = appendLog(
-        logs,
-        'quest',
-        `Задание «${quest.title}»: ${passed ? 'проверка пройдена' : 'испытание далось нелегко'}${fatigueCostSuffix}.`
+      const shouldDeferForSkirmish = Boolean(
+        passed &&
+          choice.triggersSkirmishOnSuccess &&
+          quest.skirmishChallenge &&
+          !progress.skirmish_completed
       );
-      if (spentFatigue >= stats.maxFatigue) {
-        logs = appendLog(
-          logs,
-          'system',
-          'Шкала усталости заполнена! Отправляйтесь в мирный город и ложитесь спать или передохните.'
-        );
-      }
 
       const teleportLocationId =
         passed &&
@@ -532,18 +700,102 @@ export function resolveQuestChoice(
           ? choice.teleportHeroLocationIdOnSuccess
           : hero.location_id;
 
-      db.prepare(
-        `UPDATE idle_rpg_heroes
-         SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
-         WHERE user_id = ?`
-      ).run(
-        nextHp,
-        spentFatigue,
-        serializeFatigueBuffs(beforeState.activeBuffs),
-        JSON.stringify(logs),
-        teleportLocationId,
-        userId
-      );
+      if (shouldDeferForSkirmish) {
+        // Keep stage_id on the pre-battle stage and issue a server-verified skirmish token.
+        // The actual transition to nextStageId happens only inside completeQuestSkirmish on verified victory.
+        issuedSkirmishToken = generateSkirmishSessionToken();
+        issuedSkirmishStartedAtMs = Math.floor(nowMs);
+        const alreadyRetryingPending =
+          progress.skirmish_pending_next_stage_id === nextStageId;
+        const effectiveFatigue = alreadyRetryingPending ? beforeState.currentFatigue : spentFatigue;
+        const nextProgress: StoredQuestProgress = {
+          ...progress,
+          skirmish_session_token: issuedSkirmishToken,
+          skirmish_started_at_ms: issuedSkirmishStartedAtMs,
+          skirmish_pending_next_stage_id: nextStageId,
+          skirmish_pending_choice_outcome_json: JSON.stringify(outcome),
+          skirmish_pending_teleport_location_id:
+            teleportLocationId !== hero.location_id ? teleportLocationId : null,
+        };
+        db.prepare(
+          `UPDATE idle_rpg_quests
+           SET progress_json = ?, updated_at = datetime('now')
+           WHERE user_id = ? AND quest_id = ?`
+        ).run(JSON.stringify(nextProgress), userId, quest.id);
+
+        if (!alreadyRetryingPending) {
+          logs = appendLog(
+            logs,
+            'quest',
+            `Задание «${quest.title}»: начинается сюжетная стычка «${quest.skirmishChallenge!.title}»${fatigueCostSuffix}.`
+          );
+          if (effectiveFatigue >= stats.maxFatigue) {
+            logs = appendLog(
+              logs,
+              'system',
+              'Шкала усталости заполнена! Отправляйтесь в мирный город и ложитесь спать или передохните.'
+            );
+          }
+        }
+
+        db.prepare(
+          `UPDATE idle_rpg_heroes
+           SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, in_battle_arena = 0, updated_at = datetime('now')
+           WHERE user_id = ?`
+        ).run(
+          nextHp,
+          effectiveFatigue,
+          serializeFatigueBuffs(beforeState.activeBuffs),
+          JSON.stringify(logs),
+          userId
+        );
+      } else {
+        // Advance to next branching stage
+        db.prepare(
+          `UPDATE idle_rpg_quests
+           SET stage_id = ?, last_outcome_json = ?, updated_at = datetime('now')
+           WHERE user_id = ? AND quest_id = ?`
+        ).run(nextStageId, JSON.stringify(outcome), userId, quest.id);
+
+        const nextStageDef = quest.stages[nextStageId];
+        if (nextStageDef?.npcMovesOnEnter?.length) {
+          logs = applyQuestNpcMovesInTx(
+            db,
+            userId,
+            world,
+            nextStageDef.npcMovesOnEnter,
+            quest.id,
+            logs,
+            nowMs
+          );
+        }
+
+        logs = appendLog(
+          logs,
+          'quest',
+          `Задание «${quest.title}»: ${passed ? 'проверка пройдена' : 'испытание далось нелегко'}${fatigueCostSuffix}.`
+        );
+        if (spentFatigue >= stats.maxFatigue) {
+          logs = appendLog(
+            logs,
+            'system',
+            'Шкала усталости заполнена! Отправляйтесь в мирный город и ложитесь спать или передохните.'
+          );
+        }
+
+        db.prepare(
+          `UPDATE idle_rpg_heroes
+           SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
+           WHERE user_id = ?`
+        ).run(
+          nextHp,
+          spentFatigue,
+          serializeFatigueBuffs(beforeState.activeBuffs),
+          JSON.stringify(logs),
+          teleportLocationId,
+          userId
+        );
+      }
     } else {
       // Complete quest and award RPG + Site rewards atomically!
       const todayKey = getTodayDateKey();
@@ -922,6 +1174,12 @@ export function resolveQuestChoice(
       state: buildStateDto(db, updatedHero, nowMs, null),
       completion,
       outcome,
+      ...(issuedSkirmishToken
+        ? {
+            skirmish_session_token: issuedSkirmishToken,
+            skirmish_started_at_ms: issuedSkirmishStartedAtMs,
+          }
+        : {}),
     };
   });
 

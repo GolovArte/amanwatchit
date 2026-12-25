@@ -1885,9 +1885,11 @@ export function SkirmishArenaOverlay({
     onExit();
   }, [clearScheduledTimers, onExit]);
 
-  // Admin-only testing helper: instantly wins the current skirmish round.
+  const canUseDebugWin = Boolean(isAdmin && import.meta.env.DEV && !isAmanFinalBossSkirmish);
+
+  // Admin-only dev testing helper: instantly wins the current skirmish round (disabled in prod and on final boss).
   const handleDebugWinRound = useCallback(() => {
-    if (!isAdmin) return;
+    if (!canUseDebugWin) return;
     if (phase === 'SUMMARY' || phase === 'ROUND_TRANSITION' || phase === 'TUTORIAL') return;
 
     clearScheduledTimers();
@@ -1922,8 +1924,8 @@ export function SkirmishArenaOverlay({
     advanceAfterAction(finalizedUnits, turnOrderUids, turnCursor);
   }, [
     advanceAfterAction,
+    canUseDebugWin,
     clearScheduledTimers,
-    isAdmin,
     phase,
     turnCursor,
     turnOrderUids,
@@ -2861,14 +2863,14 @@ export function SkirmishArenaOverlay({
         </div>
 
         <div className="relative z-10 flex items-center gap-2 shrink-0">
-          {isAdmin &&
+          {canUseDebugWin &&
             phase !== 'SUMMARY' &&
             phase !== 'ROUND_TRANSITION' &&
             phase !== 'TUTORIAL' && (
               <button
                 type="button"
                 onClick={handleDebugWinRound}
-                title="Тестовая кнопка администратора: мгновенно завершить текущий раунд победой"
+                title="Тестовая кнопка администратора (только dev): мгновенно завершить текущий раунд победой"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-400/55 bg-emerald-950/85 hover:bg-emerald-900/90 hover:border-emerald-300 text-xs font-semibold text-emerald-200 transition-colors cursor-pointer shrink-0 backdrop-blur-xs"
               >
                 <Trophy className="w-3.5 h-3.5 text-emerald-300 shrink-0" />

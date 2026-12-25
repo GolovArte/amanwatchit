@@ -1683,21 +1683,42 @@ export const api = {
     state: IdleRpgStateDTO;
     completion: QuestCompletionRewardDTO | null;
     outcome: QuestCheckOutcomeDTO;
+    skirmish_session_token?: string | null;
+    skirmish_started_at_ms?: number | null;
   }> {
     return requestJson<{
       state: IdleRpgStateDTO;
       completion: QuestCompletionRewardDTO | null;
       outcome: QuestCheckOutcomeDTO;
+      skirmish_session_token?: string | null;
+      skirmish_started_at_ms?: number | null;
     }>('/idle-rpg/quests/choose', {
       method: 'POST',
       body: { quest_id, choice_id },
     });
   },
 
-  completeIdleRpgQuestSkirmish(quest_id: string): Promise<IdleRpgStateDTO> {
-    return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/skirmish-complete', {
+  startIdleRpgQuestSkirmish(quest_id: string): Promise<{
+    state: IdleRpgStateDTO;
+    skirmish_session_token: string | null;
+    started_at_ms: number | null;
+    min_duration_ms: number;
+  }> {
+    return requestJson<{
+      state: IdleRpgStateDTO;
+      skirmish_session_token: string | null;
+      started_at_ms: number | null;
+      min_duration_ms: number;
+    }>('/idle-rpg/quests/skirmish-start', {
       method: 'POST',
       body: { quest_id },
+    });
+  },
+
+  completeIdleRpgQuestSkirmish(quest_id: string, session_token: string): Promise<IdleRpgStateDTO> {
+    return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/skirmish-complete', {
+      method: 'POST',
+      body: { quest_id, session_token },
     });
   },
 

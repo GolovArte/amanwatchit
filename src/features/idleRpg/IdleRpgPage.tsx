@@ -232,7 +232,10 @@ export function IdleRpgPage() {
   const [adminModalOpen, setAdminModalOpen] = useState<boolean>(false);
   const [skirmishConfig, setSkirmishConfig] = useState<SkirmishConfig | null>(null);
   const lastWonSkirmishQuestIdRef = useRef<string | null>(null);
-  const startQuestSkirmishRef = useRef<(questId: string) => void>(() => {});
+  const activeSkirmishSessionTokenRef = useRef<{ questId: string; token: string } | null>(null);
+  const startQuestSkirmishRef = useRef<(questId: string, preIssuedToken?: string) => void>(
+    () => {}
+  );
   const [boundsEditActive, setBoundsEditActive] = useState<boolean>(false);
   const [draftBounds, setDraftBounds] = useState<RpgWalkableBounds | null>(null);
   const [npcShopOverlayOpen, setNpcShopOverlayOpen] = useState<boolean>(false);
@@ -1990,7 +1993,10 @@ export function IdleRpgPage() {
   const chooseQuestMutation = useMutation({
     mutationFn: ({ questId, choiceId }: { questId: string; choiceId: string }) =>
       api.chooseIdleRpgQuestOption(questId, choiceId),
-    onSuccess: ({ state: next, completion, outcome }, variables) => {
+    onSuccess: (
+      { state: next, completion, outcome, skirmish_session_token: skirmishSessionToken },
+      variables
+    ) => {
       const prevState = queryClient.getQueryData<IdleRpgStateDTO>(['idle-rpg-state']) ?? state;
       stopDialogueAudio();
       syncState(next);
@@ -2096,7 +2102,7 @@ export function IdleRpgPage() {
           const chosenObj = prevStage?.choices.find((c) => c.id === variables.choiceId);
           if (chosenObj?.triggersSkirmishOnSuccess && questDef.skirmishChallenge) {
             launchedSkirmish = true;
-            startQuestSkirmishRef.current(questDef.id);
+            startQuestSkirmishRef.current(questDef.id, skirmishSessionToken ?? undefined);
           }
         }
         if (!launchedSkirmish && questDef) {
@@ -2136,8 +2142,11 @@ export function IdleRpgPage() {
   });
 
   const completeQuestSkirmishMutation = useMutation({
-    mutationFn: (questId: string) => api.completeIdleRpgQuestSkirmish(questId),
-    onSuccess: (next, questId) => {
+    mutationFn: ({ questId, sessionToken }: { questId: string; sessionToken: string }) =>
+      api.completeIdleRpgQuestSkirmish(questId, sessionToken),
+    onSuccess: (next, { questId }) => {
+      activeSkirmishSessionTokenRef.current = null;
+      lastWonSkirmishQuestIdRef.current = questId;
       syncState(next);
       const qDef = world.getQuestById(questId);
       const giverName = qDef ? (world.npcMap[qDef.npcId]?.name ?? 'NPC') : 'NPC';
@@ -2147,7 +2156,10 @@ export function IdleRpgPage() {
         'success'
       );
     },
-    onError: handleError,
+    onError: (err) => {
+      lastWonSkirmishQuestIdRef.current = null;
+      handleError(err);
+    },
   });
 
   const currentLocation = useMemo(
@@ -4285,7 +4297,7 @@ export function IdleRpgPage() {
   }, [world.enemies, notify]);
 
   const handleStartQuestSkirmish = useCallback(
-    (questId: string) => {
+    (questId: string, preIssuedToken?: string) => {
       const quest = world.getQuestById(questId);
       const challenge = quest?.skirmishChallenge;
       if (!quest || !challenge) return;
@@ -4294,35 +4306,56 @@ export function IdleRpgPage() {
         notify('Не удалось подготовить врагов для этой стычки.', 'info');
         return;
       }
-      const arena = getSkirmishArenaById(challenge.arenaId) ?? DEFAULT_SANDBOX_SKIRMISH_ARENA;
-      lastWonSkirmishQuestIdRef.current = null;
-      stopDialogueAudio();
-      setStageDialogueNpcId(null);
-      setStageQuestId(null);
-      setOpenOverlays([]);
-      setInventoryModalMode(null);
-      setAdminModalOpen(false);
-      setBoundsEditActive(false);
 
-      setSkirmishConfig({
-        mode: challenge.mode,
-        title: challenge.title,
-        arenaTheme: 'location',
-        arenaId: arena.id,
-        backdropUrl: arena.backdropUrl,
-        maxRounds: waves.length,
-        waves,
-        fixedWaves: true,
-        showTutorial: Boolean(challenge.showTutorial),
-        tutorialQuestId: quest.id,
-        questTitle: quest.title,
-        locationName: arena.name,
-        victoryNotice: challenge.victoryNotice,
-        resetFatigueToZero: Boolean(challenge.resetFatigueToZero),
-        customBgmTrack: challenge.customBgmTrack,
-      });
+      const openOverlayWithToken = (token: string) => {
+        activeSkirmishSessionTokenRef.current = { questId: quest.id, token };
+        const arena = getSkirmishArenaById(challenge.arenaId) ?? DEFAULT_SANDBOX_SKIRMISH_ARENA;
+        lastWonSkirmishQuestIdRef.current = null;
+        stopDialogueAudio();
+        setStageDialogueNpcId(null);
+        setStageQuestId(null);
+        setOpenOverlays([]);
+        setInventoryModalMode(null);
+        setAdminModalOpen(false);
+        setBoundsEditActive(false);
+
+        setSkirmishConfig({
+          mode: challenge.mode,
+          title: challenge.title,
+          arenaTheme: 'location',
+          arenaId: arena.id,
+          backdropUrl: arena.backdropUrl,
+          maxRounds: waves.length,
+          waves,
+          fixedWaves: true,
+          showTutorial: Boolean(challenge.showTutorial),
+          tutorialQuestId: quest.id,
+          questTitle: quest.title,
+          locationName: arena.name,
+          victoryNotice: challenge.victoryNotice,
+          resetFatigueToZero: Boolean(challenge.resetFatigueToZero),
+          customBgmTrack: challenge.customBgmTrack,
+        });
+      };
+
+      if (preIssuedToken) {
+        openOverlayWithToken(preIssuedToken);
+        return;
+      }
+
+      void api
+        .startIdleRpgQuestSkirmish(quest.id)
+        .then((res) => {
+          syncState(res.state);
+          if (!res.skirmish_session_token) {
+            notify('Эта стычка уже засчитана.', 'info');
+            return;
+          }
+          openOverlayWithToken(res.skirmish_session_token);
+        })
+        .catch(handleError);
     },
-    [world, notify]
+    [world, notify, syncState, handleError]
   );
 
   startQuestSkirmishRef.current = handleStartQuestSkirmish;
@@ -5256,13 +5289,18 @@ export function IdleRpgPage() {
             }}
             onComplete={(outcome) => {
               if (outcome === 'victory' && skirmishConfig.tutorialQuestId) {
-                lastWonSkirmishQuestIdRef.current = skirmishConfig.tutorialQuestId;
-                completeQuestSkirmishMutation.mutate(skirmishConfig.tutorialQuestId);
+                const questId = skirmishConfig.tutorialQuestId;
+                const sessionToken =
+                  activeSkirmishSessionTokenRef.current?.questId === questId
+                    ? activeSkirmishSessionTokenRef.current.token
+                    : '';
+                completeQuestSkirmishMutation.mutate({ questId, sessionToken });
               }
             }}
             onExit={() => {
               const completedQuestId = lastWonSkirmishQuestIdRef.current;
               lastWonSkirmishQuestIdRef.current = null;
+              activeSkirmishSessionTokenRef.current = null;
               setSkirmishConfig(null);
               if (completedQuestId) {
                 const qDef = world.getQuestById(completedQuestId);
@@ -6185,6 +6223,13 @@ export function IdleRpgPage() {
                   questId === 'newyear_gnomes_07_observatory_finale' &&
                   choiceId === 'trigger_whiteout_awakening'
                 ) {
+                  if (!observatoryQuestEntry?.skirmish_completed) {
+                    notify(
+                      'Сначала одержите победу в финальной стычке с Третьей личностью.',
+                      'info'
+                    );
+                    return;
+                  }
                   setStageQuestId(null);
                   setStageDialogueNpcId(null);
                   setWhiteoutAwakeningOpen(true);
@@ -8261,6 +8306,9 @@ export function IdleRpgPage() {
                   setStageDialogueNpcId(null);
                   setActiveZoneId('tavern');
                   setDisplayedZoneId('tavern');
+                },
+                onError: () => {
+                  setWhiteoutAwakeningOpen(false);
                 },
               }
             );
