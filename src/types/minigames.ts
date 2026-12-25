@@ -10,6 +10,7 @@ export type MiniGameId =
   | 'solitaire'
   | 'dino_memory'
   | 'dino_arkanoid'
+  | 'sector13_match3'
   | (string & {});
 
 export interface MiniGameCatalogMetadata {
@@ -26,10 +27,6 @@ export interface MiniGameCatalogMetadata {
   default_min_score_for_reward: number;
   default_max_coins_per_run: number;
   default_daily_coins_limit: number;
-  /** Generous anti-cheat ceiling: maximum plausible score points gained per second of gameplay. */
-  max_plausible_score_per_second: number;
-  /** Grace score buffer for very short runs. */
-  plausible_score_grace: number;
 }
 
 export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
@@ -45,10 +42,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 100,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // DinoRunnerGame max physical rate: MAX_SPEED (14.2) * 60fps / 14px = ~60.86 pts/sec.
-    // 75 pts/sec + 200 grace leaves safe margin for network latency / frame jitter while still blocking instant faked scores.
-    max_plausible_score_per_second: 75,
-    plausible_score_grace: 200,
   },
   {
     game_id: 'stack',
@@ -62,10 +55,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 5,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // StackTowerGame max physical block-drop rate at peak speed is ~2.1 floors/sec.
-    // 5 floors/sec + 12 grace prevents false positives on fast runs while still blocking instant faked scores.
-    max_plausible_score_per_second: 5,
-    plausible_score_grace: 12,
   },
   {
     game_id: 'zuma',
@@ -79,9 +68,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 150,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering rapid multi-combo chain reactions + wave clear bonuses while blocking instant fake scores.
-    max_plausible_score_per_second: 220,
-    plausible_score_grace: 500,
   },
   {
     game_id: 'tetris',
@@ -95,9 +81,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 400,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering high-level back-to-back Tetrises while still blocking instant faked scores.
-    max_plausible_score_per_second: 1200,
-    plausible_score_grace: 2500,
   },
   {
     game_id: 'subway',
@@ -111,9 +94,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 300,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering high-speed distance + magnet coin streams + x2 multiplier while blocking instant faked scores.
-    max_plausible_score_per_second: 500,
-    plausible_score_grace: 1200,
   },
   {
     game_id: 'doom',
@@ -127,9 +107,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 300,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering chain barrel explosions + fast enemy kills + E1M1-E1M3 level clear bonuses while blocking instant fake scores.
-    max_plausible_score_per_second: 350,
-    plausible_score_grace: 1200,
   },
   {
     game_id: 'minesweeper',
@@ -145,9 +122,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 120,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering instant large flood-fill cascades + difficulty/speed victory bonuses while blocking instant fake scores.
-    max_plausible_score_per_second: 180,
-    plausible_score_grace: 1400,
   },
   {
     game_id: 'flappy_dino',
@@ -161,10 +135,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 30,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Gates award 10 pts (+5 optional amber) roughly every 1.1-1.3s (~14 pts/sec max).
-    // 35 pts/sec + 80 grace leaves safe margin for jitter while blocking instant fake scores.
-    max_plausible_score_per_second: 35,
-    plausible_score_grace: 80,
   },
   {
     game_id: 'solitaire',
@@ -179,9 +149,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 250,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering rapid auto-complete cascades + victory/speed bonuses while still blocking instant fake scores.
-    max_plausible_score_per_second: 160,
-    plausible_score_grace: 1500,
   },
   {
     game_id: 'dino_memory',
@@ -196,9 +163,6 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 250,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    // Generous ceiling covering fast perfect 6x4 memory runs + accuracy/speed victory bonuses while blocking instant fake scores.
-    max_plausible_score_per_second: 320,
-    plausible_score_grace: 1600,
   },
   {
     // Archived & hidden from all UIs (source file DinoArkanoidGame.tsx preserved for easy restoration).
@@ -215,10 +179,81 @@ export const MINI_GAME_CATALOG: readonly MiniGameCatalogMetadata[] = [
     default_min_score_for_reward: 250,
     default_max_coins_per_run: 15,
     default_daily_coins_limit: 30,
-    max_plausible_score_per_second: 450,
-    plausible_score_grace: 1200,
+  },
+  {
+    game_id: 'sector13_match3',
+    title: 'Сокровища Сектора 13',
+    subtitle: '3 в ряд с Аманом · Врата Восьми Демонов',
+    description:
+      'Сюжетная головоломка в духе «Сокровищ Монтесумы 2» и 2-го сезона «Приключений Джеки Чана». Пройдите 8 Врат Демонов вместе с Аманом, Дядей и Сектором 13, собирайте Кристаллы Печати на время, создавайте бомбы и молнии, пробуждайте Тотемы Стихий или соревнуйтесь в Бесконечном разломе.',
+    controls_hint:
+      'Клик / свайп — поменять соседние фишки · 4 в ряд — Бомба (радиус 4) · 5 в ряд — Молния по цвету · 2 раза один цвет — Тотем',
+    default_score_per_coin: 1200,
+    default_coins_per_step: 1,
+    default_min_score_for_reward: 1200,
+    default_max_coins_per_run: 15,
+    default_daily_coins_limit: 30,
   },
 ];
+
+export type Sector13TotemId =
+  | 'po_kong'
+  | 'xiao_fung'
+  | 'tchang_zu'
+  | 'tso_lan'
+  | 'dai_gui'
+  | 'hsi_wu'
+  | 'bai_tza'
+  | 'shendu';
+
+export type Sector13BonusId = 'hourglass' | 'bomb_mastery' | 'lightning_mastery' | 'reshuffle_magnet';
+
+export const SECTOR13_TOTEM_IDS: readonly Sector13TotemId[] = [
+  'po_kong',
+  'xiao_fung',
+  'tchang_zu',
+  'tso_lan',
+  'dai_gui',
+  'hsi_wu',
+  'bai_tza',
+  'shendu',
+] as const;
+
+export const SECTOR13_BONUS_IDS: readonly Sector13BonusId[] = [
+  'hourglass',
+  'bomb_mastery',
+  'lightning_mastery',
+  'reshuffle_magnet',
+] as const;
+
+export const SECTOR13_MAX_UPGRADE_LEVEL = 3;
+
+export function getSector13UpgradeCost(currentLevel: number): number {
+  if (currentLevel <= 1) return 2;
+  if (currentLevel === 2) return 3;
+  return 0;
+}
+
+export interface Sector13GateProgressDTO {
+  gate_id: number;
+  completed: boolean;
+  stars: number;
+  best_score: number;
+}
+
+export interface Sector13CampaignStateDTO {
+  unlocked_gate: number;
+  gates: Record<number, Sector13GateProgressDTO>;
+  totem_levels: Record<Sector13TotemId, number>;
+  equipped_totems: Sector13TotemId[];
+  bonus_levels: Record<Sector13BonusId, number>;
+  total_stars_earned: number;
+  stars_spent: number;
+  available_stars: number;
+  endless_best_wave: number;
+  endless_best_score: number;
+  updated_at: string;
+}
 
 export function getMiniGameMetadata(gameId: string): MiniGameCatalogMetadata | undefined {
   return MINI_GAME_CATALOG.find((g) => g.game_id === gameId);
@@ -265,8 +300,84 @@ export interface MiniGameSummaryDTO {
 
 export interface MiniGameSessionStartDTO {
   session_token: string;
+  session_seed: string;
   game_id: string;
   started_at: string;
+  checkpoint_interval_ms: number;
+}
+
+export interface MiniGameCheckpointPayload {
+  score: number;
+  events_count?: number;
+}
+
+export interface MiniGameCheckpointResponseDTO {
+  accepted: boolean;
+  checkpoint_count: number;
+  server_elapsed_ms: number;
+}
+
+export interface StackTowerRunTelemetry {
+  kind: 'stack';
+  drop_timestamps_ms: number[];
+  floors_built: number;
+  perfect_drops: number;
+  max_combo: number;
+}
+
+export interface ZumaRunTelemetry {
+  kind: 'zuma';
+  shots_fired: number;
+  matches_cleared: number;
+  max_combo: number;
+  waves_cleared: number;
+  milestone_timestamps_ms: number[];
+}
+
+export interface GenericMiniGameTelemetry {
+  kind: 'generic';
+  events_count?: number;
+  milestone_timestamps_ms?: number[];
+}
+
+export type MiniGameRunTelemetry =
+  | StackTowerRunTelemetry
+  | ZumaRunTelemetry
+  | GenericMiniGameTelemetry;
+
+export interface MiniGameSecurityEventDTO {
+  id: number;
+  user_id: number;
+  username: string;
+  game_id: string;
+  score: number;
+  elapsed_ms: number;
+  reason: string;
+  ip: string;
+  created_at: string;
+}
+
+export interface AdminMiniGameRunDTO {
+  id: number;
+  user_id: number;
+  username: string;
+  game_id: string;
+  score: number;
+  duration_ms: number;
+  coins_awarded: number;
+  played_date: string;
+  created_at: string;
+}
+
+export interface AdminMiniGameRunsResponseDTO {
+  game_id: string;
+  runs: AdminMiniGameRunDTO[];
+  leaderboard: MiniGameLeaderboardEntryDTO[];
+}
+
+export interface AdminMiniGameDeleteResultDTO {
+  deleted_count: number;
+  leaderboard: MiniGameLeaderboardEntryDTO[];
 }
 
 export interface MiniGameRunResultDTO {

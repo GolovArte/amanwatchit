@@ -363,6 +363,7 @@ export function TetrisGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -372,6 +373,11 @@ export function TetrisGame({
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [liveScore, setLiveScore] = useState(0);
+  useEffect(() => {
+    if (liveScore > 0) {
+      onReportProgress?.(liveScore);
+    }
+  }, [liveScore, onReportProgress]);
   const [liveLines, setLiveLines] = useState(0);
   const [liveLevel, setLiveLevel] = useState(1);
   const [muted, setMuted] = useState(false);

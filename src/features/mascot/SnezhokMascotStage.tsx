@@ -1,17 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LuckyMultiplier } from '../../types';
 import {
+  MASCOT_ROPE_DESCEND_BASE_MS,
   MASCOT_SPEED_SCALE,
+  computeAuctionRopeGeometry,
   computeCardSeatedCoords,
   computeParabolicArcPoint,
+  computeRopeDescentPoint,
   getCardSeatFacingLeft,
   getMascotDisplaySizePx,
   getMultiplierReactionKind,
   pickCardEdgeSeatRatio,
+  pickLastCatalogCardAnchor,
   pickNextButtonPressVariant,
   pickNextVisibleCardAnchor,
   quantizeMsTo24Fps,
   scaleMascotDurationMs,
+  type AuctionRopeGeometry,
   type MascotButtonPressVariant,
   type MascotCardEdgeSide,
   type MascotJumpPresetEvent,
@@ -58,11 +63,34 @@ interface ActiveJump {
   startMs: number;
   durationMs: number;
   arcHeight: number;
-  targetKind: 'card' | 'modal_lean' | 'button_press' | 'roulette_run';
+  targetKind:
+    | 'card'
+    | 'modal_lean'
+    | 'button_press'
+    | 'roulette_run'
+    | 'rope_grab'
+    | 'auction_rope_lean';
   targetCardId?: string;
   targetSeatRatio?: number;
   buttonElement?: HTMLElement | null;
   buttonPressVariant?: MascotButtonPressVariant;
+}
+
+interface ActiveRopeDescent {
+  startMs: number;
+  durationMs: number;
+  lastCardId: string;
+  currentY: number;
+}
+
+interface RopeFadeOut {
+  startMs: number;
+  durationMs: number;
+}
+
+interface AuctionLaunchAnchor {
+  rect: DOMRect;
+  isExactLaunchButton: boolean;
 }
 
 const INITIAL_ANIM_FRAME: MascotAnimFrame = {
@@ -124,6 +152,198 @@ function getRouletteStageCoords(): { x: number; y: number; width: number; left: 
     left: rect.left,
     top: rect.top,
   };
+}
+
+function queryAuctionLaunchAnchor(): AuctionLaunchAnchor | null {
+  const launchBtn = document.querySelector<HTMLElement>('[data-mascot-anchor="auction-launch-btn"]');
+  if (launchBtn) {
+    const rect = launchBtn.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return { rect, isExactLaunchButton: true };
+    }
+  }
+  const actionBar = document.querySelector<HTMLElement>('[data-mascot-anchor="auction-action-bar"]');
+  if (actionBar) {
+    const rect = actionBar.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return { rect, isExactLaunchButton: false };
+    }
+  }
+  return null;
+}
+
+function queryAuctionSectionRect(): DOMRect | null {
+  const el = document.getElementById('auctions');
+  if (!el) return null;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 ? rect : null;
+}
+
+function queryAuctionRopeGeometry(spriteSizePx: number): {
+  geom: AuctionRopeGeometry;
+  lastCard: VisibleCardCandidate;
+  launchAnchor: AuctionLaunchAnchor;
+  auctionsRect: DOMRect | null;
+} | null {
+  const launchAnchor = queryAuctionLaunchAnchor();
+  if (!launchAnchor) return null;
+  const cards = queryVisibleLotCards();
+  const lastCard = pickLastCatalogCardAnchor(cards);
+  if (!lastCard) return null;
+
+  const geom = computeAuctionRopeGeometry(
+    lastCard,
+    launchAnchor.rect,
+    window.innerWidth,
+    spriteSizePx,
+    launchAnchor.isExactLaunchButton
+  );
+  return { geom, lastCard, launchAnchor, auctionsRect: queryAuctionSectionRect() };
+}
+
+/**
+ * Triggers Snezhok's rope descent early — while the very last catalog title card is STILL visible —
+ * as soon as the Auctions section enters the viewport from below (or the Launch button is visible).
+ */
+function shouldTriggerAuctionRopeDescent(
+  info: {
+    lastCard: VisibleCardCandidate;
+    launchAnchor: AuctionLaunchAnchor;
+    auctionsRect: DOMRect | null;
+  },
+  viewportHeight: number
+): boolean {
+  const launchTop = info.launchAnchor.rect.top;
+  if (launchTop < 88) return false;
+
+  const launchVisible = launchTop <= viewportHeight - 30;
+  const auctionsEntering =
+    info.auctionsRect !== null && info.auctionsRect.top <= viewportHeight - 60;
+  const lastCardReady = info.lastCard.bottom <= viewportHeight * 0.82;
+
+  return launchVisible || (auctionsEntering && lastCardReady);
+}
+
+function isAuctionOverlayCoveringPage(): boolean {
+  return Boolean(
+    document.querySelector('[data-auction-overlay-open="true"], [data-snezhok-drag-overlay="true"]')
+  );
+}
+
+/**
+ * Draws a crisp 16-bit pixel-art braided hemp rope segment matching Snezhok & Eldoria's exact palette
+ * (#20131C pixel outline + #C99457 / #8F5C30 / #59331B braided core), clipped cleanly to the viewport.
+ */
+function drawPixelRopeSegment(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  bendX: number,
+  pxSize: number,
+  viewportHeight: number
+): void {
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  if (maxY < -20 || minY > viewportHeight + 20) return;
+
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  if (dist < pxSize * 1.2) return;
+
+  const ctrlX = (x0 + x1) * 0.5 + bendX;
+  const ctrlY = (y0 + y1) * 0.5;
+  const steps = Math.max(4, Math.ceil(dist / pxSize));
+  const p = pxSize;
+  const snap = (v: number) => Math.round(v / p) * p;
+
+  // Compute safe t range so tall off-screen spans above the viewport skip offscreen pixels cheaply
+  let startIdx = 0;
+  let endIdx = steps;
+  if (y0 < -24 && y1 > -24 && y1 > y0) {
+    startIdx = Math.max(0, Math.floor(((-24 - y0) / (y1 - y0)) * steps) - 2);
+  }
+  if (y1 > viewportHeight + 24 && y0 < viewportHeight + 24 && y1 > y0) {
+    endIdx = Math.min(steps, Math.ceil(((viewportHeight + 24 - y0) / (y1 - y0)) * steps) + 2);
+  }
+
+  // Pass 1: Crisp 1px dark purplish-black pixel outline (#20131C) on left & right sides
+  ctx.fillStyle = '#20131C';
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    const t = i / steps;
+    const inv = 1 - t;
+    const px = snap(inv * inv * x0 + 2 * inv * t * ctrlX + t * t * x1);
+    const py = snap(inv * inv * y0 + 2 * inv * t * ctrlY + t * t * y1);
+    if (py < -20 || py > viewportHeight + 20) continue;
+    ctx.fillRect(px - p, py, p, p);
+    ctx.fillRect(px + p, py, p, p);
+  }
+
+  // Pass 2: Thin braided Eldoria hemp core pixels
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    const t = i / steps;
+    const inv = 1 - t;
+    const px = snap(inv * inv * x0 + 2 * inv * t * ctrlX + t * t * x1);
+    const py = snap(inv * inv * y0 + 2 * inv * t * ctrlY + t * t * y1);
+    if (py < -20 || py > viewportHeight + 20) continue;
+
+    const pattern = i % 4;
+    if (pattern === 0) {
+      ctx.fillStyle = '#C99457';
+    } else if (pattern === 1 || pattern === 2) {
+      ctx.fillStyle = '#8F5C30';
+    } else {
+      ctx.fillStyle = '#59331B';
+    }
+    ctx.fillRect(px, py, p, p);
+  }
+}
+
+/**
+ * Draws a crisp 16-bit pixel rope tie-off knot + tiny golden brass eyelet at the top (last title card)
+ * or bottom (top border of the "Запустить" button).
+ */
+function drawPixelRopeKnot(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  pxSize: number,
+  variant: 'top_card' | 'bottom_button'
+): void {
+  const p = pxSize;
+  const sx = Math.round(x / p) * p;
+  const sy = Math.round(y / p) * p;
+
+  if (variant === 'top_card') {
+    // Tiny brass loop clamped to the bottom edge of the last catalog title card
+    ctx.fillStyle = '#20131C';
+    ctx.fillRect(sx - 2 * p, sy - 2 * p, 5 * p, 4 * p);
+    ctx.fillStyle = '#C99438';
+    ctx.fillRect(sx - p, sy - p, 3 * p, 2 * p);
+    ctx.fillStyle = '#F3D27A';
+    ctx.fillRect(sx - p, sy - p, 2 * p, p);
+    // Braided knot right underneath loop
+    ctx.fillStyle = '#20131C';
+    ctx.fillRect(sx - 2 * p, sy + p, 5 * p, 3 * p);
+    ctx.fillStyle = '#996436';
+    ctx.fillRect(sx - p, sy + 2 * p, 3 * p, p);
+    ctx.fillStyle = '#C99457';
+    ctx.fillRect(sx - p, sy + 2 * p, p, p);
+    return;
+  }
+
+  // Bottom knot neatly anchored onto the top border of the "Запустить" button + short curled tail
+  ctx.fillStyle = '#20131C';
+  ctx.fillRect(sx - 2 * p, sy - 2 * p, 5 * p, 4 * p);
+  ctx.fillStyle = '#8F5C30';
+  ctx.fillRect(sx - p, sy - p, 3 * p, 2 * p);
+  ctx.fillStyle = '#C99457';
+  ctx.fillRect(sx - p, sy - p, 2 * p, p);
+  // Tiny 2-block frayed tail curling subtly to the left
+  ctx.fillStyle = '#20131C';
+  ctx.fillRect(sx - 3 * p, sy, 2 * p, 2 * p);
+  ctx.fillStyle = '#8F5C30';
+  ctx.fillRect(sx - 2 * p, sy + p, p, p);
 }
 
 function getButtonTargetOffset(
@@ -253,6 +473,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const actorWrapRef = useRef<HTMLDivElement | null>(null);
   const spriteInnerRef = useRef<HTMLDivElement | null>(null);
   const brickWallRef = useRef<HTMLDivElement | null>(null);
+  const ropeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<MascotAnimFrame>(INITIAL_ANIM_FRAME);
   const posRef = useRef<{ x: number; y: number; initialized: boolean }>({
     x: 200,
@@ -264,6 +485,9 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const seatRatioRef = useRef<number>(pickCardEdgeSeatRatio('right', 0.45));
   const phaseRef = useRef<MascotPhase>('perched_card');
   const jumpRef = useRef<ActiveJump | null>(null);
+  const ropeDescentRef = useRef<ActiveRopeDescent | null>(null);
+  const ropeFadeOutRef = useRef<RopeFadeOut | null>(null);
+  const lastRopeSparkMsRef = useRef<number>(0);
   const buttonPressVariantRef = useRef<MascotButtonPressVariant>('double_hand');
   const stompHoldStartRef = useRef<number>(0);
   const stompHoldUntilRef = useRef<number>(0);
@@ -348,6 +572,10 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             setFacingLeft(getCardSeatFacingLeft(options.targetSeatRatio));
           }
           updatePhase('perched_card');
+        } else if (targetKind === 'rope_grab' || targetKind === 'auction_rope_lean') {
+          ropeDescentRef.current = null;
+          updatePhase('auction_rope_lean');
+          setFacingLeft(false);
         } else if (targetKind === 'modal_lean') {
           updatePhase('modal_lean');
           setFacingLeft(false);
@@ -447,6 +675,81 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     [launchJump, updatePhase]
   );
 
+  // Helper to initiate Snezhok's smooth rope descent from the very last catalog card down to Auctions
+  const startRopeDescentToAuctions = useCallback(
+    (steppedNowMs: number): boolean => {
+      const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+      if (!info) return false;
+      const { geom, lastCard } = info;
+      const vh = window.innerHeight;
+
+      setVisible(true);
+      currentCardIdRef.current = lastCard.id;
+
+      if (reducedMotionRef.current) {
+        ropeDescentRef.current = null;
+        jumpRef.current = null;
+        setIsJumpingState(false);
+        posRef.current = { x: geom.leanX, y: geom.leanY, initialized: true };
+        updatePhase('auction_rope_lean');
+        setFacingLeft(false);
+        return true;
+      }
+
+      const startPoint = computeRopeDescentPoint(
+        geom.ropeTopX,
+        geom.ropeTopY,
+        geom.descentEndX,
+        geom.descentEndY,
+        0,
+        cardSpriteSizeRef.current
+      );
+
+      ropeFadeOutRef.current = null;
+
+      // If Snezhok is visibly perched elsewhere and the last catalog card is currently on screen,
+      // do a crisp hop onto the last title card's rope top first before sliding down!
+      const lastCardBottomVisible = geom.ropeTopY >= 40 && geom.ropeTopY <= vh - 56;
+      const distToRopeTop = Math.hypot(
+        posRef.current.x - geom.ropeTopX,
+        posRef.current.y - (geom.ropeTopY + 14)
+      );
+
+      if (
+        posRef.current.initialized &&
+        phaseRef.current === 'perched_card' &&
+        lastCardBottomVisible &&
+        distToRopeTop > 38
+      ) {
+        ropeDescentRef.current = null;
+        launchJump(geom.ropeTopX, geom.ropeTopY + 14, 'rope_grab', {
+          baseDurationMs: 260,
+          arcHeight: 54,
+          targetCardId: lastCard.id,
+        });
+        return true;
+      }
+
+      // Already at the last card or scrolled directly into Auctions: begin smooth rappel right away!
+      jumpRef.current = null;
+      setIsJumpingState(false);
+      posRef.current = { x: startPoint.x, y: startPoint.y, initialized: true };
+      ropeDescentRef.current = {
+        startMs: steppedNowMs,
+        durationMs: scaleMascotDurationMs(MASCOT_ROPE_DESCEND_BASE_MS),
+        lastCardId: lastCard.id,
+        currentY: startPoint.y,
+      };
+      updatePhase('rope_descend');
+      setFacingLeft(false);
+      if (geom.ropeTopY >= 0 && geom.ropeTopY <= vh) {
+        spawnBurst(geom.ropeTopX, geom.ropeTopY + 6, 'dust');
+      }
+      return true;
+    },
+    [launchJump, spawnBurst, updatePhase]
+  );
+
   // Initial card mount & re-anchor when catalog filters/sorting/mobile categories change
   useEffect(() => {
     if (!enabled) {
@@ -456,6 +759,18 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     if (isBetModalOpen || isOtherModalOpen) return;
 
     const tryAttach = () => {
+      if (
+        phaseRef.current === 'rope_descend' ||
+        phaseRef.current === 'auction_rope_lean'
+      ) {
+        const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+        if (info && shouldTriggerAuctionRopeDescent(info, window.innerHeight)) {
+          setVisible(true);
+          return;
+        }
+        ropeDescentRef.current = null;
+      }
+
       if (currentCardIdRef.current) {
         const curEl = document.querySelector<HTMLElement>(
           `[data-mascot-card-id="${CSS.escape(currentCardIdRef.current)}"]`
@@ -468,7 +783,13 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           }
         }
       }
-      perchOnVisibleCard(posRef.current.initialized, false);
+      const perched = perchOnVisibleCard(posRef.current.initialized, false);
+      if (!perched) {
+        const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+        if (info && shouldTriggerAuctionRopeDescent(info, window.innerHeight)) {
+          startRopeDescentToAuctions(quantizeMsTo24Fps(performance.now()));
+        }
+      }
     };
 
     const raf = window.requestAnimationFrame(tryAttach);
@@ -477,7 +798,14 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [enabled, isBetModalOpen, isOtherModalOpen, layoutVersion, perchOnVisibleCard]);
+  }, [
+    enabled,
+    isBetModalOpen,
+    isOtherModalOpen,
+    layoutVersion,
+    perchOnVisibleCard,
+    startRopeDescentToAuctions,
+  ]);
 
   // Transition between Lot Card <-> Investment Modal Brick Wall Ledge
   useEffect(() => {
@@ -485,6 +813,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
     if (isBetModalOpen && !prevBetModalOpenRef.current) {
       prevBetModalOpenRef.current = true;
+      ropeDescentRef.current = null;
       setActiveReaction(null);
       setActiveMultiplier(null);
       setPitOpen(false);
@@ -526,11 +855,21 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
       if (!isOtherModalOpen) {
         window.requestAnimationFrame(() => {
-          perchOnVisibleCard(true, true);
+          const perched = perchOnVisibleCard(true, true);
+          if (!perched) {
+            startRopeDescentToAuctions(quantizeMsTo24Fps(performance.now()));
+          }
         });
       }
     }
-  }, [enabled, isBetModalOpen, isOtherModalOpen, launchJump, perchOnVisibleCard]);
+  }, [
+    enabled,
+    isBetModalOpen,
+    isOtherModalOpen,
+    launchJump,
+    perchOnVisibleCard,
+    startRopeDescentToAuctions,
+  ]);
 
   // Lucky mode toggle perk reaction (50% slower)
   useEffect(() => {
@@ -736,11 +1075,17 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     updatePhase,
   ]);
 
-  // Direct click on Snezhok: happy hop reaction + 50% slower parabolic leap to another visible lot card!
+  // Direct click on Snezhok: happy hop reaction (+ parabolic leap to another lot card when perched on catalog!)
   const handleMascotClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
-      if (!enabled || isBetModalOpen || phaseRef.current !== 'perched_card') return;
+      if (
+        !enabled ||
+        isBetModalOpen ||
+        (phaseRef.current !== 'perched_card' && phaseRef.current !== 'auction_rope_lean')
+      ) {
+        return;
+      }
 
       const now = performance.now();
       const bounceDuration = scaleMascotDurationMs(200);
@@ -748,11 +1093,13 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       clickBounceUntilRef.current = now + bounceDuration;
       spawnBurst(posRef.current.x, posRef.current.y - cardSpriteSizeRef.current * 0.72, 'heart');
 
-      window.setTimeout(() => {
-        if (phaseRef.current === 'perched_card' && !prevBetModalOpenRef.current) {
-          perchOnVisibleCard(true, true);
-        }
-      }, Math.round(bounceDuration * 0.72));
+      if (phaseRef.current === 'perched_card') {
+        window.setTimeout(() => {
+          if (phaseRef.current === 'perched_card' && !prevBetModalOpenRef.current) {
+            perchOnVisibleCard(true, true);
+          }
+        }, Math.round(bounceDuration * 0.72));
+      }
     },
     [enabled, isBetModalOpen, perchOnVisibleCard, spawnBurst]
   );
@@ -792,10 +1139,19 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
       let x = posRef.current.x;
       let y = posRef.current.y;
-      let shouldShow = !isOtherModalOpen;
+      const auctionOverlayOpen = isAuctionOverlayCoveringPage();
+      let shouldShow = !isOtherModalOpen && !auctionOverlayOpen;
       let isJumping = false;
       let jumpProgress = 0;
       let jumpTiltDeg = 0;
+      let ropeDescentProgress = 0;
+      let ropeTiltDeg = 0;
+      let activeRopeGeom: AuctionRopeGeometry | null = null;
+      let ropeAlpha = 0;
+      let ropeRecoilPx = 0;
+      let ropeMidX: number | null = null;
+      let ropeMidY: number | null = null;
+      let ropeElasticSwayPx = 0;
 
       const activeJump = jumpRef.current;
 
@@ -815,6 +1171,19 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             );
             destX = p.x;
             destY = p.y;
+          }
+        } else if (activeJump.targetKind === 'rope_grab') {
+          const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+          if (info) {
+            activeRopeGeom = info.geom;
+            destX = info.geom.ropeTopX;
+            destY = info.geom.ropeTopY + 14;
+          }
+        } else if (activeJump.targetKind === 'auction_rope_lean') {
+          const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+          if (info) {
+            destX = info.geom.leanX;
+            destY = info.geom.leanY;
           }
         } else if (activeJump.targetKind === 'modal_lean') {
           const ledge = getModalLedgeCoords(isDesktopRef.current);
@@ -856,6 +1225,10 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         jumpProgress = pt.t;
         jumpTiltDeg = pt.tiltDeg;
 
+        if (activeJump.targetKind === 'rope_grab' && activeRopeGeom) {
+          ropeAlpha = Math.min(1, pt.t * 1.35);
+        }
+
         if (rawT >= 1) {
           jumpRef.current = null;
           setIsJumpingState(false);
@@ -870,6 +1243,22 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             updatePhase('perched_card');
             setFacingLeft(getCardSeatFacingLeft(landedRatio));
             spawnBurst(x, y - cardSpriteSizeRef.current * 0.34, 'dust');
+          } else if (activeJump.targetKind === 'rope_grab') {
+            // Grabbed the rope at the bottom of the very last catalog card -> smoothly rappel down!
+            ropeDescentRef.current = {
+              startMs: steppedNow,
+              durationMs: scaleMascotDurationMs(MASCOT_ROPE_DESCEND_BASE_MS),
+              lastCardId: activeJump.targetCardId ?? currentCardIdRef.current ?? '',
+              currentY: y,
+            };
+            updatePhase('rope_descend');
+            setFacingLeft(false);
+            spawnBurst(x, y - 10, 'dust');
+          } else if (activeJump.targetKind === 'auction_rope_lean') {
+            // Landed to the RIGHT of the "Запустить" button -> lean casually onto it with her RIGHT hand!
+            updatePhase('auction_rope_lean');
+            setFacingLeft(false);
+            spawnBurst(x, y - 2, 'dust');
           } else if (activeJump.targetKind === 'modal_lean') {
             updatePhase('modal_lean');
             setFacingLeft(false);
@@ -906,41 +1295,205 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             }
           }
         }
-      } else if (phaseRef.current === 'perched_card') {
-        if (isBetModalOpen || isOtherModalOpen) {
+      } else if (phaseRef.current === 'rope_descend') {
+        if (isBetModalOpen || isOtherModalOpen || auctionOverlayOpen) {
           shouldShow = false;
         } else {
-          const cardEl = currentCardIdRef.current
-            ? document.querySelector<HTMLElement>(
-                `[data-mascot-card-id="${CSS.escape(currentCardIdRef.current)}"]`
-              )
-            : null;
+          const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+          const descent = ropeDescentRef.current;
+          const vh = window.innerHeight;
+          const scrolledBackToCatalog =
+            info &&
+            info.auctionsRect !== null &&
+            info.auctionsRect.top > vh - 30 &&
+            info.launchAnchor.rect.top > vh - 16;
 
-          if (cardEl) {
-            const rect = cardEl.getBoundingClientRect();
-            const isOffscreen =
-              rect.width <= 0 ||
-              rect.height <= 0 ||
-              rect.top < 54 ||
-              rect.top > window.innerHeight - 60;
+          if (!info || !descent) {
+            ropeDescentRef.current = null;
+            perchOnVisibleCard(false, false);
+          } else if (scrolledBackToCatalog) {
+            // User scrolled back up above Auctions mid-descent -> fade rope out & hop cleanly back to catalog cards
+            ropeDescentRef.current = null;
+            ropeFadeOutRef.current = { startMs: steppedNow, durationMs: 280 };
+            perchOnVisibleCard(true, false);
+          } else if (info.launchAnchor.rect.top < 72) {
+            // User scrolled way past the Launch button -> fade cleanly until scrolled back
+            shouldShow = false;
+          } else {
+            activeRopeGeom = info.geom;
+            ropeAlpha = 1;
+            const elapsedP = Math.min(
+              1,
+              (steppedNow - descent.startMs) / Math.max(1, descent.durationMs)
+            );
+            const timePt = computeRopeDescentPoint(
+              info.geom.ropeTopX,
+              info.geom.ropeTopY,
+              info.geom.descentEndX,
+              info.geom.descentEndY,
+              elapsedP,
+              cardSpriteSizeRef.current
+            );
 
-            if (isOffscreen) {
-              if (now - lastOffscreenCheckMs > 320) {
-                lastOffscreenCheckMs = now;
-                const found = perchOnVisibleCard(false, false);
-                if (!found) shouldShow = false;
+            // Keep Snezhok smoothly paced inside the visible viewport while scrolling through a tall auction lot list;
+            // once the "Запустить" button enters view, glide cleanly all the way down to right above the button!
+            const launchVisible = info.geom.descentEndY <= vh - 20;
+            const maxVisibleY = vh - Math.round(cardSpriteSizeRef.current * 0.68);
+            const desiredY = launchVisible
+              ? Math.min(info.geom.descentEndY, timePt.y)
+              : Math.min(timePt.y, Math.min(info.geom.descentEndY, maxVisibleY));
+            const minStartY = Math.max(
+              -Math.round(cardSpriteSizeRef.current * 0.35),
+              info.geom.ropeTopY + 12
+            );
+            const clampedDesiredY = Math.max(minStartY, Math.min(info.geom.descentEndY, desiredY));
+            descent.currentY += (clampedDesiredY - descent.currentY) * Math.min(1, dt * 8.5);
+            descent.currentY = Math.max(minStartY, Math.min(info.geom.descentEndY, descent.currentY));
+
+            const spanY = Math.max(1, info.geom.descentEndY - info.geom.ropeTopY);
+            const lineFrac = Math.max(
+              0,
+              Math.min(1, (descent.currentY - info.geom.ropeTopY) / spanY)
+            );
+            const lineX = info.geom.ropeTopX + (info.geom.descentEndX - info.geom.ropeTopX) * lineFrac;
+            const swayEnvelope = launchVisible ? Math.sin(Math.PI * Math.min(1, elapsedP)) : 0.75;
+            const swayOffsetX = Math.sin((steppedNow / 1000) * 3.8) * 4.5 * swayEnvelope;
+
+            x = lineX + swayOffsetX;
+            y = descent.currentY;
+            ropeDescentProgress = lineFrac;
+            ropeTiltDeg = timePt.swayDeg;
+
+            // Route the rope right through Snezhok's gripped hands as she slides down
+            ropeMidX = x + Math.round(cardSpriteSizeRef.current * 0.03);
+            ropeMidY = y - Math.round(cardSpriteSizeRef.current * 0.44);
+
+            // Subtle golden rope-friction sparkles while actively gliding downward
+            const stillMovingDown = Math.abs(clampedDesiredY - descent.currentY) > 4;
+            if (
+              stillMovingDown &&
+              lineFrac > 0.08 &&
+              lineFrac < 0.92 &&
+              now - lastRopeSparkMsRef.current > 360
+            ) {
+              lastRopeSparkMsRef.current = now;
+              spawnBurst(ropeMidX, ropeMidY, 'sparkle');
+            }
+
+            if (
+              launchVisible &&
+              elapsedP >= 0.8 &&
+              Math.abs(descent.currentY - info.geom.descentEndY) <= 14
+            ) {
+              ropeDescentRef.current = null;
+              // Begin rope fade-out & upward retraction as soon as Snezhok lets go to hop to the button!
+              ropeFadeOutRef.current = { startMs: steppedNow, durationMs: 320 };
+              spawnBurst(x, y - 8, 'dust');
+              // Hop cleanly from above the button to stand to the RIGHT of the "Запустить" button!
+              launchJump(info.geom.leanX, info.geom.leanY, 'auction_rope_lean', {
+                baseDurationMs: 240,
+                arcHeight: 42,
+              });
+            }
+          }
+        }
+      } else if (phaseRef.current === 'auction_rope_lean') {
+        if (isBetModalOpen || isOtherModalOpen || auctionOverlayOpen) {
+          shouldShow = false;
+        } else {
+          const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+          if (!info) {
+            shouldShow = false;
+          } else {
+            const vh = window.innerHeight;
+            const launchTop = info.launchAnchor.rect.top;
+            if (launchTop > vh - 16) {
+              // User scrolled back up away from "Запустить": hop back onto catalog cards if visible
+              const hasVisibleCard = queryVisibleLotCards().some(
+                (c) => c.bottom > 80 && c.top < vh - 40
+              );
+              if (hasVisibleCard) {
+                const backToCard = perchOnVisibleCard(true, false);
+                if (!backToCard) shouldShow = false;
+              } else {
+                shouldShow = false;
+              }
+            } else if (launchTop < 72) {
+              // Scrolled far below the Auctions launch button -> fade cleanly until back in view
+              shouldShow = false;
+            } else {
+              // Standing cleanly to the RIGHT of the "Запустить" button leaning her RIGHT palm onto it (no rope!)
+              x = info.geom.leanX;
+              y = info.geom.leanY;
+            }
+          }
+        }
+      } else if (phaseRef.current === 'perched_card') {
+        if (isBetModalOpen || isOtherModalOpen || auctionOverlayOpen) {
+          shouldShow = false;
+        } else {
+          const vh = window.innerHeight;
+          // Trigger rope descent early while the very last catalog title card is STILL visible!
+          let startedRopeDescent = false;
+          if (now - lastOffscreenCheckMs > 100) {
+            const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+            if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
+              lastOffscreenCheckMs = now;
+              startedRopeDescent = startRopeDescentToAuctions(steppedNow);
+            }
+          }
+
+          if (!startedRopeDescent) {
+            const cardEl = currentCardIdRef.current
+              ? document.querySelector<HTMLElement>(
+                  `[data-mascot-card-id="${CSS.escape(currentCardIdRef.current)}"]`
+                )
+              : null;
+
+            if (cardEl) {
+              const rect = cardEl.getBoundingClientRect();
+              const isOffscreen =
+                rect.width <= 0 ||
+                rect.height <= 0 ||
+                rect.top < 54 ||
+                rect.top > vh - 60;
+
+              if (isOffscreen) {
+                const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+                if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
+                  lastOffscreenCheckMs = now;
+                  startRopeDescentToAuctions(steppedNow);
+                } else {
+                  if (now - lastOffscreenCheckMs > 240) {
+                    lastOffscreenCheckMs = now;
+                    const found = perchOnVisibleCard(false, false);
+                    if (!found) shouldShow = false;
+                  } else if (rect.bottom < 64 || rect.top > vh - 40) {
+                    // Never freeze sitting in mid-air over the Auctions header when the card is already off-screen
+                    shouldShow = false;
+                  }
+                }
+              } else {
+                const seated = computeCardSeatedCoords(
+                  rect,
+                  seatRatioRef.current,
+                  cardSpriteSizeRef.current
+                );
+                x = seated.x;
+                y = seated.y;
               }
             } else {
-              const seated = computeCardSeatedCoords(
-                rect,
-                seatRatioRef.current,
-                cardSpriteSizeRef.current
-              );
-              x = seated.x;
-              y = seated.y;
+              const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+              if (
+                auctionInfo &&
+                shouldTriggerAuctionRopeDescent(auctionInfo, vh) &&
+                startRopeDescentToAuctions(steppedNow)
+              ) {
+                // Started rope descent directly into Auctions
+              } else {
+                shouldShow = false;
+              }
             }
-          } else {
-            shouldShow = false;
           }
         }
       } else if (phaseRef.current === 'modal_lean' || phaseRef.current === 'lucky_ready') {
@@ -997,6 +1550,98 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         }
       }
 
+      // Handle smooth rope fade-out & upward retraction right after Snezhok hops off the rope
+      const fadeOut = ropeFadeOutRef.current;
+      if (!activeRopeGeom && fadeOut) {
+        const fadeP = (steppedNow - fadeOut.startMs) / Math.max(1, fadeOut.durationMs);
+        if (fadeP >= 1) {
+          ropeFadeOutRef.current = null;
+        } else {
+          const info = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+          if (info) {
+            activeRopeGeom = info.geom;
+            const easedFade = 1 - Math.pow(1 - Math.max(0, fadeP), 2);
+            ropeAlpha = Math.max(0, 1 - easedFade);
+            ropeRecoilPx = easedFade * 46;
+            ropeElasticSwayPx = Math.sin(fadeP * Math.PI * 2.5) * 5 * (1 - fadeP);
+          }
+        }
+      }
+
+      // Render or clear the pixel-art braided rappel rope canvas behind Snezhok
+      const ropeCanvas = ropeCanvasRef.current;
+      if (ropeCanvas) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(vw * dpr);
+        const targetH = Math.round(vh * dpr);
+        if (ropeCanvas.width !== targetW || ropeCanvas.height !== targetH) {
+          ropeCanvas.width = targetW;
+          ropeCanvas.height = targetH;
+        }
+        const rCtx = ropeCanvas.getContext('2d');
+        if (rCtx) {
+          rCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          rCtx.clearRect(0, 0, vw, vh);
+          rCtx.imageSmoothingEnabled = false;
+
+          if (activeRopeGeom && ropeAlpha > 0.01 && shouldShow) {
+            const pxSize = isDesktopRef.current ? 2.5 : 2;
+            const { ropeTopX, ropeTopY, ropeBottomX } = activeRopeGeom;
+            const ropeBottomY = activeRopeGeom.ropeBottomY - ropeRecoilPx;
+
+            rCtx.save();
+            rCtx.globalAlpha = ropeAlpha;
+
+            if (ropeMidX !== null && ropeMidY !== null) {
+              // Upper segment: last catalog card -> Snezhok's gripping hands
+              drawPixelRopeSegment(
+                rCtx,
+                ropeTopX,
+                ropeTopY,
+                ropeMidX,
+                ropeMidY,
+                ropeElasticSwayPx * 0.5,
+                pxSize,
+                vh
+              );
+              // Lower segment: Snezhok's hands -> dangling end above the "Запустить" button
+              drawPixelRopeSegment(
+                rCtx,
+                ropeMidX,
+                ropeMidY,
+                ropeBottomX,
+                ropeBottomY,
+                ropeElasticSwayPx * 0.35,
+                pxSize,
+                vh
+              );
+            } else {
+              drawPixelRopeSegment(
+                rCtx,
+                ropeTopX,
+                ropeTopY,
+                ropeBottomX,
+                ropeBottomY,
+                ropeElasticSwayPx,
+                pxSize,
+                vh
+              );
+            }
+
+            if (ropeTopY >= -16 && ropeTopY <= vh + 16) {
+              drawPixelRopeKnot(rCtx, ropeTopX, ropeTopY, pxSize, 'top_card');
+            }
+            if (ropeBottomY >= -16 && ropeBottomY <= vh + 16) {
+              drawPixelRopeKnot(rCtx, ropeBottomX, ropeBottomY, pxSize, 'bottom_button');
+            }
+
+            rCtx.restore();
+          }
+        }
+      }
+
       const stompHoldProgress =
         phaseRef.current === 'button_press' && steppedNow < stompHoldUntilRef.current
           ? (steppedNow - stompHoldStartRef.current) /
@@ -1031,6 +1676,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         rouletteSpeed: liveRouletteSpeed,
         outcomeKind: outcomeKindRef.current,
         outcomeElapsedMs: Math.max(0, steppedNow - outcomeStartMsRef.current),
+        ropeDescentProgress,
+        ropeTiltDeg,
         reducedMotion: reducedMotionRef.current,
       });
 
@@ -1061,6 +1708,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     perchOnVisibleCard,
     rouletteSpeedRef,
     spawnBurst,
+    startRopeDescentToAuctions,
     updatePhase,
   ]);
 
@@ -1071,7 +1719,10 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const isPitfall = activeReaction === 'pitfall_0' && pitOpen;
   const isRouletteHeroSize = phase === 'roulette_run' || phase === 'roulette_outcome';
   const isSeatedOnCard = phase === 'perched_card' && !isJumpingState;
-  const isClickablePerch = isSeatedOnCard && !isBetModalOpen && !isOtherModalOpen;
+  const isRappelling = phase === 'rope_descend';
+  const isLeaningOnAuctionRope = phase === 'auction_rope_lean' && !isJumpingState;
+  const isClickablePerch =
+    (isSeatedOnCard || isLeaningOnAuctionRope) && !isBetModalOpen && !isOtherModalOpen;
 
   // Slim brick wall pillar (half width, ~9% shorter) so Snezhok's palm rests flat directly on the top cap
   const brickWallWidthPx = Math.round(cardSpriteSizePx * 0.17);
@@ -1084,6 +1735,14 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       data-mascot-phase={phase}
       className="fixed inset-0 z-[60] pointer-events-none overflow-hidden select-none"
     >
+      {/* Crisp 16-bit braided pixel rope connecting the very last catalog title card down to above Auctions "Запустить" */}
+      <canvas
+        ref={ropeCanvasRef}
+        aria-hidden="true"
+        data-mascot-prop="auction-rope"
+        className="fixed inset-0 w-full h-full pointer-events-none"
+      />
+
       {/* Miniature pixel-art brick wall pillar in Investment modal for Snezhok to physically lean against */}
       <div
         ref={brickWallRef}
@@ -1251,8 +1910,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                 />
               )}
 
-              {/* Grounded contact shadow: positioned right under her seat on the card border when sitting, or under boots when standing/running */}
-              {!isPitfall && (
+              {/* Grounded contact shadow: hidden while hanging mid-air on the rope; sits under seat on cards or boots when standing/leaning */}
+              {!isPitfall && !isRappelling && (
                 <div
                   aria-hidden="true"
                   className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-black/75 blur-[3px] transition-all duration-150 ${
@@ -1332,7 +1991,11 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                   type="button"
                   onClick={handleMascotClick}
                   title="Снежок"
-                  aria-label="Снежок — нажмите, чтобы она перепрыгнула на другую карточку"
+                  aria-label={
+                    isLeaningOnAuctionRope
+                      ? 'Снежок опирается правой рукой на кнопку запуска аукциона'
+                      : 'Снежок — нажмите, чтобы она перепрыгнула на другую карточку'
+                  }
                   className="relative pointer-events-auto cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] rounded-full transition-transform hover:scale-105 active:scale-95"
                 >
                   <SnezhokMascotCanvas

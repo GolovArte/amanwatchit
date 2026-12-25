@@ -41,10 +41,15 @@ describe('Типы аукциона и базовое колесо на выбы
       .post('/api/v1/auth/setup-admin')
       .send({ username: 'mode_admin', password: 'password123' })
       .expect(201);
-    await premiumAgent
+    const premReg = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'mode_prem', password: 'password123' })
       .expect(201);
+    expect(premReg.body.premium_active).toBe(false);
+    await adminAgent
+      .patch(`/api/v1/admin/users/${premReg.body.id}`)
+      .send({ premium_active: true })
+      .expect(200);
     await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'mode_user', password: 'password123' })

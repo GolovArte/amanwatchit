@@ -16,6 +16,17 @@ export const MASCOT_SPEED_SCALE = 0.5;
  */
 export const MASCOT_SIT_SEAT_DROP_RATIO = 0.36;
 
+/** Baseline duration (ms, before MASCOT_SPEED_SCALE) for Snezhok's smooth rope rappel down to Auctions. */
+export const MASCOT_ROPE_DESCEND_BASE_MS = 820;
+
+/**
+ * Exact normalized offset of Snezhok's outstretched RIGHT palm in snezhok_lean_a / snezhok_lean_b
+ * (unflipped, facingLeft = false) relative to her bottom-center anchor (0.50, 1.00).
+ * Palm extends to viewer's left (-X) at ~53.5% height from top (-0.465 Y from boots), matching the leaning reference photo.
+ */
+export const MASCOT_ROPE_LEAN_PALM_OFFSET_X_RATIO = 0.215;
+export const MASCOT_ROPE_LEAN_PALM_OFFSET_Y_RATIO = 0.465;
+
 export type MascotSpritePose =
   | 'sit_a'
   | 'sit_b'
@@ -125,6 +136,8 @@ export type MascotCardEdgeSide = 'left' | 'right';
 
 export type MascotPhase =
   | 'perched_card'
+  | 'rope_descend'
+  | 'auction_rope_lean'
   | 'modal_lean'
   | 'button_press'
   | 'lucky_ready'
@@ -369,6 +382,162 @@ export function pickNextVisibleCardAnchor(
     return a.left - b.left;
   });
   return sorted[0];
+}
+
+/**
+ * Selects the very last catalog title card Snezhok can perch on (bottom-most row, last card on that row).
+ * Used as the top tie-off anchor for Snezhok's rope descent down to the Auctions section.
+ */
+export function pickLastCatalogCardAnchor(
+  candidates: readonly VisibleCardCandidate[]
+): VisibleCardCandidate | null {
+  const valid = candidates.filter((c) => c.width >= 60 && c.height >= 30);
+  if (valid.length === 0) return null;
+
+  const sorted = [...valid].sort((a, b) => {
+    const bottomRowDiff = Math.round(b.bottom / 48) - Math.round(a.bottom / 48);
+    if (bottomRowDiff !== 0) return bottomRowDiff;
+    return b.right - a.right;
+  });
+  return sorted[0];
+}
+
+export interface AuctionRopeGeometry {
+  /** Top tie-off anchor on the bottom border of the very last catalog title card */
+  ropeTopX: number;
+  ropeTopY: number;
+  /** Bottom tie-off knot right above the Auction "Запустить" button (aligned with Snezhok's right palm) */
+  ropeBottomX: number;
+  ropeBottomY: number;
+  /** Bottom of the rope slide where Snezhok releases & hops over to her leaning stance */
+  descentEndX: number;
+  descentEndY: number;
+  /** Snezhok's standing-lean bottom-center anchor right above the "Запустить" button */
+  leanX: number;
+  leanY: number;
+  /** Exact world coordinate where Snezhok's outstretched right palm rests on the rope */
+  palmContactX: number;
+  palmContactY: number;
+}
+
+/**
+ * Computes live screen-space geometry connecting the bottom of the very last catalog card
+ * via a braided rope down to the area directly above the Auctions "Запустить" button,
+ * and positions Snezhok to stand to the RIGHT of the "Запустить" button leaning her RIGHT palm onto it.
+ */
+export function computeAuctionRopeGeometry(
+  lastCardRect: { left: number; right: number; top: number; bottom: number; width: number },
+  launchTargetRect: { left: number; right: number; top: number; bottom: number; width: number },
+  viewportWidth: number,
+  spriteSizePx: number,
+  isExactLaunchButton = true
+): AuctionRopeGeometry {
+  const safeViewport = Math.max(320, viewportWidth);
+  const palmOffsetX = spriteSizePx * MASCOT_ROPE_LEAN_PALM_OFFSET_X_RATIO;
+  const palmOffsetY = spriteSizePx * MASCOT_ROPE_LEAN_PALM_OFFSET_Y_RATIO;
+
+  // Stand casually to the RIGHT of the "Запустить" button so her outstretched RIGHT palm (viewer's left)
+  // rests flush on the upper-right edge/corner of the button, matching the leaning reference photo!
+  const rawLeanX = isExactLaunchButton
+    ? launchTargetRect.right + Math.round(palmOffsetX)
+    : launchTargetRect.right - Math.max(spriteSizePx * 0.45, 42);
+
+  const minLeanX = Math.round(spriteSizePx * 0.56);
+  const maxLeanX = Math.max(minLeanX, safeViewport - Math.round(spriteSizePx * 0.38));
+  const leanX = Math.max(minLeanX, Math.min(maxLeanX, rawLeanX));
+
+  // Align boots so her outstretched right palm (at leanY - palmOffsetY) rests flush on the top edge of the button
+  const leanY = Math.round(launchTargetRect.top + palmOffsetY + 2);
+
+  // During descent, the rope hangs down from the last catalog card into the area right ABOVE the "Запустить" button
+  const rawRopeBottomX = isExactLaunchButton
+    ? launchTargetRect.left + launchTargetRect.width * 0.78
+    : Math.max(24, leanX - palmOffsetX);
+  const ropeBottomX = Math.max(20, Math.min(safeViewport - 24, rawRopeBottomX));
+  const ropeBottomY = launchTargetRect.top - 10;
+
+  // Tie top of rope onto the bottom edge of the very last catalog title card, aligned cleanly toward the button
+  const cardMarginX = Math.min(34, Math.max(18, lastCardRect.width * 0.14));
+  const minTopX = lastCardRect.left + cardMarginX;
+  const maxTopX = Math.max(minTopX, lastCardRect.right - cardMarginX);
+  const ropeTopX = Math.max(minTopX, Math.min(maxTopX, ropeBottomX));
+  const ropeTopY = lastCardRect.bottom - 1;
+
+  // End of smooth rope slide sits right in the area above the "Запустить" button before she hops to its right side
+  const descentEndX = ropeBottomX;
+  const descentEndY = ropeBottomY - Math.round(spriteSizePx * 0.06);
+
+  return {
+    ropeTopX,
+    ropeTopY,
+    ropeBottomX,
+    ropeBottomY,
+    descentEndX,
+    descentEndY,
+    leanX,
+    leanY,
+    palmContactX: leanX - palmOffsetX,
+    palmContactY: leanY - palmOffsetY,
+  };
+}
+
+export interface RopeDescentPoint {
+  x: number;
+  y: number;
+  /** 0..1 clamped raw progress */
+  t: number;
+  /** Gentle damped pendulum sway in degrees as Snezhok rappels down */
+  swayDeg: number;
+}
+
+/**
+ * Smoothly interpolates Snezhok's position as she slides down the rope from the last catalog card
+ * to the Auctions launch area. Clamps the effective visible start Y so even after a fast scroll
+ * she enters smoothly along the rope rather than spending half the animation off-screen above.
+ */
+export function computeRopeDescentPoint(
+  ropeTopX: number,
+  ropeTopY: number,
+  descentEndX: number,
+  descentEndY: number,
+  rawProgress: number,
+  spriteSizePx: number
+): RopeDescentPoint {
+  const t = Math.max(0, Math.min(1, rawProgress));
+  // Smooth ease-in-out with gentle braking right before hopping off the rope
+  const sineEase = 0.5 - 0.5 * Math.cos(Math.PI * t);
+  const brakeEase = 1 - Math.pow(1 - t, 2.4);
+  const eased = sineEase * 0.65 + brakeEase * 0.35;
+
+  const minVisibleStartY = -Math.round(spriteSizePx * 0.35);
+  const totalDy = descentEndY - ropeTopY;
+  let startX = ropeTopX;
+  let startY = ropeTopY + Math.round(spriteSizePx * 0.18);
+
+  if (ropeTopY < minVisibleStartY && totalDy > 24) {
+    const frac = Math.max(0, Math.min(0.85, (minVisibleStartY - ropeTopY) / totalDy));
+    startX = ropeTopX + (descentEndX - ropeTopX) * frac;
+    startY = minVisibleStartY;
+  }
+
+  const baseX = startX + (descentEndX - startX) * eased;
+  const baseY = startY + (descentEndY - startY) * eased;
+
+  // Subtle rope pendulum sway that settles cleanly to 0 right as she arrives at the bottom
+  const envelope = Math.sin(Math.PI * t) * (1 - t * 0.35);
+  const swayOffsetX = Math.sin(t * Math.PI * 2.5) * 6 * envelope;
+  const ropeAngleDeg = Math.max(
+    -14,
+    Math.min(14, (Math.atan2(descentEndX - startX, Math.max(60, descentEndY - startY)) * 180) / Math.PI)
+  );
+  const swayDeg = -ropeAngleDeg * 0.45 + Math.sin(t * Math.PI * 2.5) * 5.5 * envelope;
+
+  return {
+    x: baseX + swayOffsetX,
+    y: baseY,
+    t,
+    swayDeg,
+  };
 }
 
 /**

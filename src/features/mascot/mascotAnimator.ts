@@ -64,6 +64,10 @@ export interface MascotFrameSampleInput {
   outcomeKind: MultiplierReactionKind | null;
   /** Elapsed ms since outcome started */
   outcomeElapsedMs: number;
+  /** Optional 0..1 progress while smoothly sliding down the rope to Auctions */
+  ropeDescentProgress?: number;
+  /** Optional rope pendulum tilt in degrees while rappelling down */
+  ropeTiltDeg?: number;
   /** Respect prefers-reduced-motion */
   reducedMotion: boolean;
 }
@@ -105,19 +109,23 @@ export function sampleMascotAnimFrame(input: MascotFrameSampleInput): MascotAnim
     const staticPose: MascotSpritePose =
       input.phase === 'perched_card'
         ? 'sit_b'
-        : input.phase === 'modal_lean' || input.phase === 'lucky_ready'
-          ? 'lean_b'
-          : input.phase === 'button_press'
-            ? getButtonPressPose(input.buttonPressVariant)
-            : input.phase === 'roulette_run'
-              ? 'run_1'
-              : input.outcomeKind === 'sign_3' || input.outcomeKind === 'sign_4'
-                ? 'sign_a'
-                : input.outcomeKind === 'pitfall_0'
-                  ? 'fall_panic'
-                  : input.outcomeKind === 'stumble_05' || input.outcomeKind === 'slip_075'
-                    ? 'stumble'
-                    : 'stand';
+        : input.phase === 'rope_descend'
+          ? 'press_double_hand'
+          : input.phase === 'auction_rope_lean' ||
+              input.phase === 'modal_lean' ||
+              input.phase === 'lucky_ready'
+            ? 'lean_b'
+            : input.phase === 'button_press'
+              ? getButtonPressPose(input.buttonPressVariant)
+              : input.phase === 'roulette_run'
+                ? 'run_1'
+                : input.outcomeKind === 'sign_3' || input.outcomeKind === 'sign_4'
+                  ? 'sign_a'
+                  : input.outcomeKind === 'pitfall_0'
+                    ? 'fall_panic'
+                    : input.outcomeKind === 'stumble_05' || input.outcomeKind === 'slip_075'
+                      ? 'stumble'
+                      : 'stand';
     return {
       ...BASE_FRAME,
       pose: staticPose,
@@ -246,6 +254,55 @@ export function sampleMascotAnimFrame(input: MascotFrameSampleInput): MascotAnim
       bodyRotateDeg: Math.sin(phaseRad) * 1.1,
       bodyScaleX: 1 - breathe * 0.01,
       bodyScaleY: 1 + breathe * 0.016,
+    };
+  }
+
+  // 3b. Smoothly rappelling down the braided rope from the last catalog card to Auctions (24 FPS)
+  if (input.phase === 'rope_descend') {
+    const p = Math.max(0, Math.min(1, input.ropeDescentProgress ?? 0));
+    const slidePulse = Math.sin(tSec * 7.2);
+    const brakeT = p > 0.82 ? (p - 0.82) / 0.18 : 0;
+
+    return {
+      ...BASE_FRAME,
+      pose: 'press_double_hand',
+      frameIndex,
+      bodyOffsetX: Math.sin(p * Math.PI * 2.5) * 1.6 * (1 - brakeT),
+      bodyOffsetY: slidePulse * 2.2 * (1 - brakeT * 0.6),
+      bodyRotateDeg: (input.ropeTiltDeg ?? 0) + slidePulse * 2.1 * (1 - brakeT * 0.5),
+      bodyScaleX: 0.97 + brakeT * 0.05,
+      bodyScaleY: 1.04 - brakeT * 0.05,
+    };
+  }
+
+  // 3c. Casual confident leaning pose above the Auctions "Запустить" button, resting RIGHT hand on the rope!
+  // Matches the reference pose: right arm extended to viewer's left onto the rope, left hand on hip, playful wink loop.
+  if (input.phase === 'auction_rope_lean') {
+    const cycleFrames = 108; // 4.5s @ 24fps
+    const f = ((frameIndex % cycleFrames) + cycleFrames) % cycleFrames;
+    const phaseRad = (f / cycleFrames) * Math.PI * 2;
+    const isWink = f >= 66 && f < 92;
+    const breathe = Math.sin(phaseRad);
+
+    let clickOffsetY = 0;
+    let clickScaleX = 1;
+    let clickScaleY = 1;
+    if (input.clickBounceProgress >= 0 && input.clickBounceProgress <= 1) {
+      const c = input.clickBounceProgress;
+      clickOffsetY = -Math.sin(Math.PI * c) * 10;
+      clickScaleY = 1 + Math.sin(Math.PI * c) * 0.1;
+      clickScaleX = 1 - Math.sin(Math.PI * c) * 0.06;
+    }
+
+    return {
+      ...BASE_FRAME,
+      pose: isWink ? 'lean_a' : 'lean_b',
+      frameIndex,
+      bodyOffsetY: clickOffsetY,
+      // Subtle relaxed lean toward the rope on her right side (viewer's left)
+      bodyRotateDeg: -1.6 + Math.sin(phaseRad) * 1.05,
+      bodyScaleX: clickScaleX * (1 - breathe * 0.01),
+      bodyScaleY: clickScaleY * (1 + breathe * 0.016),
     };
   }
 

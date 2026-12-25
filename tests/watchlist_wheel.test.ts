@@ -553,7 +553,14 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       .send({ username: 'premium_u', password: 'password123' });
     expect(regPremium.status).toBe(201);
     expect(regPremium.body.role).toBe('premium');
+    expect(regPremium.body.premium_active).toBe(false);
     expect(regPremium.body.coins_balance).toBe(10);
+
+    // Admin activates premium privileges for the newly registered premium user
+    await adminAgent
+      .patch(`/api/v1/admin/users/${regPremium.body.id}`)
+      .send({ premium_active: true })
+      .expect(200);
 
     // Every user (including regular user) can add titles directly to catalog
     const addByUser = await userAgent.post('/api/v1/catalog').send({
@@ -627,14 +634,14 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       .send({ username: 'plain_member', password: 'password123' });
     const plainUserId = regUser.body.id as number;
     expect(regUser.body.role).toBe('user');
-    expect(regUser.body.premium_active).toBe(true);
+    expect(regUser.body.premium_active).toBe(false);
 
     const regPremium = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'vip_member', password: 'password123' });
     const vipUserId = regPremium.body.id as number;
     expect(regPremium.body.role).toBe('premium');
-    expect(regPremium.body.premium_active).toBe(true);
+    expect(regPremium.body.premium_active).toBe(false);
 
     // Prepare catalog item with coins and current template
     const addedItem = await userAgent.post('/api/v1/catalog').send({
@@ -665,16 +672,8 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       .send({ role: 'user' });
     expect(selfDemote.status).toBe(400);
 
-    // Admin deactivates Premium privileges while keeping user in 'premium' status
-    const disablePrem = await adminAgent
-      .patch(`/api/v1/admin/users/${vipUserId}`)
-      .send({ premium_active: false });
-    expect(disablePrem.status).toBe(200);
-    expect(disablePrem.body.role).toBe('premium');
-    expect(disablePrem.body.premium_active).toBe(false);
-
-    // Deactivated Premium user still sees role = 'premium' on /me, can add to catalog,
-    // but CANNOT add lots to auction or launch wheel
+    // Newly registered Premium user sees role = 'premium' on /me, can add to catalog,
+    // but CANNOT add lots to auction or launch wheel until admin checks the box
     const vipMe = await premiumAgent.get('/api/v1/me');
     expect(vipMe.body.role).toBe('premium');
     expect(vipMe.body.premium_active).toBe(false);
@@ -689,20 +688,27 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     );
     expect(vipLaunchBlocked.status).toBe(403);
 
-    // Admin promotes plain_member to active premium -> immediately gains auction permissions
+    // Admin promotes plain_member to premium -> privileges remain OFF until admin explicitly activates
     const promotePlain = await adminAgent
       .patch(`/api/v1/admin/users/${plainUserId}`)
       .send({ role: 'premium' });
     expect(promotePlain.status).toBe(200);
     expect(promotePlain.body.role).toBe('premium');
-    expect(promotePlain.body.premium_active).toBe(true);
+    expect(promotePlain.body.premium_active).toBe(false);
+
+    // Admin explicitly activates plain_member's premium privileges -> immediately gains auction permissions
+    const activatePlain = await adminAgent
+      .patch(`/api/v1/admin/users/${plainUserId}`)
+      .send({ premium_active: true });
+    expect(activatePlain.status).toBe(200);
+    expect(activatePlain.body.premium_active).toBe(true);
 
     const plainNowAddsLot = await userAgent
       .post(`/api/v1/auctions/${templateId}/lots`)
       .send({ catalog_item_id: itemId, admin_bonus_weight: 0 });
     expect(plainNowAddsLot.status).toBe(201);
 
-    // Re-activating vip_member's premium_active restores wheel launch immediately
+    // Activating vip_member's premium_active restores wheel launch immediately
     const enablePrem = await adminAgent
       .patch(`/api/v1/admin/users/${vipUserId}`)
       .send({ premium_active: true });
@@ -728,6 +734,10 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       .send({ username: 'weight_prem', password: 'password123' });
     const premUserId = regPrem.body.id as number;
     expect(regPrem.body.coins_balance).toBe(10);
+    await adminAgent
+      .patch(`/api/v1/admin/users/${premUserId}`)
+      .send({ premium_active: true })
+      .expect(200);
 
     // Create 2 catalog items with 0 coins each
     const item1Res = await premiumAgent.post('/api/v1/catalog').send({

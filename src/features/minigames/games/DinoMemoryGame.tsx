@@ -242,10 +242,16 @@ export function DinoMemoryGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const [difficulty, setDifficulty] = useState<MemoryDifficultyId>('medium');
   const [game, setGame] = useState<MemoryGameState>(() => createMemoryGame('medium'));
+  useEffect(() => {
+    if (game.score > 0) {
+      onReportProgress?.(game.score, game.moves);
+    }
+  }, [game.score, game.moves, onReportProgress]);
   const [phase, setPhase] = useState<MemoryPhase>('READY');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(() => loadMemoryMuted());

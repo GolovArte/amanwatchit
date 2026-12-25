@@ -32,6 +32,7 @@ import {
   updateAuctionMeta,
 } from './services/auctionService.ts';
 import {
+  acceptNewsPostTerms,
   acceptUserTerms,
   acknowledgeUserRelease,
   bootstrapFirstAdmin,
@@ -117,12 +118,24 @@ import {
   updateWatchRecommendation,
 } from './services/watchRecommendationsService.ts';
 import {
+  deleteMiniGameRunForAdmin,
+  deleteUserMiniGameRunsForAdmin,
   listMiniGameConfigsForAdmin,
+  listMiniGameRunsForAdmin,
+  listMiniGameSecurityEventsForAdmin,
   listMiniGamesForUser,
+  recordMiniGameCheckpoint,
   startMiniGameSession,
   submitMiniGameRun,
   updateMiniGameConfigForAdmin,
 } from './services/minigameService.ts';
+import {
+  equipSector13Totems,
+  getSector13CampaignState,
+  recordSector13EndlessResult,
+  recordSector13GateResult,
+  upgradeSector13Item,
+} from './services/sector13CampaignService.ts';
 import {
   deleteOrResetEldoriaEntity,
   getEldoriaAudioById,
@@ -593,6 +606,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post('/me/accept-terms', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const updated = acceptUserTerms(db, req.currentUser!.id);
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/me/accept-news-terms', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = acceptNewsPostTerms(db, req.currentUser!.id);
       res.json(updated);
     } catch (err) {
       next(err);
@@ -1465,6 +1487,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
+  const getClientIp = (req: express.Request): string => {
+    const xf = req.headers['x-forwarded-for'];
+    if (typeof xf === 'string' && xf.trim()) {
+      return xf.split(',')[0].trim().slice(0, 64);
+    }
+    return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+  };
+
   router.post(
     '/minigames/:gameId/sessions',
     requireAuth,
@@ -1478,19 +1508,156 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
+  router.post(
+    '/minigames/:gameId/sessions/:token/checkpoint',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+        const token = Array.isArray(req.params.token) ? req.params.token[0] : req.params.token;
+        res.json(
+          recordMiniGameCheckpoint(
+            db,
+            req.currentUser!.id,
+            req.currentUser!.username,
+            gameId,
+            token,
+            req.body ?? {},
+            getClientIp(req)
+          )
+        );
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.post('/minigames/:gameId/runs', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
       res
         .status(201)
-        .json(submitMiniGameRun(db, req.currentUser!.id, gameId, req.body ?? {}));
+        .json(
+          submitMiniGameRun(
+            db,
+            req.currentUser!.id,
+            req.currentUser!.username,
+            gameId,
+            req.body ?? {},
+            getClientIp(req)
+          )
+        );
     } catch (err) {
       next(err);
     }
   });
 
+  // Sector 13 Match-3 campaign progression (per-account SQLite persistence)
+  router.get('/minigames/sector13/campaign', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getSector13CampaignState(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/minigames/sector13/gate-result',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(recordSector13GateResult(db, req.currentUser!.id, req.body ?? {}));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/minigames/sector13/endless-result',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(recordSector13EndlessResult(db, req.currentUser!.id, req.body ?? {}));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post('/minigames/sector13/upgrade', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(upgradeSector13Item(db, req.currentUser!.id, req.body ?? {}));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put(
+    '/minigames/sector13/equip-totems',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const body = req.body as { totem_ids?: unknown } | undefined;
+        res.json(equipSector13Totems(db, req.currentUser!.id, body?.totem_ids));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/admin/minigames', requireAdmin, (_req, res) => {
     res.json(listMiniGameConfigsForAdmin(db));
+  });
+
+  router.get('/admin/minigames/security-events', requireAdmin, (req, res, next) => {
+    try {
+      const gameId =
+        typeof req.query.game_id === 'string' && req.query.game_id.trim()
+          ? req.query.game_id.trim()
+          : undefined;
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 100;
+      res.json(
+        listMiniGameSecurityEventsForAdmin(db, {
+          gameId,
+          limit: Number.isFinite(limit) ? limit : 100,
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/minigames/:gameId/runs', requireAdmin, (req, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+      res.json(listMiniGameRunsForAdmin(db, gameId, Number.isFinite(limit) ? limit : 50));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/minigames/:gameId/runs/:runId', requireAdmin, (req, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+      const rawRunId = Array.isArray(req.params.runId) ? req.params.runId[0] : req.params.runId;
+      const runId = Number(rawRunId);
+      res.json(deleteMiniGameRunForAdmin(db, gameId, runId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/minigames/:gameId/users/:userId', requireAdmin, (req, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
+      const rawUserId = Array.isArray(req.params.userId) ? req.params.userId[0] : req.params.userId;
+      const targetUserId = Number(rawUserId);
+      res.json(deleteUserMiniGameRunsForAdmin(db, gameId, targetUserId));
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.patch('/admin/minigames/:gameId', requireAdmin, (req: AuthenticatedRequest, res, next) => {

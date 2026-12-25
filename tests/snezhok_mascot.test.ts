@@ -7,19 +7,23 @@ import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
 import {
   MASCOT_ANIMATION_FPS,
   MASCOT_BUTTON_PRESS_VARIANTS,
+  MASCOT_ROPE_LEAN_PALM_OFFSET_X_RATIO,
   MASCOT_SIT_SEAT_DROP_RATIO,
   MASCOT_SPEED_SCALE,
   MASCOT_SPRITE_URLS,
   NEWS_MASCOT_TIMINGS_MS,
+  computeAuctionRopeGeometry,
   computeCardSeatedCoords,
   computeNewsMascotGutterX,
   computeParabolicArcPoint,
+  computeRopeDescentPoint,
   computeRunFrameIndex,
   getCardSeatFacingLeft,
   getMascotDisplaySizePx,
   getMultiplierReactionKind,
   getNewsMascotDisplaySizePx,
   pickCardEdgeSeatRatio,
+  pickLastCatalogCardAnchor,
   pickNextButtonPressVariant,
   pickNextVisibleCardAnchor,
   quantizeMsTo24Fps,
@@ -331,6 +335,100 @@ describe('Маскот Снежок: 24 FPS покадровая анимаци�
     expect(longStare.shockPopActive).toBe(false);
     expect(longStare.frame.pose).toBe('gaze_shock');
     expect(longStare.walkProgress).toBe(1);
+  });
+
+  it('спускает Снежок по верёвке с самого последнего тайтла к области выше кнопки «Запустить» и опирает её правой рукой на верёвку', () => {
+    const cards: VisibleCardCandidate[] = [
+      { id: 'row1-left', top: 100, bottom: 320, left: 40, right: 300, width: 260, height: 220 },
+      { id: 'row1-right', top: 100, bottom: 320, left: 320, right: 580, width: 260, height: 220 },
+      { id: 'row2-left', top: 340, bottom: 560, left: 40, right: 300, width: 260, height: 220 },
+      { id: 'row2-last', top: 340, bottom: 560, left: 320, right: 580, width: 260, height: 220 },
+    ];
+    const lastCard = pickLastCatalogCardAnchor(cards);
+    expect(lastCard?.id).toBe('row2-last');
+
+    const launchBtn = { left: 420, right: 610, top: 760, bottom: 804, width: 190 };
+    const geom = computeAuctionRopeGeometry(lastCard!, launchBtn, 1280, 92, true);
+
+    // Rope starts cleanly on the bottom border of the very last catalog card
+    expect(geom.ropeTopY).toBe(lastCard!.bottom - 1);
+    expect(geom.ropeTopX).toBeGreaterThanOrEqual(lastCard!.left);
+    expect(geom.ropeTopX).toBeLessThanOrEqual(lastCard!.right);
+
+    // Snezhok stands to the RIGHT of the "Запустить" button, resting her outstretched RIGHT palm onto its top-right edge!
+    expect(geom.leanX).toBe(launchBtn.right + Math.round(92 * MASCOT_ROPE_LEAN_PALM_OFFSET_X_RATIO));
+    expect(geom.palmContactX).toBeCloseTo(launchBtn.right, 0);
+    expect(geom.palmContactY).toBeCloseTo(launchBtn.top + 2, 0);
+    // Rope hangs down into the area above the button during descent
+    expect(geom.ropeBottomY).toBeLessThan(launchBtn.top);
+    expect(geom.descentEndY).toBeLessThan(launchBtn.top);
+
+    // Smooth rope descent starts near top card & glides down to descentEnd above the button
+    const startPt = computeRopeDescentPoint(
+      geom.ropeTopX,
+      geom.ropeTopY,
+      geom.descentEndX,
+      geom.descentEndY,
+      0,
+      92
+    );
+    const midPt = computeRopeDescentPoint(
+      geom.ropeTopX,
+      geom.ropeTopY,
+      geom.descentEndX,
+      geom.descentEndY,
+      0.5,
+      92
+    );
+    const endPt = computeRopeDescentPoint(
+      geom.ropeTopX,
+      geom.ropeTopY,
+      geom.descentEndX,
+      geom.descentEndY,
+      1,
+      92
+    );
+    expect(midPt.y).toBeGreaterThan(startPt.y);
+    expect(endPt.y).toBeCloseTo(geom.descentEndY, 2);
+    expect(endPt.x).toBeCloseTo(geom.descentEndX, 2);
+
+    // Animator samples crisp 24 FPS rappelling & right-hand rope leaning frames
+    const baseInput = {
+      steppedNowMs: (10 * 1000) / 24,
+      isJumping: false,
+      jumpProgress: 0,
+      jumpTiltDeg: 0,
+      buttonPressVariant: 'double_hand' as const,
+      stompHoldProgress: -1,
+      clickBounceProgress: -1,
+      luckyPerkProgress: -1,
+      stridePhase: 0,
+      rouletteSpeed: 0,
+      outcomeKind: null,
+      outcomeElapsedMs: 0,
+      reducedMotion: false,
+    };
+
+    const descendFrame = sampleMascotAnimFrame({
+      ...baseInput,
+      phase: 'rope_descend',
+      ropeDescentProgress: 0.45,
+      ropeTiltDeg: 2.5,
+    });
+    expect(descendFrame.pose).toBe('press_double_hand');
+
+    const leanOpen = sampleMascotAnimFrame({
+      ...baseInput,
+      phase: 'auction_rope_lean',
+    });
+    const leanWink = sampleMascotAnimFrame({
+      ...baseInput,
+      phase: 'auction_rope_lean',
+      steppedNowMs: (72 * 1000) / 24,
+    });
+    expect(leanOpen.pose).toBe('lean_b');
+    expect(leanWink.pose).toBe('lean_a');
+    expect(leanOpen.bodyRotateDeg).toBeLessThan(0);
   });
 });
 

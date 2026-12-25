@@ -583,6 +583,7 @@ export function DinoRunnerGame({
   progress,
   cosmetics,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -592,6 +593,11 @@ export function DinoRunnerGame({
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [liveScore, setLiveScore] = useState(0);
+  useEffect(() => {
+    if (liveScore > 0) {
+      onReportProgress?.(liveScore);
+    }
+  }, [liveScore, onReportProgress]);
   const [muted, setMuted] = useState(false);
   const [submittingRun, setSubmittingRun] = useState(false);
   const [lastResult, setLastResult] = useState<MiniGameRunResultDTO | null>(null);

@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, Coins, Trophy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Layout';
-import type { MiniGameRunResultDTO } from '../../types';
+import type { MiniGameRunResultDTO, MiniGameRunTelemetry } from '../../types';
 import { getMiniGamePlugin } from './registry';
 
 const EARN_PAGE_BG_URL = '/assets/aistudio/HYOLqJPbYAA85Cl_da0b63d0.jpg';
@@ -70,12 +70,95 @@ export function EarnCoinsPage() {
     [games]
   );
 
+  const activeSessionRef = useRef<{
+    gameId: string;
+    token: string;
+    latestScore: number;
+    latestEventsCount: number;
+    lastSentAtMs: number;
+    lastSentScore: number;
+    timerId: number | null;
+  } | null>(null);
+
+  const stopActiveCheckpointLoop = useCallback(() => {
+    const current = activeSessionRef.current;
+    if (current?.timerId !== null && current?.timerId !== undefined) {
+      window.clearInterval(current.timerId);
+    }
+    activeSessionRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopActiveCheckpointLoop();
+    };
+  }, [stopActiveCheckpointLoop]);
+
+  useEffect(() => {
+    // Switching games stops any previous game's checkpoint heartbeat
+    stopActiveCheckpointLoop();
+  }, [selectedGameId, stopActiveCheckpointLoop]);
+
+  const dispatchCheckpoint = useCallback(() => {
+    const active = activeSessionRef.current;
+    if (!active) return;
+    active.lastSentAtMs = Date.now();
+    active.lastSentScore = active.latestScore;
+    void api
+      .sendMiniGameCheckpoint(active.gameId, active.token, {
+        score: active.latestScore,
+        events_count: active.latestEventsCount,
+      })
+      .catch(() => {
+        // Transient network hiccups shouldn't interrupt active gameplay
+      });
+  }, []);
+
+  const handleReportProgress = useCallback(
+    (score: number, eventsCount?: number) => {
+      const active = activeSessionRef.current;
+      if (!active) return;
+      const safeScore = Number.isFinite(score) && score > 0 ? Math.floor(score) : 0;
+      const safeEvents =
+        eventsCount !== undefined && Number.isFinite(eventsCount) && eventsCount > 0
+          ? Math.floor(eventsCount)
+          : active.latestEventsCount;
+
+      active.latestScore = Math.max(active.latestScore, safeScore);
+      active.latestEventsCount = Math.max(active.latestEventsCount, safeEvents);
+
+      if (active.latestScore > active.lastSentScore && Date.now() - active.lastSentAtMs >= 4500) {
+        dispatchCheckpoint();
+      }
+    },
+    [dispatchCheckpoint]
+  );
+
   const handleStartSession = useCallback(async () => {
     if (!selectedGame) {
       throw new Error('Мини-игра не выбрана.');
     }
+    stopActiveCheckpointLoop();
     try {
-      const session = await api.startMiniGameSession(selectedGame.config.game_id);
+      const gameId = selectedGame.config.game_id;
+      const session = await api.startMiniGameSession(gameId);
+      const intervalMs = Math.max(
+        4000,
+        Math.min(8000, Number(session.checkpoint_interval_ms) || 6000)
+      );
+      const timerId = window.setInterval(() => {
+        dispatchCheckpoint();
+      }, intervalMs);
+
+      activeSessionRef.current = {
+        gameId,
+        token: session.session_token,
+        latestScore: 0,
+        latestEventsCount: 0,
+        lastSentAtMs: Date.now(),
+        lastSentScore: 0,
+        timerId,
+      };
       return session.session_token;
     } catch (err) {
       const message =
@@ -83,17 +166,19 @@ export function EarnCoinsPage() {
       notify(message, 'error');
       throw err;
     }
-  }, [selectedGame, notify]);
+  }, [selectedGame, notify, stopActiveCheckpointLoop, dispatchCheckpoint]);
 
   const handleSubmitRun = useCallback(
     async (payload: {
       session_token: string;
       score: number;
       duration_ms: number;
+      telemetry?: MiniGameRunTelemetry;
     }): Promise<MiniGameRunResultDTO> => {
       if (!selectedGame) {
         throw new Error('Мини-игра не выбрана.');
       }
+      stopActiveCheckpointLoop();
       try {
         const result = await api.submitMiniGameRun(selectedGame.config.game_id, payload);
         updateBalanceLocal(result.coins_balance);
@@ -114,7 +199,7 @@ export function EarnCoinsPage() {
         throw err;
       }
     },
-    [selectedGame, updateBalanceLocal, queryClient, notify]
+    [selectedGame, updateBalanceLocal, queryClient, notify, stopActiveCheckpointLoop]
   );
 
   const activePlugin = selectedGame ? getMiniGamePlugin(selectedGame.config.game_id) : undefined;
@@ -235,6 +320,7 @@ export function EarnCoinsPage() {
                   progress={selectedGame.user_progress}
                   cosmetics={cosmeticsQuery.data}
                   onStartSession={handleStartSession}
+                  onReportProgress={handleReportProgress}
                   onSubmitRun={handleSubmitRun}
                 />
               ) : (

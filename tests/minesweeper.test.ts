@@ -151,6 +151,25 @@ describe('Мини-игра «Дино-Сапёр»', () => {
     const token = sessionRes.body.session_token as string;
     expect(token).toBeTruthy();
 
+    // Simulate realistic 25-second minesweeper game with progressive server checkpoints
+    const nowMs = Date.now();
+    const startedAtMs = nowMs - 25_000;
+    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+      startedAtMs,
+      token
+    );
+    const sessRow = db
+      .prepare('SELECT user_id FROM minigame_sessions WHERE token = ?')
+      .get(token) as { user_id: number };
+    db.prepare(
+      `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
+       VALUES (?, ?, 'minesweeper', ?, ?, ?)`
+    ).run(token, sessRow.user_id, 140, 12, startedAtMs + 10_000);
+    db.prepare(
+      `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
+       VALUES (?, ?, 'minesweeper', ?, ?, ?)`
+    ).run(token, sessRow.user_id, 280, 24, startedAtMs + 20_000);
+
     const runRes = await agent
       .post('/api/v1/minigames/minesweeper/runs')
       .send({ session_token: token, score: 360, duration_ms: 25000 })

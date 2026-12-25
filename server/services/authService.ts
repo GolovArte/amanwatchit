@@ -21,6 +21,7 @@ interface UserRow {
   coins_balance: number;
   is_active: number;
   terms_accepted?: number;
+  news_post_terms_accepted?: number;
   new_year_theme_enabled?: number;
   last_seen_release_id?: string | null;
   can_post_news?: number;
@@ -61,6 +62,7 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     created_at: row.created_at,
     daily_bonus_claimed_today: Boolean(claimed),
     terms_accepted: row.terms_accepted !== 0,
+    news_post_terms_accepted: Boolean(row.news_post_terms_accepted),
     new_year_theme_enabled: row.new_year_theme_enabled !== 0,
     last_seen_release_id: row.last_seen_release_id ?? null,
     can_post_news: row.role === 'admin' || Boolean(row.can_post_news),
@@ -206,8 +208,8 @@ export function registerUser(
 
     const info = db
       .prepare(
-        `INSERT INTO users (username, password_hash, role, coins_balance, is_active, terms_accepted)
-         VALUES (?, ?, ?, 0, 1, 0)`
+        `INSERT INTO users (username, password_hash, role, premium_active, coins_balance, is_active, terms_accepted, news_post_terms_accepted)
+         VALUES (?, ?, ?, 0, 0, 1, 0, 0)`
       )
       .run(cleanUsername, passwordHash, safeRole);
 
@@ -295,6 +297,18 @@ export function acceptUserTerms(db: AppDatabase, userId: number): UserDTO {
     throw new AppError(404, 'Пользователь не найден.');
   }
   db.prepare('UPDATE users SET terms_accepted = 1 WHERE id = ?').run(userId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
+  return toUserDTO(db, updated);
+}
+
+export function acceptNewsPostTerms(db: AppDatabase, userId: number): UserDTO {
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
+    | { id: number }
+    | undefined;
+  if (!existing) {
+    throw new AppError(404, 'Пользователь не найден.');
+  }
+  db.prepare('UPDATE users SET news_post_terms_accepted = 1 WHERE id = ?').run(userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   return toUserDTO(db, updated);
 }
@@ -416,6 +430,9 @@ export function updateUserStatusForAdmin(
       throw new AppError(400, 'Флаг активности премиум-статуса должен быть логическим значением.');
     }
     nextPremiumActive = updates.premium_active;
+  } else if (existing.role !== 'premium' && nextRole === 'premium') {
+    // Newly promoted premium users start with premium privileges OFF until admin explicitly ticks the checkbox
+    nextPremiumActive = false;
   }
 
   let nextCanPostNews = Boolean(existing.can_post_news);

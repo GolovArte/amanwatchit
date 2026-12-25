@@ -5,7 +5,38 @@ import { createApiApp } from '../server/app.ts';
 import { createDatabase, runMigrations, type AppDatabase } from '../server/db/database.ts';
 import type { IgdbClient } from '../server/integrations/igdbClient.ts';
 import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
+import { resetMiniGameRateLimitsForDb } from '../server/services/minigameService.ts';
 import { calculateMiniGameReward } from '../src/types/minigames.ts';
+
+function simulateSessionProgress(
+  db: AppDatabase,
+  token: string,
+  durationMs: number,
+  finalScore: number
+): void {
+  const nowMs = Date.now();
+  const startedAtMs = nowMs - durationMs;
+  db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+    startedAtMs,
+    token
+  );
+  const sess = db
+    .prepare('SELECT user_id, game_id FROM minigame_sessions WHERE token = ?')
+    .get(token) as { user_id: number; game_id: string };
+
+  const stepMs = 6_000;
+  const steps = Math.floor((durationMs - 2_000) / stepMs);
+  for (let i = 1; i <= steps; i++) {
+    const t = startedAtMs + i * stepMs;
+    const progressRatio = (i * stepMs) / durationMs;
+    const cpScore = Math.max(0, Math.min(finalScore, Math.floor(finalScore * progressRatio)));
+    db.prepare(
+      `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(token, sess.user_id, sess.game_id, cpScore, i * 4, t);
+  }
+  resetMiniGameRateLimitsForDb(db);
+}
 
 function createStubTmdbClient(): TmdbClient {
   return {
@@ -125,9 +156,9 @@ describe('Мини-игры и заработок е-баллов', () => {
 
     const initialBalance: number = playerReg.body.coins_balance;
 
-    // 1. List mini-games (10 active games including flappy_dino, solitaire, and dino_memory; archived dino_arkanoid hidden)
+    // 1. List mini-games (11 active games including sector13_match3; archived dino_arkanoid hidden)
     const listRes = await playerAgent.get('/api/v1/minigames').expect(200);
-    expect(listRes.body).toHaveLength(10);
+    expect(listRes.body).toHaveLength(11);
     expect(listRes.body.map((g: { config: { game_id: string } }) => g.config.game_id)).toEqual([
       'dino',
       'stack',
@@ -139,6 +170,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'flappy_dino',
       'solitaire',
       'dino_memory',
+      'sector13_match3',
     ]);
     expect(listRes.body[0].config.game_id).toBe('dino');
     expect(listRes.body[0].config.enabled).toBe(true);
@@ -157,11 +189,8 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    // Backdate started_at_ms by 20s to simulate real play duration
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 20_000,
-      session1.body.session_token
-    );
+    // Backdate started_at_ms by 20s and record checkpoints to simulate real play duration
+    simulateSessionProgress(db, session1.body.session_token, 20_000, 450);
 
     const run1 = await playerAgent
       .post('/api/v1/minigames/dino/runs')
@@ -238,16 +267,14 @@ describe('Мини-игры и заработок е-баллов', () => {
     expect(adminUpdate.body.daily_coins_limit).toBe(12);
     expect(adminUpdate.body.updated_by_username).toBe('ClubAdmin');
 
+    resetMiniGameRateLimitsForDb(db);
     // 8. Next run uses new admin rules and respects remaining daily limit (12 - 4 = 8 remaining)
     const session2 = await playerAgent
       .post('/api/v1/minigames/dino/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 25_000,
-      session2.body.session_token
-    );
+    simulateSessionProgress(db, session2.body.session_token, 25_000, 250);
 
     const run2 = await playerAgent
       .post('/api/v1/minigames/dino/runs')
@@ -273,10 +300,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .expect(201);
 
     // 55s real gameplay in DinoRunnerGame reaches ~2450-2500 pts
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 55_000,
-      highScoreSession.body.session_token
-    );
+    simulateSessionProgress(db, highScoreSession.body.session_token, 55_000, 2500);
 
     const highScoreRun = await playerAgent
       .post('/api/v1/minigames/dino/runs')
@@ -348,6 +372,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       'flappy_dino',
       'solitaire',
       'dino_memory',
+      'sector13_match3',
     ]);
 
     // 2. Plausible 25-floor run over 22 seconds earns 5 coins (default: +1 coin per 5 floors)
@@ -356,10 +381,12 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 22_000,
-      stackSession.body.session_token
-    );
+    simulateSessionProgress(db, stackSession.body.session_token, 22_000, 25);
+
+    const stackDrops = Array.from({ length: 25 }, (_, i) => {
+      const jitter = ((i * 53) % 140) - 70;
+      return 1100 + i * 780 + jitter;
+    });
 
     const stackRun = await playerAgent
       .post('/api/v1/minigames/stack/runs')
@@ -368,6 +395,13 @@ describe('Мини-игры и заработок е-баллов', () => {
         session_token: stackSession.body.session_token,
         score: 25,
         duration_ms: 22_000,
+        telemetry: {
+          kind: 'stack',
+          drop_timestamps_ms: stackDrops,
+          floors_built: 25,
+          perfect_drops: 6,
+          max_combo: 3,
+        },
       })
       .expect(201);
 
@@ -450,10 +484,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 35_000,
-      zumaSession.body.session_token
-    );
+    simulateSessionProgress(db, zumaSession.body.session_token, 35_000, 750);
 
     const zumaRun = await playerAgent
       .post('/api/v1/minigames/zuma/runs')
@@ -462,6 +493,14 @@ describe('Мини-игры и заработок е-баллов', () => {
         session_token: zumaSession.body.session_token,
         score: 750,
         duration_ms: 35_000,
+        telemetry: {
+          kind: 'zuma',
+          shots_fired: 18,
+          matches_cleared: 11,
+          max_combo: 2,
+          waves_cleared: 1,
+          milestone_timestamps_ms: Array.from({ length: 12 }, (_, i) => 2200 + i * 2600),
+        },
       })
       .expect(201);
 
@@ -540,10 +579,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 60_000,
-      tetrisSession.body.session_token
-    );
+    simulateSessionProgress(db, tetrisSession.body.session_token, 60_000, 2400);
 
     const tetrisRun = await playerAgent
       .post('/api/v1/minigames/tetris/runs')
@@ -640,10 +676,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 45_000,
-      subwaySession.body.session_token
-    );
+    simulateSessionProgress(db, subwaySession.body.session_token, 45_000, 1800);
 
     const subwayRun = await playerAgent
       .post('/api/v1/minigames/subway/runs')
@@ -740,10 +773,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 55_000,
-      doomSession.body.session_token
-    );
+    simulateSessionProgress(db, doomSession.body.session_token, 55_000, 2100);
 
     const doomRun = await playerAgent
       .post('/api/v1/minigames/doom/runs')
@@ -840,10 +870,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 22_000,
-      flappySession.body.session_token
-    );
+    simulateSessionProgress(db, flappySession.body.session_token, 22_000, 180);
 
     const flappyRun = await playerAgent
       .post('/api/v1/minigames/flappy_dino/runs')
@@ -882,16 +909,14 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(409);
 
+    resetMiniGameRateLimitsForDb(db);
     // 3. Dino Solitaire: plausible 1250-point run over 45s => 5 coins (default: 1 coin / 250 pts)
     const solitaireSession = await playerAgent
       .post('/api/v1/minigames/solitaire/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 45_000,
-      solitaireSession.body.session_token
-    );
+    simulateSessionProgress(db, solitaireSession.body.session_token, 45_000, 1250);
 
     const solitaireRun = await playerAgent
       .post('/api/v1/minigames/solitaire/runs')
@@ -924,16 +949,14 @@ describe('Мини-игры и заработок е-баллов', () => {
       })
       .expect(400);
 
+    resetMiniGameRateLimitsForDb(db);
     // 3b. Plausible Dino Memory run (score 1750 over 35s -> 7 coins)
     const memorySession = await playerAgent
       .post('/api/v1/minigames/dino_memory/sessions')
       .set('X-Requested-With', 'XMLHttpRequest')
       .expect(201);
 
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      Date.now() - 35_000,
-      memorySession.body.session_token
-    );
+    simulateSessionProgress(db, memorySession.body.session_token, 35_000, 1750);
 
     const memoryRun = await playerAgent
       .post('/api/v1/minigames/dino_memory/runs')

@@ -16,6 +16,7 @@ interface AuthContextValue {
   updateBalanceLocal: (newBalance: number) => void;
   updatePersonalNewYearThemeLocal: (enabled: boolean) => void;
   acceptTerms: () => Promise<void>;
+  acceptNewsPostTerms: () => Promise<void>;
   acknowledgeRelease: (releaseId: string) => Promise<void>;
 }
 
@@ -185,6 +186,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
   }, [queryClient]);
 
+  const acceptNewsPostTerms = useCallback(async () => {
+    const updated = await api.acceptNewsPostTerms();
+    setUser(updated);
+    queryClient.setQueryData<UserDTO | null>(['me'], updated);
+  }, [queryClient]);
+
   const acknowledgeRelease = useCallback(
     async (releaseId: string) => {
       setUser((prev) => (prev ? { ...prev, last_seen_release_id: releaseId } : prev));
@@ -216,6 +223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateBalanceLocal,
       updatePersonalNewYearThemeLocal,
       acceptTerms,
+      acceptNewsPostTerms,
       acknowledgeRelease,
     }),
     [
@@ -231,6 +239,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateBalanceLocal,
       updatePersonalNewYearThemeLocal,
       acceptTerms,
+      acceptNewsPostTerms,
       acknowledgeRelease,
     ]
   );

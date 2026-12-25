@@ -161,7 +161,8 @@ export function AuthPage({ mode }: AuthPageProps) {
               <div className="text-xs leading-relaxed text-[#E5DFD3]">
                 <p className="font-semibold text-[#D4A853] mb-1">Аман-доступ</p>
                 <p>
-                  Право формировать лоты и запускать колесо аукциона.
+                  Право формировать лоты и запускать колесо аукциона. Премиум-привилегии по
+                  умолчанию отключены и активируются администратором.
                 </p>
               </div>
             </div>

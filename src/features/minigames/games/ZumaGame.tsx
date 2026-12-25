@@ -341,6 +341,7 @@ export function ZumaGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -390,6 +391,11 @@ export function ZumaGame({
     gameOverAtMs: 0,
     sessionPromise: null as Promise<string> | null,
     runSubmitted: false,
+    shotsFired: 0,
+    matchesCleared: 0,
+    maxCombo: 0,
+    wavesCleared: 0,
+    milestoneTimestampsMs: [] as number[],
   });
 
   useEffect(() => {
@@ -434,7 +440,18 @@ export function ZumaGame({
   };
 
   const finalizeRun = useCallback(
-    async (finalScore: number, durationMs: number, sessionPromise: Promise<string> | null) => {
+    async (
+      finalScore: number,
+      durationMs: number,
+      sessionPromise: Promise<string> | null,
+      telemetrySnapshot: {
+        shotsFired: number;
+        matchesCleared: number;
+        maxCombo: number;
+        wavesCleared: number;
+        milestoneTimestampsMs: number[];
+      }
+    ) => {
       setSubmittingRun(true);
       setSubmitError(null);
       try {
@@ -443,6 +460,14 @@ export function ZumaGame({
           session_token: token,
           score: finalScore,
           duration_ms: durationMs,
+          telemetry: {
+            kind: 'zuma',
+            shots_fired: telemetrySnapshot.shotsFired,
+            matches_cleared: telemetrySnapshot.matchesCleared,
+            max_combo: telemetrySnapshot.maxCombo,
+            waves_cleared: telemetrySnapshot.wavesCleared,
+            milestone_timestamps_ms: telemetrySnapshot.milestoneTimestampsMs,
+          },
         });
         setLastResult(result);
       } catch (err) {
@@ -485,6 +510,11 @@ export function ZumaGame({
     sim.startedAtMs = performance.now();
     sim.gameOverAtMs = 0;
     sim.runSubmitted = false;
+    sim.shotsFired = 0;
+    sim.matchesCleared = 0;
+    sim.maxCombo = 0;
+    sim.wavesCleared = 0;
+    sim.milestoneTimestampsMs = [];
 
     setupWave(1);
     sim.currentColor = Math.floor(Math.random() * sim.colorCount);
@@ -513,7 +543,13 @@ export function ZumaGame({
     if (!sim.runSubmitted) {
       sim.runSubmitted = true;
       const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-      void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+      void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
+        shotsFired: sim.shotsFired,
+        matchesCleared: sim.matchesCleared,
+        maxCombo: sim.maxCombo,
+        wavesCleared: sim.wavesCleared,
+        milestoneTimestampsMs: [...sim.milestoneTimestampsMs],
+      });
     }
   }, [finalizeRun]);
 
@@ -545,6 +581,7 @@ export function ZumaGame({
       vx: cos * SHOT_SPEED,
       vy: sin * SHOT_SPEED,
     });
+    sim.shotsFired += 1;
 
     sim.recoil = 7;
     sim.currentColor = sim.nextColor;
@@ -681,7 +718,15 @@ export function ZumaGame({
 
       const gained = count * 10 * nextCombo;
       sim.score += gained;
+      sim.matchesCleared += 1;
+      if (nextCombo > sim.maxCombo) {
+        sim.maxCombo = nextCombo;
+      }
+      if (sim.milestoneTimestampsMs.length < 500) {
+        sim.milestoneTimestampsMs.push(Math.max(0, Math.round(performance.now() - sim.startedAtMs)));
+      }
       setLiveScore(sim.score);
+      onReportProgress?.(sim.score, sim.matchesCleared + sim.wavesCleared);
 
       sim.callouts.push({
         text: nextCombo >= 2 ? `КОМБО ×${nextCombo}  +${gained}` : `+${gained}`,
@@ -883,7 +928,14 @@ export function ZumaGame({
           if (sim.spawnRemaining === 0 && sim.marbles.length === 0) {
             const waveBonus = 150;
             sim.score += waveBonus;
+            sim.wavesCleared += 1;
+            if (sim.milestoneTimestampsMs.length < 500) {
+              sim.milestoneTimestampsMs.push(
+                Math.max(0, Math.round(performance.now() - sim.startedAtMs))
+              );
+            }
             setLiveScore(sim.score);
+            onReportProgress?.(sim.score, sim.matchesCleared + sim.wavesCleared);
             sim.callouts.push({
               text: `ВОЛНА ${sim.wave} ПРОЙДЕНА · +${waveBonus}`,
               x: TURRET_X,
@@ -907,7 +959,13 @@ export function ZumaGame({
             if (!sim.runSubmitted) {
               sim.runSubmitted = true;
               const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-              void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+              void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
+                shotsFired: sim.shotsFired,
+                matchesCleared: sim.matchesCleared,
+                maxCombo: sim.maxCombo,
+                wavesCleared: sim.wavesCleared,
+                milestoneTimestampsMs: [...sim.milestoneTimestampsMs],
+              });
             }
           }
         }

@@ -50,6 +50,7 @@ export interface UserDTO {
   created_at: string;
   daily_bonus_claimed_today?: boolean;
   terms_accepted?: boolean;
+  news_post_terms_accepted?: boolean;
   new_year_theme_enabled?: boolean;
   last_seen_release_id?: string | null;
   can_post_news?: boolean;

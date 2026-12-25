@@ -235,6 +235,7 @@ export function FlappyDinoGame({
   progress,
   cosmetics,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -242,6 +243,11 @@ export function FlappyDinoGame({
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [score, setScore] = useState(0);
+  useEffect(() => {
+    if (score > 0) {
+      onReportProgress?.(score);
+    }
+  }, [score, onReportProgress]);
   const [gatesPassed, setGatesPassed] = useState(0);
   const [ambersCollected, setAmbersCollected] = useState(0);
   const [muted, setMuted] = useState(false);

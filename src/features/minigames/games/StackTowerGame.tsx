@@ -370,6 +370,7 @@ export function StackTowerGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -401,6 +402,9 @@ export function StackTowerGame({
     callouts: [] as FloatingCallout[],
     score: 0,
     combo: 0,
+    perfectDrops: 0,
+    maxCombo: 0,
+    dropTimestampsMs: [] as number[],
     cameraY: 0,
     targetCameraY: 0,
     cameraZoom: 1,
@@ -430,7 +434,16 @@ export function StackTowerGame({
   };
 
   const finalizeRun = useCallback(
-    async (finalScore: number, durationMs: number, sessionPromise: Promise<string> | null) => {
+    async (
+      finalScore: number,
+      durationMs: number,
+      sessionPromise: Promise<string> | null,
+      telemetrySnapshot: {
+        dropTimestampsMs: number[];
+        perfectDrops: number;
+        maxCombo: number;
+      }
+    ) => {
       setSubmittingRun(true);
       setSubmitError(null);
       try {
@@ -439,6 +452,13 @@ export function StackTowerGame({
           session_token: token,
           score: finalScore,
           duration_ms: durationMs,
+          telemetry: {
+            kind: 'stack',
+            drop_timestamps_ms: telemetrySnapshot.dropTimestampsMs,
+            floors_built: finalScore,
+            perfect_drops: telemetrySnapshot.perfectDrops,
+            max_combo: telemetrySnapshot.maxCombo,
+          },
         });
         setLastResult(result);
       } catch (err) {
@@ -466,6 +486,9 @@ export function StackTowerGame({
     sim.callouts = [];
     sim.score = 0;
     sim.combo = 0;
+    sim.perfectDrops = 0;
+    sim.maxCombo = 0;
+    sim.dropTimestampsMs = [];
     sim.cameraY = 0;
     sim.targetCameraY = 0;
     sim.cameraZoom = 1;
@@ -514,6 +537,10 @@ export function StackTowerGame({
       // Exact snap — perfect alignment!
       const nextCombo = sim.combo + 1;
       sim.combo = nextCombo;
+      sim.perfectDrops += 1;
+      if (nextCombo > sim.maxCombo) {
+        sim.maxCombo = nextCombo;
+      }
       setPerfectCombo(nextCombo);
 
       let nextX = prev.x;
@@ -612,7 +639,11 @@ export function StackTowerGame({
         if (!sim.runSubmitted) {
           sim.runSubmitted = true;
           const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-          void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+          void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
+            dropTimestampsMs: [...sim.dropTimestampsMs],
+            perfectDrops: sim.perfectDrops,
+            maxCombo: sim.maxCombo,
+          });
         }
         return;
       }
@@ -658,11 +689,13 @@ export function StackTowerGame({
     if (placedSlab) {
       sim.slabs.push(placedSlab);
       sim.score = placedSlab.level;
+      sim.dropTimestampsMs.push(Math.max(0, Math.round(performance.now() - sim.startedAtMs)));
       setLiveScore(sim.score);
+      onReportProgress?.(sim.score, sim.dropTimestampsMs.length);
       sim.targetCameraY = Math.max(0, (sim.score - 2) * SLAB_H);
       sim.active = spawnActiveSlab(placedSlab);
     }
-  }, [startNewRun, finalizeRun]);
+  }, [startNewRun, finalizeRun, onReportProgress]);
 
   // Keyboard controls
   useEffect(() => {

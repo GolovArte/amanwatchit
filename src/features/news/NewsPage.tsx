@@ -47,6 +47,7 @@ import {
   type NewsFeedScale,
 } from './newsFeedUtils';
 import { NewsGifVideo } from './NewsGifVideo';
+import { NewsPostAgreementModal } from './NewsPostAgreementModal';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
@@ -582,7 +583,7 @@ function NewsEditorForm({
 }
 
 export function NewsPage() {
-  const { user } = useAuth();
+  const { user, acceptNewsPostTerms } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const prefersReducedMotion = useReducedMotion();
@@ -605,7 +606,39 @@ export function NewsPage() {
   };
 
   const [composerOpen, setComposerOpen] = useState(false);
+  const [agreementModalOpen, setAgreementModalOpen] = useState(false);
+  const [agreementSubmitting, setAgreementSubmitting] = useState(false);
+  const [agreementError, setAgreementError] = useState<string | null>(null);
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
+
+  const handleRequestOpenComposer = () => {
+    if (user && !user.news_post_terms_accepted) {
+      setAgreementError(null);
+      setAgreementModalOpen(true);
+      return;
+    }
+    setEditingPostId(null);
+    setFeedTab('posts');
+    setComposerOpen(true);
+  };
+
+  const handleAcceptNewsAgreement = async () => {
+    if (agreementSubmitting) return;
+    setAgreementError(null);
+    setAgreementSubmitting(true);
+    try {
+      await acceptNewsPostTerms();
+      setAgreementModalOpen(false);
+      setEditingPostId(null);
+      setFeedTab('posts');
+      setComposerOpen(true);
+      notify('Клятва автора заверена! Добро пожаловать в хронику.', 'success');
+    } catch {
+      setAgreementError('Не удалось сохранить согласие. Попробуйте ещё раз.');
+    } finally {
+      setAgreementSubmitting(false);
+    }
+  };
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [lightbox, setLightbox] = useState<{
     images: string[];
@@ -1152,11 +1185,7 @@ export function NewsPage() {
             {canPublish && !composerOpen && (
               <button
                 type="button"
-                onClick={() => {
-                  setEditingPostId(null);
-                  setFeedTab('posts');
-                  setComposerOpen(true);
-                }}
+                onClick={handleRequestOpenComposer}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
@@ -1354,7 +1383,7 @@ export function NewsPage() {
                 <div className="pt-2">
                   <button
                     type="button"
-                    onClick={() => setComposerOpen(true)}
+                    onClick={handleRequestOpenComposer}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -1771,6 +1800,14 @@ export function NewsPage() {
           </div>
         </div>
       )}
+
+      <NewsPostAgreementModal
+        isOpen={agreementModalOpen}
+        isSubmitting={agreementSubmitting}
+        error={agreementError}
+        onAccept={() => void handleAcceptNewsAgreement()}
+        onClose={() => setAgreementModalOpen(false)}
+      />
 
       {feedTab === 'posts' &&
         !lightbox &&

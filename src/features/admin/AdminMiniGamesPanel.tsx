@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gamepad2, Save } from 'lucide-react';
+import { Gamepad2, RefreshCw, Save, ShieldAlert, Trash2, Trophy, UserX } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import type { MiniGameConfigDTO } from '../../types';
@@ -23,6 +23,16 @@ function toDraft(cfg: MiniGameConfigDTO): MiniGameDraft {
     max_coins_per_run: String(cfg.max_coins_per_run),
     daily_coins_limit: String(cfg.daily_coins_limit),
   };
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0 мс';
+  if (ms < 1000) return `${Math.round(ms)} мс`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)} с`;
+  const m = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${m}м ${rem}с`;
 }
 
 function MiniGameRewardCard({
@@ -243,9 +253,37 @@ export function AdminMiniGamesPanel() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
+  const [moderationGameId, setModerationGameId] = useState<string>('stack');
+  const [eventsGameFilter, setEventsGameFilter] = useState<string>('');
+  const [pendingDeleteUserId, setPendingDeleteUserId] = useState<number | null>(null);
+  const [pendingDeleteRunId, setPendingDeleteRunId] = useState<number | null>(null);
+
   const adminMinigamesQuery = useQuery({
     queryKey: ['admin-minigames'],
     queryFn: api.listAdminMiniGames,
+  });
+
+  const games = adminMinigamesQuery.data ?? [];
+
+  useEffect(() => {
+    if (games.length > 0 && !games.some((g) => g.game_id === moderationGameId)) {
+      setModerationGameId(games[0].game_id);
+    }
+  }, [games, moderationGameId]);
+
+  const runsQuery = useQuery({
+    queryKey: ['admin-minigame-runs', moderationGameId],
+    queryFn: () => api.listAdminMiniGameRuns(moderationGameId, 50),
+    enabled: Boolean(moderationGameId),
+  });
+
+  const securityEventsQuery = useQuery({
+    queryKey: ['admin-minigame-security-events', eventsGameFilter],
+    queryFn: () =>
+      api.listAdminMiniGameSecurityEvents({
+        gameId: eventsGameFilter || undefined,
+        limit: 100,
+      }),
   });
 
   const updateMutation = useMutation({
@@ -276,6 +314,37 @@ export function AdminMiniGamesPanel() {
     },
   });
 
+  const deleteRunMutation = useMutation({
+    mutationFn: ({ gameId, runId }: { gameId: string; runId: number }) =>
+      api.deleteAdminMiniGameRun(gameId, runId),
+    onSuccess: () => {
+      setPendingDeleteRunId(null);
+      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', moderationGameId] });
+      queryClient.invalidateQueries({ queryKey: ['minigames'] });
+      notify('Забег удалён, таблица рекордов пересчитана.', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить забег.', 'error');
+    },
+  });
+
+  const deleteUserRunsMutation = useMutation({
+    mutationFn: ({ gameId, userId }: { gameId: string; userId: number }) =>
+      api.deleteAdminMiniGameUserRuns(gameId, userId),
+    onSuccess: (res) => {
+      setPendingDeleteUserId(null);
+      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', moderationGameId] });
+      queryClient.invalidateQueries({ queryKey: ['minigames'] });
+      notify(`Удалено забегов игрока: ${res.deleted_count}. Рекорды пересчитаны.`, 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось удалить забеги пользователя.',
+        'error'
+      );
+    },
+  });
+
   if (adminMinigamesQuery.isLoading) {
     return (
       <div className="rounded-xl border border-white/[0.08] bg-[#141419] p-8 text-center text-sm text-[#9A968E]">
@@ -292,41 +361,340 @@ export function AdminMiniGamesPanel() {
     );
   }
 
-  const games = adminMinigamesQuery.data ?? [];
+  const securityEvents = securityEventsQuery.data ?? [];
+  const runsData = runsQuery.data;
 
   return (
-    <section
-      aria-label="Награды за мини-игры"
-      className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden divide-y divide-white/[0.06]"
-    >
-      <div className="px-4 py-2.5 bg-[#0F0F14] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Gamepad2 className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
-            Награды за мини-игры
-          </h2>
+    <div className="space-y-6">
+      {/* 1. Reward settings */}
+      <section
+        aria-label="Награды за мини-игры"
+        className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden divide-y divide-white/[0.06]"
+      >
+        <div className="px-4 py-2.5 bg-[#0F0F14] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Gamepad2 className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+              Награды за мини-игры
+            </h2>
+          </div>
+          <span className="text-[11px] text-[#9A968E]">
+            Вступают в силу мгновенно для новых забегов
+          </span>
         </div>
-        <span className="text-[11px] text-[#9A968E]">
-          Вступают в силу мгновенно для новых забегов
-        </span>
-      </div>
 
-      {games.length === 0 ? (
-        <div className="px-4 py-6 text-center text-xs text-[#9A968E]">
-          Зарегистрированных мини-игр пока нет.
+        {games.length === 0 ? (
+          <div className="px-4 py-6 text-center text-xs text-[#9A968E]">
+            Зарегистрированных мини-игр пока нет.
+          </div>
+        ) : (
+          games.map((cfg) => (
+            <MiniGameRewardCard
+              key={cfg.game_id}
+              config={cfg}
+              isSaving={
+                updateMutation.isPending && updateMutation.variables?.gameId === cfg.game_id
+              }
+              onSave={(gameId, updates) => updateMutation.mutate({ gameId, updates })}
+            />
+          ))
+        )}
+      </section>
+
+      {/* 2. Leaderboard & Run Moderation */}
+      <section
+        aria-label="Модерация рекордов и забегов"
+        className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden"
+      >
+        <div className="px-4 py-2.5 bg-[#0F0F14] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+              Модерация рекордов и забегов
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Выберите мини-игру для модерации"
+              value={moderationGameId}
+              onChange={(e) => {
+                setModerationGameId(e.target.value);
+                setPendingDeleteRunId(null);
+                setPendingDeleteUserId(null);
+              }}
+              className="h-7 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            >
+              {games.map((g) => (
+                <option key={g.game_id} value={g.game_id}>
+                  {g.title} ({g.game_id})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => runsQuery.refetch()}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-white/12 text-[11px] text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${runsQuery.isFetching ? 'animate-spin' : ''}`} />
+              <span>Обновить</span>
+            </button>
+          </div>
         </div>
-      ) : (
-        games.map((cfg) => (
-          <MiniGameRewardCard
-            key={cfg.game_id}
-            config={cfg}
-            isSaving={
-              updateMutation.isPending && updateMutation.variables?.gameId === cfg.game_id
-            }
-            onSave={(gameId, updates) => updateMutation.mutate({ gameId, updates })}
-          />
-        ))
-      )}
-    </section>
+
+        <div className="p-4 space-y-4">
+          {runsQuery.isLoading ? (
+            <p className="text-xs text-[#9A968E] text-center py-4">Загружаем забеги...</p>
+          ) : !runsData ? (
+            <p className="text-xs text-[#FCA5A5] text-center py-4">Не удалось загрузить забеги.</p>
+          ) : (
+            <>
+              {/* Current Top-10 Leaderboard with per-user wipe */}
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                  Текущие лидеры ({runsData.leaderboard.length})
+                </h3>
+                {runsData.leaderboard.length === 0 ? (
+                  <p className="text-xs text-[#6E6A63]">В этой игре пока нет рекордов.</p>
+                ) : (
+                  <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06] bg-[#0F0F14]">
+                    {runsData.leaderboard.map((entry, idx) => (
+                      <div
+                        key={entry.user_id}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono text-[#D4A853] w-5">#{idx + 1}</span>
+                          <span className="font-medium text-[#F5F3EE] truncate">
+                            {entry.username}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#6E6A63]">
+                            id:{entry.user_id}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
+                            {entry.best_score.toLocaleString('ru-RU')}
+                          </span>
+                          {pendingDeleteUserId === entry.user_id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deleteUserRunsMutation.isPending}
+                                onClick={() =>
+                                  deleteUserRunsMutation.mutate({
+                                    gameId: moderationGameId,
+                                    userId: entry.user_id,
+                                  })
+                                }
+                                className="h-6 px-2 rounded bg-[#EF4444] text-white text-[11px] font-medium hover:bg-[#DC2626] cursor-pointer"
+                              >
+                                Подтвердить
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteUserId(null)}
+                                className="h-6 px-2 rounded border border-white/12 text-[11px] text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                              >
+                                Отмена
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteUserId(entry.user_id)}
+                              className="inline-flex items-center gap-1 h-6 px-2 rounded border border-[#EF4444]/30 text-[11px] text-[#FCA5A5] hover:bg-[#EF4444]/15 transition-colors cursor-pointer"
+                            >
+                              <UserX className="w-3 h-3" />
+                              <span>Сбросить игрока</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Top / Individual Runs list */}
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
+                  Топ-50 забегов в игре
+                </h3>
+                {runsData.runs.length === 0 ? (
+                  <p className="text-xs text-[#6E6A63]">Забегов пока нет.</p>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-white/[0.06] bg-[#0F0F14]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-white/[0.06] text-[10px] uppercase text-[#9A968E]">
+                        <tr>
+                          <th className="px-3 py-2">ID</th>
+                          <th className="px-3 py-2">Игрок</th>
+                          <th className="px-3 py-2 text-right">Счёт</th>
+                          <th className="px-3 py-2 text-right">Время</th>
+                          <th className="px-3 py-2 text-right">Награда</th>
+                          <th className="px-3 py-2">Дата</th>
+                          <th className="px-3 py-2 text-right">Действие</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.05]">
+                        {runsData.runs.map((run) => (
+                          <tr key={run.id} className="hover:bg-white/[0.02]">
+                            <td className="px-3 py-1.5 font-mono text-[#6E6A63]">#{run.id}</td>
+                            <td className="px-3 py-1.5 text-[#F5F3EE] font-medium">
+                              {run.username}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#D4A853] tabular-nums">
+                              {run.score.toLocaleString('ru-RU')}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono text-[#9A968E] tabular-nums">
+                              {formatDurationMs(run.duration_ms)}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono text-[#9A968E] tabular-nums">
+                              +{run.coins_awarded} Е
+                            </td>
+                            <td className="px-3 py-1.5 text-[#9A968E] whitespace-nowrap">
+                              {new Date(`${run.created_at}Z`).toLocaleString('ru-RU')}
+                            </td>
+                            <td className="px-3 py-1.5 text-right whitespace-nowrap">
+                              {pendingDeleteRunId === run.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={deleteRunMutation.isPending}
+                                    onClick={() =>
+                                      deleteRunMutation.mutate({
+                                        gameId: moderationGameId,
+                                        runId: run.id,
+                                      })
+                                    }
+                                    className="h-6 px-2 rounded bg-[#EF4444] text-white text-[11px] font-medium hover:bg-[#DC2626] cursor-pointer"
+                                  >
+                                    Удалить
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingDeleteRunId(null)}
+                                    className="h-6 px-2 rounded border border-white/12 text-[11px] text-[#9A968E] cursor-pointer"
+                                  >
+                                    Нет
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteRunId(run.id)}
+                                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-white/10 text-[11px] text-[#9A968E] hover:border-[#EF4444]/40 hover:text-[#FCA5A5] transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Удалить</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Anti-Cheat Security Events Log */}
+      <section
+        aria-label="Журнал античита мини-игр"
+        className="rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden"
+      >
+        <div className="px-4 py-2.5 bg-[#0F0F14] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F5F3EE]">
+              Журнал античита ({securityEvents.length})
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Фильтр журнала античита по игре"
+              value={eventsGameFilter}
+              onChange={(e) => setEventsGameFilter(e.target.value)}
+              className="h-7 px-2.5 rounded-lg bg-[#0B0B0E] border border-white/12 text-xs text-[#F5F3EE] focus:border-[#D4A853] focus:outline-none"
+            >
+              <option value="">Все игры</option>
+              {games.map((g) => (
+                <option key={g.game_id} value={g.game_id}>
+                  {g.title} ({g.game_id})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => securityEventsQuery.refetch()}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-white/12 text-[11px] text-[#9A968E] hover:text-[#F5F3EE] transition-colors cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${securityEventsQuery.isFetching ? 'animate-spin' : ''}`}
+              />
+              <span>Обновить</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4">
+          {securityEventsQuery.isLoading ? (
+            <p className="text-xs text-[#9A968E] text-center py-4">Загружаем журнал событий...</p>
+          ) : securityEvents.length === 0 ? (
+            <p className="text-xs text-[#6E6A63] text-center py-4">
+              Отклонённых античитом попыток пока нет.
+            </p>
+          ) : (
+            <div className="overflow-x-auto max-h-96 overflow-y-auto rounded-lg border border-white/[0.06] bg-[#0F0F14]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-[#0F0F14] border-b border-white/[0.06] text-[10px] uppercase text-[#9A968E]">
+                  <tr>
+                    <th className="px-3 py-2">Время</th>
+                    <th className="px-3 py-2">Игрок</th>
+                    <th className="px-3 py-2">Игра</th>
+                    <th className="px-3 py-2 text-right">Счёт</th>
+                    <th className="px-3 py-2 text-right">Длит.</th>
+                    <th className="px-3 py-2">Причина</th>
+                    <th className="px-3 py-2">IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.05]">
+                  {securityEvents.map((ev) => (
+                    <tr key={ev.id} className="hover:bg-white/[0.02]">
+                      <td className="px-3 py-1.5 text-[#9A968E] whitespace-nowrap">
+                        {new Date(`${ev.created_at}Z`).toLocaleString('ru-RU')}
+                      </td>
+                      <td className="px-3 py-1.5 text-[#F5F3EE] font-medium whitespace-nowrap">
+                        {ev.username}{' '}
+                        <span className="font-mono text-[10px] text-[#6E6A63]">#{ev.user_id}</span>
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[#D4A853]">{ev.game_id}</td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[#F5F3EE]">
+                        {ev.score.toLocaleString('ru-RU')}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[#9A968E]">
+                        {formatDurationMs(ev.elapsed_ms)}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-[#FCA5A5]">
+                        {ev.reason}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-[#6E6A63] whitespace-nowrap">
+                        {ev.ip || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }

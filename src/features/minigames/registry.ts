@@ -2,6 +2,7 @@ import type React from 'react';
 import type {
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
+  MiniGameRunTelemetry,
   MiniGameUserProgressDTO,
   UserMiniGameCosmeticsDTO,
 } from '../../types';
@@ -15,6 +16,7 @@ import { MinesweeperGame } from './games/MinesweeperGame';
 import { FlappyDinoGame } from './games/FlappyDinoGame';
 import { DinoSolitaireGame } from './games/DinoSolitaireGame';
 import { DinoMemoryGame } from './games/DinoMemoryGame';
+import { Sector13Match3Game } from './games/Sector13Match3Game';
 // Archived: preserved in files for easy restoration (also remove `archived: true` in src/types/minigames.ts)
 // import { DinoArkanoidGame } from './games/DinoArkanoidGame';
 
@@ -23,10 +25,12 @@ export interface MiniGameComponentProps {
   progress: MiniGameUserProgressDTO;
   cosmetics?: UserMiniGameCosmeticsDTO;
   onStartSession: () => Promise<string>;
+  onReportProgress?: (score: number, eventsCount?: number) => void;
   onSubmitRun: (payload: {
     session_token: string;
     score: number;
     duration_ms: number;
+    telemetry?: MiniGameRunTelemetry;
   }) => Promise<MiniGameRunResultDTO>;
 }
 
@@ -83,6 +87,10 @@ export const MINI_GAME_REGISTRY: Record<string, MiniGamePlugin> = {
   dino_memory: {
     id: 'dino_memory',
     component: DinoMemoryGame,
+  },
+  sector13_match3: {
+    id: 'sector13_match3',
+    component: Sector13Match3Game,
   },
   // Archived (keep file intact for easy restore):
   // dino_arkanoid: {

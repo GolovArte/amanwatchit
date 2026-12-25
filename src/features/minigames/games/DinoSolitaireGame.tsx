@@ -79,9 +79,15 @@ export function DinoSolitaireGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const [game, setGame] = useState<SolitaireGameState>(() => createInitialGame());
+  useEffect(() => {
+    if (game.score > 0) {
+      onReportProgress?.(game.score, game.moves);
+    }
+  }, [game.score, game.moves, onReportProgress]);
   const [phase, setPhase] = useState<SolitairePhase>('READY');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [selected, setSelected] = useState<PileLocation | null>(null);

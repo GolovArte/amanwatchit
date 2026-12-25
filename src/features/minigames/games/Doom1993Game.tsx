@@ -251,6 +251,7 @@ export function Doom1993Game({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -283,6 +284,11 @@ export function Doom1993Game({
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [hudScore, setHudScore] = useState(0);
+  useEffect(() => {
+    if (hudScore > 0) {
+      onReportProgress?.(hudScore);
+    }
+  }, [hudScore, onReportProgress]);
   const [hudKills, setHudKills] = useState(0);
   const [hudLevel, setHudLevel] = useState('E1M1');
   const [hudWeapon, setHudWeapon] = useState<WeaponId>(2);

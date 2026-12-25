@@ -49,10 +49,11 @@ export function runMigrations(db: AppDatabase): void {
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'premium', 'admin')),
-      premium_active INTEGER NOT NULL DEFAULT 1,
+      premium_active INTEGER NOT NULL DEFAULT 0,
       coins_balance INTEGER NOT NULL DEFAULT 0 CHECK (coins_balance >= 0),
       is_active INTEGER NOT NULL DEFAULT 1,
       terms_accepted INTEGER NOT NULL DEFAULT 1,
+      news_post_terms_accepted INTEGER NOT NULL DEFAULT 0,
       new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
       last_seen_release_id TEXT,
       can_post_news INTEGER NOT NULL DEFAULT 0,
@@ -377,12 +378,44 @@ export function runMigrations(db: AppDatabase): void {
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       game_id TEXT NOT NULL,
+      session_seed TEXT,
       started_at TEXT NOT NULL DEFAULT (datetime('now')),
       started_at_ms INTEGER NOT NULL,
-      completed_at TEXT
+      completed_at TEXT,
+      invalidated_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_minigame_sessions_user_game
       ON minigame_sessions(user_id, game_id);
+
+    CREATE TABLE IF NOT EXISTS minigame_session_checkpoints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_token TEXT NOT NULL REFERENCES minigame_sessions(token) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id TEXT NOT NULL,
+      score INTEGER NOT NULL CHECK (score >= 0),
+      events_count INTEGER NOT NULL DEFAULT 0 CHECK (events_count >= 0),
+      received_at_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_minigame_checkpoints_session_time
+      ON minigame_session_checkpoints(session_token, received_at_ms ASC);
+
+    CREATE TABLE IF NOT EXISTS minigame_security_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      game_id TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      elapsed_ms INTEGER NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL,
+      ip TEXT NOT NULL DEFAULT '',
+      created_at_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_minigame_security_user_time
+      ON minigame_security_events(user_id, created_at_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_minigame_security_time
+      ON minigame_security_events(created_at_ms DESC);
 
     CREATE TABLE IF NOT EXISTS minigame_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -398,6 +431,20 @@ export function runMigrations(db: AppDatabase): void {
       ON minigame_runs(user_id, game_id, played_date);
     CREATE INDEX IF NOT EXISTS idx_minigame_runs_game_score
       ON minigame_runs(game_id, score DESC);
+
+    CREATE TABLE IF NOT EXISTS sector13_match3_progress (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      unlocked_gate INTEGER NOT NULL DEFAULT 1 CHECK (unlocked_gate >= 1 AND unlocked_gate <= 8),
+      gates_json TEXT NOT NULL DEFAULT '{}',
+      totem_levels_json TEXT NOT NULL DEFAULT '{}',
+      equipped_totems_json TEXT NOT NULL DEFAULT '["po_kong"]',
+      bonus_levels_json TEXT NOT NULL DEFAULT '{}',
+      total_stars_earned INTEGER NOT NULL DEFAULT 0 CHECK (total_stars_earned >= 0),
+      stars_spent INTEGER NOT NULL DEFAULT 0 CHECK (stars_spent >= 0),
+      endless_best_wave INTEGER NOT NULL DEFAULT 0 CHECK (endless_best_wave >= 0),
+      endless_best_score INTEGER NOT NULL DEFAULT 0 CHECK (endless_best_score >= 0),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
 
     CREATE TABLE IF NOT EXISTS shop_items (
       id TEXT PRIMARY KEY,
@@ -744,6 +791,9 @@ export function runMigrations(db: AppDatabase): void {
     db.exec(
       'ALTER TABLE users ADD COLUMN passive_bonus_require_prev_day_visit INTEGER NOT NULL DEFAULT 1'
     );
+  }
+  if (!userCols.some((c) => c.name === 'news_post_terms_accepted')) {
+    db.exec('ALTER TABLE users ADD COLUMN news_post_terms_accepted INTEGER NOT NULL DEFAULT 0');
   }
 
   // News feed posts & server-stored raster image attachments
@@ -1653,6 +1703,17 @@ export function runMigrations(db: AppDatabase): void {
     .all() as Array<{ name: string }>;
   if (!rpgInventoryCols.some((c) => c.name === 'companion_npc_id')) {
     db.exec('ALTER TABLE idle_rpg_inventory ADD COLUMN companion_npc_id TEXT');
+  }
+
+  // Idempotent column migrations for minigame anti-cheat session tracking
+  const minigameSessionCols = db
+    .prepare('PRAGMA table_info(minigame_sessions)')
+    .all() as Array<{ name: string }>;
+  if (!minigameSessionCols.some((c) => c.name === 'session_seed')) {
+    db.exec('ALTER TABLE minigame_sessions ADD COLUMN session_seed TEXT');
+  }
+  if (!minigameSessionCols.some((c) => c.name === 'invalidated_at')) {
+    db.exec('ALTER TABLE minigame_sessions ADD COLUMN invalidated_at TEXT');
   }
 
   // Idempotent migration relaxing den_wall_placements.y_percent CHECK for multi-segment walls

@@ -44,8 +44,14 @@ import type {
   LuckyBetStatsDTO,
   MangaDexSearchResultDTO,
   MarkNewsViewsResponseDTO,
+  AdminMiniGameDeleteResultDTO,
+  AdminMiniGameRunsResponseDTO,
+  MiniGameCheckpointPayload,
+  MiniGameCheckpointResponseDTO,
   MiniGameConfigDTO,
   MiniGameRunResultDTO,
+  MiniGameRunTelemetry,
+  MiniGameSecurityEventDTO,
   MiniGameSessionStartDTO,
   MiniGameSummaryDTO,
   NewsImageUploadResponseDTO,
@@ -59,6 +65,9 @@ import type {
   RpgBackstoryId,
   RpgHeroGender,
   RpgStarterClassId,
+  Sector13BonusId,
+  Sector13CampaignStateDTO,
+  Sector13TotemId,
   ShopAnnouncementDTO,
   ShopCraftExecuteResponseDTO,
   ShopCraftIngredientInput,
@@ -231,6 +240,10 @@ export const api = {
 
   async acceptTerms(): Promise<void> {
     await requestJson<UserDTO>('/me/accept-terms', { method: 'POST' });
+  },
+
+  acceptNewsPostTerms(): Promise<UserDTO> {
+    return requestJson<UserDTO>('/me/accept-news-terms', { method: 'POST' });
   },
 
   acknowledgeRelease(releaseId: string): Promise<UserDTO> {
@@ -881,13 +894,75 @@ export const api = {
     });
   },
 
+  sendMiniGameCheckpoint(
+    gameId: string,
+    sessionToken: string,
+    payload: MiniGameCheckpointPayload
+  ): Promise<MiniGameCheckpointResponseDTO> {
+    return requestJson<MiniGameCheckpointResponseDTO>(
+      `/minigames/${encodeURIComponent(gameId)}/sessions/${encodeURIComponent(sessionToken)}/checkpoint`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+
   submitMiniGameRun(
     gameId: string,
-    payload: { session_token: string; score: number; duration_ms: number }
+    payload: {
+      session_token: string;
+      score: number;
+      duration_ms: number;
+      telemetry?: MiniGameRunTelemetry;
+    }
   ): Promise<MiniGameRunResultDTO> {
     return requestJson<MiniGameRunResultDTO>(`/minigames/${encodeURIComponent(gameId)}/runs`, {
       method: 'POST',
       body: payload,
+    });
+  },
+
+  getSector13Campaign(): Promise<Sector13CampaignStateDTO> {
+    return requestJson<Sector13CampaignStateDTO>('/minigames/sector13/campaign');
+  },
+
+  recordSector13GateResult(payload: {
+    gate_id: number;
+    victory: boolean;
+    stars: number;
+    score: number;
+  }): Promise<Sector13CampaignStateDTO> {
+    return requestJson<Sector13CampaignStateDTO>('/minigames/sector13/gate-result', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  recordSector13EndlessResult(payload: {
+    wave: number;
+    score: number;
+  }): Promise<Sector13CampaignStateDTO> {
+    return requestJson<Sector13CampaignStateDTO>('/minigames/sector13/endless-result', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  upgradeSector13Item(payload: {
+    kind: 'totem' | 'bonus';
+    id: Sector13TotemId | Sector13BonusId;
+  }): Promise<Sector13CampaignStateDTO> {
+    return requestJson<Sector13CampaignStateDTO>('/minigames/sector13/upgrade', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  equipSector13Totems(totem_ids: Sector13TotemId[]): Promise<Sector13CampaignStateDTO> {
+    return requestJson<Sector13CampaignStateDTO>('/minigames/sector13/equip-totems', {
+      method: 'PUT',
+      body: { totem_ids },
     });
   },
 
@@ -910,6 +985,42 @@ export const api = {
       method: 'PATCH',
       body: updates,
     });
+  },
+
+  listAdminMiniGameSecurityEvents(options?: {
+    gameId?: string;
+    limit?: number;
+  }): Promise<MiniGameSecurityEventDTO[]> {
+    const params = new URLSearchParams();
+    if (options?.gameId) params.set('game_id', options.gameId);
+    if (options?.limit) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    return requestJson<MiniGameSecurityEventDTO[]>(
+      `/admin/minigames/security-events${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  listAdminMiniGameRuns(gameId: string, limit = 50): Promise<AdminMiniGameRunsResponseDTO> {
+    return requestJson<AdminMiniGameRunsResponseDTO>(
+      `/admin/minigames/${encodeURIComponent(gameId)}/runs?limit=${encodeURIComponent(String(limit))}`
+    );
+  },
+
+  deleteAdminMiniGameRun(gameId: string, runId: number): Promise<AdminMiniGameDeleteResultDTO> {
+    return requestJson<AdminMiniGameDeleteResultDTO>(
+      `/admin/minigames/${encodeURIComponent(gameId)}/runs/${encodeURIComponent(String(runId))}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  deleteAdminMiniGameUserRuns(
+    gameId: string,
+    userId: number
+  ): Promise<AdminMiniGameDeleteResultDTO> {
+    return requestJson<AdminMiniGameDeleteResultDTO>(
+      `/admin/minigames/${encodeURIComponent(gameId)}/users/${encodeURIComponent(String(userId))}`,
+      { method: 'DELETE' }
+    );
   },
 
   getWatchedRewardStatus(): Promise<WatchedReviewRewardProgressDTO> {

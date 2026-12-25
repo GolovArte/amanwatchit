@@ -441,7 +441,19 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
     !activeSpinResult;
 
   return (
-    <div id="auctions" className="space-y-10">
+    <div
+      id="auctions"
+      data-auction-overlay-open={
+        isWheelModalOpen ||
+        isBlackHoleActive ||
+        isClapperboardActive ||
+        isSnezhokDragActive ||
+        Boolean(shatterOrigin)
+          ? 'true'
+          : undefined
+      }
+      className="space-y-10"
+    >
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
         <div>
@@ -954,7 +966,10 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
               </div>
 
               {/* Action Bar right next to lot fields */}
-              <div className="pt-2 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 sm:gap-4 min-w-0">
+              <div
+                data-mascot-anchor="auction-action-bar"
+                className="pt-2 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 sm:gap-4 min-w-0"
+              >
                 <p className="text-xs text-[#9A968E] min-w-0">
                   {canManageAuction
                     ? 'Все изменения лотов сохраняются автоматически, грязнульки.'
@@ -1012,6 +1027,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
 
                     <button
                       type="button"
+                      data-mascot-anchor="auction-launch-btn"
                       disabled={!canLaunchTemplate}
                       onClick={(event) => {
                         if (!template) return;

@@ -641,6 +641,7 @@ export function SubwayDinoGame({
   progress,
   cosmetics,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -664,6 +665,11 @@ export function SubwayDinoGame({
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [hudScore, setHudScore] = useState(0);
+  useEffect(() => {
+    if (hudScore > 0) {
+      onReportProgress?.(hudScore);
+    }
+  }, [hudScore, onReportProgress]);
   const [hudCoins, setHudCoins] = useState(0);
   const [hudPowerups, setHudPowerups] = useState<{
     shield: number;

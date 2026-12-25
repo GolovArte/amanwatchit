@@ -53,10 +53,15 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
       .expect(201);
 
     const premiumAgent = request.agent(app);
-    await premiumAgent
+    const premReg = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'prem_auc', password: 'password123' })
       .expect(201);
+    expect(premReg.body.premium_active).toBe(false);
+    await adminAgent
+      .patch(`/api/v1/admin/users/${premReg.body.id}`)
+      .send({ premium_active: true })
+      .expect(200);
 
     const regularAgent = request.agent(app);
     await regularAgent

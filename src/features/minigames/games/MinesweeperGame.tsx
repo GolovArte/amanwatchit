@@ -71,6 +71,7 @@ export function MinesweeperGame({
   config,
   progress,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
@@ -94,6 +95,11 @@ export function MinesweeperGame({
     createEmptyBoard(difficulty.rows, difficulty.cols)
   );
   const [score, setScore] = useState<number>(0);
+  useEffect(() => {
+    if (score > 0) {
+      onReportProgress?.(score);
+    }
+  }, [score, onReportProgress]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(() => readMinesweeperMuted());
   const [boardShake, setBoardShake] = useState<boolean>(false);
