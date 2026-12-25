@@ -3,6 +3,8 @@ import type {
   AdminOnlineUserDTO,
   AdminUserVisitRowDTO,
   AdminVisitStatsDTO,
+  OnlinePresenceDTO,
+  OnlinePresenceUserDTO,
 } from '../../src/types/index.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { getTodayDateKey } from './coinService.ts';
@@ -249,6 +251,64 @@ export function getAdminVisitStats(
     daily_series: dailySeries,
     online_users: onlineUsers,
     users: allUserRows,
+    generated_at: new Date(nowMs).toISOString(),
+  };
+}
+
+export function getOnlinePresence(
+  db: AppDatabase,
+  realtimeHub: RealtimeHub,
+  nowMs = Date.now()
+): OnlinePresenceDTO {
+  const users = db
+    .prepare(
+      `SELECT id, username, role, last_seen_at
+       FROM users
+       WHERE is_active = 1
+       ORDER BY LOWER(username) ASC, id ASC`
+    )
+    .all() as Array<{
+    id: number;
+    username: string;
+    role: 'user' | 'premium' | 'admin';
+    last_seen_at: string | null;
+  }>;
+
+  const sseSummary = realtimeHub.getOnlineSummary();
+  const sseByUser = new Map(sseSummary.authenticatedUsers.map((entry) => [entry.userId, entry]));
+
+  const onlineUsers: OnlinePresenceUserDTO[] = [];
+
+  for (const u of users) {
+    const sse = sseByUser.get(u.id);
+    const lastSeenMs = parseSqliteUtcMs(u.last_seen_at);
+    const isLiveSse = Boolean(sse && sse.connectionsCount > 0);
+    const isRecentlyActive =
+      lastSeenMs !== null && nowMs - lastSeenMs >= 0 && nowMs - lastSeenMs <= RECENT_ONLINE_WINDOW_MS;
+    if (!isLiveSse && !isRecentlyActive) continue;
+
+    onlineUsers.push({
+      user_id: u.id,
+      username: u.username,
+      role: u.role,
+      is_live_sse: isLiveSse,
+      connections_count: sse?.connectionsCount ?? 0,
+      last_seen_at: u.last_seen_at,
+    });
+  }
+
+  onlineUsers.sort((a, b) => {
+    if (a.is_live_sse !== b.is_live_sse) return a.is_live_sse ? -1 : 1;
+    const am = parseSqliteUtcMs(a.last_seen_at) ?? 0;
+    const bm = parseSqliteUtcMs(b.last_seen_at) ?? 0;
+    if (bm !== am) return bm - am;
+    return a.username.localeCompare(b.username, 'ru', { sensitivity: 'base' });
+  });
+
+  return {
+    online_count: onlineUsers.length,
+    online_connections: sseSummary.authenticatedConnections,
+    online_users: onlineUsers,
     generated_at: new Date(nowMs).toISOString(),
   };
 }

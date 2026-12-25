@@ -235,7 +235,7 @@ export function Layout() {
           <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
             {user ? (
               <>
-                {user.role === 'admin' && <AdminOnlineBadge />}
+                <AdminOnlineBadge isAdmin={user.role === 'admin'} />
                 <Link
                   to="/den#profile"
                   className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"

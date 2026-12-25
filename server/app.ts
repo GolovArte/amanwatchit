@@ -66,6 +66,7 @@ import {
   markNewsPostsViewed,
   saveRemoteNewsImage,
   saveUploadedNewsImage,
+  setNewsPostCollapsed,
   toggleNewsPostCommentLike,
   toggleNewsPostLike,
   updateNewsPost,
@@ -245,7 +246,11 @@ import {
   publishShopAnnouncement,
 } from './services/notificationService.ts';
 import { RealtimeHub } from './services/realtimeHub.ts';
-import { getAdminVisitStats, recordUserActivity } from './services/visitStatsService.ts';
+import {
+  getAdminVisitStats,
+  getOnlinePresence,
+  recordUserActivity,
+} from './services/visitStatsService.ts';
 import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
 
 export interface AuthenticatedRequest extends Request {
@@ -1399,6 +1404,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const days =
         typeof rawDays === 'string' && rawDays.trim() !== '' ? Number(rawDays) : 14;
       res.json(getAdminVisitStats(db, realtimeHub, days));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/online-presence', requireAuth, (_req, res, next) => {
+    try {
+      res.json(getOnlinePresence(db, realtimeHub));
     } catch (err) {
       next(err);
     }
@@ -2781,6 +2794,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       }
     }
   );
+
+  router.put('/news/:postId/collapsed', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+      res.json(setNewsPostCollapsed(db, req.currentUser!.id, postId, req.body?.collapsed));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/news/:postId/comments', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {

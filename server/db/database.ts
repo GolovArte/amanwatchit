@@ -801,6 +801,15 @@ export function runMigrations(db: AppDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_news_post_views_user
       ON news_post_views(user_id);
 
+    CREATE TABLE IF NOT EXISTS news_post_collapsed (
+      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      collapsed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (post_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_post_collapsed_user
+      ON news_post_collapsed(user_id);
+
     CREATE TABLE IF NOT EXISTS news_post_comments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,

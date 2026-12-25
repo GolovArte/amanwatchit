@@ -55,6 +55,7 @@ interface NewsPostRow {
   image_urls_json: string;
   censored_image_urls_json?: string;
   is_pinned: number;
+  collapsed_by_me?: number;
   likes_count: number;
   liked_by_me: number;
   comments_count: number;
@@ -263,6 +264,7 @@ function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPo
     image_urls: imageUrls,
     censored_image_urls: censoredImageUrls,
     is_pinned: Boolean(row.is_pinned),
+    collapsed_by_me: Boolean(row.is_pinned && row.collapsed_by_me),
     likes_count: Number(row.likes_count) || 0,
     liked_by_me: Boolean(row.liked_by_me),
     comments_count: Number(row.comments_count) || 0,
@@ -315,12 +317,18 @@ function getNewsPostRowById(
                   SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
                 ) THEN 1
                 ELSE 0
-              END AS liked_by_me
+              END AS liked_by_me,
+              CASE
+                WHEN ? IS NOT NULL AND p.is_pinned = 1 AND EXISTS(
+                  SELECT 1 FROM news_post_collapsed pc WHERE pc.post_id = p.id AND pc.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS collapsed_by_me
        FROM news_posts p
        INNER JOIN users u ON u.id = p.author_id
        WHERE p.id = ?`
     )
-    .get(viewerUserId, viewerUserId, postId) as NewsPostRow | undefined;
+    .get(viewerUserId, viewerUserId, viewerUserId, viewerUserId, postId) as NewsPostRow | undefined;
 }
 
 function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): string[] {
@@ -535,13 +543,19 @@ export function listNewsPosts(
                   SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
                 ) THEN 1
                 ELSE 0
-              END AS liked_by_me
+              END AS liked_by_me,
+              CASE
+                WHEN ? IS NOT NULL AND p.is_pinned = 1 AND EXISTS(
+                  SELECT 1 FROM news_post_collapsed pc WHERE pc.post_id = p.id AND pc.user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS collapsed_by_me
        FROM news_posts p
        INNER JOIN users u ON u.id = p.author_id
        ORDER BY p.is_pinned DESC, p.id DESC
        LIMIT ?`
     )
-    .all(viewerUserId, viewerUserId, safeLimit) as NewsPostRow[];
+    .all(viewerUserId, viewerUserId, viewerUserId, viewerUserId, safeLimit) as NewsPostRow[];
 
   const viewersByPost = loadViewerUsernamesByPostIds(
     db,
@@ -774,6 +788,42 @@ export function toggleNewsPostLike(
   });
 
   return tx.immediate();
+}
+
+export function setNewsPostCollapsed(
+  db: AppDatabase,
+  userId: number,
+  postId: number,
+  collapsed: unknown
+): { post_id: number; collapsed: boolean } {
+  if (typeof collapsed !== 'boolean') {
+    throw new AppError(400, 'Поле collapsed должно быть логическим значением.');
+  }
+
+  const postRow = db
+    .prepare('SELECT id, is_pinned FROM news_posts WHERE id = ?')
+    .get(postId) as { id: number; is_pinned: number } | undefined;
+
+  if (!postRow) {
+    throw new AppError(404, 'Новость не найдена.');
+  }
+  if (postRow.is_pinned !== 1) {
+    throw new AppError(400, 'Сворачивать можно только закреплённые публикации.');
+  }
+
+  if (collapsed) {
+    db.prepare(
+      `INSERT OR IGNORE INTO news_post_collapsed (post_id, user_id)
+       VALUES (?, ?)`
+    ).run(postId, userId);
+  } else {
+    db.prepare('DELETE FROM news_post_collapsed WHERE post_id = ? AND user_id = ?').run(
+      postId,
+      userId
+    );
+  }
+
+  return { post_id: postId, collapsed };
 }
 
 export function getUnreadNewsStatus(db: AppDatabase, userId: number): NewsUnreadStatusDTO {

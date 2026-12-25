@@ -24,7 +24,7 @@ function formatShortRelativeTime(raw: string | null | undefined, nowMs: number):
   return 'ранее';
 }
 
-export function AdminOnlineBadge() {
+export function AdminOnlineBadge({ isAdmin = false }: { isAdmin?: boolean }) {
   const location = useLocation();
   const containerRef = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState(false);
@@ -33,8 +33,8 @@ export function AdminOnlineBadge() {
   const isOpen = hovered || pinned;
 
   const statsQuery = useQuery({
-    queryKey: ['admin-visit-stats', 14],
-    queryFn: () => api.getAdminVisitStats(14),
+    queryKey: ['online-presence'],
+    queryFn: () => api.getOnlinePresence(),
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
     staleTime: 10_000,
@@ -129,7 +129,6 @@ export function AdminOnlineBadge() {
               {data && (
                 <span className="text-[10px] font-mono tabular-nums text-[#9A968E]">
                   вкл.: {data.online_connections}
-                  {data.guest_connections > 0 ? ` · г.: ${data.guest_connections}` : ''}
                 </span>
               )}
             </div>
@@ -172,17 +171,19 @@ export function AdminOnlineBadge() {
               </ul>
             )}
 
-            <Link
-              to="/admin"
-              onClick={() => {
-                setPinned(false);
-                setHovered(false);
-              }}
-              className="flex items-center justify-between pt-2 border-t border-white/[0.08] text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors"
-            >
-              <span>Посещения и онлайн</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
+            {isAdmin && (
+              <Link
+                to="/admin"
+                onClick={() => {
+                  setPinned(false);
+                  setHovered(false);
+                }}
+                className="flex items-center justify-between pt-2 border-t border-white/[0.08] text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] transition-colors"
+              >
+                <span>Посещения и онлайн</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            )}
           </div>
         </div>
       )}

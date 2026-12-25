@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'motion/react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Heart,
@@ -39,11 +41,13 @@ interface NewsPostTimelineCardProps {
   isConfirmingDelete: boolean;
   isUpdating: boolean;
   isDeleting: boolean;
+  isTogglingCollapse?: boolean;
   hasUnreadCommentNotif?: boolean;
   forceOpenComments?: boolean;
   onCommentsOpened?: (postId: number) => void;
   onToggleLike: (postId: number) => void;
   onTogglePin: (post: NewsPostDTO) => void;
+  onToggleCollapse?: (post: NewsPostDTO) => void;
   onStartEdit: (post: NewsPostDTO) => void;
   onRequestDelete: (postId: number) => void;
   onCancelDelete: () => void;
@@ -434,11 +438,13 @@ export function NewsPostTimelineCard({
   isConfirmingDelete,
   isUpdating,
   isDeleting,
+  isTogglingCollapse = false,
   hasUnreadCommentNotif = false,
   forceOpenComments = false,
   onCommentsOpened,
   onToggleLike,
   onTogglePin,
+  onToggleCollapse,
   onStartEdit,
   onRequestDelete,
   onCancelDelete,
@@ -483,7 +489,12 @@ export function NewsPostTimelineCard({
 
   const isCompact = scale === 'compact';
   const isMedium = scale === 'medium';
+  const isCollapsed = Boolean(post.is_pinned && post.collapsed_by_me);
   const shouldClampBody = isCompact && !bodyExpanded && post.body.length > 220;
+  const collapsedPreview =
+    post.title.trim() ||
+    post.body.trim().split('\n')[0]?.trim() ||
+    (post.image_urls.length > 0 ? `Медиа: ${post.image_urls.length} шт.` : 'Закреплённая публикация');
 
   useEffect(() => {
     if (forceOpenComments) {
@@ -536,8 +547,10 @@ export function NewsPostTimelineCard({
       <div className={`relative z-10 ${containerPaddingClass}`}>
         {/* Header metadata (nickname + date & time) + actions */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] ${
-            isCompact ? 'pb-1' : 'pb-1.5'
+          className={`flex flex-wrap items-center justify-between gap-2 ${
+            isCollapsed
+              ? ''
+              : `border-b border-white/[0.07] ${isCompact ? 'pb-1' : 'pb-1.5'}`
           }`}
         >
           <div
@@ -583,8 +596,29 @@ export function NewsPostTimelineCard({
             )}
           </div>
 
-          {(canEdit || canDelete || isAdmin) && (
+          {(post.is_pinned || canEdit || canDelete || isAdmin) && (
             <div className="flex items-center gap-0.5 shrink-0">
+              {post.is_pinned && onToggleCollapse && (
+                <button
+                  type="button"
+                  disabled={isTogglingCollapse}
+                  onClick={() => onToggleCollapse(post)}
+                  aria-expanded={!isCollapsed}
+                  title={isCollapsed ? 'Развернуть закреплённый пост' : 'Свернуть закреплённый пост'}
+                  aria-label={
+                    isCollapsed ? 'Развернуть закреплённый пост' : 'Свернуть закреплённый пост'
+                  }
+                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium text-[#D4A853] hover:text-[#E5BC6B] hover:bg-[#D4A853]/12 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  {isCollapsed ? (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{isCollapsed ? 'Развернуть' : 'Свернуть'}</span>
+                </button>
+              )}
+
               {isAdmin && (
                 <button
                   type="button"
@@ -649,8 +683,22 @@ export function NewsPostTimelineCard({
           )}
         </div>
 
-        {/* Post Title */}
-        {post.title && <h2 className={titleClass}>{post.title}</h2>}
+        {isCollapsed ? (
+          <button
+            type="button"
+            disabled={isTogglingCollapse}
+            onClick={() => onToggleCollapse?.(post)}
+            className="w-full text-left flex items-center justify-between gap-2 pt-0.5 text-xs sm:text-sm text-[#D4D0C8] hover:text-[#F5F3EE] transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <span className="font-medium truncate">{collapsedPreview}</span>
+            <span className="text-[11px] text-[#9A968E] shrink-0">
+              {post.comments_count > 0 ? `комм.: ${post.comments_count}` : 'нажмите, чтобы открыть'}
+            </span>
+          </button>
+        ) : (
+          <>
+            {/* Post Title */}
+            {post.title && <h2 className={titleClass}>{post.title}</h2>}
 
         {/* Post Body */}
         {post.body && (
@@ -819,8 +867,10 @@ export function NewsPostTimelineCard({
           </div>
         </div>
 
-        {/* Collapsible text-only comments section */}
-        {commentsOpen && <NewsPostComments postId={post.id} />}
+            {/* Collapsible text-only comments section */}
+            {commentsOpen && <NewsPostComments postId={post.id} />}
+          </>
+        )}
       </div>
     </article>
   );

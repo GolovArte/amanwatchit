@@ -7,6 +7,7 @@ import type {
   AdminShopGrantResponseDTO,
   AdminShopItemDTO,
   AdminVisitStatsDTO,
+  OnlinePresenceDTO,
   AuctionDTO,
   AuctionType,
   CalendarEventDTO,
@@ -80,6 +81,7 @@ import type {
   TitleRequestDTO,
   TmdbSearchResultDTO,
   ToggleNewsCommentLikeResponseDTO,
+  ToggleNewsCollapsedResponseDTO,
   ToggleNewsLikeResponseDTO,
   TradePartnerDTO,
   UserDTO,
@@ -776,6 +778,10 @@ export const api = {
 
   getAdminVisitStats(days = 14): Promise<AdminVisitStatsDTO> {
     return requestJson<AdminVisitStatsDTO>(`/admin/visit-stats?days=${encodeURIComponent(String(days))}`);
+  },
+
+  getOnlinePresence(): Promise<OnlinePresenceDTO> {
+    return requestJson<OnlinePresenceDTO>('/online-presence');
   },
 
   updateAdminUser(
@@ -1777,6 +1783,16 @@ export const api = {
   toggleNewsPostLike(postId: number): Promise<ToggleNewsLikeResponseDTO> {
     return requestJson<ToggleNewsLikeResponseDTO>(`/news/${postId}/like`, {
       method: 'POST',
+    });
+  },
+
+  setNewsPostCollapsed(
+    postId: number,
+    collapsed: boolean
+  ): Promise<ToggleNewsCollapsedResponseDTO> {
+    return requestJson<ToggleNewsCollapsedResponseDTO>(`/news/${postId}/collapsed`, {
+      method: 'PUT',
+      body: { collapsed },
     });
   },
 

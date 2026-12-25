@@ -9,6 +9,7 @@ import {
   useSpring,
 } from 'motion/react';
 import {
+  ArrowDown,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -905,6 +906,37 @@ export function NewsPage() {
       notify(err instanceof ApiError ? err.detail : 'Не удалось обновить лайк.', 'error'),
   });
 
+  const collapseMutation = useMutation({
+    mutationFn: ({ postId, collapsed }: { postId: number; collapsed: boolean }) =>
+      api.setNewsPostCollapsed(postId, collapsed),
+    onMutate: async ({ postId, collapsed }) => {
+      await queryClient.cancelQueries({ queryKey: ['news-posts', postsLimit] });
+      const previous = queryClient.getQueryData<NewsPostDTO[]>(['news-posts', postsLimit]);
+      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
+        prev ? prev.map((p) => (p.id === postId ? { ...p, collapsed_by_me: collapsed } : p)) : prev
+      );
+      return { previous };
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(['news-posts', postsLimit], context.previous);
+      }
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить состояние поста.',
+        'error'
+      );
+    },
+    onSuccess: (res) => {
+      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
+        prev
+          ? prev.map((p) =>
+              p.id === res.post_id ? { ...p, collapsed_by_me: res.collapsed } : p
+            )
+          : prev
+      );
+    },
+  });
+
   const returnToLotsMutation = useMutation({
     mutationFn: ({ titleId, category }: { titleId: number; category: TitleCategory }) =>
       api.returnWinnerToLots(titleId, category),
@@ -983,6 +1015,50 @@ export function NewsPage() {
     () => buildNewsFeedSegments(pinnedPosts, regularPosts, sessionUnreadPostIds),
     [pinnedPosts, regularPosts, sessionUnreadPostIds]
   );
+
+  const unreadDividerInfo = useMemo(() => {
+    const dividerIndex = feedSegments.findIndex((seg) => seg.type === 'unread-divider');
+    if (dividerIndex < 0) return null;
+    const seg = feedSegments[dividerIndex];
+    let firstReadPostId: number | null = null;
+    for (let i = dividerIndex + 1; i < feedSegments.length; i += 1) {
+      const next = feedSegments[i];
+      if (next.type === 'posts' && next.entries.length > 0) {
+        firstReadPostId = next.entries[0].post.id;
+        break;
+      }
+    }
+    return {
+      unreadCount: seg.type === 'unread-divider' ? seg.unreadCount : 0,
+      firstReadPostId,
+    };
+  }, [feedSegments]);
+
+  const lastReadTargetPostId = useMemo(() => {
+    if (unreadDividerInfo?.firstReadPostId) {
+      return unreadDividerInfo.firstReadPostId;
+    }
+    if (!user) return null;
+    const firstReadRegular = regularPosts.find((entry) =>
+      entry.post.viewer_usernames.includes(user.username)
+    );
+    return firstReadRegular?.post.id ?? null;
+  }, [unreadDividerInfo, regularPosts, user]);
+
+  const handleScrollToLastRead = useCallback(() => {
+    const targetEl = unreadDividerInfo
+      ? document.getElementById('news-unread-divider')
+      : lastReadTargetPostId !== null
+        ? document.getElementById(`news-post-${lastReadTargetPostId}`)
+        : null;
+    if (!targetEl) return;
+    const headerOffset = 88;
+    const top = Math.max(0, targetEl.getBoundingClientRect().top + window.scrollY - headerOffset);
+    window.scrollTo({
+      top,
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+  }, [unreadDividerInfo, lastReadTargetPostId, prefersReducedMotion]);
 
   const winnerChapters = useMemo<WinnerTimelineChapter[]>(() => {
     const sorted = [...indexedWinners].sort((a, b) => b.date.getTime() - a.date.getTime());
@@ -1318,10 +1394,11 @@ export function NewsPage() {
                 if (segment.type === 'unread-divider') {
                   return (
                     <div
+                      id="news-unread-divider"
                       key={segment.key}
                       role="separator"
                       aria-label="Новые посты выше, ранее просмотренные ниже"
-                      className="flex items-center gap-3 py-2 select-none"
+                      className="scroll-mt-24 flex items-center gap-3 py-2 select-none"
                     >
                       <div className="h-[1.5px] flex-1 bg-gradient-to-r from-transparent via-[#D4A853]/75 to-[#D4A853]/75" />
                       <div className="flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
@@ -1395,6 +1472,10 @@ export function NewsPage() {
                           isConfirmingDelete={confirmDeleteId === post.id}
                           isUpdating={updateMutation.isPending}
                           isDeleting={deleteMutation.isPending}
+                          isTogglingCollapse={
+                            collapseMutation.isPending &&
+                            collapseMutation.variables?.postId === post.id
+                          }
                           hasUnreadCommentNotif={unreadCommentPostIds.has(post.id)}
                           forceOpenComments={autoOpenedPostId === post.id}
                           onCommentsOpened={(targetPostId) => {
@@ -1407,6 +1488,12 @@ export function NewsPage() {
                             updateMutation.mutate({
                               postId: target.id,
                               payload: { is_pinned: !target.is_pinned },
+                            })
+                          }
+                          onToggleCollapse={(target) =>
+                            collapseMutation.mutate({
+                              postId: target.id,
+                              collapsed: !target.collapsed_by_me,
                             })
                           }
                           onStartEdit={(target) => {
@@ -1684,6 +1771,37 @@ export function NewsPage() {
           </div>
         </div>
       )}
+
+      {feedTab === 'posts' &&
+        !lightbox &&
+        !selectedWinnerEntry &&
+        (unreadDividerInfo !== null || lastReadTargetPostId !== null) && (
+          <button
+            type="button"
+            onClick={handleScrollToLastRead}
+            title={
+              unreadDividerInfo
+                ? `К последнему прочитанному посту (новых: ${unreadDividerInfo.unreadCount})`
+                : 'К последнему прочитанному посту'
+            }
+            aria-label="Перейти к последнему прочитанному посту"
+            className={`fixed bottom-6 right-5 z-[38] inline-flex items-center justify-center w-11 h-11 rounded-full border backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.55)] transition-colors duration-150 cursor-pointer ${
+              unreadDividerInfo
+                ? 'border-[#D4A853]/70 bg-[#141419]/85 text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E]'
+                : 'border-white/15 bg-[#141419]/75 text-[#E6E1D6] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
+            }`}
+          >
+            <ArrowDown className="w-5 h-5" />
+            {unreadDividerInfo && unreadDividerInfo.unreadCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#D4A853] text-[#0B0B0E] font-mono text-[10px] font-bold tabular-nums flex items-center justify-center shadow-md"
+              >
+                {unreadDividerInfo.unreadCount > 99 ? '99+' : unreadDividerInfo.unreadCount}
+              </span>
+            )}
+          </button>
+        )}
 
       {/* Interactive Snezhok Mascot on the News Feed */}
       <SnezhokNewsMascotStage

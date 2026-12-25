@@ -958,6 +958,22 @@ export interface AdminVisitStatsDTO {
   generated_at: string;
 }
 
+export interface OnlinePresenceUserDTO {
+  user_id: number;
+  username: string;
+  role: UserRole;
+  is_live_sse: boolean;
+  connections_count: number;
+  last_seen_at: string | null;
+}
+
+export interface OnlinePresenceDTO {
+  online_count: number;
+  online_connections: number;
+  online_users: OnlinePresenceUserDTO[];
+  generated_at: string;
+}
+
 export interface ShopAnnouncementDTO {
   id: number;
   message: string;
@@ -1010,6 +1026,7 @@ export interface NewsPostDTO {
   image_urls: string[];
   censored_image_urls?: string[];
   is_pinned: boolean;
+  collapsed_by_me?: boolean;
   likes_count: number;
   liked_by_me: boolean;
   comments_count: number;
@@ -1069,6 +1086,11 @@ export interface ToggleNewsLikeResponseDTO {
   liked: boolean;
   likes_count: number;
   coins_awarded: number;
+}
+
+export interface ToggleNewsCollapsedResponseDTO {
+  post_id: number;
+  collapsed: boolean;
 }
 
 export interface NewsImageUploadResponseDTO {
