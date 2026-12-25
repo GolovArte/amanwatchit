@@ -414,8 +414,12 @@ export function FlappyDinoGame({
           duration_ms: durationMs,
         });
         setLastResult(result);
-      } catch {
-        setSubmitError('Не удалось сохранить результат. Попробуйте ещё раз.');
+      } catch (err) {
+        setSubmitError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Не удалось сохранить результат. Попробуйте ещё раз.'
+        );
       } finally {
         setIsSubmitting(false);
       }
@@ -447,7 +451,6 @@ export function FlappyDinoGame({
     if (currentPhase === 'READY') {
       phaseRef.current = 'PLAYING';
       setPhase('PLAYING');
-      startedAtRef.current = performance.now();
       const s = simRef.current;
       s.pillars = [];
       spawnPillar(CANVAS_W + 110);

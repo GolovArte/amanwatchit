@@ -359,8 +359,12 @@ export function DinoMemoryGame({
           duration_ms: durationMs,
         });
         setRunResult(result);
-      } catch {
-        setSubmitError('Не удалось сохранить результат. Попробуйте сыграть ещё раз.');
+      } catch (err) {
+        setSubmitError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Не удалось сохранить результат. Попробуйте сыграть ещё раз.'
+        );
       } finally {
         setIsSubmitting(false);
       }

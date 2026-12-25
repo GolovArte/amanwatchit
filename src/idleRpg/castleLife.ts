@@ -328,11 +328,15 @@ export const SNEZHOK_ROOM_COMMENT_AUDIO_URLS: Readonly<
     '/assets/audio/castle_snezhok/room_castle_map_room_03.ogg',
   ],
   castle_observatory: [
-    null,
+    '/assets/audio/castle_snezhok/room_castle_observatory_01.ogg',
     '/assets/audio/castle_snezhok/room_castle_observatory_02.ogg',
     '/assets/audio/castle_snezhok/room_castle_observatory_03.ogg',
   ],
-  castle_command_room: [null, null, null],
+  castle_command_room: [
+    '/assets/audio/castle_snezhok/room_castle_command_room_01.ogg',
+    '/assets/audio/castle_snezhok/room_castle_command_room_02.ogg',
+    '/assets/audio/castle_snezhok/room_castle_command_room_03.ogg',
+  ],
 };
 
 export function getSnezhokRoomCommentAudioUrl(

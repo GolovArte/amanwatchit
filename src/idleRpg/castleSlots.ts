@@ -196,19 +196,47 @@ export const SNEZHOK_SLOTS_QUIP_AUDIO_URLS: Readonly<
     '/assets/audio/castle_snezhok/slots_jackpot_01.ogg',
     '/assets/audio/castle_snezhok/slots_jackpot_02.ogg',
     '/assets/audio/castle_snezhok/slots_jackpot_03.ogg',
-    null,
+    '/assets/audio/castle_snezhok/slots_jackpot_04.ogg',
   ],
   big_win: [
     '/assets/audio/castle_snezhok/slots_big_win_01.ogg',
     '/assets/audio/castle_snezhok/slots_big_win_02.ogg',
     '/assets/audio/castle_snezhok/slots_big_win_03.ogg',
+    '/assets/audio/castle_snezhok/slots_big_win_04.ogg',
+  ],
+  win: [
+    '/assets/audio/castle_snezhok/slots_win_01.ogg',
+    '/assets/audio/castle_snezhok/slots_win_02.ogg',
+    '/assets/audio/castle_snezhok/slots_win_03.ogg',
+    '/assets/audio/castle_snezhok/slots_win_04.ogg',
+  ],
+  small_win: [
+    '/assets/audio/castle_snezhok/slots_small_win_01.ogg',
+    '/assets/audio/castle_snezhok/slots_small_win_02.ogg',
+    '/assets/audio/castle_snezhok/slots_small_win_03.ogg',
+    '/assets/audio/castle_snezhok/slots_small_win_04.ogg',
+  ],
+  skull_curse: [
+    '/assets/audio/castle_snezhok/slots_skull_curse_01.ogg',
+    '/assets/audio/castle_snezhok/slots_skull_curse_02.ogg',
+    '/assets/audio/castle_snezhok/slots_skull_curse_03.ogg',
+    '/assets/audio/castle_snezhok/slots_skull_curse_04.ogg',
+    '/assets/audio/castle_snezhok/slots_skull_curse_05.ogg',
+  ],
+  lose: [
+    '/assets/audio/castle_snezhok/slots_lose_01.ogg',
+    '/assets/audio/castle_snezhok/slots_lose_02.ogg',
+    '/assets/audio/castle_snezhok/slots_lose_03.ogg',
+    '/assets/audio/castle_snezhok/slots_lose_04.ogg',
+    '/assets/audio/castle_snezhok/slots_lose_05.ogg',
+  ],
+  tease: [
+    '/assets/audio/castle_snezhok/slots_tease_01.ogg',
+    null,
+    null,
+    null,
     null,
   ],
-  win: [null, null, null, null],
-  small_win: [null, null, null, null],
-  skull_curse: [null, null, null, null, null],
-  lose: [null, null, null, null, null],
-  tease: [null, null, null, null, null],
 };
 
 export function getSnezhokSlotsQuipAudioUrl(

@@ -251,7 +251,10 @@ export function MinesweeperGame({
         sessionTokenRef.current = token;
         return token;
       })
-      .catch(() => null);
+      .catch(() => {
+        sessionPromiseRef.current = null;
+        return null;
+      });
     sessionPromiseRef.current = promise;
     return promise;
   }, [onStartSession]);

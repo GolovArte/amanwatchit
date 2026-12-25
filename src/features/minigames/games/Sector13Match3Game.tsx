@@ -309,6 +309,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   const canvasHandleRef = useRef<Sector13BoardCanvasHandle | null>(null);
   const runEpochRef = useRef<number>(0);
   const sessionTokenRef = useRef<string | null>(null);
+  const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const runStartedAtRef = useRef<number>(0);
   const runSubmittedRef = useRef<boolean>(false);
   const lastInteractionAtRef = useRef<number>(Date.now());
@@ -424,15 +425,25 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       let rewardResult: MiniGameRunResultDTO | null = null;
       let rewardError: string | null = null;
 
-      if (sessionTokenRef.current && finalScore > 0) {
+      if (finalScore > 0 && config.enabled) {
         try {
-          rewardResult = await onSubmitRun({
-            session_token: sessionTokenRef.current,
-            score: finalScore,
-            duration_ms: durationMs,
-          });
+          let token = sessionTokenRef.current;
+          if (!token && sessionPromiseRef.current) {
+            token = await sessionPromiseRef.current;
+          }
+          if (!token) {
+            rewardError = 'Игровая сессия не была открыта. Попробуйте запустить врата заново.';
+          } else {
+            rewardResult = await onSubmitRun({
+              session_token: token,
+              score: finalScore,
+              duration_ms: durationMs,
+            });
+          }
         } catch (err) {
-          rewardError = err instanceof Error ? err.message : 'Не удалось начислить е-баллы за забег.';
+          rewardError = err instanceof Error && err.message
+            ? err.message
+            : 'Не удалось начислить е-баллы за забег.';
         }
       }
 
@@ -485,18 +496,20 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         setScreen('SUMMARY');
       }
     },
-    [onSubmitRun]
+    [config.enabled, onSubmitRun]
   );
 
   // Start actual gameplay session on board
   const startGameplaySession = useCallback(
     async (mode: PlayMode, gate: GateSpec) => {
-      runEpochRef.current += 1;
+      const startEpoch = runEpochRef.current + 1;
+      runEpochRef.current = startEpoch;
       runSubmittedRef.current = false;
       lowTimeWarnedRef.current = false;
       almostDoneWarnedRef.current = false;
       lastInteractionAtRef.current = Date.now();
       sessionTokenRef.current = null;
+      sessionPromiseRef.current = null;
       runStartedAtRef.current = Date.now();
 
       setPlayMode(mode);
@@ -547,15 +560,24 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       canvasHandleRef.current?.clearVfx();
       setScreen('PLAYING');
 
-      // Acquire server-signed mini-game session token for е-баллы
-      try {
-        const token = await onStartSession();
-        sessionTokenRef.current = token;
-      } catch {
-        // Player can still play even if reward session token failed (e.g. disabled)
+      // Acquire server-signed mini-game session token for е-баллы (awaited in finalizeRun if still pending)
+      if (config.enabled) {
+        const tokenPromise = onStartSession()
+          .then((token) => {
+            if (runEpochRef.current === startEpoch) {
+              sessionTokenRef.current = token;
+              if (scoreRef.current === 0) {
+                runStartedAtRef.current = Date.now();
+              }
+            }
+            return token;
+          })
+          .catch(() => null);
+        sessionPromiseRef.current = tokenPromise;
+        await tokenPromise;
       }
     },
-    [onStartSession, pushBanter, syncFrenzy]
+    [config.enabled, onStartSession, pushBanter, syncFrenzy]
   );
 
   const handleLaunchGate = (gate: GateSpec, skipIntro = false) => {

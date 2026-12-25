@@ -473,4 +473,253 @@ describe('Mini-game anti-cheat & admin moderation', () => {
 
     db.close();
   });
+
+  it('saves legitimate results across Sector 13 Match-3 and all other active mini-games without false rejections', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-02T12:00:00Z'));
+
+    const { db, createUser, loginAs } = setupTestServer();
+    createUser('allgames_player', 'user');
+    const agent = await loginAs('allgames_player');
+
+    const advanceGap = () => vi.advanceTimersByTime(3_000);
+
+    // 1. Sector 13 Match-3: Gate 2 legit high-scoring Frenzy x5 + radius-4 bomb chain + timeBonus (+4,199) -> 75,229 pts in 45s
+    const s13 = await agent.post('/api/v1/minigames/sector13_match3/sessions').expect(201);
+    const s13Progress = [4_200, 12_800, 26_500, 48_900, 61_400, 71_030];
+    for (const cpScore of s13Progress) {
+      vi.advanceTimersByTime(6_500);
+      await agent
+        .post(`/api/v1/minigames/sector13_match3/sessions/${s13.body.session_token}/checkpoint`)
+        .send({ score: cpScore, events_count: 1 })
+        .expect(200);
+    }
+    vi.advanceTimersByTime(6_000);
+    const s13Run = await agent
+      .post('/api/v1/minigames/sector13_match3/runs')
+      .send({
+        session_token: s13.body.session_token,
+        score: 75_229,
+        duration_ms: 45_000,
+      })
+      .expect(201);
+    expect(s13Run.body.score).toBe(75_229);
+    expect(s13Run.body.best_score).toBe(75_229);
+    expect(s13Run.body.coins_awarded).toBeGreaterThan(0);
+
+    // Sector 13 cheat check: instant 250ms fake is still blocked
+    advanceGap();
+    const s13Fake = await agent.post('/api/v1/minigames/sector13_match3/sessions').expect(201);
+    vi.advanceTimersByTime(250);
+    await agent
+      .post('/api/v1/minigames/sector13_match3/runs')
+      .send({
+        session_token: s13Fake.body.session_token,
+        score: 12_000,
+        duration_ms: 250,
+      })
+      .expect(400);
+
+    // 2. Minesweeper: loss keeps 50% of previous score (600 -> 300) AND Expert victory with +1,200 bonus
+    advanceGap();
+    const msLoss = await agent.post('/api/v1/minigames/minesweeper/sessions').expect(201);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/minesweeper/sessions/${msLoss.body.session_token}/checkpoint`)
+      .send({ score: 600, events_count: 12 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const msLossRun = await agent
+      .post('/api/v1/minigames/minesweeper/runs')
+      .send({
+        session_token: msLoss.body.session_token,
+        score: 300,
+        duration_ms: 13_000,
+      })
+      .expect(201);
+    expect(msLossRun.body.score).toBe(300);
+
+    advanceGap();
+    const msWin = await agent.post('/api/v1/minigames/minesweeper/sessions').expect(201);
+    for (const cpScore of [900, 1_900, 3_100, 4_200, 4_600]) {
+      vi.advanceTimersByTime(6_000);
+      await agent
+        .post(`/api/v1/minigames/minesweeper/sessions/${msWin.body.session_token}/checkpoint`)
+        .send({ score: cpScore, events_count: 40 })
+        .expect(200);
+    }
+    vi.advanceTimersByTime(3_000);
+    const msWinRun = await agent
+      .post('/api/v1/minigames/minesweeper/runs')
+      .send({
+        session_token: msWin.body.session_token,
+        score: 5_850,
+        duration_ms: 33_000,
+      })
+      .expect(201);
+    expect(msWinRun.body.score).toBe(5_850);
+
+    // 3. Solitaire: multi-step Undo dip + Auto-Complete cascade (+2,300 in 3s with victory bonus)
+    advanceGap();
+    const sol = await agent.post('/api/v1/minigames/solitaire/sessions').expect(201);
+    vi.advanceTimersByTime(8_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${sol.body.session_token}/checkpoint`)
+      .send({ score: 1_200, events_count: 25 })
+      .expect(200);
+    vi.advanceTimersByTime(8_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${sol.body.session_token}/checkpoint`)
+      .send({ score: 850, events_count: 30 })
+      .expect(200);
+    vi.advanceTimersByTime(8_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${sol.body.session_token}/checkpoint`)
+      .send({ score: 1_800, events_count: 48 })
+      .expect(200);
+    vi.advanceTimersByTime(3_000);
+    const solRun = await agent
+      .post('/api/v1/minigames/solitaire/runs')
+      .send({
+        session_token: sol.body.session_token,
+        score: 4_100,
+        duration_ms: 27_000,
+      })
+      .expect(201);
+    expect(solRun.body.score).toBe(4_100);
+
+    // 4. Dino Memory: Hard 6x4 fast clear with hint dip + final accuracy/speed bonus jump (+1,745)
+    advanceGap();
+    const mem = await agent.post('/api/v1/minigames/dino_memory/sessions').expect(201);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/dino_memory/sessions/${mem.body.session_token}/checkpoint`)
+      .send({ score: 1_600, events_count: 6 })
+      .expect(200);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/dino_memory/sessions/${mem.body.session_token}/checkpoint`)
+      .send({ score: 4_400, events_count: 11 })
+      .expect(200);
+    vi.advanceTimersByTime(2_000);
+    const memRun = await agent
+      .post('/api/v1/minigames/dino_memory/runs')
+      .send({
+        session_token: mem.body.session_token,
+        score: 6_145,
+        duration_ms: 16_000,
+      })
+      .expect(201);
+    expect(memRun.body.score).toBe(6_145);
+
+    // 5. Tetris: Level 10 back-to-back Tetris burst (+8,000 in 2s)
+    advanceGap();
+    const tet = await agent.post('/api/v1/minigames/tetris/sessions').expect(201);
+    vi.advanceTimersByTime(10_000);
+    await agent
+      .post(`/api/v1/minigames/tetris/sessions/${tet.body.session_token}/checkpoint`)
+      .send({ score: 8_000, events_count: 10 })
+      .expect(200);
+    vi.advanceTimersByTime(10_000);
+    await agent
+      .post(`/api/v1/minigames/tetris/sessions/${tet.body.session_token}/checkpoint`)
+      .send({ score: 18_500, events_count: 20 })
+      .expect(200);
+    vi.advanceTimersByTime(2_000);
+    const tetRun = await agent
+      .post('/api/v1/minigames/tetris/runs')
+      .send({
+        session_token: tet.body.session_token,
+        score: 26_500,
+        duration_ms: 22_000,
+      })
+      .expect(201);
+    expect(tetRun.body.score).toBe(26_500);
+
+    // 6. Flappy Dino: 12s READY wait + 10s flight with aligned clientDurationMs
+    advanceGap();
+    const flappy = await agent.post('/api/v1/minigames/flappy_dino/sessions').expect(201);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/flappy_dino/sessions/${flappy.body.session_token}/checkpoint`)
+      .send({ score: 0, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/flappy_dino/sessions/${flappy.body.session_token}/checkpoint`)
+      .send({ score: 0, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/flappy_dino/sessions/${flappy.body.session_token}/checkpoint`)
+      .send({ score: 50, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(4_000);
+    const flappyRun = await agent
+      .post('/api/v1/minigames/flappy_dino/runs')
+      .send({
+        session_token: flappy.body.session_token,
+        score: 95,
+        duration_ms: 22_000,
+      })
+      .expect(201);
+    expect(flappyRun.body.score).toBe(95);
+
+    // 7. Dino Runner (quick 2.4s early cactus crash) + Subway Dino + DOOM 1993
+    advanceGap();
+    const dino = await agent.post('/api/v1/minigames/dino/sessions').expect(201);
+    vi.advanceTimersByTime(2_400);
+    const dinoRun = await agent
+      .post('/api/v1/minigames/dino/runs')
+      .send({ session_token: dino.body.session_token, score: 35, duration_ms: 2_400 })
+      .expect(201);
+    expect(dinoRun.body.score).toBe(35);
+
+    advanceGap();
+    const subway = await agent.post('/api/v1/minigames/subway/sessions').expect(201);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/subway/sessions/${subway.body.session_token}/checkpoint`)
+      .send({ score: 950, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const subwayRun = await agent
+      .post('/api/v1/minigames/subway/runs')
+      .send({ session_token: subway.body.session_token, score: 2_100, duration_ms: 12_000 })
+      .expect(201);
+    expect(subwayRun.body.score).toBe(2_100);
+
+    advanceGap();
+    const doom = await agent.post('/api/v1/minigames/doom/sessions').expect(201);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/doom/sessions/${doom.body.session_token}/checkpoint`)
+      .send({ score: 850, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(5_000);
+    const doomRun = await agent
+      .post('/api/v1/minigames/doom/runs')
+      .send({ session_token: doom.body.session_token, score: 2_050, duration_ms: 12_000 })
+      .expect(201);
+    expect(doomRun.body.score).toBe(2_050);
+
+    // Verify all submitted games persisted into minigame_runs and listMiniGames reflects best_score
+    const listRes = await agent.get('/api/v1/minigames').expect(200);
+    const byId = new Map(
+      (listRes.body as Array<{ config: { game_id: string }; user_progress: { best_score: number } }>).map(
+        (g) => [g.config.game_id, g.user_progress.best_score]
+      )
+    );
+    expect(byId.get('sector13_match3')).toBe(75_229);
+    expect(byId.get('minesweeper')).toBe(5_850);
+    expect(byId.get('solitaire')).toBe(4_100);
+    expect(byId.get('dino_memory')).toBe(6_145);
+    expect(byId.get('tetris')).toBe(26_500);
+    expect(byId.get('flappy_dino')).toBe(95);
+    expect(byId.get('dino')).toBe(35);
+    expect(byId.get('subway')).toBe(2_100);
+    expect(byId.get('doom')).toBe(2_050);
+
+    db.close();
+  });
 });

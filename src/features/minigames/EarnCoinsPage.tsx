@@ -79,6 +79,13 @@ export function EarnCoinsPage() {
     lastSentScore: number;
     timerId: number | null;
   } | null>(null);
+  const sessionGenRef = useRef<number>(0);
+  const lastSessionStartAtRef = useRef<number>(0);
+  const pendingProgressRef = useRef<{
+    gameId: string;
+    score: number;
+    eventsCount: number;
+  } | null>(null);
 
   const stopActiveCheckpointLoop = useCallback(() => {
     const current = activeSessionRef.current;
@@ -86,16 +93,19 @@ export function EarnCoinsPage() {
       window.clearInterval(current.timerId);
     }
     activeSessionRef.current = null;
+    pendingProgressRef.current = null;
   }, []);
 
   useEffect(() => {
     return () => {
+      sessionGenRef.current += 1;
       stopActiveCheckpointLoop();
     };
   }, [stopActiveCheckpointLoop]);
 
   useEffect(() => {
-    // Switching games stops any previous game's checkpoint heartbeat
+    // Switching games stops any previous game's checkpoint heartbeat and invalidates in-flight starts
+    sessionGenRef.current += 1;
     stopActiveCheckpointLoop();
   }, [selectedGameId, stopActiveCheckpointLoop]);
 
@@ -116,9 +126,28 @@ export function EarnCoinsPage() {
 
   const handleReportProgress = useCallback(
     (score: number, eventsCount?: number) => {
-      const active = activeSessionRef.current;
-      if (!active) return;
       const safeScore = Number.isFinite(score) && score > 0 ? Math.floor(score) : 0;
+      const active = activeSessionRef.current;
+      if (!active) {
+        if (selectedGame && safeScore > 0) {
+          const prev = pendingProgressRef.current;
+          const gameId = selectedGame.config.game_id;
+          const safeEvents =
+            eventsCount !== undefined && Number.isFinite(eventsCount) && eventsCount > 0
+              ? Math.floor(eventsCount)
+              : prev?.gameId === gameId
+                ? prev.eventsCount
+                : 0;
+          pendingProgressRef.current = {
+            gameId,
+            score: prev?.gameId === gameId ? Math.max(prev.score, safeScore) : safeScore,
+            eventsCount:
+              prev?.gameId === gameId ? Math.max(prev.eventsCount, safeEvents) : safeEvents,
+          };
+        }
+        return;
+      }
+
       const safeEvents =
         eventsCount !== undefined && Number.isFinite(eventsCount) && eventsCount > 0
           ? Math.floor(eventsCount)
@@ -131,21 +160,57 @@ export function EarnCoinsPage() {
         dispatchCheckpoint();
       }
     },
-    [dispatchCheckpoint]
+    [dispatchCheckpoint, selectedGame]
   );
 
   const handleStartSession = useCallback(async () => {
     if (!selectedGame) {
       throw new Error('Мини-игра не выбрана.');
     }
+    const gen = ++sessionGenRef.current;
     stopActiveCheckpointLoop();
-    try {
-      const gameId = selectedGame.config.game_id;
+    const gameId = selectedGame.config.game_id;
+
+    const requestStart = async () => {
       const session = await api.startMiniGameSession(gameId);
+      lastSessionStartAtRef.current = Date.now();
+      return session;
+    };
+
+    try {
+      let session;
+      try {
+        session = await requestStart();
+      } catch (err) {
+        // Legitimate quick restarts within the 2-second server gap: wait briefly and retry once
+        const isShortGapRateLimit =
+          err instanceof ApiError &&
+          err.status === 429 &&
+          !err.detail.includes('ограничен');
+        if (!isShortGapRateLimit) {
+          throw err;
+        }
+        const elapsedSinceLast = Date.now() - lastSessionStartAtRef.current;
+        const waitMs = Math.max(350, Math.min(2200, 2150 - Math.max(0, elapsedSinceLast)));
+        await new Promise<void>((resolve) => window.setTimeout(resolve, waitMs));
+        if (sessionGenRef.current !== gen) {
+          throw err;
+        }
+        session = await requestStart();
+      }
+
+      if (sessionGenRef.current !== gen) {
+        return session.session_token;
+      }
+
       const intervalMs = Math.max(
         4000,
         Math.min(8000, Number(session.checkpoint_interval_ms) || 6000)
       );
+      const pending =
+        pendingProgressRef.current?.gameId === gameId ? pendingProgressRef.current : null;
+      pendingProgressRef.current = null;
+
       const timerId = window.setInterval(() => {
         dispatchCheckpoint();
       }, intervalMs);
@@ -153,17 +218,19 @@ export function EarnCoinsPage() {
       activeSessionRef.current = {
         gameId,
         token: session.session_token,
-        latestScore: 0,
-        latestEventsCount: 0,
+        latestScore: pending?.score ?? 0,
+        latestEventsCount: pending?.eventsCount ?? 0,
         lastSentAtMs: Date.now(),
         lastSentScore: 0,
         timerId,
       };
       return session.session_token;
     } catch (err) {
-      const message =
-        err instanceof ApiError ? err.detail : 'Не удалось начать игровую сессию.';
-      notify(message, 'error');
+      if (sessionGenRef.current === gen) {
+        const message =
+          err instanceof ApiError ? err.detail : 'Не удалось начать игровую сессию.';
+        notify(message, 'error');
+      }
       throw err;
     }
   }, [selectedGame, notify, stopActiveCheckpointLoop, dispatchCheckpoint]);

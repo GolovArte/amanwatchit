@@ -23,8 +23,10 @@ export interface MiniGameAntiCheatRule {
   max_checkpoint_gap_ms: number;
   /** Whether game-specific telemetry is required for non-zero score runs. */
   require_telemetry: boolean;
-  /** Allowed small downward score dip between checkpoints (e.g. Solitaire recycle/undo). */
+  /** Allowed small downward score dip between checkpoints (e.g. Solitaire undo, Memory hint). */
   allow_score_decrease_tolerance: number;
+  /** Optional fraction (0..1) of previous score allowed to drop on the final run (e.g. Minesweeper 50% loss retention). */
+  allow_final_score_drop_ratio?: number;
 }
 
 export const DEFAULT_CHECKPOINT_INTERVAL_MS = 6_000;
@@ -57,151 +59,157 @@ const DEFAULT_RULE: MiniGameAntiCheatRule = {
 export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiCheatRule>> = {
   dino: {
     // Physical max speed ~60.86 pts/sec at MAX_SPEED=14.2.
-    min_duration_ms: 3_500,
+    min_duration_ms: 1_500,
     max_session_age_ms: 30 * 60_000,
-    max_plausible_score_per_second: 68,
-    plausible_score_grace: 25,
-    interval_burst_grace: 120,
-    max_score_cap: 25_000,
+    max_plausible_score_per_second: 75,
+    plausible_score_grace: 35,
+    interval_burst_grace: 180,
+    max_score_cap: 30_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   stack: {
     // Physical max drop cadence at top speed is ~2.1 floors/sec.
-    min_duration_ms: 3_500,
+    min_duration_ms: 1_500,
     max_session_age_ms: 30 * 60_000,
     max_plausible_score_per_second: 2.8,
     plausible_score_grace: 2,
     interval_burst_grace: 6,
     max_score_cap: 250,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: true,
     allow_score_decrease_tolerance: 0,
   },
   zuma: {
-    // Spiral marble shooter: ~30-90 pts/match + occasional 2x-4x combos + 150 wave bonus.
-    min_duration_ms: 4_000,
+    // Spiral marble shooter: ~30-90 pts/match + 2x-6x chain combos + 150 wave bonus.
+    min_duration_ms: 2_000,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 140,
-    plausible_score_grace: 60,
-    interval_burst_grace: 550,
-    max_score_cap: 25_000,
+    max_plausible_score_per_second: 220,
+    plausible_score_grace: 120,
+    interval_burst_grace: 1_200,
+    max_score_cap: 35_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: true,
     allow_score_decrease_tolerance: 0,
   },
   tetris: {
-    min_duration_ms: 4_500,
+    // High-level Tetris clears award 800 * level + combo * 50 * level (e.g. 8,000+ pts per clear at lvl 10+).
+    min_duration_ms: 2_000,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 520,
-    plausible_score_grace: 180,
-    interval_burst_grace: 2_400,
-    max_score_cap: 200_000,
+    max_plausible_score_per_second: 1_600,
+    plausible_score_grace: 900,
+    interval_burst_grace: 18_000,
+    max_score_cap: 500_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   subway: {
-    min_duration_ms: 4_000,
+    // Distance + coins with x2 multiplier + magnet bursts (~300 pts/sec peak).
+    min_duration_ms: 1_500,
     max_session_age_ms: 30 * 60_000,
-    max_plausible_score_per_second: 340,
-    plausible_score_grace: 120,
-    interval_burst_grace: 900,
-    max_score_cap: 150_000,
+    max_plausible_score_per_second: 420,
+    plausible_score_grace: 200,
+    interval_burst_grace: 1_600,
+    max_score_cap: 180_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   doom: {
-    min_duration_ms: 5_000,
+    // Enemy kills + key pickups (+150) + instant level clear (+600).
+    min_duration_ms: 2_000,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 260,
-    plausible_score_grace: 200,
-    interval_burst_grace: 1_200,
-    max_score_cap: 80_000,
+    max_plausible_score_per_second: 380,
+    plausible_score_grace: 400,
+    interval_burst_grace: 2_500,
+    max_score_cap: 150_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 25_000,
+    max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   minesweeper: {
-    // Fast beginner wins can finish in ~4-6s with victory bonus; allow 3s min duration.
-    min_duration_ms: 3_000,
+    // Fast wins add up to +1,260 victory/speed bonus on Expert; hitting a mine keeps 50% of score.
+    min_duration_ms: 1_500,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 160,
-    plausible_score_grace: 350,
-    interval_burst_grace: 1_400,
+    max_plausible_score_per_second: 320,
+    plausible_score_grace: 650,
+    interval_burst_grace: 2_200,
     max_score_cap: 20_000,
     checkpoint_required_after_ms: 12_000,
-    max_checkpoint_gap_ms: 25_000,
+    max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
+    allow_final_score_drop_ratio: 0.55,
   },
   flappy_dino: {
-    // Gates award 10 pts (+5 amber) every ~1.1-1.3s (~14 pts/sec max).
-    min_duration_ms: 3_500,
+    // Gates award 10 pts (+5 amber) every ~1.0-1.3s (~15 pts/sec max).
+    min_duration_ms: 1_500,
     max_session_age_ms: 30 * 60_000,
-    max_plausible_score_per_second: 22,
-    plausible_score_grace: 10,
-    interval_burst_grace: 60,
-    max_score_cap: 5_000,
+    max_plausible_score_per_second: 28,
+    plausible_score_grace: 20,
+    interval_burst_grace: 90,
+    max_score_cap: 8_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   solitaire: {
-    min_duration_ms: 5_000,
+    // Auto-complete cascades cards at 85ms/card (+588 pts/sec) plus up to +800 victory/speed bonus; Undo lowers score.
+    min_duration_ms: 2_500,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 150,
-    plausible_score_grace: 200,
-    interval_burst_grace: 1_600,
-    max_score_cap: 30_000,
+    max_plausible_score_per_second: 250,
+    plausible_score_grace: 900,
+    interval_burst_grace: 3_600,
+    max_score_cap: 10_000,
     checkpoint_required_after_ms: 12_000,
-    max_checkpoint_gap_ms: 25_000,
+    max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
-    allow_score_decrease_tolerance: 150,
+    allow_score_decrease_tolerance: 800,
   },
   dino_memory: {
-    min_duration_ms: 4_000,
+    // Hard 6x4 perfect streak awards up to +1,000 accuracy/speed bonus on final match; hints deduct 60-100 pts.
+    min_duration_ms: 2_000,
     max_session_age_ms: 30 * 60_000,
-    max_plausible_score_per_second: 260,
-    plausible_score_grace: 200,
-    interval_burst_grace: 1_500,
-    max_score_cap: 25_000,
+    max_plausible_score_per_second: 420,
+    plausible_score_grace: 1_100,
+    interval_burst_grace: 2_800,
+    max_score_cap: 15_000,
     checkpoint_required_after_ms: 12_000,
-    max_checkpoint_gap_ms: 25_000,
+    max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
-    allow_score_decrease_tolerance: 0,
+    allow_score_decrease_tolerance: 300,
   },
   dino_arkanoid: {
-    min_duration_ms: 4_000,
+    min_duration_ms: 2_000,
     max_session_age_ms: 30 * 60_000,
-    max_plausible_score_per_second: 320,
-    plausible_score_grace: 180,
-    interval_burst_grace: 900,
+    max_plausible_score_per_second: 350,
+    plausible_score_grace: 200,
+    interval_burst_grace: 1_200,
     max_score_cap: 40_000,
     checkpoint_required_after_ms: 10_000,
-    max_checkpoint_gap_ms: 22_000,
+    max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
   sector13_match3: {
-    // High-scoring match-3 with frenzy x5 + radius-4 bombs + lightning chains.
-    min_duration_ms: 5_000,
+    // High-scoring match-3: Frenzy x5 + radius-4 diamond bombs (41 cells) + lightning/totem chains + remainingSec * 65 time bonus.
+    min_duration_ms: 3_000,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 950,
-    plausible_score_grace: 450,
-    interval_burst_grace: 5_500,
-    max_score_cap: 250_000,
+    max_plausible_score_per_second: 4_500,
+    plausible_score_grace: 15_000,
+    interval_burst_grace: 55_000,
+    max_score_cap: 1_000_000,
     checkpoint_required_after_ms: 12_000,
-    max_checkpoint_gap_ms: 25_000,
+    max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
   },
@@ -415,7 +423,16 @@ export function validateRunCheckpointsProgression(params: {
   ];
 
   for (const seg of segments) {
-    if (seg.score + rule.allow_score_decrease_tolerance < prevScore) {
+    const allowedDrop = seg.isFinal
+      ? Math.max(
+          rule.allow_score_decrease_tolerance,
+          rule.allow_final_score_drop_ratio
+            ? Math.ceil(prevScore * rule.allow_final_score_drop_ratio)
+            : 0
+        )
+      : rule.allow_score_decrease_tolerance;
+
+    if (seg.score + allowedDrop < prevScore) {
       return {
         ok: false,
         reason: `run_non_monotonic_progression:${seg.score}<${prevScore}`,
@@ -545,7 +562,7 @@ export function validateStackTelemetry(params: {
     }
     if (i > 0) {
       const dt = t - dropTimestamps[i - 1];
-      if (dt < 160) {
+      if (dt < 140) {
         return {
           ok: false,
           reason: `stack_drop_interval_too_fast:dt=${dt}ms`,
@@ -653,8 +670,8 @@ export function validateZumaTelemetry(params: {
     };
   }
 
-  // Each wave spawns >= 28 marbles -> needs at least 5 matches per cleared wave
-  if (wavesCleared > 0 && matchesCleared < wavesCleared * 4) {
+  // Each wave spawns >= 28 marbles -> needs at least 3 matches per cleared wave even with giant chains
+  if (wavesCleared > 0 && matchesCleared < wavesCleared * 3) {
     return {
       ok: false,
       reason: `zuma_waves_matches_mismatch:waves=${wavesCleared},matches=${matchesCleared}`,
