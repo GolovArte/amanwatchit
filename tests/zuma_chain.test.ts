@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MARBLE_DIAMETER,
+  advanceChainForward,
+  computeShotInsertion,
+  findMatchingMarbleRun,
+  pushMarblesAfterInsertion,
+  type ChainMarble,
+} from '../src/features/minigames/games/ZumaGame.tsx';
+
+function makeMarble(uid: number, color: number, s: number): ChainMarble {
+  return { uid, color, s, ox: 0, oy: 0 };
+}
+
+describe('Zuma chain physics & match detection', () => {
+  it('finds contiguous matching runs of 3+ and breaks at real gaps', () => {
+    const chain = [
+      makeMarble(1, 0, 100),
+      makeMarble(2, 0, 100 + MARBLE_DIAMETER),
+      makeMarble(3, 0, 100 + MARBLE_DIAMETER * 2 + 1.8), // within contact tolerance
+      makeMarble(4, 1, 100 + MARBLE_DIAMETER * 3 + 1.8),
+    ];
+    expect(findMatchingMarbleRun(chain, 1)).toEqual([0, 2]);
+    expect(findMatchingMarbleRun(chain, 3)).toBeNull();
+
+    // Separated by a clear gap -> must not match yet
+    const gapped = [
+      makeMarble(1, 0, 100),
+      makeMarble(2, 0, 100 + MARBLE_DIAMETER),
+      makeMarble(3, 0, 100 + MARBLE_DIAMETER * 2 + 8),
+    ];
+    expect(findMatchingMarbleRun(gapped, 1)).toBeNull();
+  });
+
+  it('inserts shot behind the hit marble across a large gap instead of teleporting to the rear segment', () => {
+    // Red at 100, large 200px gap, then Blue-Blue at 300 & 328
+    const marbles = [
+      makeMarble(1, 0, 100),
+      makeMarble(2, 3, 300),
+      makeMarble(3, 3, 300 + MARBLE_DIAMETER),
+    ];
+
+    const { insertIdx, insertS } = computeShotInsertion(marbles, 1, -5);
+    expect(insertIdx).toBe(1);
+    expect(insertS).toBe(300 - MARBLE_DIAMETER);
+
+    marbles.splice(insertIdx, 0, makeMarble(4, 3, insertS));
+    pushMarblesAfterInsertion(marbles, insertIdx);
+    expect(findMatchingMarbleRun(marbles, insertIdx)).toEqual([1, 3]);
+  });
+
+  it('fills small gaps cleanly without overlapping the preceding marble', () => {
+    // 10px gap between Red(100) and Blue(138)
+    const marbles = [
+      makeMarble(1, 0, 100),
+      makeMarble(2, 3, 100 + MARBLE_DIAMETER + 10),
+      makeMarble(3, 3, 100 + MARBLE_DIAMETER * 2 + 10),
+    ];
+
+    const { insertIdx, insertS } = computeShotInsertion(marbles, 1, -2);
+    expect(insertIdx).toBe(1);
+    expect(insertS).toBe(100 + MARBLE_DIAMETER);
+
+    marbles.splice(insertIdx, 0, makeMarble(4, 3, insertS));
+    pushMarblesAfterInsertion(marbles, insertIdx);
+    expect(marbles[2].s).toBe(100 + MARBLE_DIAMETER * 2);
+    expect(findMatchingMarbleRun(marbles, insertIdx)).toEqual([1, 3]);
+  });
+
+  it('reports closed seams when forward track push closes a matching gap', () => {
+    // Tiny 1.2px gap between Blue(128) and Blue(157.2) that pushSpeed closes in a single frame
+    const marbles = [
+      makeMarble(1, 3, 100),
+      makeMarble(2, 3, 100 + MARBLE_DIAMETER),
+      makeMarble(3, 3, 100 + MARBLE_DIAMETER * 2 + 1.2),
+    ];
+
+    const closed = advanceChainForward(marbles, 2.0);
+    expect(closed).toEqual([3]);
+    expect(marbles[2].s - marbles[1].s).toBe(MARBLE_DIAMETER);
+    expect(findMatchingMarbleRun(marbles, 1)).toEqual([0, 2]);
+  });
+
+  it('reports downstream closed seams when inserting a shot pushes two segments together', () => {
+    // Rear segment ends with Yellow-Yellow, 10px gap before front Yellow
+    const marbles = [
+      makeMarble(1, 0, 100),
+      makeMarble(2, 1, 100 + MARBLE_DIAMETER),
+      makeMarble(3, 1, 100 + MARBLE_DIAMETER * 2),
+      makeMarble(4, 1, 100 + MARBLE_DIAMETER * 3 + 10),
+    ];
+
+    // Shoot a Green ball behind Red at index 0
+    marbles.splice(0, 0, makeMarble(5, 5, 100 - MARBLE_DIAMETER));
+    // First shift rear slightly so push closes the 10px gap (e.g. insert directly at s=100)
+    marbles[0].s = 100;
+    const closed = pushMarblesAfterInsertion(marbles, 0);
+    expect(closed).toEqual([4]);
+
+    // Inserted Green itself does not match, but the slammed Yellow seam DOES match!
+    expect(findMatchingMarbleRun(marbles, 0)).toBeNull();
+    const seamIdx = marbles.findIndex((m) => m.uid === closed[0]);
+    expect(findMatchingMarbleRun(marbles, seamIdx - 1)).toEqual([2, 4]);
+  });
+});

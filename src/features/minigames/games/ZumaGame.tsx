@@ -24,7 +24,9 @@ const TURRET_Y = 260;
 const TURRET_RADIUS = 33;
 
 const MARBLE_R = 14;
-const MARBLE_DIAMETER = MARBLE_R * 2;
+export const MARBLE_DIAMETER = MARBLE_R * 2;
+const CONTACT_MATCH_TOLERANCE = 2.5;
+const SEAM_SNAP_EPS = 0.05;
 const SHOT_SPEED = 780;
 const ROLLBACK_SPEED = 235;
 const SHOT_COOLDOWN_MS = 145;
@@ -139,13 +141,124 @@ function sampleTrack(s: number): TrackSample {
   };
 }
 
-interface ChainMarble {
+export interface ChainMarble {
   uid: number;
   color: number;
   s: number;
   // Smooth insertion visual offset that rapidly eases to 0
   ox: number;
   oy: number;
+}
+
+/**
+ * Finds the matching contiguous same-color run around `index` in `marbles`.
+ * Returns `[left, right]` inclusive indices if `count >= 3`, otherwise `null`.
+ */
+export function findMatchingMarbleRun(
+  marbles: readonly Pick<ChainMarble, 'color' | 's'>[],
+  index: number
+): [number, number] | null {
+  if (index < 0 || index >= marbles.length) return null;
+  const targetColor = marbles[index].color;
+  const maxGap = MARBLE_DIAMETER + CONTACT_MATCH_TOLERANCE;
+
+  let left = index;
+  while (
+    left > 0 &&
+    marbles[left - 1].color === targetColor &&
+    marbles[left].s - marbles[left - 1].s <= maxGap
+  ) {
+    left--;
+  }
+
+  let right = index;
+  while (
+    right < marbles.length - 1 &&
+    marbles[right + 1].color === targetColor &&
+    marbles[right + 1].s - marbles[right].s <= maxGap
+  ) {
+    right++;
+  }
+
+  return right - left + 1 >= 3 ? [left, right] : null;
+}
+
+/**
+ * Computes where a newly colliding shot marble should be inserted along track arc-length `s`.
+ * Respects gaps: hitting the back side of a marble across a gap attaches right behind that
+ * marble instead of teleporting across the gap to the rear segment.
+ */
+export function computeShotInsertion(
+  marbles: readonly Pick<ChainMarble, 's'>[],
+  hitIdx: number,
+  dotForward: number
+): { insertIdx: number; insertS: number } {
+  const hitMarble = marbles[hitIdx];
+  const insertIdx = dotForward >= 0 ? hitIdx + 1 : hitIdx;
+  if (dotForward >= 0) {
+    return { insertIdx, insertS: hitMarble.s + MARBLE_DIAMETER };
+  }
+  const prev = insertIdx > 0 ? marbles[insertIdx - 1] : null;
+  const idealS = hitMarble.s - MARBLE_DIAMETER;
+  const insertS =
+    prev && idealS < prev.s + MARBLE_DIAMETER
+      ? prev.s + MARBLE_DIAMETER
+      : Math.max(0, idealS);
+  return { insertIdx, insertS };
+}
+
+/**
+ * Advances the rear marble forward by `deltaS` and propagates push through touching segments.
+ * Returns UIDs of front marbles whose gap to the preceding marble just closed on this step.
+ */
+export function advanceChainForward(marbles: ChainMarble[], deltaS: number): number[] {
+  const closedSeamUids: number[] = [];
+  if (marbles.length === 0) return closedSeamUids;
+
+  let prevSBefore = marbles[0].s;
+  marbles[0].s += deltaS;
+  for (let i = 1; i < marbles.length; i++) {
+    const curSBefore = marbles[i].s;
+    const gapBefore = curSBefore - prevSBefore;
+    const minS = marbles[i - 1].s + MARBLE_DIAMETER;
+    if (curSBefore < minS) {
+      marbles[i].s = minS;
+      if (gapBefore > MARBLE_DIAMETER + SEAM_SNAP_EPS) {
+        closedSeamUids.push(marbles[i].uid);
+      }
+    }
+    prevSBefore = curSBefore;
+  }
+  return closedSeamUids;
+}
+
+/**
+ * Pushes marbles ahead of a newly inserted marble at `insertIdx` so none overlap.
+ * Returns UIDs of pre-existing front marbles whose gap to the preceding marble just closed.
+ */
+export function pushMarblesAfterInsertion(marbles: ChainMarble[], insertIdx: number): number[] {
+  const closedSeamUids: number[] = [];
+  if (insertIdx + 1 >= marbles.length) return closedSeamUids;
+
+  let prevSBefore = marbles[insertIdx + 1].s;
+  const firstMinS = marbles[insertIdx].s + MARBLE_DIAMETER;
+  if (marbles[insertIdx + 1].s < firstMinS) {
+    marbles[insertIdx + 1].s = firstMinS;
+  }
+
+  for (let j = insertIdx + 2; j < marbles.length; j++) {
+    const curSBefore = marbles[j].s;
+    const gapBefore = curSBefore - prevSBefore;
+    const minS = marbles[j - 1].s + MARBLE_DIAMETER;
+    if (curSBefore < minS) {
+      marbles[j].s = minS;
+      if (gapBefore > MARBLE_DIAMETER + SEAM_SNAP_EPS) {
+        closedSeamUids.push(marbles[j].uid);
+      }
+    }
+    prevSBefore = curSBefore;
+  }
+  return closedSeamUids;
 }
 
 interface FlyingShot {
@@ -671,34 +784,16 @@ export function ZumaGame({
     const resolveMatchAt = (index: number, isComboTrigger: boolean): boolean => {
       const sim = simRef.current;
       const marbles = sim.marbles;
-      if (index < 0 || index >= marbles.length) return false;
-
-      const targetColor = marbles[index].color;
-      let left = index;
-      while (
-        left > 0 &&
-        marbles[left - 1].color === targetColor &&
-        marbles[left].s - marbles[left - 1].s <= MARBLE_DIAMETER + 2.5
-      ) {
-        left--;
-      }
-
-      let right = index;
-      while (
-        right < marbles.length - 1 &&
-        marbles[right + 1].color === targetColor &&
-        marbles[right + 1].s - marbles[right].s <= MARBLE_DIAMETER + 2.5
-      ) {
-        right++;
-      }
-
-      const count = right - left + 1;
-      if (count < 3) {
+      const match = findMatchingMarbleRun(marbles, index);
+      if (!match) {
         if (!isComboTrigger) {
           sim.comboChain = 0;
         }
         return false;
       }
+
+      const [left, right] = match;
+      const count = right - left + 1;
 
       const nextCombo = isComboTrigger ? Math.max(2, sim.comboChain + 1) : 1;
       sim.comboChain = nextCombo;
@@ -793,7 +888,22 @@ export function ZumaGame({
             sim.spawnRemaining -= 1;
           }
 
-          // 2. Push rear segment forward along spiral
+          const resolveClosedSeams = (seamUids: number[]) => {
+            for (const uid of seamUids) {
+              const idx = sim.marbles.findIndex((m) => m.uid === uid);
+              if (idx <= 0) continue;
+              const prev = sim.marbles[idx - 1];
+              const cur = sim.marbles[idx];
+              if (
+                prev.color === cur.color &&
+                cur.s - prev.s <= MARBLE_DIAMETER + CONTACT_MATCH_TOLERANCE
+              ) {
+                resolveMatchAt(idx - 1, sim.comboChain > 0);
+              }
+            }
+          };
+
+          // 2. Push rear segment forward along spiral and resolve any matching gap that slams shut
           if (sim.marbles.length > 0) {
             const headS = sim.marbles[sim.marbles.length - 1].s;
             if (headS >= 460) {
@@ -802,12 +912,9 @@ export function ZumaGame({
             const normalSpeed = Math.min(74, 34 + (sim.wave - 1) * 7 + sim.score * 0.006);
             const pushSpeed = !sim.introDone ? 195 : normalSpeed;
 
-            sim.marbles[0].s += pushSpeed * dtSec;
-            for (let i = 1; i < sim.marbles.length; i++) {
-              const minS = sim.marbles[i - 1].s + MARBLE_DIAMETER;
-              if (sim.marbles[i].s < minS) {
-                sim.marbles[i].s = minS;
-              }
+            const pushClosedUids = advanceChainForward(sim.marbles, pushSpeed * dtSec);
+            if (pushClosedUids.length > 0) {
+              resolveClosedSeams(pushClosedUids);
             }
           }
 
@@ -816,12 +923,13 @@ export function ZumaGame({
             const back = sim.marbles[i];
             const front = sim.marbles[i + 1];
             const gap = front.s - back.s;
-            if (gap > MARBLE_DIAMETER + 0.5 && back.color === front.color) {
+            if (gap > MARBLE_DIAMETER + SEAM_SNAP_EPS && back.color === front.color) {
               // Find the contiguous front segment starting at i + 1
               let segEnd = i + 1;
               while (
                 segEnd < sim.marbles.length - 1 &&
-                sim.marbles[segEnd + 1].s - sim.marbles[segEnd].s <= MARBLE_DIAMETER + 1.5
+                sim.marbles[segEnd + 1].s - sim.marbles[segEnd].s <=
+                  MARBLE_DIAMETER + CONTACT_MATCH_TOLERANCE
               ) {
                 segEnd++;
               }
@@ -855,47 +963,41 @@ export function ZumaGame({
             }
           }
 
-          // 4. Advance flying shots & check collisions with track marbles
+          // 4. Advance flying shots (substepped to prevent tunneling) & check collisions with track marbles
           const remainingShots: FlyingShot[] = [];
           for (const shot of sim.shots) {
-            shot.x += shot.vx * dtSec;
-            shot.y += shot.vy * dtSec;
-
-            // Out of bounds cleanup
-            if (
-              shot.x < -30 ||
-              shot.x > CANVAS_W + 30 ||
-              shot.y < -30 ||
-              shot.y > CANVAS_H + 30
-            ) {
-              continue;
-            }
+            const totalMoveX = shot.vx * dtSec;
+            const totalMoveY = shot.vy * dtSec;
+            const moveDist = Math.hypot(totalMoveX, totalMoveY);
+            const substeps = Math.max(1, Math.ceil(moveDist / (MARBLE_R * 0.85)));
+            const stepX = totalMoveX / substeps;
+            const stepY = totalMoveY / substeps;
 
             let hitIdx = -1;
-            let bestDistSq = (MARBLE_DIAMETER * 0.92) ** 2;
-            for (let i = 0; i < sim.marbles.length; i++) {
-              const p = sampleTrack(sim.marbles[i].s);
-              const dx = shot.x - p.x;
-              const dy = shot.y - p.y;
-              const dSq = dx * dx + dy * dy;
-              if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                hitIdx = i;
+            const hitDistSq = (MARBLE_DIAMETER * 0.92) ** 2;
+            for (let step = 0; step < substeps; step++) {
+              shot.x += stepX;
+              shot.y += stepY;
+
+              let bestDistSq = hitDistSq;
+              for (let i = 0; i < sim.marbles.length; i++) {
+                const p = sampleTrack(sim.marbles[i].s);
+                const dx = shot.x - p.x;
+                const dy = shot.y - p.y;
+                const dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  hitIdx = i;
+                }
               }
+              if (hitIdx >= 0) break;
             }
 
             if (hitIdx >= 0) {
               const hitMarble = sim.marbles[hitIdx];
               const hitPos = sampleTrack(hitMarble.s);
               const dot = (shot.x - hitPos.x) * hitPos.tx + (shot.y - hitPos.y) * hitPos.ty;
-              const insertIdx = dot >= 0 ? hitIdx + 1 : hitIdx;
-
-              let insertS: number;
-              if (insertIdx === 0) {
-                insertS = Math.max(0, sim.marbles[0].s - MARBLE_DIAMETER);
-              } else {
-                insertS = sim.marbles[insertIdx - 1].s + MARBLE_DIAMETER;
-              }
+              const { insertIdx, insertS } = computeShotInsertion(sim.marbles, hitIdx, dot);
 
               const slotPos = sampleTrack(insertS);
               sim.marbles.splice(insertIdx, 0, {
@@ -906,19 +1008,22 @@ export function ZumaGame({
                 oy: shot.y - slotPos.y,
               });
 
-              // Push forward marbles cleanly to make room
-              for (let j = insertIdx + 1; j < sim.marbles.length; j++) {
-                const minS = sim.marbles[j - 1].s + MARBLE_DIAMETER;
-                if (sim.marbles[j].s < minS) {
-                  sim.marbles[j].s = minS;
-                }
-              }
+              // Push forward marbles cleanly to make room & capture any downstream seams that slam shut
+              const pushClosedUids = pushMarblesAfterInsertion(sim.marbles, insertIdx);
 
               const popped = resolveMatchAt(insertIdx, false);
+              if (pushClosedUids.length > 0) {
+                resolveClosedSeams(pushClosedUids);
+              }
               if (!popped && !mutedRef.current) {
                 soundRef.current?.insert();
               }
-            } else {
+            } else if (
+              shot.x >= -30 &&
+              shot.x <= CANVAS_W + 30 &&
+              shot.y >= -30 &&
+              shot.y <= CANVAS_H + 30
+            ) {
               remainingShots.push(shot);
             }
           }

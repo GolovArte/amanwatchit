@@ -265,9 +265,10 @@ export function computeFakeOutPlan(
   sectors: Array<{ start_angle: number; end_angle: number }>,
   targetAngle: number,
   startRotation: number,
-  targetRotation: number
+  targetRotation: number,
+  isFinalRound = true
 ): WheelFakeOutPlan | null {
-  if (sectors.length < 2) return null;
+  if (!isFinalRound || sectors.length < 2) return null;
 
   const normalizedAngle = ((targetAngle % 360) + 360) % 360;
   let targetIdx = sectors.findIndex(
@@ -608,7 +609,8 @@ export function WheelCanvas({
         spinSectors,
         result.result_payload.target_angle,
         startRotation,
-        targetRotation
+        targetRotation,
+        isFinalSpinResult(result)
       );
       const phaseARotEnd = fakeOut ? fakeOut.fakeRotation : targetRotation;
       const finalLandRotation = fakeOut ? fakeOut.finalRotation : targetRotation;

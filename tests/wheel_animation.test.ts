@@ -168,6 +168,10 @@ describe('Анимация колеса аукциона: адаптивная �
     expect(narrowFinalPointer).toBeGreaterThan(0);
     expect(narrowFinalPointer).toBeLessThan(4);
 
+    // Non-final elimination rounds never trigger the fake-out jump
+    expect(computeFakeOutPlan(sectors, 160, 0, targetRot, false)).toBeNull();
+    expect(computeFakeOutPlan(sectors, 160, 0, targetRot, true)).not.toBeNull();
+
     // Single sector skips fake-out
     expect(computeFakeOutPlan([{ start_angle: 0, end_angle: 360 }], 90, 0, computeTargetRotation(90, 0, 5))).toBeNull();
 
