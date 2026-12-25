@@ -13,7 +13,12 @@ import {
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
 } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 
@@ -30,6 +35,9 @@ const SEAM_SNAP_EPS = 0.05;
 const SHOT_SPEED = 780;
 const ROLLBACK_SPEED = 235;
 const SHOT_COOLDOWN_MS = 145;
+export const END_SLOWDOWN_DISTANCE = 320;
+export const END_SLOWDOWN_MIN_FACTOR = 0.28;
+export const HEAD_POP_PAUSE_SEC = 1.1;
 
 interface MarbleStyle {
   id: number;
@@ -259,6 +267,18 @@ export function pushMarblesAfterInsertion(marbles: ChainMarble[], insertIdx: num
     prevSBefore = curSBefore;
   }
   return closedSeamUids;
+}
+
+/**
+ * Returns a smooth speed multiplier in `[END_SLOWDOWN_MIN_FACTOR, 1]` as the leading marble
+ * approaches the portal at `trackLength - 4`.
+ */
+export function computeEndSlowdownFactor(headS: number, trackLength: number): number {
+  const endS = trackLength - 4;
+  const distToEnd = endS - headS;
+  if (distToEnd >= END_SLOWDOWN_DISTANCE) return 1;
+  const progress = Math.min(1, Math.max(0, 1 - distToEnd / END_SLOWDOWN_DISTANCE));
+  return 1 - progress * (1 - END_SLOWDOWN_MIN_FACTOR);
 }
 
 interface FlyingShot {
@@ -491,6 +511,7 @@ export function ZumaGame({
     lastSpawnColor: -1,
     sameSpawnStreak: 0,
     introDone: false,
+    chainPauseTimer: 0,
     marbles: [] as ChainMarble[],
     shots: [] as FlyingShot[],
     particles: [] as PopParticle[],
@@ -502,7 +523,7 @@ export function ZumaGame({
     lastShotAtMs: 0,
     startedAtMs: 0,
     gameOverAtMs: 0,
-    sessionPromise: null as Promise<string> | null,
+    sessionPromise: null as Promise<SessionTokenResult> | null,
     runSubmitted: false,
     shotsFired: 0,
     matchesCleared: 0,
@@ -556,7 +577,7 @@ export function ZumaGame({
     async (
       finalScore: number,
       durationMs: number,
-      sessionPromise: Promise<string> | null,
+      sessionPromise: Promise<SessionTokenResult> | null,
       telemetrySnapshot: {
         shotsFired: number;
         matchesCleared: number;
@@ -568,7 +589,7 @@ export function ZumaGame({
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = sessionPromise ? await sessionPromise : await onStartSession();
+        const token = await resolveSessionToken(sessionPromise, onStartSession);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -604,6 +625,7 @@ export function ZumaGame({
     sim.lastSpawnColor = -1;
     sim.sameSpawnStreak = 0;
     sim.introDone = false;
+    sim.chainPauseTimer = 0;
     sim.comboChain = 0;
     sim.marbles = [];
     sim.shots = [];
@@ -618,6 +640,7 @@ export function ZumaGame({
     sim.particles = [];
     sim.callouts = [];
     sim.waveClearCooldown = 0;
+    sim.chainPauseTimer = 0;
     sim.recoil = 0;
     sim.lastShotAtMs = 0;
     sim.startedAtMs = performance.now();
@@ -634,9 +657,7 @@ export function ZumaGame({
     sim.nextColor = Math.floor(Math.random() * sim.colorCount);
     setNextMarbleColor(sim.nextColor);
 
-    sim.sessionPromise = onStartSession().catch((err) => {
-      throw err;
-    });
+    sim.sessionPromise = captureSessionPromise(onStartSession());
 
     setLastResult(null);
     setSubmitError(null);
@@ -809,7 +830,14 @@ export function ZumaGame({
       midX /= count;
       midY /= count;
 
+      const destroyedFrontMarble = right === marbles.length - 1;
       marbles.splice(left, count);
+
+      if (destroyedFrontMarble && marbles.length > 0 && sim.introDone) {
+        sim.chainPauseTimer = Math.max(sim.chainPauseTimer, HEAD_POP_PAUSE_SEC);
+      } else if (marbles.length === 0) {
+        sim.chainPauseTimer = 0;
+      }
 
       const gained = count * 10 * nextCombo;
       sim.score += gained;
@@ -871,10 +899,15 @@ export function ZumaGame({
             setupWave(sim.wave + 1);
           }
         } else {
-          // 1. Spawn marbles onto entrance of track
+          if (sim.chainPauseTimer > 0) {
+            sim.chainPauseTimer = Math.max(0, sim.chainPauseTimer - dtSec);
+          }
+
+          // 1. Spawn marbles onto entrance of track (pause spawning behind existing chain during head-pop freeze)
           while (
             sim.spawnRemaining > 0 &&
-            (sim.marbles.length === 0 || sim.marbles[0].s >= MARBLE_DIAMETER)
+            (sim.marbles.length === 0 ||
+              (sim.chainPauseTimer <= 0 && sim.marbles[0].s >= MARBLE_DIAMETER))
           ) {
             const newS =
               sim.marbles.length > 0 ? sim.marbles[0].s - MARBLE_DIAMETER : 0;
@@ -903,18 +936,24 @@ export function ZumaGame({
             }
           };
 
-          // 2. Push rear segment forward along spiral and resolve any matching gap that slams shut
+          // 2. Push rear segment forward along spiral (slowed near finale, frozen briefly after front pop)
           if (sim.marbles.length > 0) {
             const headS = sim.marbles[sim.marbles.length - 1].s;
             if (headS >= 460) {
               sim.introDone = true;
             }
-            const normalSpeed = Math.min(74, 34 + (sim.wave - 1) * 7 + sim.score * 0.006);
-            const pushSpeed = !sim.introDone ? 195 : normalSpeed;
+            const isPaused = sim.introDone && sim.chainPauseTimer > 0;
+            if (!isPaused) {
+              const baseSpeed = Math.min(74, 34 + (sim.wave - 1) * 7 + sim.score * 0.006);
+              const slowdown = sim.introDone
+                ? computeEndSlowdownFactor(headS, SPIRAL_TRACK.length)
+                : 1;
+              const pushSpeed = !sim.introDone ? 195 : baseSpeed * slowdown;
 
-            const pushClosedUids = advanceChainForward(sim.marbles, pushSpeed * dtSec);
-            if (pushClosedUids.length > 0) {
-              resolveClosedSeams(pushClosedUids);
+              const pushClosedUids = advanceChainForward(sim.marbles, pushSpeed * dtSec);
+              if (pushClosedUids.length > 0) {
+                resolveClosedSeams(pushClosedUids);
+              }
             }
           }
 

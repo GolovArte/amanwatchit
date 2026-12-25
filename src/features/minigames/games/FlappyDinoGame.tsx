@@ -1511,6 +1511,25 @@ export function FlappyDinoGame({
             p.x -= scrollSpeed * dt;
             if (p.x > rightmostX) rightmostX = p.x;
 
+            // Circle-vs-AABB collision with top and bottom bone pillars (checked before awarding gate points)
+            const topH = p.gapY - p.gapH / 2;
+            const bottomY = p.gapY + p.gapH / 2;
+            const checkRect = (rx: number, ry: number, rw: number, rh: number) => {
+              const closestX = clamp(DINO_X, rx, rx + rw);
+              const closestY = clamp(s.dinoY, ry, ry + rh);
+              const dx = DINO_X - closestX;
+              const dy = s.dinoY - closestY;
+              return dx * dx + dy * dy < DINO_HIT_RADIUS * DINO_HIT_RADIUS;
+            };
+
+            if (
+              checkRect(p.x - 4, 0, PILLAR_WIDTH + 8, topH) ||
+              checkRect(p.x - 4, bottomY, PILLAR_WIDTH + 8, PLAYABLE_H - bottomY)
+            ) {
+              void finishRun(s.score, true);
+              break;
+            }
+
             // Passing gate awards +10 points
             if (!p.passed && p.x + PILLAR_WIDTH / 2 < DINO_X) {
               p.passed = true;
@@ -1564,25 +1583,6 @@ export function FlappyDinoGame({
                   });
                 }
               }
-            }
-
-            // Circle-vs-AABB collision with top and bottom bone pillars
-            const topH = p.gapY - p.gapH / 2;
-            const bottomY = p.gapY + p.gapH / 2;
-            const checkRect = (rx: number, ry: number, rw: number, rh: number) => {
-              const closestX = clamp(DINO_X, rx, rx + rw);
-              const closestY = clamp(s.dinoY, ry, ry + rh);
-              const dx = DINO_X - closestX;
-              const dy = s.dinoY - closestY;
-              return dx * dx + dy * dy < DINO_HIT_RADIUS * DINO_HIT_RADIUS;
-            };
-
-            if (
-              checkRect(p.x - 4, 0, PILLAR_WIDTH + 8, topH) ||
-              checkRect(p.x - 4, bottomY, PILLAR_WIDTH + 8, PLAYABLE_H - bottomY)
-            ) {
-              void finishRun(s.score, true);
-              break;
             }
           }
 

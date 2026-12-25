@@ -19,7 +19,12 @@ import {
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
 } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type PieceType = 'I' | 'O' | 'T' | 'S' | 'Z' | 'J' | 'L';
@@ -421,7 +426,7 @@ export function TetrisGame({
     softDropTimer: 0,
     startedAtMs: 0,
     gameOverAtMs: 0,
-    sessionPromise: null as Promise<string> | null,
+    sessionPromise: null as Promise<SessionTokenResult> | null,
     runSubmitted: false,
   });
 
@@ -444,11 +449,15 @@ export function TetrisGame({
   };
 
   const finalizeRun = useCallback(
-    async (finalScore: number, durationMs: number, sessionPromise: Promise<string> | null) => {
+    async (
+      finalScore: number,
+      durationMs: number,
+      sessionPromise: Promise<SessionTokenResult> | null
+    ) => {
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = sessionPromise ? await sessionPromise : await onStartSession();
+        const token = await resolveSessionToken(sessionPromise, onStartSession);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -799,9 +808,7 @@ export function TetrisGame({
     sim.gameOverAtMs = 0;
     sim.runSubmitted = false;
 
-    sim.sessionPromise = onStartSession().catch((err) => {
-      throw err;
-    });
+    sim.sessionPromise = captureSessionPromise(onStartSession());
 
     setLastResult(null);
     setSubmitError(null);
@@ -925,11 +932,30 @@ export function TetrisGame({
       }
     };
 
+    const clearHeldInputs = () => {
+      const sim = simRef.current;
+      sim.leftHeld = false;
+      sim.rightHeld = false;
+      sim.downHeld = false;
+      sim.horizDir = 0;
+      sim.dasTimer = 0;
+      sim.arrTimer = 0;
+      sim.softDropTimer = 0;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearHeldInputs();
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearHeldInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearHeldInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [
     setHorizontalHold,

@@ -12,7 +12,12 @@ import {
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
 } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 type MoveAxis = 'x' | 'z';
@@ -411,7 +416,7 @@ export function StackTowerGame({
     targetZoom: 1,
     startedAtMs: 0,
     gameOverAtMs: 0,
-    sessionPromise: null as Promise<string> | null,
+    sessionPromise: null as Promise<SessionTokenResult> | null,
     runSubmitted: false,
   });
 
@@ -437,7 +442,7 @@ export function StackTowerGame({
     async (
       finalScore: number,
       durationMs: number,
-      sessionPromise: Promise<string> | null,
+      sessionPromise: Promise<SessionTokenResult> | null,
       telemetrySnapshot: {
         dropTimestampsMs: number[];
         perfectDrops: number;
@@ -447,7 +452,7 @@ export function StackTowerGame({
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = sessionPromise ? await sessionPromise : await onStartSession();
+        const token = await resolveSessionToken(sessionPromise, onStartSession);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -497,9 +502,7 @@ export function StackTowerGame({
     sim.gameOverAtMs = 0;
     sim.runSubmitted = false;
 
-    sim.sessionPromise = onStartSession().catch((err) => {
-      throw err;
-    });
+    sim.sessionPromise = captureSessionPromise(onStartSession());
 
     setLastResult(null);
     setSubmitError(null);

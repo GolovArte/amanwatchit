@@ -20,11 +20,35 @@ import { Sector13Match3Game } from './games/Sector13Match3Game';
 // Archived: preserved in files for easy restoration (also remove `archived: true` in src/types/minigames.ts)
 // import { DinoArkanoidGame } from './games/DinoArkanoidGame';
 
+export type SessionTokenResult =
+  | { ok: true; token: string }
+  | { ok: false; error: unknown };
+
+export function captureSessionPromise(
+  promise: Promise<string>
+): Promise<SessionTokenResult> {
+  return promise.then(
+    (token) => ({ ok: true as const, token }),
+    (error) => ({ ok: false as const, error })
+  );
+}
+
+export async function resolveSessionToken(
+  pending: Promise<SessionTokenResult> | null,
+  fallbackStart: () => Promise<string>
+): Promise<string> {
+  if (!pending) return fallbackStart();
+  const result = await pending;
+  if (!result.ok) throw result.error;
+  return result.token;
+}
+
 export interface MiniGameComponentProps {
   config: MiniGameConfigDTO;
   progress: MiniGameUserProgressDTO;
   cosmetics?: UserMiniGameCosmeticsDTO;
   onStartSession: () => Promise<string>;
+  onCancelSession?: () => void;
   onReportProgress?: (score: number, eventsCount?: number) => void;
   onSubmitRun: (payload: {
     session_token: string;

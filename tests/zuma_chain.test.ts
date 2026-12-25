@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  END_SLOWDOWN_DISTANCE,
+  END_SLOWDOWN_MIN_FACTOR,
   MARBLE_DIAMETER,
   advanceChainForward,
+  computeEndSlowdownFactor,
   computeShotInsertion,
   findMatchingMarbleRun,
   pushMarblesAfterInsertion,
@@ -101,5 +104,19 @@ describe('Zuma chain physics & match detection', () => {
     expect(findMatchingMarbleRun(marbles, 0)).toBeNull();
     const seamIdx = marbles.findIndex((m) => m.uid === closed[0]);
     expect(findMatchingMarbleRun(marbles, seamIdx - 1)).toEqual([2, 4]);
+  });
+
+  it('smoothly slows down the chain as the leading marble approaches the portal', () => {
+    const trackLength = 1500;
+    const endS = trackLength - 4;
+    expect(computeEndSlowdownFactor(endS - END_SLOWDOWN_DISTANCE - 50, trackLength)).toBe(1);
+    expect(computeEndSlowdownFactor(endS - END_SLOWDOWN_DISTANCE, trackLength)).toBe(1);
+
+    const mid = computeEndSlowdownFactor(endS - END_SLOWDOWN_DISTANCE / 2, trackLength);
+    expect(mid).toBeLessThan(1);
+    expect(mid).toBeGreaterThan(END_SLOWDOWN_MIN_FACTOR);
+
+    expect(computeEndSlowdownFactor(endS, trackLength)).toBeCloseTo(END_SLOWDOWN_MIN_FACTOR, 5);
+    expect(computeEndSlowdownFactor(endS + 20, trackLength)).toBeCloseTo(END_SLOWDOWN_MIN_FACTOR, 5);
   });
 });

@@ -79,6 +79,7 @@ export function EarnCoinsPage() {
     lastSentScore: number;
     timerId: number | null;
   } | null>(null);
+  const sessionRetryOffsetMsRef = useRef<Map<string, number>>(new Map());
   const sessionGenRef = useRef<number>(0);
   const lastSessionStartAtRef = useRef<number>(0);
   const pendingProgressRef = useRef<{
@@ -95,6 +96,11 @@ export function EarnCoinsPage() {
     activeSessionRef.current = null;
     pendingProgressRef.current = null;
   }, []);
+
+  const handleCancelSession = useCallback(() => {
+    sessionGenRef.current += 1;
+    stopActiveCheckpointLoop();
+  }, [stopActiveCheckpointLoop]);
 
   useEffect(() => {
     return () => {
@@ -124,6 +130,20 @@ export function EarnCoinsPage() {
       });
   }, []);
 
+  // Send an immediate checkpoint when returning from a backgrounded tab
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      const active = activeSessionRef.current;
+      if (!active) return;
+      if (Date.now() - active.lastSentAtMs >= 1000) {
+        dispatchCheckpoint();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [dispatchCheckpoint]);
+
   const handleReportProgress = useCallback(
     (score: number, eventsCount?: number) => {
       const safeScore = Number.isFinite(score) && score > 0 ? Math.floor(score) : 0;
@@ -140,7 +160,7 @@ export function EarnCoinsPage() {
                 : 0;
           pendingProgressRef.current = {
             gameId,
-            score: prev?.gameId === gameId ? Math.max(prev.score, safeScore) : safeScore,
+            score: safeScore,
             eventsCount:
               prev?.gameId === gameId ? Math.max(prev.eventsCount, safeEvents) : safeEvents,
           };
@@ -153,10 +173,10 @@ export function EarnCoinsPage() {
           ? Math.floor(eventsCount)
           : active.latestEventsCount;
 
-      active.latestScore = Math.max(active.latestScore, safeScore);
+      active.latestScore = safeScore;
       active.latestEventsCount = Math.max(active.latestEventsCount, safeEvents);
 
-      if (active.latestScore > active.lastSentScore && Date.now() - active.lastSentAtMs >= 4500) {
+      if (active.latestScore !== active.lastSentScore && Date.now() - active.lastSentAtMs >= 4500) {
         dispatchCheckpoint();
       }
     },
@@ -177,6 +197,9 @@ export function EarnCoinsPage() {
       return session;
     };
 
+    const initialRequestAt = Date.now();
+    let retryOffsetMs = 0;
+
     try {
       let session;
       try {
@@ -196,7 +219,16 @@ export function EarnCoinsPage() {
         if (sessionGenRef.current !== gen) {
           throw err;
         }
+        retryOffsetMs = Math.max(0, Date.now() - initialRequestAt);
         session = await requestStart();
+      }
+
+      if (retryOffsetMs > 0) {
+        sessionRetryOffsetMsRef.current.set(session.session_token, retryOffsetMs);
+        if (sessionRetryOffsetMsRef.current.size > 20) {
+          const oldestKey = sessionRetryOffsetMsRef.current.keys().next().value;
+          if (oldestKey) sessionRetryOffsetMsRef.current.delete(oldestKey);
+        }
       }
 
       if (sessionGenRef.current !== gen) {
@@ -246,8 +278,42 @@ export function EarnCoinsPage() {
         throw new Error('Мини-игра не выбрана.');
       }
       stopActiveCheckpointLoop();
+      const retryOffsetMs = sessionRetryOffsetMsRef.current.get(payload.session_token) ?? 0;
+      sessionRetryOffsetMsRef.current.delete(payload.session_token);
+
+      let adjustedPayload = payload;
+      if (retryOffsetMs > 0) {
+        const adjustedDurationMs = Math.max(0, payload.duration_ms - retryOffsetMs);
+        let adjustedTelemetry = payload.telemetry;
+        if (payload.telemetry?.kind === 'stack' && payload.telemetry.drop_timestamps_ms.length > 0) {
+          const shift = Math.min(retryOffsetMs, payload.telemetry.drop_timestamps_ms[0]);
+          adjustedTelemetry = {
+            ...payload.telemetry,
+            drop_timestamps_ms: payload.telemetry.drop_timestamps_ms.map((t) =>
+              Math.max(0, Math.round(t - shift))
+            ),
+          };
+        } else if (
+          payload.telemetry?.kind === 'zuma' &&
+          payload.telemetry.milestone_timestamps_ms.length > 0
+        ) {
+          const shift = Math.min(retryOffsetMs, payload.telemetry.milestone_timestamps_ms[0]);
+          adjustedTelemetry = {
+            ...payload.telemetry,
+            milestone_timestamps_ms: payload.telemetry.milestone_timestamps_ms.map((t) =>
+              Math.max(0, Math.round(t - shift))
+            ),
+          };
+        }
+        adjustedPayload = {
+          ...payload,
+          duration_ms: adjustedDurationMs,
+          telemetry: adjustedTelemetry,
+        };
+      }
+
       try {
-        const result = await api.submitMiniGameRun(selectedGame.config.game_id, payload);
+        const result = await api.submitMiniGameRun(selectedGame.config.game_id, adjustedPayload);
         updateBalanceLocal(result.coins_balance);
         queryClient.invalidateQueries({ queryKey: ['minigames'] });
         queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
@@ -387,6 +453,7 @@ export function EarnCoinsPage() {
                   progress={selectedGame.user_progress}
                   cosmetics={cosmeticsQuery.data}
                   onStartSession={handleStartSession}
+                  onCancelSession={handleCancelSession}
                   onReportProgress={handleReportProgress}
                   onSubmitRun={handleSubmitRun}
                 />

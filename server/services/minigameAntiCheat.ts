@@ -173,7 +173,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     checkpoint_required_after_ms: 12_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
-    allow_score_decrease_tolerance: 800,
+    allow_score_decrease_tolerance: 2500,
   },
   dino_memory: {
     // Hard 6x4 perfect streak awards up to +1,000 accuracy/speed bonus on final match; hints deduct 60-100 pts.
@@ -186,7 +186,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     checkpoint_required_after_ms: 12_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
-    allow_score_decrease_tolerance: 300,
+    allow_score_decrease_tolerance: 600,
   },
   dino_arkanoid: {
     min_duration_ms: 2_000,
@@ -394,24 +394,10 @@ export function validateRunCheckpointsProgression(params: {
     return { ok: true };
   }
 
-  // On longer sessions (> 30s), verify minimum checkpoint cadence to block "sleep then spoof"
-  if (elapsedMs > 30_000) {
-    const expectedMinCheckpoints = Math.max(
-      1,
-      Math.floor((elapsedMs - rule.checkpoint_required_after_ms) / rule.max_checkpoint_gap_ms)
-    );
-    if (checkpoints.length < expectedMinCheckpoints) {
-      return {
-        ok: false,
-        reason: `insufficient_checkpoints:${checkpoints.length}<${expectedMinCheckpoints}(elapsed=${elapsedMs}ms)`,
-        userMessage: 'Недостаточно подтверждённых этапов забега. Попробуйте сыграть заново.',
-      };
-    }
-  }
-
-  // Validate monotonicity and plausible score gain across every server-timestamped segment
+  // Validate monotonicity, plausible score gain, and active checkpoint cadence across every server-timestamped segment
   let prevScore = 0;
   let prevTimeMs = sessionStartedAtMs;
+  let activeElapsedMs = 0;
 
   const segments: Array<{ score: number; timeMs: number; isFinal: boolean }> = [
     ...checkpoints.map((cp) => ({
@@ -443,6 +429,14 @@ export function validateRunCheckpointsProgression(params: {
     const gapMs = Math.max(0, seg.timeMs - prevTimeMs);
     const deltaScore = Math.max(0, seg.score - prevScore);
 
+    // Pause / background tab tolerance: only collapse long idle gaps where score did NOT grow.
+    // Long unconfirmed gaps WITH score growth stay fully counted against expectedMinCheckpoints.
+    if (deltaScore === 0 && gapMs > rule.max_checkpoint_gap_ms) {
+      activeElapsedMs += rule.max_checkpoint_gap_ms;
+    } else {
+      activeElapsedMs += gapMs;
+    }
+
     // Block sleeping for a long stretch with 0 checkpoints and then dumping a large score at the end
     if (
       seg.isFinal &&
@@ -471,6 +465,21 @@ export function validateRunCheckpointsProgression(params: {
 
     prevScore = seg.score;
     prevTimeMs = seg.timeMs;
+  }
+
+  // On longer active sessions (> 30s), verify minimum checkpoint cadence to block "sleep then spoof"
+  if (activeElapsedMs > 30_000) {
+    const expectedMinCheckpoints = Math.max(
+      1,
+      Math.floor((activeElapsedMs - rule.checkpoint_required_after_ms) / rule.max_checkpoint_gap_ms)
+    );
+    if (checkpoints.length < expectedMinCheckpoints) {
+      return {
+        ok: false,
+        reason: `insufficient_checkpoints:${checkpoints.length}<${expectedMinCheckpoints}(elapsed=${elapsedMs}ms,active=${activeElapsedMs}ms)`,
+        userMessage: 'Недостаточно подтверждённых этапов забега. Попробуйте сыграть заново.',
+      };
+    }
   }
 
   return { ok: true };

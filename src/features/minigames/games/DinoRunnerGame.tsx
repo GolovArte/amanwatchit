@@ -14,7 +14,12 @@ import {
   type MiniGameRunResultDTO,
   type MiniGameUserProgressDTO,
 } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 
@@ -635,7 +640,7 @@ export function DinoRunnerGame({
     clouds: createInitialClouds(),
     pebbles: createInitialPebbles(),
     stars: createInitialStars(),
-    sessionPromise: null as Promise<string> | null,
+    sessionPromise: null as Promise<SessionTokenResult> | null,
     runSubmitted: false,
   });
 
@@ -658,11 +663,15 @@ export function DinoRunnerGame({
   };
 
   const finalizeRun = useCallback(
-    async (finalScore: number, durationMs: number, sessionPromise: Promise<string> | null) => {
+    async (
+      finalScore: number,
+      durationMs: number,
+      sessionPromise: Promise<SessionTokenResult> | null
+    ) => {
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = sessionPromise ? await sessionPromise : await onStartSession();
+        const token = await resolveSessionToken(sessionPromise, onStartSession);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -704,10 +713,8 @@ export function DinoRunnerGame({
     sim.obstacles = [];
     sim.runSubmitted = false;
 
-    // Request server-issued session token immediately in background (zero start lag!)
-    sim.sessionPromise = onStartSession().catch((err) => {
-      throw err;
-    });
+    // Request server-issued session token immediately in background (zero start lag, no unhandled rejections!)
+    sim.sessionPromise = captureSessionPromise(onStartSession());
 
     setLastResult(null);
     setSubmitError(null);
@@ -800,11 +807,26 @@ export function DinoRunnerGame({
       }
     };
 
+    const clearHeldInputs = () => {
+      const sim = simRef.current;
+      sim.jumpHeld = false;
+      sim.isDucking = false;
+      sim.jumpBufferMs = 0;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearHeldInputs();
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearHeldInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearHeldInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [triggerJump, releaseJump, setDucking, startNewRun]);
 
@@ -960,9 +982,20 @@ export function DinoRunnerGame({
           sim.nextSpawnDist = minGap + randomExtra;
         }
 
+        // Move obstacles in front-to-back order so fast pterodactyls never overtake & overlap cacti
+        const minSafeObstacleGap = 210 + sim.speed * 10;
+        let prevObstacleRight = -Infinity;
         for (const obs of sim.obstacles) {
-          const obsSpeed = obs.kind === 'ptero' ? dx * 1.12 : dx;
-          obs.x -= obsSpeed;
+          if (obs.kind === 'ptero') {
+            const desiredX = obs.x - dx * 1.12;
+            const minAllowedX = prevObstacleRight + minSafeObstacleGap;
+            obs.x = Number.isFinite(prevObstacleRight)
+              ? Math.max(desiredX, Math.min(obs.x - dx, minAllowedX))
+              : desiredX;
+          } else {
+            obs.x -= dx;
+          }
+          prevObstacleRight = obs.x + obs.width;
           obs.wingTimer += dtSec;
         }
         sim.obstacles = sim.obstacles.filter((o) => o.x + o.width > -40);

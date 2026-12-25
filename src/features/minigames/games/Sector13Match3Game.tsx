@@ -326,11 +326,15 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   const waveRef = useRef(1);
   const playModeRef = useRef<PlayMode>('campaign');
   const totemStreakColorRef = useRef<GemColorId | null>(null);
+  const isBusyRef = useRef(false);
+  const hintMoveRef = useRef<{ from: GridCoord; to: GridCoord } | null>(null);
   const campaignRef = useRef(campaign);
   const activeGateRef = useRef<GateSpec>(SECTOR13_GATES[0]);
 
   campaignRef.current = campaign;
   playModeRef.current = playMode;
+  isBusyRef.current = isBusy;
+  hintMoveRef.current = hintMove;
 
   const selectedGate = useMemo(
     () => SECTOR13_GATES.find((g) => g.gateId === selectedGateId) ?? SECTOR13_GATES[0],
@@ -640,14 +644,19 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [advanceStory, screen, skipStory]);
 
-  // Gameplay 100ms tick loop: countdown timer, Frenzy decay, reshuffle cooldown, idle hint
+  // Gameplay 100ms tick loop: real-dt countdown timer, Frenzy decay, reshuffle cooldown, idle hint
   useEffect(() => {
     if (screen !== 'PLAYING') return;
+    let lastTickMs = performance.now();
     const timer = window.setInterval(() => {
       if (runSubmittedRef.current) return;
 
-      // 1. Countdown clock
-      const nextTime = Math.max(0, timeLeftRef.current - 0.1);
+      const now = performance.now();
+      const dtSec = Math.min(1, Math.max(0, (now - lastTickMs) / 1000));
+      lastTickMs = now;
+
+      // 1. Countdown clock using real elapsed delta
+      const nextTime = Math.max(0, timeLeftRef.current - dtSec);
       timeLeftRef.current = nextTime;
       setTimeLeft(nextTime);
 
@@ -661,25 +670,71 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         return;
       }
 
-      // 2. Frenzy meter gradual decay
+      // 2. Frenzy meter gradual decay (scaled to real elapsed time)
       if (frenzyMeterRef.current > 0) {
-        syncFrenzy(frenzyMeterRef.current - 0.55);
+        syncFrenzy(frenzyMeterRef.current - 5.5 * dtSec);
       }
 
       // 3. Reshuffle magnet cooldown
-      setReshuffleCooldown((prev) => (prev > 0 ? Math.max(0, Number((prev - 0.1).toFixed(1))) : 0));
+      setReshuffleCooldown((prev) => (prev > 0 ? Math.max(0, Number((prev - dtSec).toFixed(1))) : 0));
 
       // 4. Idle move hint after 5 seconds without player swap
-      if (Date.now() - lastInteractionAtRef.current >= 5000 && !isBusy) {
+      if (
+        Date.now() - lastInteractionAtRef.current >= 5000 &&
+        !isBusyRef.current &&
+        !hintMoveRef.current
+      ) {
         const moves = findValidMoves(boardRef.current);
         if (moves.length > 0) {
-          setHintMove((prev) => prev ?? moves[0]);
+          hintMoveRef.current = moves[0];
+          setHintMove(moves[0]);
         }
       }
     }, 100);
 
     return () => window.clearInterval(timer);
-  }, [finalizeRun, isBusy, pickBanter, screen, syncFrenzy]);
+  }, [finalizeRun, pickBanter, screen, syncFrenzy]);
+
+  const advanceEndlessWave = useCallback(
+    (bonuses: Sector13CampaignStateDTO['bonus_levels']) => {
+      const nextWave = waveRef.current + 1;
+      waveRef.current = nextWave;
+      setEndlessWave(nextWave);
+      const waveBonusScore = 1500 + nextWave * 450;
+      scoreRef.current += waveBonusScore;
+      setScore(scoreRef.current);
+      timeLeftRef.current += 25;
+      setTimeLeft(timeLeftRef.current);
+      crystalsRef.current = 0;
+      setCrystalsCollected(0);
+      almostDoneWarnedRef.current = false;
+      const nextTarget = 12 + Math.min(20, (nextWave - 1) * 3);
+      crystalTargetRef.current = nextTarget;
+      setCrystalTarget(nextTarget);
+      boardRef.current = createEndlessBoard(nextWave, bonuses);
+      hintMoveRef.current = null;
+      setHintMove(null);
+      playVictoryFanfare();
+      canvasHandleRef.current?.pushVfx({
+        bannerFlashColor: '#F59E0B',
+        popups: [
+          {
+            row: 3.5,
+            col: 3.5,
+            text: `ВОЛНА ${nextWave}! +25с`,
+            color: '#FDE047',
+            scale: 1.35,
+          },
+        ],
+      });
+      pushBanter(
+        'aman',
+        'Аман',
+        `Волна ${nextWave - 1} запечатана! +25 секунд и +${waveBonusScore} очков — идём дальше!`
+      );
+    },
+    [pushBanter]
+  );
 
   // Cascade + Totem + Endless Wave advancement loop
   const runBoardResolutionLoop = useCallback(
@@ -808,42 +863,9 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
           if (playModeRef.current === 'campaign') {
             await finalizeRun(true, 'campaign');
             return;
-          } else {
-            // Endless wave cleared! Advance wave seamlessly
-            const nextWave = waveRef.current + 1;
-            waveRef.current = nextWave;
-            setEndlessWave(nextWave);
-            const waveBonusScore = 1500 + nextWave * 450;
-            scoreRef.current += waveBonusScore;
-            setScore(scoreRef.current);
-            timeLeftRef.current += 25;
-            setTimeLeft(timeLeftRef.current);
-            crystalsRef.current = 0;
-            setCrystalsCollected(0);
-            const nextTarget = 12 + Math.min(20, (nextWave - 1) * 3);
-            crystalTargetRef.current = nextTarget;
-            setCrystalTarget(nextTarget);
-            boardRef.current = createEndlessBoard(nextWave, bonuses);
-            playVictoryFanfare();
-            canvasHandleRef.current?.pushVfx({
-              bannerFlashColor: '#F59E0B',
-              popups: [
-                {
-                  row: 3.5,
-                  col: 3.5,
-                  text: `ВОЛНА ${nextWave}! +25с`,
-                  color: '#FDE047',
-                  scale: 1.35,
-                },
-              ],
-            });
-            pushBanter(
-              'aman',
-              'Аман',
-              `Волна ${nextWave - 1} запечатана! +25 секунд и +${waveBonusScore} очков — идём дальше!`
-            );
-            return;
           }
+          advanceEndlessWave(bonuses);
+          return;
         }
 
         // Almost done banter
@@ -953,6 +975,8 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
               await finalizeRun(true, 'campaign');
               return;
             }
+            advanceEndlessWave(bonuses);
+            return;
           }
 
           const remainingAfterTotem = Math.max(0, crystalTargetRef.current - crystalsRef.current);
@@ -993,7 +1017,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         await delay(260);
       }
     },
-    [finalizeRun, pickBanter, pushBanter, syncFrenzy]
+    [advanceEndlessWave, finalizeRun, pickBanter, pushBanter, syncFrenzy]
   );
 
   // Player attempts to swap two adjacent tiles

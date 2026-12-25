@@ -71,6 +71,7 @@ export function MinesweeperGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -148,6 +149,7 @@ export function MinesweeperGame({
   const startNewGame = useCallback(
     (nextDifficultyId?: MinesweeperDifficultyId) => {
       clearMoodTimer();
+      onCancelSession?.();
       const targetId = nextDifficultyId ?? difficultyId;
       const cfg = MINESWEEPER_DIFFICULTIES[targetId];
       if (nextDifficultyId && nextDifficultyId !== difficultyId) {
@@ -169,7 +171,7 @@ export function MinesweeperGame({
       submittedRef.current = false;
       moveCounterRef.current = 0;
     },
-    [clearMoodTimer, difficultyId]
+    [clearMoodTimer, difficultyId, onCancelSession]
   );
 
   // Clean up timers on unmount
@@ -417,7 +419,7 @@ export function MinesweeperGame({
 
   const handleCellRightClick = (e: React.MouseEvent, row: number, col: number) => {
     e.preventDefault();
-    if (phase === 'WON' || phase === 'LOST') return;
+    if (phase !== 'PLAYING') return;
     const cell = board[row]?.[col];
     if (!cell || cell.isRevealed) return;
 

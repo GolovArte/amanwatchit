@@ -823,15 +823,29 @@ export function Doom1993Game({
       dragLookRef.current.active = false;
     };
 
+    const clearAllInputs = () => {
+      keysRef.current.clear();
+      mouseFireRef.current = false;
+      dragLookRef.current.active = false;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllInputs();
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', clearAllInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', clearAllInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [interactAhead, selectWeapon, startGame, toggleAutomap]);
 
@@ -930,16 +944,16 @@ export function Doom1993Game({
 
         if (target.kind === 'barrel') {
           playSound('explosion');
-          // AoE blast damages nearby demons & player!
+          // AoE blast damages nearby demons & player only if unobstructed by walls
           for (const other of w.enemies) {
             if (other.id === target.id || !other.alive) continue;
             const d = Math.hypot(other.x - target.x, other.y - target.y);
-            if (d < 2.65) {
+            if (d < 2.65 && hasLineOfSight(w, target.x, target.y, other.x, other.y)) {
               damageEnemy(w, other, Math.round((1 - d / 2.65) * 95));
             }
           }
           const pd = Math.hypot(w.playerX - target.x, w.playerY - target.y);
-          if (pd < 2.3) {
+          if (pd < 2.3 && hasLineOfSight(w, target.x, target.y, w.playerX, w.playerY)) {
             damagePlayer(w, Math.round((1 - pd / 2.3) * 32));
           }
         } else {
@@ -1210,6 +1224,8 @@ export function Doom1993Game({
         if (Math.hypot(w.playerX - pu.x, w.playerY - pu.y) < 0.62) {
           if ((pu.kind === 'medikit' || pu.kind === 'stimpack') && w.health >= 100) continue;
           if (pu.kind === 'armor' && w.armor >= 100) continue;
+          if (pu.kind === 'bullets' && w.bullets >= 200) continue;
+          if (pu.kind === 'shells' && w.shells >= 50) continue;
 
           pu.collected = true;
           w.pickupFlash = 0.35;

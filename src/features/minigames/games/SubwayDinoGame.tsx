@@ -21,7 +21,12 @@ import {
   type MiniGameUserProgressDTO,
   type SubwayDinoColorKey,
 } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 type LaneIndex = -1 | 0 | 1;
@@ -186,7 +191,7 @@ interface GameWorld {
   roadsideProps: RoadsideProp[];
   runStartMs: number;
   gameOverAtMs: number;
-  sessionPromise: Promise<string> | null;
+  sessionPromise: Promise<SessionTokenResult> | null;
   runSubmitted: boolean;
 }
 
@@ -762,7 +767,7 @@ export function SubwayDinoGame({
       setIsSubmitting(true);
       setRunError(null);
       try {
-        const token = sessionPromise ? await sessionPromise : await onStartSession();
+        const token = await resolveSessionToken(sessionPromise, onStartSession);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -1076,9 +1081,7 @@ export function SubwayDinoGame({
     spawnWave(fresh, fresh.nextSpawnZ);
     spawnWave(fresh, fresh.nextSpawnZ);
 
-    fresh.sessionPromise = onStartSession().catch((err) => {
-      throw err;
-    });
+    fresh.sessionPromise = captureSessionPromise(onStartSession());
 
     worldRef.current = fresh;
     lastFrameMsRef.current = performance.now();
@@ -1165,8 +1168,22 @@ export function SubwayDinoGame({
       }
     };
 
+    const clearBufferedInputs = () => {
+      worldRef.current.jumpBufferTimer = 0;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearBufferedInputs();
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', clearBufferedInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', clearBufferedInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [shiftLane, startNewRun, triggerJump]);
 
   // Main 60fps-normalized update & pixel-art perspective render loop

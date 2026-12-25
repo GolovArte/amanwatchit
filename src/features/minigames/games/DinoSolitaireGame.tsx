@@ -11,7 +11,12 @@ import {
   Undo2,
 } from 'lucide-react';
 import { calculateMiniGameReward, type MiniGameRunResultDTO } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 import {
   ALL_SOLITAIRE_CARD_IMAGES,
   SolitaireCardBack,
@@ -79,6 +84,7 @@ export function DinoSolitaireGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -102,7 +108,7 @@ export function DinoSolitaireGame({
   const [finalScoreDisplay, setFinalScoreDisplay] = useState<number>(0);
   const [victoryBonusDisplay, setVictoryBonusDisplay] = useState<number>(0);
 
-  const sessionPromiseRef = useRef<Promise<string> | null>(null);
+  const sessionPromiseRef = useRef<Promise<SessionTokenResult> | null>(null);
   const startedAtMsRef = useRef<number | null>(null);
   const submittedRef = useRef<boolean>(false);
   const lastTapRef = useRef<{ cardId: string; ts: number } | null>(null);
@@ -169,9 +175,12 @@ export function DinoSolitaireGame({
       setPhase('PLAYING');
     }
     if (!sessionPromiseRef.current) {
-      sessionPromiseRef.current = onStartSession().catch((err) => {
-        sessionPromiseRef.current = null;
-        throw err;
+      const wrapped = captureSessionPromise(onStartSession());
+      sessionPromiseRef.current = wrapped;
+      void wrapped.then((res) => {
+        if (!res.ok && sessionPromiseRef.current === wrapped) {
+          sessionPromiseRef.current = null;
+        }
       });
     }
   }, [config.enabled, onStartSession, phase]);
@@ -197,9 +206,7 @@ export function DinoSolitaireGame({
       setIsSubmitting(true);
       setSubmitError(null);
       try {
-        const token = sessionPromiseRef.current
-          ? await sessionPromiseRef.current
-          : await onStartSession();
+        const token = await resolveSessionToken(sessionPromiseRef.current, onStartSession);
         const res = await onSubmitRun({
           session_token: token,
           score: scoreToSubmit,
@@ -257,6 +264,11 @@ export function DinoSolitaireGame({
   }, [autoCompleting, game, phase, commitNextState]);
 
   const handleNewDeal = useCallback(() => {
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+    onCancelSession?.();
     setGame(createInitialGame());
     setPhase('READY');
     setElapsedSec(0);
@@ -274,7 +286,7 @@ export function DinoSolitaireGame({
     sessionPromiseRef.current = null;
     startedAtMsRef.current = null;
     submittedRef.current = false;
-  }, []);
+  }, [onCancelSession]);
 
   const handleUndo = useCallback(() => {
     if (phase === 'WON' || phase === 'FINISHED' || autoCompleting) return;
@@ -288,6 +300,16 @@ export function DinoSolitaireGame({
   // Ctrl+Z shortcut for Undo
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();

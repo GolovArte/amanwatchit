@@ -9,7 +9,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { calculateMiniGameReward, type MiniGameRunResultDTO } from '../../../types';
-import type { MiniGameComponentProps } from '../registry';
+import {
+  captureSessionPromise,
+  resolveSessionToken,
+  type MiniGameComponentProps,
+  type SessionTokenResult,
+} from '../registry';
 import {
   loadMemoryMuted,
   playFlipSound,
@@ -242,6 +247,7 @@ export function DinoMemoryGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -264,7 +270,7 @@ export function DinoMemoryGame({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [finalBreakdown, setFinalBreakdown] = useState<MemoryScoreBreakdown | null>(null);
 
-  const sessionPromiseRef = useRef<Promise<string> | null>(null);
+  const sessionPromiseRef = useRef<Promise<SessionTokenResult> | null>(null);
   const startedAtMsRef = useRef<number | null>(null);
   const submittedRef = useRef<boolean>(false);
   const mismatchTimerRef = useRef<number | null>(null);
@@ -326,9 +332,12 @@ export function DinoMemoryGame({
       startedAtMsRef.current = Date.now();
     }
     if (!sessionPromiseRef.current) {
-      sessionPromiseRef.current = onStartSession().catch((err) => {
-        sessionPromiseRef.current = null;
-        throw err;
+      const wrapped = captureSessionPromise(onStartSession());
+      sessionPromiseRef.current = wrapped;
+      void wrapped.then((res) => {
+        if (!res.ok && sessionPromiseRef.current === wrapped) {
+          sessionPromiseRef.current = null;
+        }
       });
     }
   }, [config.enabled, onStartSession]);
@@ -345,12 +354,7 @@ export function DinoMemoryGame({
       setSubmitError(null);
 
       try {
-        let tokenPromise = sessionPromiseRef.current;
-        if (!tokenPromise) {
-          tokenPromise = onStartSession();
-          sessionPromiseRef.current = tokenPromise;
-        }
-        const sessionToken = await tokenPromise;
+        const sessionToken = await resolveSessionToken(sessionPromiseRef.current, onStartSession);
         const durationMs =
           startedAtMsRef.current !== null ? Math.max(1000, Date.now() - startedAtMsRef.current) : 1000;
         const result = await onSubmitRun({
@@ -375,6 +379,7 @@ export function DinoMemoryGame({
   const startFreshDeal = useCallback(
     (nextDifficulty: MemoryDifficultyId) => {
       clearPendingTimers();
+      onCancelSession?.();
       setDifficulty(nextDifficulty);
       setGame(createMemoryGame(nextDifficulty));
       setPhase('READY');
@@ -391,7 +396,7 @@ export function DinoMemoryGame({
       submittedRef.current = false;
       cardButtonRefs.current = [];
     },
-    [clearPendingTimers]
+    [clearPendingTimers, onCancelSession]
   );
 
   const handleToggleMute = useCallback(() => {

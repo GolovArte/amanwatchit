@@ -722,4 +722,117 @@ describe('Mini-game anti-cheat & admin moderation', () => {
 
     db.close();
   });
+
+  it('allows legitimate Solitaire Undo series, Memory multi-hints, and background pauses while still blocking sleep+dump', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-03T12:00:00Z'));
+
+    const { db, createUser, loginAs } = setupTestServer();
+    createUser('pause_undo_user', 'user');
+    const agent = await loginAs('pause_undo_user');
+
+    // 1. Solitaire: large multi-step Undo dip (2100 -> 400 = -1700, within 2500 tolerance)
+    const sol = await agent.post('/api/v1/minigames/solitaire/sessions').expect(201);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${sol.body.session_token}/checkpoint`)
+      .send({ score: 2_100, events_count: 35 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${sol.body.session_token}/checkpoint`)
+      .send({ score: 400, events_count: 10 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const solRes = await agent
+      .post('/api/v1/minigames/solitaire/runs')
+      .send({
+        session_token: sol.body.session_token,
+        score: 1_250,
+        duration_ms: 19_000,
+      })
+      .expect(201);
+    expect(solRes.body.score).toBe(1_250);
+
+    // 2. Dino Memory: 5 hints deducting ~500 pts (1600 -> 1100, within 600 tolerance)
+    vi.advanceTimersByTime(3_000);
+    const mem = await agent.post('/api/v1/minigames/dino_memory/sessions').expect(201);
+    vi.advanceTimersByTime(7_000);
+    await agent
+      .post(`/api/v1/minigames/dino_memory/sessions/${mem.body.session_token}/checkpoint`)
+      .send({ score: 1_600, events_count: 8 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/dino_memory/sessions/${mem.body.session_token}/checkpoint`)
+      .send({ score: 1_100, events_count: 10 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const memRes = await agent
+      .post('/api/v1/minigames/dino_memory/runs')
+      .send({
+        session_token: mem.body.session_token,
+        score: 2_200,
+        duration_ms: 19_000,
+      })
+      .expect(201);
+    expect(memRes.body.score).toBe(2_200);
+
+    // 3. Pause / background tab with deltaScore === 0: 90s idle gap should NOT fail insufficient_checkpoints
+    vi.advanceTimersByTime(3_000);
+    const paused = await agent.post('/api/v1/minigames/tetris/sessions').expect(201);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/tetris/sessions/${paused.body.session_token}/checkpoint`)
+      .send({ score: 400, events_count: 2 })
+      .expect(200);
+    // User switches tab for 90s, visibilitychange sends checkpoint with unchanged score=400
+    vi.advanceTimersByTime(90_000);
+    await agent
+      .post(`/api/v1/minigames/tetris/sessions/${paused.body.session_token}/checkpoint`)
+      .send({ score: 400, events_count: 2 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const pausedRes = await agent
+      .post('/api/v1/minigames/tetris/runs')
+      .send({
+        session_token: paused.body.session_token,
+        score: 650,
+        duration_ms: 102_000,
+      })
+      .expect(201);
+    expect(pausedRes.body.score).toBe(650);
+
+    // 4. Long idle gap WITH big score jump is still strictly blocked
+    vi.advanceTimersByTime(3_000);
+    const cheat = await agent.post('/api/v1/minigames/tetris/sessions').expect(201);
+    vi.advanceTimersByTime(6_000);
+    await agent
+      .post(`/api/v1/minigames/tetris/sessions/${cheat.body.session_token}/checkpoint`)
+      .send({ score: 0, events_count: 0 })
+      .expect(200);
+    vi.advanceTimersByTime(120_000);
+    const cheatRes = await agent.post('/api/v1/minigames/tetris/runs').send({
+      session_token: cheat.body.session_token,
+      score: 40_000,
+      duration_ms: 126_000,
+    });
+    expect(cheatRes.status).toBe(400);
+
+    // 5. Solitaire huge non-monotonic drop (> 2500) is still rejected
+    vi.advanceTimersByTime(3_000);
+    const badSol = await agent.post('/api/v1/minigames/solitaire/sessions').expect(201);
+    vi.advanceTimersByTime(10_000);
+    await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${badSol.body.session_token}/checkpoint`)
+      .send({ score: 3_000, events_count: 40 })
+      .expect(200);
+    vi.advanceTimersByTime(6_000);
+    const badSolDrop = await agent
+      .post(`/api/v1/minigames/solitaire/sessions/${badSol.body.session_token}/checkpoint`)
+      .send({ score: 100, events_count: 1 });
+    expect(badSolDrop.status).toBe(400);
+
+    db.close();
+  });
 });
