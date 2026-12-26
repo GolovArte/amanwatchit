@@ -353,7 +353,6 @@ export function WheelCanvas({
   const [completedSpinKey, setCompletedSpinKey] = useState<string | null>(null);
   const [activeLocalSpin, setActiveLocalSpin] = useState<SpinStepResultDTO | null>(null);
   const [modalSpin, setModalSpin] = useState<SpinStepResultDTO | null>(null);
-  const [activePointerTitle, setActivePointerTitle] = useState<string>('');
   const pointerTitleElRef = useRef<HTMLParagraphElement | null>(null);
   const activePointerTitleRef = useRef<string>('');
   const isSpinningRef = useRef<boolean>(false);
@@ -397,7 +396,11 @@ export function WheelCanvas({
       rotationRef.current = computeTargetRotation(spinResult.result_payload.target_angle, 0, 0);
     }
     if (normalizedSectors.length === 0) {
-      setActivePointerTitle('');
+      activePointerTitleRef.current = '';
+      if (pointerTitleElRef.current) {
+        pointerTitleElRef.current.textContent = '';
+        pointerTitleElRef.current.removeAttribute('title');
+      }
     }
   }, [spinResult, autoSpinResult, activeLocalSpin, isAnimating, normalizedSectors.length]);
 
@@ -548,9 +551,6 @@ export function WheelCanvas({
             pointerTitleElRef.current.textContent = nextTitle;
             pointerTitleElRef.current.title = nextTitle;
           }
-          if (!isSpinningRef.current) {
-            setActivePointerTitle(nextTitle);
-          }
         }
       }
     },
@@ -659,7 +659,14 @@ export function WheelCanvas({
         setIsAnimating(false);
         onAnimationStateChange?.(false);
         drawWheel(finalLandRotation);
-        setActivePointerTitle(activePointerTitleRef.current);
+        if (pointerTitleElRef.current) {
+          pointerTitleElRef.current.textContent = activePointerTitleRef.current;
+          if (activePointerTitleRef.current) {
+            pointerTitleElRef.current.title = activePointerTitleRef.current;
+          } else {
+            pointerTitleElRef.current.removeAttribute('title');
+          }
+        }
         if (isFinalSpinResult(result)) {
           playWheelVictorySound(isSoundMutedRef.current);
         } else {
@@ -896,11 +903,8 @@ export function WheelCanvas({
       <div className={`mb-3 h-6 w-full ${maxWidthClassName} min-w-0 flex items-center justify-center px-2`}>
         <p
           ref={pointerTitleElRef}
-          title={activePointerTitle || undefined}
           className="w-full text-center text-xs font-medium text-[#F5F3EE] truncate"
-        >
-          {activePointerTitle}
-        </p>
+        />
       </div>
 
       {/* Wheel frame + 12 o'clock brass pointer */}

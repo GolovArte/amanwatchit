@@ -17,7 +17,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
   it('корректно вычисляет допуск категорий для режимов Видео, Игры и Видео+Игры', () => {
     const videoOnly = buildAuctionCategoriesFromFlags(true, false);
     expect(videoOnly).toEqual(VIDEO_AUCTION_CATEGORIES);
-    expect(getAuctionContentFlags(videoOnly)).toEqual({ video: true, games: false });
+    expect(getAuctionContentFlags(videoOnly)).toEqual({ video: true, games: false, reading: false });
     expect(isCategoryAllowedInAuction('movie', videoOnly)).toBe(true);
     expect(isCategoryAllowedInAuction('series', videoOnly)).toBe(true);
     expect(isCategoryAllowedInAuction('cartoon', videoOnly)).toBe(true);
@@ -26,16 +26,16 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
 
     const gamesOnly = buildAuctionCategoriesFromFlags(false, true);
     expect(gamesOnly).toEqual(GAME_AUCTION_CATEGORIES);
-    expect(getAuctionContentFlags(gamesOnly)).toEqual({ video: false, games: true });
+    expect(getAuctionContentFlags(gamesOnly)).toEqual({ video: false, games: true, reading: false });
     expect(isCategoryAllowedInAuction('game', gamesOnly)).toBe(true);
     expect(isCategoryAllowedInAuction('movie', gamesOnly)).toBe(false);
     expect(isCategoryAllowedInAuction('series', gamesOnly)).toBe(false);
     expect(isCategoryAllowedInAuction('cartoon', gamesOnly)).toBe(false);
     expect(isCategoryAllowedInAuction('anime', gamesOnly)).toBe(false);
 
-    const both = buildAuctionCategoriesFromFlags(true, true);
+    const both = buildAuctionCategoriesFromFlags(true, true, true);
     expect(both).toEqual(ALL_AUCTION_CATEGORIES);
-    expect(getAuctionContentFlags(both)).toEqual({ video: true, games: true });
+    expect(getAuctionContentFlags(both)).toEqual({ video: true, games: true, reading: true });
     expect(isCategoryAllowedInAuction('movie', both)).toBe(true);
     expect(isCategoryAllowedInAuction('game', both)).toBe(true);
     expect(isCategoryAllowedInAuction('other', both)).toBe(true);
@@ -101,7 +101,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
 
     // Get current draft template — defaults to both Video + Games
     const initial = (await premiumAgent.get('/api/v1/auctions/current').expect(200)).body;
-    expect(getAuctionContentFlags(initial.categories)).toEqual({ video: true, games: true });
+    expect(getAuctionContentFlags(initial.categories)).toEqual({ video: true, games: true, reading: true });
     // Both invested lots (video + game) are mandatory when both checkboxes are enabled
     expect(initial.mandatory_missing_catalog_item_ids.sort()).toEqual(
       [movieInvested.id, gameInvested.id].sort()
@@ -126,7 +126,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
         .send({ categories: VIDEO_AUCTION_CATEGORIES })
         .expect(200)
     ).body;
-    expect(getAuctionContentFlags(videoOnlyRes.categories)).toEqual({ video: true, games: false });
+    expect(getAuctionContentFlags(videoOnlyRes.categories)).toEqual({ video: true, games: false, reading: false });
     // Only the invested movie lot is mandatory; game invested lot is NOT mandatory
     expect(videoOnlyRes.mandatory_missing_catalog_item_ids).toEqual([movieInvested.id]);
 
@@ -159,7 +159,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
         .send({ categories: GAME_AUCTION_CATEGORIES })
         .expect(200)
     ).body;
-    expect(getAuctionContentFlags(gamesOnlyRes.categories)).toEqual({ video: false, games: true });
+    expect(getAuctionContentFlags(gamesOnlyRes.categories)).toEqual({ video: false, games: true, reading: false });
     expect(gamesOnlyRes.lots).toHaveLength(0);
     // Only the invested game lot is mandatory now
     expect(gamesOnlyRes.mandatory_missing_catalog_item_ids).toEqual([gameInvested.id]);

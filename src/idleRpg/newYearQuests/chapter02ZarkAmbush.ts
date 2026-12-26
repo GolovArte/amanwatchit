@@ -138,6 +138,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'И кстати, Зарк… почему твоя повозка за спиной только что рыкнула басом и чуть не подпрыгнула?',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_07_hero.ogg',
         },
         {
           npcId: 'peddler_zark',
@@ -178,6 +179,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Отлично! Как раз закрепим боевые навыки после тренировки у Aman. Айрис, прикроешь с фланга?',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_13_hero.ogg',
         },
         {
           npcId: 'detective_iris',
@@ -197,6 +199,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'К бою! Покажем бандитам Зарка, как работает настоящий отряд!',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_16_hero.ogg',
         },
       ],
       choices: [
@@ -279,6 +282,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Гномики-трусокрады?! Погоди, ты сейчас серьёзно?',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_07_hero.ogg',
         },
         {
           npcId: 'peddler_zark',
@@ -366,6 +370,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Показать язык коту-берсерку с огромным тесаком… Похоже, у этих гномиков совсем отсутствует инстинкт самосохранения.',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_20_hero.ogg',
         },
         {
           npcId: 'manya',
@@ -420,6 +425,7 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Добро пожаловать в отряд, Маня! Гномики-трусокрады ещё пожалеют, что связались с Дубовым Щитом!',
+          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_28_hero.ogg',
         },
       ],
       choices: [

@@ -121,70 +121,70 @@ export const CHARACTER_VOICE_PROFILES: Readonly<Record<string, RpgVoiceProfile>>
       'Eccentric, animated, elderly male chronicler speaking Russian with urgent scholarly excitement',
   },
   shen: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Gacrux',
     language: 'ru-RU',
     style:
       'Deep, booming, imperious ancient stone-and-fire dragon emperor speaking Russian with theatrical menace',
   },
   valmont: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Iapetus',
     language: 'ru-RU',
     style:
       'Refined, pompous, dramatic crime syndicate boss speaking Russian with aristocratic arrogance',
   },
   finnick: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Algieba',
     language: 'ru-RU',
     style:
       'Nervous, expressive, comedic bandit henchman speaking Russian with hurried bravado',
   },
   chow: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Sadaltager',
     language: 'ru-RU',
     style:
       'High-strung, slightly anxious bespectacled thief speaking Russian with brisk nervous energy',
   },
   krys: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Zubenelgenubi',
     language: 'ru-RU',
     style:
       'Goofy, dim-witted, panicked thug speaking Russian with exaggerated comedic emotion',
   },
   hero_yang: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Puck',
     language: 'ru-RU',
     style:
       'Smug, rebellious, cocky evil-twin version of the young fantasy RPG hero speaking Russian',
   },
   el_toro: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Orus',
     language: 'ru-RU',
     style:
       'Booming, theatrical masked wrestling champion speaking Russian with larger-than-life pride',
   },
   sir_super_moose: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Achernar',
     language: 'ru-RU',
     style:
       'Pomposity-filled, lively miniature animated wooden knight figurine speaking Russian with heroic theatricality',
   },
   windmill_watchman: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Algenib',
     language: 'ru-RU',
     style:
       'Spry, cheerful, spirited ninety-year-old elder speaking Russian with sudden youthful vigor',
   },
   black_hand_mercenary: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Fenrir',
     language: 'ru-RU',
     style: 'Cocky, gruff bandit bruiser speaking Russian with swagger',
@@ -314,70 +314,70 @@ export function getCharacterVoiceProfile(characterId: string): RpgVoiceProfile |
  */
 export const STORY_SPEAKER_VOICE_PROFILES: Readonly<Record<string, RpgVoiceProfile>> = {
   aman_quest: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Alnilam',
     language: 'ru-RU',
     style:
       'Charismatic, warm, playful male tavern bar maestro hosting a Russian fantasy erudition quiz',
   },
   shen: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Gacrux',
     language: 'ru-RU',
     style:
       'Deep, booming, imperious ancient stone-and-fire dragon emperor speaking Russian with theatrical menace',
   },
   valmont: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Iapetus',
     language: 'ru-RU',
     style:
       'Refined, pompous, dramatic crime syndicate boss speaking Russian with aristocratic arrogance',
   },
   finnick: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Algieba',
     language: 'ru-RU',
     style:
       'Nervous, expressive, comedic bandit henchman speaking Russian with hurried bravado',
   },
   chow: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Sadaltager',
     language: 'ru-RU',
     style:
       'High-strung, slightly anxious bespectacled thief speaking Russian with brisk nervous energy',
   },
   krys: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Zubenelgenubi',
     language: 'ru-RU',
     style:
       'Goofy, dim-witted, panicked thug speaking Russian with exaggerated comedic emotion',
   },
   el_toro: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Orus',
     language: 'ru-RU',
     style:
       'Booming, theatrical masked wrestling champion speaking Russian with larger-than-life pride',
   },
   sir_super_moose: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Achernar',
     language: 'ru-RU',
     style:
       'Pomposity-filled, lively miniature animated wooden knight figurine speaking Russian with heroic theatricality',
   },
   windmill_watchman: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Algenib',
     language: 'ru-RU',
     style:
       'Spry, cheerful, spirited ninety-year-old elder speaking Russian with sudden youthful vigor',
   },
   black_hand_mercenary: {
-    model: 'gemini-3.8-flash-lite-tts',
+    model: 'gemini-3.8-flash-tts',
     voice: 'Fenrir',
     language: 'ru-RU',
     style:
@@ -420,35 +420,35 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
         speakerKey: 'hero_yang',
         profile: {
           ...base,
-          model: 'gemini-3.8-flash-lite-tts',
+          model: 'gemini-3.8-flash-tts',
           style: 'Smug, rebellious, cocky evil-twin version of the young fantasy RPG hero speaking Russian',
         },
       };
     }
-    return { speakerKey: 'hero', profile: { ...base, model: 'gemini-3.8-flash-lite-tts' } };
+    return { speakerKey: 'hero', profile: { ...base, model: 'gemini-3.8-flash-tts' } };
   }
   if (s.startsWith('Мэр Олдрик')) {
     return {
       speakerKey: 'mayor_aldrick',
-      profile: { ...CHARACTER_VOICE_PROFILES.mayor_aldrick, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.mayor_aldrick, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Оружейница Фрея')) {
     return {
       speakerKey: 'artisan_freya',
-      profile: { ...CHARACTER_VOICE_PROFILES.artisan_freya, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.artisan_freya, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Торговка Марта')) {
     return {
       speakerKey: 'shopkeeper_marta',
-      profile: { ...CHARACTER_VOICE_PROFILES.shopkeeper_marta, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.shopkeeper_marta, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Бард Люциан')) {
     return {
       speakerKey: 'bard_lucian',
-      profile: { ...CHARACTER_VOICE_PROFILES.bard_lucian, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.bard_lucian, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Информатор Сайлас')) {
@@ -457,7 +457,7 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
       speakerKey: 'informant_silas',
       profile: {
         ...base,
-        model: 'gemini-3.8-flash-lite-tts',
+        model: 'gemini-3.8-flash-tts',
         style: s.includes('запыхавшимся')
           ? 'Out-of-breath, urgent, alarmed male informant speaking Russian fast'
           : base.style,
@@ -467,7 +467,7 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
   if (s.startsWith('Ювелир Корвус')) {
     return {
       speakerKey: 'jeweler_corvus',
-      profile: { ...CHARACTER_VOICE_PROFILES.jeweler_corvus, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.jeweler_corvus, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Летописец Элдрин')) {
@@ -476,7 +476,7 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
       speakerKey: 'chronicler_eldrin',
       profile: {
         ...base,
-        model: 'gemini-3.8-flash-lite-tts',
+        model: 'gemini-3.8-flash-tts',
         style: s.includes('кричит')
           ? 'Urgent, shouting elderly fantasy wizard chronicler speaking Russian with dramatic energy'
           : base.style,
@@ -486,19 +486,19 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
   if (s.startsWith('Странник Зарк')) {
     return {
       speakerKey: 'peddler_zark',
-      profile: { ...CHARACTER_VOICE_PROFILES.peddler_zark, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.peddler_zark, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Корчмарь Брам')) {
     return {
       speakerKey: 'innkeeper_bram',
-      profile: { ...CHARACTER_VOICE_PROFILES.innkeeper_bram, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.innkeeper_bram, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Жрица Элиара')) {
     return {
       speakerKey: 'priestess_eliara',
-      profile: { ...CHARACTER_VOICE_PROFILES.priestess_eliara, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.priestess_eliara, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.includes('Шэнь')) {
@@ -587,37 +587,37 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
   if (s.startsWith('Кузнец Торин')) {
     return {
       speakerKey: 'blacksmith_torin',
-      profile: { ...CHARACTER_VOICE_PROFILES.blacksmith_torin, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.blacksmith_torin, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Командир Роланд')) {
     return {
       speakerKey: 'commander_roland',
-      profile: { ...CHARACTER_VOICE_PROFILES.commander_roland, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.commander_roland, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Айрис') || s.startsWith('Детектив Айрис')) {
     return {
       speakerKey: 'detective_iris',
-      profile: { ...CHARACTER_VOICE_PROFILES.detective_iris, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.detective_iris, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Маня')) {
     return {
       speakerKey: 'manya',
-      profile: { ...CHARACTER_VOICE_PROFILES.manya, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.manya, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Снежок')) {
     return {
       speakerKey: 'maid_snezhok',
-      profile: { ...CHARACTER_VOICE_PROFILES.maid_snezhok, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.maid_snezhok, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Гномик') || s.startsWith('Шмыг') || s.startsWith('Пленный гномик')) {
     return {
       speakerKey: 'gnome_scout_captive',
-      profile: { ...CHARACTER_VOICE_PROFILES.gnome_scout_captive, model: 'gemini-3.8-flash-lite-tts' },
+      profile: { ...CHARACTER_VOICE_PROFILES.gnome_scout_captive, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Фонарщик Тобиас')) {
@@ -625,7 +625,7 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
   }
   return {
     speakerKey: 'hero',
-    profile: { ...CHARACTER_VOICE_PROFILES.hero, model: 'gemini-3.8-flash-lite-tts' },
+    profile: { ...CHARACTER_VOICE_PROFILES.hero, model: 'gemini-3.8-flash-tts' },
   };
 }
 

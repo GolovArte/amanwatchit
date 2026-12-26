@@ -208,7 +208,9 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     setDustParticles([]);
 
     let rafId = 0;
+    let disposed = false;
     let startTimeMs: number | null = null;
+    let hiddenAtMs: number | null = null;
     let lastDrawnFrameIndex = -1;
 
     const applyTransform = (x: number, y: number, frame: MascotAnimFrame) => {
@@ -234,6 +236,11 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     }
 
     const tick = (nowMs: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
+
       if (startTimeMs === null) {
         startTimeMs = nowMs;
       }
@@ -271,9 +278,46 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        if (hiddenAtMs === null) {
+          hiddenAtMs = performance.now();
+        }
+        stopLoop();
+      } else {
+        if (hiddenAtMs !== null && startTimeMs !== null) {
+          startTimeMs += Math.max(0, performance.now() - hiddenAtMs);
+        }
+        hiddenAtMs = null;
+        startLoop();
+      }
+    };
+
+    startLoop();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
-      window.cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       clearTrackedTimeouts();
     };
   }, [

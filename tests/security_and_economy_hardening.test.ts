@@ -30,6 +30,7 @@ import {
   createShopItemForAdmin,
   getInventoryPassiveBonusStatus,
   grantShopItemForAdmin,
+  listInventoryUsers,
   purchaseShopItem,
   sellInventoryItem,
   updateShopItemForAdmin,
@@ -257,6 +258,78 @@ describe('Усиление безопасности, экономики и ан�
     const bobClaim = claimInventoryPassiveBonus(db, bob.id);
     expect(bobClaim.granted).toBe(false);
     expect(bobClaim.amount).toBe(0);
+  });
+
+  it('снимает блокировку пассивного дохода при обратной передаче или расходовании предмета, сохраняя доход со своей копии', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { alice, bob } = await setupAdminAndUsers(app);
+
+    const pepegaItem = createShopItemForAdmin(db, {
+      id: 'pepega_passive_test',
+      name: 'Пепега',
+      category: 'collectible',
+      price: 100,
+      sell_price: 50,
+      daily_passive_bonus: 20,
+      tradable: true,
+      is_active: true,
+    });
+
+    db.prepare('UPDATE users SET passive_bonus_require_prev_day_visit = 0 WHERE id IN (?, ?)').run(
+      alice.id,
+      bob.id
+    );
+    grantShopItemForAdmin(db, pepegaItem.id, { user_id: alice.id, quantity: 1 });
+    grantShopItemForAdmin(db, pepegaItem.id, { user_id: bob.id, quantity: 1 });
+
+    // Alice sends 1 Pepega to Bob -> Bob holds 2 (1 locked, 1 own eligible)
+    const sendTrade = createItemTrade(db, alice.id, {
+      recipient_user_id: bob.id,
+      offered_item_id: pepegaItem.id,
+      offered_quantity: 1,
+    });
+    acceptItemTrade(db, bob.id, sendTrade.id);
+
+    expect(getInventoryPassiveBonusStatus(db, bob.id).total_daily_bonus).toBe(20);
+    expect(
+      listInventoryUsers(db).find((u) => u.id === bob.id)?.total_daily_bonus
+    ).toBe(20);
+
+    // Bob returns 1 Pepega to Alice -> Bob's lock is released, leaving his own copy eligible
+    const returnTrade = createItemTrade(db, bob.id, {
+      recipient_user_id: alice.id,
+      offered_item_id: pepegaItem.id,
+      offered_quantity: 1,
+    });
+    acceptItemTrade(db, alice.id, returnTrade.id);
+
+    const bobAfterReturn = getInventoryPassiveBonusStatus(db, bob.id);
+    expect(bobAfterReturn.total_daily_bonus).toBe(20);
+    expect(bobAfterReturn.can_claim_today).toBe(true);
+    expect(
+      listInventoryUsers(db).find((u) => u.id === bob.id)?.total_daily_bonus
+    ).toBe(20);
+    expect(
+      listInventoryUsers(db).find((u) => u.id === alice.id)?.total_daily_bonus
+    ).toBe(0);
+
+    // Sending it back to Bob again keeps only Bob's own copy eligible (repeat copy stays locked)
+    const repeatTrade = createItemTrade(db, alice.id, {
+      recipient_user_id: bob.id,
+      offered_item_id: pepegaItem.id,
+      offered_quantity: 1,
+    });
+    acceptItemTrade(db, bob.id, repeatTrade.id);
+
+    const bobAfterRepeat = getInventoryPassiveBonusStatus(db, bob.id);
+    expect(bobAfterRepeat.total_daily_bonus).toBe(20);
+    const bobClaim = claimInventoryPassiveBonus(db, bob.id);
+    expect(bobClaim.granted).toBe(true);
+    expect(bobClaim.amount).toBe(20);
   });
 
   it('резервирует монеты в активных исходящих обменах (эскроу) и запрещает sell_price > price в магазине', async () => {

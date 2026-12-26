@@ -116,6 +116,7 @@ export function MinesweeperGame({
   // Server run session & submission state
   const sessionTokenRef = useRef<string | null>(null);
   const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
+  const sessionGenerationRef = useRef<number>(0);
   const runStartMsRef = useRef<number>(0);
   const submittedRef = useRef<boolean>(false);
   const moodTimeoutRef = useRef<number | null>(null);
@@ -149,6 +150,7 @@ export function MinesweeperGame({
   const startNewGame = useCallback(
     (nextDifficultyId?: MinesweeperDifficultyId) => {
       clearMoodTimer();
+      sessionGenerationRef.current += 1;
       onCancelSession?.();
       const targetId = nextDifficultyId ?? difficultyId;
       const cfg = MINESWEEPER_DIFFICULTIES[targetId];
@@ -248,13 +250,19 @@ export function MinesweeperGame({
     if (sessionPromiseRef.current) {
       return sessionPromiseRef.current;
     }
+    const generation = sessionGenerationRef.current;
     const promise = onStartSession()
       .then((token) => {
+        if (generation !== sessionGenerationRef.current) {
+          return null;
+        }
         sessionTokenRef.current = token;
         return token;
       })
       .catch(() => {
-        sessionPromiseRef.current = null;
+        if (generation === sessionGenerationRef.current) {
+          sessionPromiseRef.current = null;
+        }
         return null;
       });
     sessionPromiseRef.current = promise;
@@ -308,6 +316,7 @@ export function MinesweeperGame({
 
         const durationMs = startedAtMs > 0 ? Date.now() - startedAtMs : 0;
         if (durationMs < 2000) {
+          sessionGenerationRef.current += 1;
           submittedRef.current = true;
           sessionTokenRef.current = null;
           sessionPromiseRef.current = null;
@@ -385,6 +394,7 @@ export function MinesweeperGame({
       dinoMood,
       finalizeAndSubmitRun,
       muted,
+      onCancelSession,
       triggerTemporaryMood,
     ]
   );

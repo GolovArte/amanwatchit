@@ -978,6 +978,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       name: 'Домашняя короткометражка без TMDB',
       category: 'other',
       watched_date: '2026-12-06',
+      rating: 8,
       notes: 'Без привязки к базе фильмов',
     });
     expect(watchedPlain.status).toBe(201);

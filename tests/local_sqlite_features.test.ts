@@ -236,7 +236,7 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
     const movieRes = await agent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ name: 'Matrix', category: 'movie', watch_status: 'watched', watched_date: '2026-01' });
+      .send({ name: 'Matrix', category: 'movie', watch_status: 'watched', watched_date: '2026-01', rating: 8 });
     expect(movieRes.status).toBe(201);
 
     const gameRes = await agent

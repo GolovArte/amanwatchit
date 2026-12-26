@@ -506,6 +506,38 @@ function trimExcessDenWallPlacementsForItem(
   }
 }
 
+function releaseTradePassiveCooldown(
+  db: AppDatabase,
+  userId: number,
+  itemId: string,
+  amount: number
+): void {
+  const dateKey = getTodayDateKey();
+  const existing = db
+    .prepare(
+      `SELECT locked_quantity
+       FROM inventory_trade_passive_cooldown
+       WHERE user_id = ? AND item_id = ? AND date_key = ?`
+    )
+    .get(userId, itemId, dateKey) as { locked_quantity: number } | undefined;
+
+  if (!existing) return;
+
+  const nextLocked = Math.max(0, existing.locked_quantity - amount);
+  if (nextLocked === 0) {
+    db.prepare(
+      `DELETE FROM inventory_trade_passive_cooldown
+       WHERE user_id = ? AND item_id = ? AND date_key = ?`
+    ).run(userId, itemId, dateKey);
+  } else {
+    db.prepare(
+      `UPDATE inventory_trade_passive_cooldown
+       SET locked_quantity = ?
+       WHERE user_id = ? AND item_id = ? AND date_key = ?`
+    ).run(nextLocked, userId, itemId, dateKey);
+  }
+}
+
 function decrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): number {
   const existing = db
     .prepare('SELECT id, quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
@@ -519,6 +551,7 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
   if (remaining <= 0) {
     db.prepare('DELETE FROM user_inventory WHERE id = ? AND user_id = ?').run(existing.id, userId);
     trimExcessDenWallPlacementsForItem(db, userId, itemId, 0);
+    releaseTradePassiveCooldown(db, userId, itemId, amount);
     return 0;
   }
 
@@ -528,6 +561,7 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
      WHERE id = ? AND user_id = ?`
   ).run(remaining, existing.id, userId);
   trimExcessDenWallPlacementsForItem(db, userId, itemId, remaining);
+  releaseTradePassiveCooldown(db, userId, itemId, amount);
   return remaining;
 }
 
@@ -733,6 +767,7 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
 }
 
 export function listInventoryUsers(db: AppDatabase): InventoryUserSummaryDTO[] {
+  const dateKey = getTodayDateKey();
   const users = db
     .prepare(
       `SELECT id, username, role
@@ -750,19 +785,25 @@ export function listInventoryUsers(db: AppDatabase): InventoryUserSummaryDTO[] {
          si.name AS item_name,
          si.category,
          ui.quantity,
+         COALESCE(cd.locked_quantity, 0) AS trade_locked_qty,
          si.daily_passive_bonus,
          si.effect_type,
          si.effect_payload
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
+       LEFT JOIN inventory_trade_passive_cooldown cd
+         ON cd.user_id = ui.user_id
+        AND cd.item_id = ui.item_id
+        AND cd.date_key = ?
        WHERE ui.quantity > 0`
     )
-    .all() as Array<{
+    .all(dateKey) as Array<{
     user_id: number;
     item_id: string;
     item_name: string;
     category: string;
     quantity: number;
+    trade_locked_qty: number;
     daily_passive_bonus: number;
     effect_type: string;
     effect_payload: string;
@@ -778,14 +819,21 @@ export function listInventoryUsers(db: AppDatabase): InventoryUserSummaryDTO[] {
 
   return users.map((u) => {
     const ownedRows = rowsByUser.get(u.id) ?? [];
+    const totalItemsCount = ownedRows.reduce((sum, r) => sum + r.quantity, 0);
+    const eligibleRows = ownedRows
+      .map((r) => ({
+        ...r,
+        eligible_quantity: Math.max(0, r.quantity - (r.trade_locked_qty ?? 0)),
+      }))
+      .filter((r) => r.eligible_quantity > 0);
     const calculated = calculateInventoryPassiveBonus(
-      ownedRows.map((r) => ({
+      eligibleRows.map((r) => ({
         item_id: r.item_id,
         item_name: r.item_name,
         category: VALID_SHOP_CATEGORIES.has(r.category as ShopItemCategory)
           ? (r.category as ShopItemCategory)
           : 'collectible',
-        quantity: r.quantity,
+        quantity: r.eligible_quantity,
         daily_passive_bonus: r.daily_passive_bonus ?? 0,
         effect_type: VALID_SHOP_EFFECT_TYPES.has(r.effect_type as ShopItemEffectType)
           ? (r.effect_type as ShopItemEffectType)
@@ -798,7 +846,7 @@ export function listInventoryUsers(db: AppDatabase): InventoryUserSummaryDTO[] {
       id: u.id,
       username: u.username,
       role: u.role,
-      total_items_count: calculated.total_inventory_items,
+      total_items_count: totalItemsCount,
       total_daily_bonus: calculated.total_daily_bonus,
     };
   });

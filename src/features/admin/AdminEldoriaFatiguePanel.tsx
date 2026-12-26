@@ -92,30 +92,35 @@ export function AdminEldoriaFatiguePanel() {
   });
 
   const [draft, setDraft] = useState<FatigueDraft>(() => toDraft(DEFAULT_FATIGUE_VALUES));
+  const draftRef = useRef<FatigueDraft>(draft);
   const lastSyncedDraftRef = useRef<FatigueDraft | null>(null);
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   useEffect(() => {
     if (!settingsQuery.data) return;
     const nextDraft = toDraft(settingsQuery.data);
-    setDraft((prev) => {
-      const synced = lastSyncedDraftRef.current;
-      const isClean =
-        !synced ||
-        (prev.base_fatigue === synced.base_fatigue &&
-          prev.dialogue_cost === synced.dialogue_cost &&
-          prev.quest_cost === synced.quest_cost &&
-          prev.battle_cost === synced.battle_cost &&
-          prev.trade_cost === synced.trade_cost &&
-          prev.sleep_hours === synced.sleep_hours &&
-          prev.sleep_minutes === synced.sleep_minutes &&
-          prev.idle_recovery_per_tick === synced.idle_recovery_per_tick &&
-          prev.idle_recovery_cap_pct === synced.idle_recovery_cap_pct);
-      if (!isClean) {
-        return prev;
-      }
-      lastSyncedDraftRef.current = nextDraft;
-      return nextDraft;
-    });
+    const synced = lastSyncedDraftRef.current;
+    const prev = draftRef.current;
+    const isClean =
+      !synced ||
+      (prev.base_fatigue === synced.base_fatigue &&
+        prev.dialogue_cost === synced.dialogue_cost &&
+        prev.quest_cost === synced.quest_cost &&
+        prev.battle_cost === synced.battle_cost &&
+        prev.trade_cost === synced.trade_cost &&
+        prev.sleep_hours === synced.sleep_hours &&
+        prev.sleep_minutes === synced.sleep_minutes &&
+        prev.idle_recovery_per_tick === synced.idle_recovery_per_tick &&
+        prev.idle_recovery_cap_pct === synced.idle_recovery_cap_pct);
+    if (!isClean) {
+      return;
+    }
+    lastSyncedDraftRef.current = nextDraft;
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
   }, [settingsQuery.data]);
 
   const saveMutation = useMutation({

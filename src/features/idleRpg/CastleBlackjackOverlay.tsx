@@ -314,6 +314,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
 
   const isMountedRef = useRef<boolean>(true);
   const hasStartedBetMusicRef = useRef<boolean>(false);
+  const pendingIdleStateRef = useRef<IdleRpgStateDTO | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -322,6 +323,11 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
       clearAllTimers();
       if (dealBurstTimerRef.current !== null) {
         window.clearTimeout(dealBurstTimerRef.current);
+      }
+      const pendingState = pendingIdleStateRef.current;
+      pendingIdleStateRef.current = null;
+      if (pendingState) {
+        onSyncIdleStateRef.current(pendingState);
       }
       hasStartedBetMusicRef.current = false;
       stopDialogueAudio();
@@ -432,10 +438,16 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
       fromNaturalDeal: boolean
     ) => {
       clearAllTimers();
+      pendingIdleStateRef.current = nextIdleState;
       const totalDealerCards = resolvedHand.dealer_cards.length;
       const pres = getOutcomePresentation(resolvedHand.outcome);
 
       const finalizeOutcome = () => {
+        pendingIdleStateRef.current = null;
+        if (!isMountedRef.current) {
+          onSyncIdleStateRef.current(nextIdleState);
+          return;
+        }
         setOutcomeRevealed(true);
         setIsRevealingDealer(false);
         onSyncIdleStateRef.current(nextIdleState);

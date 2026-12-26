@@ -12,6 +12,8 @@ export interface SnezhokMascotCanvasProps {
   facingLeft: boolean;
   /** Visual CSS pixel size (width & height). */
   sizePx: number;
+  /** Optional key to trigger a static redraw under prefers-reduced-motion when frameRef mutates. */
+  staticPoseKey?: string | number;
   className?: string;
 }
 
@@ -107,6 +109,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
   frameRef,
   facingLeft,
   sizePx,
+  staticPoseKey,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -233,7 +236,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [frameRef, facingLeft, sizePx]);
+  }, [frameRef, facingLeft, sizePx, staticPoseKey]);
 
   return (
     <canvas

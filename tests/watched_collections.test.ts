@@ -134,6 +134,7 @@ describe('Коллекции на странице Просмотр (Watched Col
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2025-01',
+        rating: 9,
       })
       .expect(201);
 
@@ -301,27 +302,27 @@ describe('Коллекции на странице Просмотр (Watched Col
     const e2004 = await aliceAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ title_id: t2004, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .send({ title_id: t2004, category: 'movie', watch_status: 'watched', watched_date: '2025-05', rating: 8 })
       .expect(201);
     const e2001 = await aliceAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ title_id: t2001, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .send({ title_id: t2001, category: 'movie', watch_status: 'watched', watched_date: '2025-05', rating: 8 })
       .expect(201);
     const e2002 = await aliceAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ title_id: t2002, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .send({ title_id: t2002, category: 'movie', watch_status: 'watched', watched_date: '2025-05', rating: 8 })
       .expect(201);
     const eUndated = await aliceAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ title_id: tUndated, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .send({ title_id: tUndated, category: 'movie', watch_status: 'watched', watched_date: '2025-05', rating: 8 })
       .expect(201);
     const eFree = await aliceAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ title_id: tFree, category: 'movie', watch_status: 'watched', watched_date: '2025-05' })
+      .send({ title_id: tFree, category: 'movie', watch_status: 'watched', watched_date: '2025-05', rating: 8 })
       .expect(201);
 
     // Create collection with intentionally scrambled entry_ids (default sort_order: release_asc)

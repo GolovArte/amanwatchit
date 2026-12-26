@@ -59,6 +59,24 @@ async function createAuthedUser(
   return { agent, userId };
 }
 
+async function createHeroCharacter(
+  agent: ReturnType<typeof request.agent>,
+  characterName = 'Авантюрист',
+  startingClass: 'warrior' | 'rogue' | 'mage' = 'warrior',
+  backstoryId = 'warrior_citadel_oath'
+) {
+  await agent
+    .post('/api/v1/idle-rpg/character')
+    .set('X-Requested-With', 'XMLHttpRequest')
+    .send({
+      character_name: characterName,
+      gender: 'male',
+      starting_class: startingClass,
+      backstory_id: backstoryId,
+    })
+    .expect(201);
+}
+
 describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
   let db: AppDatabase | null = null;
 
@@ -141,14 +159,19 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       class_id: 'warrior',
       gold: 45,
     });
-    expect(initialRes.body.inventory).toHaveLength(5);
+    expect(initialRes.body.inventory).toHaveLength(6);
 
     // Separate in-game RPG inventory must NOT leak into the site inventory
     const siteInv = await heroAgent.get('/api/v1/shop/inventory').expect(200);
     expect(siteInv.body).toEqual([]);
 
+    // Create characters before calling protected equip/sell actions
+    await createHeroCharacter(heroAgent, 'Рыцарь');
+    await createHeroCharacter(otherAgent, 'Чужак');
+
+    const createdRes = await heroAgent.get('/api/v1/idle-rpg/state').expect(200);
     // Equip starter greataxe -> class immediately switches to Barbarian
-    const axeItem = initialRes.body.inventory.find(
+    const axeItem = createdRes.body.inventory.find(
       (i: { template_id: string }) => i.template_id === 'iron_greataxe'
     );
     expect(axeItem).toBeDefined();
@@ -205,15 +228,15 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .send({ instance_id: axeItem.instance_id })
       .expect(200);
     expect(afterSell.body.hero.gold).toBeGreaterThan(goldBeforeSell);
-    expect(afterSell.body.inventory).toHaveLength(4);
+    expect(afterSell.body.inventory).toHaveLength(5);
 
-    // Buy scout_hood from Blacksmith Torin in oakshield_citadel
+    // Buy scout_hood from Artisan Freya in oakshield_citadel
     const scoutHoodPrice = getEquipmentById('scout_hood')!.buyGold!;
     const goldBeforeBuy = afterSell.body.hero.gold as number;
     const afterBuy = await heroAgent
       .post('/api/v1/idle-rpg/shop/buy')
       .set('X-Requested-With', 'XMLHttpRequest')
-      .send({ npc_id: 'blacksmith_torin', template_id: 'scout_hood' })
+      .send({ npc_id: 'artisan_freya', template_id: 'scout_hood' })
       .expect(200);
     expect(afterBuy.body.hero.gold).toBe(goldBeforeBuy - scoutHoodPrice);
     expect(
@@ -228,6 +251,7 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       igdbClient: createStubIgdbClient(),
     });
     const { agent, userId } = await createAuthedUser(app, 'quest_adventurer');
+    await createHeroCharacter(agent, 'Гаррет', 'warrior', 'warrior_citadel_oath');
 
     const initState = await agent.get('/api/v1/idle-rpg/state').expect(200);
     const startingSiteCoins = initState.body.hero.coins_balance as number;
@@ -259,11 +283,16 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .send({ quest_id: 'missing_grove_caravan', choice_id: 'charge_front' })
       .expect(400);
 
-    // Travel to hostile Whispering Grove
+    // Travel to hostile Whispering Grove and explicitly enter the battle arena
     await agent
       .post('/api/v1/idle-rpg/travel')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ location_id: 'whispering_grove' })
+      .expect(200);
+    await agent
+      .post('/api/v1/idle-rpg/combat/enter')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
       .expect(200);
 
     // Simulate 24 offline idle ticks so hero finishes at least 2 multi-tick battles (2-8 ticks each)
@@ -286,6 +315,13 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       (q: { quest_id: string }) => q.quest_id === 'missing_grove_caravan'
     );
     expect(activeAfterCombat.kills_done).toBeGreaterThanOrEqual(2);
+
+    // Return to Commander Roland in Oakshield Citadel to resolve the quest dialogue choices
+    await agent
+      .post('/api/v1/idle-rpg/travel')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ location_id: 'oakshield_citadel' })
+      .expect(200);
 
     // Stage 1: Resolve stat-check choice (d20 + strength + warrior class bonus)
     const stage1 = await agent
@@ -391,6 +427,7 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       igdbClient: createStubIgdbClient(),
     });
     const { agent, userId } = await createAuthedUser(app, 'cap_tester');
+    await createHeroCharacter(agent, 'Лимитер');
 
     await agent.get('/api/v1/idle-rpg/state').expect(200);
 
@@ -673,6 +710,11 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ location_id: 'whispering_grove' })
       .expect(200);
+    await agent
+      .post('/api/v1/idle-rpg/combat/enter')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
 
     // Tick 1: battle must start and NOT end on tick 1 (minimum 2 ticks)
     db.prepare('UPDATE idle_rpg_heroes SET last_tick_at_ms = ? WHERE user_id = ?').run(
@@ -730,6 +772,11 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
         .send({ location_id: 'whispering_grove' })
         .expect(200);
     }
+    await agent
+      .post('/api/v1/idle-rpg/combat/enter')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
 
     db.prepare('UPDATE idle_rpg_heroes SET last_tick_at_ms = ? WHERE user_id = ?').run(
       Date.now() - IDLE_RPG_TICK_INTERVAL_MS * 30,
@@ -902,7 +949,10 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
     expect(finaleAccepted.body.hero.max_hp).toBeGreaterThan(preFinaleHp + 250);
     expect(finaleAccepted.body.hero.hp).toBe(finaleAccepted.body.hero.max_hp);
 
-    // Complete required kills in Ashen Ridge & resolve 2-act dragon battle
+    // Move hero to Ashen Citadel Peak (where Eldrin relocated on accept), complete required kills & resolve 2-act dragon battle
+    db.prepare(`UPDATE idle_rpg_heroes SET location_id = 'ashen_citadel_peak' WHERE user_id = ?`).run(
+      userId
+    );
     db.prepare(
       `UPDATE idle_rpg_quests SET kills_done = 2 WHERE user_id = ? AND quest_id = 'talisman_25_dragon_finale'`
     ).run(userId);
@@ -948,6 +998,7 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
     const { agent: adminAgent, userId: adminId } = await createAuthedUser(app, 'eldoria_admin');
     db.prepare(`UPDATE users SET role = 'admin' WHERE id = ?`).run(adminId);
     const { agent: playerAgent } = await createAuthedUser(app, 'eldoria_player');
+    await createHeroCharacter(playerAgent, 'Элдорец');
 
     // Non-admin must receive 403 on all admin Eldoria quest endpoints
     await playerAgent.get('/api/v1/admin/idle-rpg/quests').expect(403);
@@ -1071,6 +1122,7 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .expect(200);
 
     const { agent: player2Agent } = await createAuthedUser(app, 'eldoria_player_2');
+    await createHeroCharacter(player2Agent, 'Второй');
     const p2State = await player2Agent.get('/api/v1/idle-rpg/state').expect(200);
     expect(p2State.body.quest_rewards.talisman_01_rooster_find).toEqual({
       site_coins: 12,

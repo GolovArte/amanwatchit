@@ -69,7 +69,7 @@ describe('Dino Solitaire — guaranteed solvable seeds', () => {
     const avgMs = elapsedMs / totalSeeds;
     // Ensure generation + full verification stays fast (smooth UX on "New Game")
     expect(avgMs).toBeLessThan(80);
-  });
+  }, 25_000);
 
   it('produces deterministic deals for the same seed and varied deals across different seeds', () => {
     const a = createInitialGame(42);

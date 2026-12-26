@@ -154,20 +154,24 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     isResolution: boolean;
   } | null>(null);
 
+  const onSyncIdleStateRef = useRef(onSyncIdleState);
+  useEffect(() => {
+    onSyncIdleStateRef.current = onSyncIdleState;
+  }, [onSyncIdleState]);
+
   const isMountedRef = useRef(true);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      const pending = pendingResultRef.current;
       pendingResultRef.current = null;
+      if (pending?.state) {
+        onSyncIdleStateRef.current(pending.state);
+      }
       table3DRef.current?.cancelPendingPour();
     };
   }, []);
-
-  const onSyncIdleStateRef = useRef(onSyncIdleState);
-  useEffect(() => {
-    onSyncIdleStateRef.current = onSyncIdleState;
-  }, [onSyncIdleState]);
 
   const quipHistoryRef = useRef(createDiceQuipHistory());
   const [quipState, setQuipState] = useState<{
@@ -296,7 +300,12 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
   const handleRollSettled = useCallback(() => {
     const pending = pendingResultRef.current;
     pendingResultRef.current = null;
-    if (!isMountedRef.current) return;
+    if (!isMountedRef.current) {
+      if (pending?.state) {
+        onSyncIdleStateRef.current(pending.state);
+      }
+      return;
+    }
     setIsRolling(false);
 
     if (!pending) return;
@@ -341,7 +350,10 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
       try {
         const res = await api.startCastleDicePoker(betAmount);
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current) {
+          onSyncIdleStateRef.current(res.state);
+          return;
+        }
         pendingResultRef.current = {
           round: res.round,
           state: res.state,
@@ -382,7 +394,10 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
       try {
         const res = await api.rerollCastleDicePoker(selectedReroll);
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current) {
+          onSyncIdleStateRef.current(res.state);
+          return;
+        }
         pendingResultRef.current = {
           round: res.round,
           state: res.state,

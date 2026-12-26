@@ -193,8 +193,7 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
 
 interface ResolvedRemoteTarget {
   url: URL;
-  address: string;
-  family: 4 | 6;
+  addresses: Array<{ address: string; family: 4 | 6 }>;
 }
 
 async function resolveSafeRemoteImageTarget(rawUrl: string): Promise<ResolvedRemoteTarget> {
@@ -204,8 +203,7 @@ async function resolveSafeRemoteImageTarget(rawUrl: string): Promise<ResolvedRem
   if (ipType === 4 || ipType === 6) {
     return {
       url: parsed,
-      address: host,
-      family: ipType,
+      addresses: [{ address: host, family: ipType }],
     };
   }
 
@@ -220,22 +218,27 @@ async function resolveSafeRemoteImageTarget(rawUrl: string): Promise<ResolvedRem
     throw new AppError(400, 'Не удалось определить адрес сервера для указанной ссылки на изображение.');
   }
 
+  const validated: Array<{ address: string; family: 4 | 6 }> = [];
   for (const record of records) {
     if (isPrivateOrReservedIp(record.address)) {
       throw new AppError(400, 'Загрузка изображений с приватных и внутренних адресов запрещена.');
     }
+    const family = net.isIP(record.address);
+    if (family === 4 || family === 6) {
+      validated.push({ address: record.address, family });
+    }
   }
 
-  const chosen = records[0];
-  const family = net.isIP(chosen.address);
-  if (family !== 4 && family !== 6) {
+  if (validated.length === 0) {
     throw new AppError(400, 'Не удалось определить корректный IP-адрес сервера.');
   }
 
+  // Prefer IPv4 ahead of IPv6 so IPv4-only hosts connect immediately while keeping IPv6 fallback
+  validated.sort((a, b) => a.family - b.family);
+
   return {
     url: parsed,
-    address: chosen.address,
-    family,
+    addresses: validated,
   };
 }
 
@@ -416,18 +419,20 @@ function requestWithPinnedIp(
             err: NodeJS.ErrnoException | null,
             addresses: Array<{ address: string; family: number }>
           ) => void
-        )(null, [{ address: target.address, family: target.family }]);
+        )(null, target.addresses.map((entry) => ({ address: entry.address, family: entry.family })));
         return;
       }
-      callback(null, target.address, target.family);
+      const primary = target.addresses[0];
+      callback(null, primary.address, primary.family);
     };
 
     const reqOptions: https.RequestOptions = {
       protocol: target.url.protocol,
-      hostname: target.url.hostname,
+      hostname: host,
       port: target.url.port ? Number(target.url.port) : isHttps ? 443 : 80,
       path: `${target.url.pathname}${target.url.search}`,
       method: 'GET',
+      agent: false,
       headers: {
         Host: target.url.host,
         Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,video/mp4,*/*;q=0.5',

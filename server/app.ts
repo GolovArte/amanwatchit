@@ -3057,7 +3057,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Content-Type', audio.content_type);
       res.setHeader('Content-Length', String(audio.size_bytes));
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Content-Security-Policy', "default-src 'none'; media-src 'self'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
       res.send(audio.data);
     } catch (err) {

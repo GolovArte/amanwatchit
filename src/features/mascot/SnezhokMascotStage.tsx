@@ -518,6 +518,9 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
   const isDesktopRef = useRef<boolean>(isDesktop);
   isDesktopRef.current = isDesktop;
+  const lastReducedPoseRef = useRef<string>('');
+  const [reducedMotionPoseKey, setReducedMotionPoseKey] = useState<number>(0);
+  const reducedMotionKickRef = useRef<(() => void) | null>(null);
   const reducedMotionRef = useRef<boolean>(prefersReducedMotion);
   reducedMotionRef.current = prefersReducedMotion;
 
@@ -1181,10 +1184,15 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     if (!enabled) return;
 
     let rafId = 0;
+    let disposed = false;
     let lastNow = performance.now();
     let lastOffscreenCheckMs = 0;
 
     const tick = (now: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.004, (now - lastNow) / 1000));
       lastNow = now;
 
@@ -1517,10 +1525,12 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             const vh = window.innerHeight;
             // Trigger rope descent early while the very last catalog title card is STILL visible!
             let startedRopeDescent = false;
+            let ranAuctionRopeCheck = false;
             if (now - lastOffscreenCheckMs > 100) {
+              ranAuctionRopeCheck = true;
+              lastOffscreenCheckMs = now;
               const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
               if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
-                lastOffscreenCheckMs = now;
                 startedRopeDescent = startRopeDescentToAuctions(steppedNow);
               }
             }
@@ -1572,7 +1582,9 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                     x: seated.x,
                     y: seated.y,
                   };
-                  layoutDirtyRef.current = false;
+                  if (ranAuctionRopeCheck) {
+                    layoutDirtyRef.current = false;
+                  }
                 }
               } else {
                 lastSeatedCoordsRef.current = null;
@@ -1794,22 +1806,91 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         spriteInnerRef.current.style.transform = `translate3d(${sampled.bodyOffsetX.toFixed(1)}px, ${sampled.bodyOffsetY.toFixed(1)}px, 0) rotate(${sampled.bodyRotateDeg.toFixed(2)}deg) scale(${sampled.bodyScaleX.toFixed(3)}, ${sampled.bodyScaleY.toFixed(3)})`;
       }
 
+      if (reducedMotionRef.current) {
+        const poseSig = `${sampled.pose}:${sampled.frameIndex}:${shouldShow ? 1 : 0}`;
+        if (poseSig !== lastReducedPoseRef.current) {
+          lastReducedPoseRef.current = poseSig;
+          setReducedMotionPoseKey((k) => k + 1);
+        }
+        rafId = 0;
+        return;
+      }
+
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    const scheduleSingleFrame = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastNow = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        scheduleSingleFrame();
+      }
+    };
+
+    if (prefersReducedMotion) {
+      reducedMotionKickRef.current = scheduleSingleFrame;
+      tick(performance.now());
+      window.addEventListener('scroll', scheduleSingleFrame, { passive: true });
+      window.addEventListener('resize', scheduleSingleFrame, { passive: true });
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+      return () => {
+        disposed = true;
+        reducedMotionKickRef.current = null;
+        stopLoop();
+        window.removeEventListener('scroll', scheduleSingleFrame);
+        window.removeEventListener('resize', scheduleSingleFrame);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
+      };
+    }
+
+    reducedMotionKickRef.current = null;
+    scheduleSingleFrame();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [
     enabled,
     isBetModalOpen,
     isOtherModalOpen,
     launchJump,
     perchOnVisibleCard,
+    prefersReducedMotion,
     rouletteSpeedRef,
     spawnBurst,
     startRopeDescentToAuctions,
     updatePhase,
   ]);
+
+  useEffect(() => {
+    if (!enabled || !prefersReducedMotion) return;
+    reducedMotionKickRef.current?.();
+  }, [enabled, prefersReducedMotion, phase, activeReaction, pitDropped, isJumpingState, facingLeft]);
 
   if (!enabled) return null;
 
@@ -2101,6 +2182,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                     frameRef={animFrameRef}
                     facingLeft={facingLeft}
                     sizePx={spriteSizePx}
+                    staticPoseKey={reducedMotionPoseKey}
                   />
                 </button>
               ) : (
@@ -2109,6 +2191,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                     frameRef={animFrameRef}
                     facingLeft={facingLeft}
                     sizePx={spriteSizePx}
+                    staticPoseKey={reducedMotionPoseKey}
                   />
                 </div>
               )}

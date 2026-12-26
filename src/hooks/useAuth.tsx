@@ -137,14 +137,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    userRef.current = null;
     try {
       await api.logout();
     } catch {
       // Clear local session state even if network logout fails
+    } finally {
+      setUser(null);
+      queryClient.setQueryData(['me'], null);
+      queryClient.clear();
     }
-    setUser(null);
-    queryClient.setQueryData(['me'], null);
-    queryClient.clear();
   }, [queryClient]);
 
   const refreshUser = useCallback(async () => {

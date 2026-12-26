@@ -232,10 +232,10 @@ export const SNEZHOK_SLOTS_QUIP_AUDIO_URLS: Readonly<
   ],
   tease: [
     '/assets/audio/castle_snezhok/slots_tease_01.ogg',
-    null,
-    null,
-    null,
-    null,
+    '/assets/audio/castle_snezhok/slots_tease_02.ogg',
+    '/assets/audio/castle_snezhok/slots_tease_03.ogg',
+    '/assets/audio/castle_snezhok/slots_tease_04.ogg',
+    '/assets/audio/castle_snezhok/slots_tease_05.ogg',
   ],
 };
 
