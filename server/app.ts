@@ -3087,6 +3087,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const updated = updateNewsSettings(db, req.currentUser!.id, req.currentUser!.username, {
         max_images_per_post: req.body?.max_images_per_post,
         coins_per_like: req.body?.coins_per_like,
+        daily_like_reward_cap: req.body?.daily_like_reward_cap,
       });
       res.json(updated);
     } catch (err) {

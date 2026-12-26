@@ -31,6 +31,9 @@ export const DEFAULT_MAX_NEWS_IMAGES_PER_POST = 4;
 export const MAX_ALLOWED_NEWS_IMAGES_PER_POST = 20;
 export const DEFAULT_NEWS_COINS_PER_LIKE = 1;
 export const MAX_ALLOWED_NEWS_COINS_PER_LIKE = 1000;
+export const MAX_DAILY_NEWS_LIKE_REWARD_COINS = 30;
+export const DEFAULT_NEWS_DAILY_LIKE_REWARD_CAP = MAX_DAILY_NEWS_LIKE_REWARD_COINS;
+export const MAX_ALLOWED_NEWS_DAILY_LIKE_REWARD_CAP = 10000;
 export const MAX_NEWS_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB for static images
 export const MAX_NEWS_GIF_BYTES = NEWS_GIF_MAX_INPUT_BYTES; // 15 MiB for GIF / MP4 before compression
 
@@ -43,6 +46,7 @@ const MAX_COMMENT_LENGTH = 2000;
 interface StoredNewsSettings {
   max_images_per_post: number;
   coins_per_like: number;
+  daily_like_reward_cap: number;
 }
 
 interface NewsPostRow {
@@ -119,6 +123,7 @@ export function getNewsSettings(db: AppDatabase): NewsSettingsDTO {
     return {
       max_images_per_post: DEFAULT_MAX_NEWS_IMAGES_PER_POST,
       coins_per_like: DEFAULT_NEWS_COINS_PER_LIKE,
+      daily_like_reward_cap: DEFAULT_NEWS_DAILY_LIKE_REWARD_CAP,
       updated_by_username: null,
       updated_at: null,
     };
@@ -139,6 +144,12 @@ export function getNewsSettings(db: AppDatabase): NewsSettingsDTO {
         0,
         MAX_ALLOWED_NEWS_COINS_PER_LIKE
       ),
+      daily_like_reward_cap: parseBoundedInt(
+        parsed.daily_like_reward_cap,
+        DEFAULT_NEWS_DAILY_LIKE_REWARD_CAP,
+        0,
+        MAX_ALLOWED_NEWS_DAILY_LIKE_REWARD_CAP
+      ),
       updated_by_username: row.updated_by_username,
       updated_at: row.updated_at,
     };
@@ -146,6 +157,7 @@ export function getNewsSettings(db: AppDatabase): NewsSettingsDTO {
     return {
       max_images_per_post: DEFAULT_MAX_NEWS_IMAGES_PER_POST,
       coins_per_like: DEFAULT_NEWS_COINS_PER_LIKE,
+      daily_like_reward_cap: DEFAULT_NEWS_DAILY_LIKE_REWARD_CAP,
       updated_by_username: row.updated_by_username,
       updated_at: row.updated_at,
     };
@@ -159,6 +171,7 @@ export function updateNewsSettings(
   payload: {
     max_images_per_post?: unknown;
     coins_per_like?: unknown;
+    daily_like_reward_cap?: unknown;
   }
 ): NewsSettingsDTO {
   const current = getNewsSettings(db);
@@ -183,9 +196,20 @@ export function updateNewsSettings(
         )
       : current.coins_per_like;
 
+  const nextDailyLikeRewardCap =
+    payload.daily_like_reward_cap !== undefined
+      ? assertBoundedInt(
+          payload.daily_like_reward_cap,
+          'Дневной лимит Е-баллов за лайки',
+          0,
+          MAX_ALLOWED_NEWS_DAILY_LIKE_REWARD_CAP
+        )
+      : current.daily_like_reward_cap;
+
   const serialized = JSON.stringify({
     max_images_per_post: nextMaxImages,
     coins_per_like: nextCoinsPerLike,
+    daily_like_reward_cap: nextDailyLikeRewardCap,
   });
 
   db.prepare(
@@ -331,7 +355,6 @@ function getNewsPostRowById(
     .get(viewerUserId, viewerUserId, viewerUserId, viewerUserId, postId) as NewsPostRow | undefined;
 }
 
-export const MAX_DAILY_NEWS_LIKE_REWARD_COINS = 30;
 
 function validateAndNormalizeImageUrls(
   db: AppDatabase,
@@ -788,18 +811,21 @@ export function toggleNewsPostLike(
           .get(postId, actor.id) as { ok: number } | undefined;
 
         if (!alreadyRewarded) {
-          const todayEarnedRow = db
-            .prepare(
-              `SELECT COALESCE(SUM(amount), 0) AS earned_today
-               FROM coin_transactions
-               WHERE user_id = ? AND reason = 'news_like_reward' AND date(created_at) = date('now')`
-            )
-            .get(postRow.author_id) as { earned_today: number };
-          const remainingDailyAllowance = Math.max(
-            0,
-            MAX_DAILY_NEWS_LIKE_REWARD_COINS - (todayEarnedRow?.earned_today ?? 0)
-          );
-          const grantAmount = Math.min(settings.coins_per_like, remainingDailyAllowance);
+          let grantAmount = settings.coins_per_like;
+          if (settings.daily_like_reward_cap > 0) {
+            const todayEarnedRow = db
+              .prepare(
+                `SELECT COALESCE(SUM(amount), 0) AS earned_today
+                 FROM coin_transactions
+                 WHERE user_id = ? AND reason = 'news_like_reward' AND date(created_at) = date('now')`
+              )
+              .get(postRow.author_id) as { earned_today: number };
+            const remainingDailyAllowance = Math.max(
+              0,
+              settings.daily_like_reward_cap - (todayEarnedRow?.earned_today ?? 0)
+            );
+            grantAmount = Math.min(settings.coins_per_like, remainingDailyAllowance);
+          }
 
           if (grantAmount > 0) {
             db.prepare(

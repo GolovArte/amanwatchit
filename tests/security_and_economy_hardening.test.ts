@@ -587,6 +587,118 @@ describe('Усиление безопасности, экономики и ан�
     expect(aliceEnd - aliceStart).toBe(MAX_DAILY_NEWS_LIKE_REWARD_COINS);
   });
 
+  it('поддерживает настраиваемый дневной лимит наград за лайки новостей и режим без лимита (0)', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, alice, aliceAgent, bobAgent } = await setupAdminAndUsers(app);
+
+    db.prepare('UPDATE users SET can_post_news = 1 WHERE id = ?').run(alice.id);
+    await aliceAgent
+      .post('/api/v1/me/accept-news-terms')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(200);
+
+    // Reject out-of-range values
+    const badNegative = await adminAgent
+      .patch('/api/v1/admin/news/settings')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ daily_like_reward_cap: -1 });
+    expect(badNegative.status).toBe(400);
+
+    const badTooHigh = await adminAgent
+      .patch('/api/v1/admin/news/settings')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ daily_like_reward_cap: 10001 });
+    expect(badTooHigh.status).toBe(400);
+
+    // Custom cap = 15 with coins_per_like = 10 -> 10, then 5, then 0
+    const customCapRes = await adminAgent
+      .patch('/api/v1/admin/news/settings')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ coins_per_like: 10, daily_like_reward_cap: 15 });
+    expect(customCapRes.status).toBe(200);
+    expect(customCapRes.body.daily_like_reward_cap).toBe(15);
+
+    const createPost = async (idx: number) => {
+      const res = await aliceAgent
+        .post('/api/v1/news')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ title: `Пост ${idx}`, body: `Контент ${idx}`, images: [] });
+      expect(res.status).toBe(201);
+      return res.body.id as number;
+    };
+
+    const post1 = await createPost(1);
+    const post2 = await createPost(2);
+    const post3 = await createPost(3);
+
+    const like1 = await bobAgent
+      .post(`/api/v1/news/${post1}/like`)
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(like1.status).toBe(200);
+    expect(like1.body.coins_awarded).toBe(10);
+
+    const like2 = await bobAgent
+      .post(`/api/v1/news/${post2}/like`)
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(like2.status).toBe(200);
+    expect(like2.body.coins_awarded).toBe(5);
+
+    const like3 = await bobAgent
+      .post(`/api/v1/news/${post3}/like`)
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(like3.status).toBe(200);
+    expect(like3.body.coins_awarded).toBe(0);
+
+    // Now set daily_like_reward_cap = 0 (unlimited)
+    const unlimitedRes = await adminAgent
+      .patch('/api/v1/admin/news/settings')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ daily_like_reward_cap: 0 });
+    expect(unlimitedRes.status).toBe(200);
+    expect(unlimitedRes.body.daily_like_reward_cap).toBe(0);
+
+    const balanceBeforeUnlimited = (
+      db.prepare('SELECT coins_balance FROM users WHERE id = ?').get(alice.id) as {
+        coins_balance: number;
+      }
+    ).coins_balance;
+
+    const post4 = await createPost(4);
+    const post5 = await createPost(5);
+    const post6 = await createPost(6);
+    const post7 = await createPost(7);
+
+    for (const id of [post4, post5, post6, post7]) {
+      const likeRes = await bobAgent
+        .post(`/api/v1/news/${id}/like`)
+        .set('X-Requested-With', 'XMLHttpRequest');
+      expect(likeRes.status).toBe(200);
+      expect(likeRes.body.coins_awarded).toBe(10);
+    }
+
+    // Unlike and re-like post4 must still not award duplicate coins
+    await bobAgent
+      .post(`/api/v1/news/${post4}/like`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(200);
+    const reLike4 = await bobAgent
+      .post(`/api/v1/news/${post4}/like`)
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(reLike4.status).toBe(200);
+    expect(reLike4.body.coins_awarded).toBe(0);
+
+    const balanceAfterUnlimited = (
+      db.prepare('SELECT coins_balance FROM users WHERE id = ?').get(alice.id) as {
+        coins_balance: number;
+      }
+    ).coins_balance;
+    expect(balanceAfterUnlimited - balanceBeforeUnlimited).toBe(40);
+  });
+
   it('блокирует приватные/зарезервированные IPv6 (SSRF) и защищает прокси изображений от SVG и чужих редиректов', async () => {
     // Full 128-bit IPv6 SSRF checks
     expect(isPrivateOrReservedIp('::1')).toBe(true);

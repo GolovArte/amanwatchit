@@ -1078,6 +1078,7 @@ export interface MarkNewsViewsResponseDTO {
 export interface NewsSettingsDTO {
   max_images_per_post: number;
   coins_per_like: number;
+  daily_like_reward_cap: number;
   updated_by_username: string | null;
   updated_at: string | null;
 }

@@ -8,6 +8,7 @@ import {
   computeShotInsertion,
   findMatchingMarbleRun,
   pushMarblesAfterInsertion,
+  shouldPauseChainAfterPop,
   type ChainMarble,
 } from '../src/features/minigames/games/ZumaGame.tsx';
 
@@ -118,5 +119,16 @@ describe('Zuma chain physics & match detection', () => {
 
     expect(computeEndSlowdownFactor(endS, trackLength)).toBeCloseTo(END_SLOWDOWN_MIN_FACTOR, 5);
     expect(computeEndSlowdownFactor(endS + 20, trackLength)).toBeCloseTo(END_SLOWDOWN_MIN_FACTOR, 5);
+  });
+
+  it('pauses the chain only when popping the rear tail marble (push end), not the front head marble', () => {
+    // Chain is pushed from index 0 (tail); popping index 0 with remaining marbles pauses after intro
+    expect(shouldPauseChainAfterPop(0, 4, true)).toBe(true);
+    // Popping the front/middle segment (left > 0) must NOT pause the rear-pushed chain
+    expect(shouldPauseChainAfterPop(2, 4, true)).toBe(false);
+    expect(shouldPauseChainAfterPop(3, 3, true)).toBe(false);
+    // Clearing the entire chain or popping during intro rush must not pause
+    expect(shouldPauseChainAfterPop(0, 0, true)).toBe(false);
+    expect(shouldPauseChainAfterPop(0, 4, false)).toBe(false);
   });
 });

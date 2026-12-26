@@ -37,7 +37,7 @@ const ROLLBACK_SPEED = 235;
 const SHOT_COOLDOWN_MS = 145;
 export const END_SLOWDOWN_DISTANCE = 320;
 export const END_SLOWDOWN_MIN_FACTOR = 0.28;
-export const HEAD_POP_PAUSE_SEC = 1.1;
+export const TAIL_POP_PAUSE_SEC = 1.1;
 
 interface MarbleStyle {
   id: number;
@@ -267,6 +267,18 @@ export function pushMarblesAfterInsertion(marbles: ChainMarble[], insertIdx: num
     prevSBefore = curSBefore;
   }
   return closedSeamUids;
+}
+
+/**
+ * Determines whether clearing a match `[left, right]` should briefly pause rear push/spawning.
+ * Because the chain is pushed from the tail (`index 0`), only destroying the tail marble pauses it.
+ */
+export function shouldPauseChainAfterPop(
+  left: number,
+  remainingCount: number,
+  introDone: boolean
+): boolean {
+  return left === 0 && remainingCount > 0 && introDone;
 }
 
 /**
@@ -830,11 +842,10 @@ export function ZumaGame({
       midX /= count;
       midY /= count;
 
-      const destroyedFrontMarble = right === marbles.length - 1;
       marbles.splice(left, count);
 
-      if (destroyedFrontMarble && marbles.length > 0 && sim.introDone) {
-        sim.chainPauseTimer = Math.max(sim.chainPauseTimer, HEAD_POP_PAUSE_SEC);
+      if (shouldPauseChainAfterPop(left, marbles.length, sim.introDone)) {
+        sim.chainPauseTimer = Math.max(sim.chainPauseTimer, TAIL_POP_PAUSE_SEC);
       } else if (marbles.length === 0) {
         sim.chainPauseTimer = 0;
       }
@@ -903,7 +914,7 @@ export function ZumaGame({
             sim.chainPauseTimer = Math.max(0, sim.chainPauseTimer - dtSec);
           }
 
-          // 1. Spawn marbles onto entrance of track (pause spawning behind existing chain during head-pop freeze)
+          // 1. Spawn marbles onto entrance of track (pause spawning behind existing chain during tail-pop freeze)
           while (
             sim.spawnRemaining > 0 &&
             (sim.marbles.length === 0 ||
@@ -936,7 +947,7 @@ export function ZumaGame({
             }
           };
 
-          // 2. Push rear segment forward along spiral (slowed near finale, frozen briefly after front pop)
+          // 2. Push rear segment forward along spiral (slowed near finale, frozen briefly after tail pop)
           if (sim.marbles.length > 0) {
             const headS = sim.marbles[sim.marbles.length - 1].s;
             if (headS >= 460) {

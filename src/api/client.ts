@@ -1886,6 +1886,7 @@ export const api = {
   updateAdminNewsSettings(payload: {
     max_images_per_post?: number;
     coins_per_like?: number;
+    daily_like_reward_cap?: number;
   }): Promise<NewsSettingsDTO> {
     return requestJson<NewsSettingsDTO>('/admin/news/settings', {
       method: 'PATCH',
