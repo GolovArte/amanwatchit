@@ -381,7 +381,7 @@ function readDenRpgHero(db: AppDatabase, userId: number): DenRpgHeroDTO | null {
     .prepare(
       `SELECT template_id
        FROM idle_rpg_inventory
-       WHERE user_id = ? AND equipped_slot IS NOT NULL`
+       WHERE user_id = ? AND equipped_slot IS NOT NULL AND companion_npc_id IS NULL`
     )
     .all(userId) as Array<{ template_id: string }>;
 

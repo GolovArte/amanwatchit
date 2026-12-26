@@ -334,4 +334,59 @@ describe('Берлога (Den) и настройка коллекционных 
     // Non-existent player returns 404
     await visitorAgent.get('/api/v1/den/players/999999').expect(404);
   });
+
+  it('resolves hero class on /api/v1/den and /api/v1/den/players/:userId ignoring companion equipment', async () => {
+    const app = createTestApp();
+    const { userAgent, userId } = await setupUserAndAdmin(app);
+
+    const visitorAgent = request.agent(app);
+    await visitorAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'den_class_visitor', password: 'VisitorPassword123!' })
+      .expect(201);
+
+    await userAgent
+      .post('/api/v1/idle-rpg/character')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        character_name: 'Мрачный Маг',
+        gender: 'male',
+        starting_class: 'mage',
+        backstory_id: 'mage_rune_tower',
+      })
+      .expect(201);
+
+    // Clear starter equipped items and equip hero with necromancer gear
+    db!.prepare('DELETE FROM idle_rpg_inventory WHERE user_id = ?').run(userId);
+    const insertItem = db!.prepare(
+      `INSERT INTO idle_rpg_inventory (instance_id, user_id, template_id, equipped_slot, companion_npc_id)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+
+    insertItem.run('hero_weapon_necro', userId, 'marsh_bone_staff', 'weapon', null);
+    insertItem.run('hero_offhand_necro', userId, 'tome_of_ashes', 'offhand', null);
+    insertItem.run('hero_armor_necro', userId, 'ashen_archmage_vestments', 'armor', null);
+    insertItem.run('hero_helm_necro', userId, 'runic_circlet', 'helm', null);
+
+    // Equip companion with full barbarian gear (must NOT pollute hero's class)
+    insertItem.run('comp_weapon_barb', userId, 'volcanic_greataxe', 'weapon', 'manya');
+    insertItem.run('comp_armor_barb', userId, 'ironhide_berserker_harness', 'armor', 'manya');
+    insertItem.run('comp_helm_barb', userId, 'horned_warhelm', 'helm', 'manya');
+
+    const rpgStateRes = await userAgent.get('/api/v1/idle-rpg/state').expect(200);
+    const expectedClassId = rpgStateRes.body.hero.class_id as string;
+    expect(expectedClassId).toBe('necromancer');
+
+    const ownDenRes = await userAgent.get('/api/v1/den').expect(200);
+    expect(ownDenRes.body.rpg_hero).not.toBeNull();
+    expect(ownDenRes.body.rpg_hero.class_id).toBe(expectedClassId);
+    expect(ownDenRes.body.rpg_hero.class_name).toBe('Некромант');
+
+    const visitDenRes = await visitorAgent.get(`/api/v1/den/players/${userId}`).expect(200);
+    expect(visitDenRes.body.rpg_hero).not.toBeNull();
+    expect(visitDenRes.body.rpg_hero.class_id).toBe(expectedClassId);
+    expect(visitDenRes.body.rpg_hero.class_name).toBe('Некромант');
+  });
 });
+
