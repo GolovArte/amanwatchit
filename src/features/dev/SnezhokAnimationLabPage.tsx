@@ -55,6 +55,26 @@ import {
   extractAssetFilename,
   type AssetDownloadEntry,
 } from './zipDownload';
+import {
+  UGOLYOK_DEALER_FRAME_URLS,
+  UGOLYOK_DICE_FRAME_URLS,
+  UGOLYOK_FULL_FRAME_URLS,
+  UGOLYOK_MAID_IDLE_URL,
+  UGOLYOK_MAID_SIT_URL,
+  UGOLYOK_MAID_WALK_URLS,
+  UGOLYOK_MASCOT_SPRITE_URLS,
+} from './ugolyokAssets';
+import {
+  UgolyokDealerPortrait,
+  UgolyokDicePortrait,
+  UgolyokDragTransition,
+  UgolyokFullBodyPortrait,
+  UgolyokMascotCanvas,
+  UgolyokWheelRunner,
+  preloadUgolyokMascotSprites,
+} from './UgolyokLabWidgets';
+
+type CharacterMode = 'snezhok' | 'ugolyok' | 'both';
 
 type LabTab =
   | 'all'
@@ -123,7 +143,7 @@ const DICE_STATES: readonly SnezhokDiceAnimState[] = [
   'draw',
 ];
 
-const MAID_WALK_URLS = [
+const SNEZHOK_MAID_WALK_URLS = [
   '/assets/npcs/maid_snezhok_walk_1.png?v=2',
   '/assets/npcs/maid_snezhok_walk_2.png?v=2',
   '/assets/npcs/maid_snezhok_walk_3.png?v=2',
@@ -174,6 +194,7 @@ const TRANSITION_POSES: readonly MascotSpritePose[] = [
 ];
 
 interface SectionDownloadConfig {
+  label?: string;
   archiveName: string;
   entries: readonly AssetDownloadEntry[];
   manifest?: Record<string, unknown>;
@@ -190,9 +211,7 @@ function DownloadZipButton({ config }: { config: SectionDownloadConfig }) {
 
   useEffect(() => {
     return () => {
-      if (resetTimerRef.current !== null) {
-        window.clearTimeout(resetTimerRef.current);
-      }
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
     };
   }, []);
 
@@ -218,17 +237,22 @@ function DownloadZipButton({ config }: { config: SectionDownloadConfig }) {
         setErrorMsg(`Не загружено: ${result.failedLabels.join(', ')}`);
       }
       setStatus('done');
-      resetTimerRef.current = window.setTimeout(() => {
-        setStatus('idle');
-      }, 2400);
+      resetTimerRef.current = window.setTimeout(() => setStatus('idle'), 2400);
     } catch (err) {
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка скачивания');
-      resetTimerRef.current = window.setTimeout(() => {
-        setStatus('idle');
-      }, 3200);
+      resetTimerRef.current = window.setTimeout(() => setStatus('idle'), 3200);
     }
   };
+
+  const buttonText =
+    status === 'loading'
+      ? `Сборка ${progress.loaded}/${progress.total}...`
+      : status === 'done'
+        ? 'Архив скачан'
+        : status === 'error'
+          ? 'Ошибка'
+          : `${config.label ?? 'Скачать исходники'} (${config.entries.length})`;
 
   return (
     <div className="flex flex-col items-end gap-1">
@@ -254,13 +278,7 @@ function DownloadZipButton({ config }: { config: SectionDownloadConfig }) {
         ) : (
           <Download className="w-3.5 h-3.5" />
         )}
-        {status === 'loading'
-          ? `Сборка ${progress.loaded}/${progress.total}...`
-          : status === 'done'
-            ? 'Архив скачан'
-            : status === 'error'
-              ? 'Ошибка'
-              : `Скачать исходники (${config.entries.length})`}
+        {buttonText}
       </button>
       {errorMsg && <span className="text-[10px] text-[#FCA5A5] max-w-xs text-right">{errorMsg}</span>}
     </div>
@@ -271,12 +289,12 @@ function SectionHeader({
   title,
   subtitle,
   badge,
-  download,
+  downloads,
 }: {
   title: string;
   subtitle: string;
   badge: string;
-  download: SectionDownloadConfig;
+  downloads: SectionDownloadConfig[];
 }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3">
@@ -289,15 +307,21 @@ function SectionHeader({
         </div>
         <p className="text-xs text-[#9A968E] mt-1">{subtitle}</p>
       </div>
-      <DownloadZipButton config={download} />
+      <div className="flex flex-wrap items-start justify-end gap-2">
+        {downloads.map((cfg) => (
+          <DownloadZipButton key={cfg.archiveName} config={cfg} />
+        ))}
+      </div>
     </div>
   );
 }
 
 function SpriteThumbGrid({
+  title,
   entries,
   checker = false,
 }: {
+  title?: string;
   entries: AssetDownloadEntry[];
   checker?: boolean;
 }) {
@@ -308,61 +332,78 @@ function SpriteThumbGrid({
     try {
       await downloadSingleAsset(item);
     } catch {
-      // Fall back to direct navigation/download attribute is avoided; silently clear spinner.
+      // Clear spinner cleanly on error.
     } finally {
       setBusyLabel((prev) => (prev === item.label ? null : prev));
     }
   };
 
   return (
-    <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2.5">
-      {entries.map((item) => {
-        const filename = item.filename ?? extractAssetFilename(item.url, item.label);
-        const isBusy = busyLabel === item.label;
-        return (
-          <div
-            key={item.label}
-            className="group relative rounded-lg border border-white/[0.08] bg-[#0D0D12] overflow-hidden flex flex-col"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                void handleSingleDownload(item);
-              }}
-              disabled={isBusy}
-              title={`Скачать ${filename}`}
-              aria-label={`Скачать ${filename}`}
-              className="absolute top-1 right-1 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-white/15 bg-[#0B0B0F]/85 text-[#D4D0C8] hover:text-[#D4A853] hover:border-[#D4A853]/60 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
-            >
-              {isBusy ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Download className="w-3 h-3" />
-              )}
-            </button>
+    <div className="space-y-2">
+      {title && <div className="text-xs font-medium text-[#9A968E]">{title}</div>}
+      <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2.5">
+        {entries.map((item) => {
+          const filename = item.filename ?? extractAssetFilename(item.url, item.label);
+          const isBusy = busyLabel === item.label;
+          return (
             <div
-              className={`aspect-square flex items-center justify-center p-1.5 ${
-                checker ? 'bg-[radial-gradient(#262632_1px,transparent_1px)] [background-size:10px_10px]' : ''
-              }`}
+              key={`${item.label}:${item.url}`}
+              className="group relative rounded-lg border border-white/[0.08] bg-[#0D0D12] overflow-hidden flex flex-col"
             >
-              <img
-                src={item.url}
-                alt={item.label}
-                loading="lazy"
-                className="w-full h-full object-contain"
-              />
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSingleDownload(item);
+                }}
+                disabled={isBusy}
+                title={`Скачать ${filename}`}
+                aria-label={`Скачать ${filename}`}
+                className="absolute top-1 right-1 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-white/15 bg-[#0B0B0F]/85 text-[#D4D0C8] hover:text-[#D4A853] hover:border-[#D4A853]/60 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+              >
+                {isBusy ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Download className="w-3 h-3" />
+                )}
+              </button>
+              <div
+                className={`aspect-square flex items-center justify-center p-1.5 ${
+                  checker ? 'bg-[radial-gradient(#262632_1px,transparent_1px)] [background-size:10px_10px]' : ''
+                }`}
+              >
+                <img
+                  src={item.url}
+                  alt={item.label}
+                  loading="lazy"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <div className="px-1.5 py-1 border-t border-white/[0.06] bg-[#141419] text-[10px] font-mono text-[#9A968E] truncate text-center">
+                {item.label}
+              </div>
             </div>
-            <div className="px-1.5 py-1 border-t border-white/[0.06] bg-[#141419] text-[10px] font-mono text-[#9A968E] truncate text-center">
-              {item.label}
-            </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-function MascotLabSection() {
+function CharacterLabelBadge({ name }: { name: 'Снежок' | 'Уголёк' }) {
+  return (
+    <span
+      className={`font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+        name === 'Уголёк'
+          ? 'text-[#FCA5A5] border-[#EF4444]/35 bg-[#EF4444]/10'
+          : 'text-[#BAE6FD] border-[#38BDF8]/35 bg-[#38BDF8]/10'
+      }`}
+    >
+      {name}
+    </span>
+  );
+}
+
+function MascotLabSection({ charMode }: { charMode: CharacterMode }) {
   const [phase, setPhase] = useState<MascotPhase>('perched_card');
   const [pressVariant, setPressVariant] = useState<MascotButtonPressVariant>('double_hand');
   const [outcomeKind, setOutcomeKind] = useState<MultiplierReactionKind>('sign_4');
@@ -373,13 +414,15 @@ function MascotLabSection() {
   const [livePose, setLivePose] = useState<MascotSpritePose>('sit_a');
 
   const frameRef = useRef<MascotAnimFrame>({ ...INITIAL_FRAME });
-  const stageTransformRef = useRef<HTMLDivElement | null>(null);
+  const stageSnezhokRef = useRef<HTMLDivElement | null>(null);
+  const stageUgolyokRef = useRef<HTMLDivElement | null>(null);
   const strideRef = useRef(0);
   const phaseStartRef = useRef(0);
   const lastPoseRef = useRef<MascotSpritePose>('sit_a');
 
   useEffect(() => {
     preloadMascotSprites();
+    preloadUgolyokMascotSprites();
   }, []);
 
   useEffect(() => {
@@ -402,14 +445,11 @@ function MascotLabSection() {
           strideRef.current += dt * (4.5 + rouletteSpeed * 14.5) * 0.5;
         }
 
-        const stompHoldProgress =
-          phase === 'button_press' ? (elapsedMs % 900) / 900 : -1;
-        const ropeDescentProgress =
-          phase === 'rope_descend' ? (elapsedMs % 1800) / 1800 : 0;
+        const stompHoldProgress = phase === 'button_press' ? (elapsedMs % 900) / 900 : -1;
+        const ropeDescentProgress = phase === 'rope_descend' ? (elapsedMs % 1800) / 1800 : 0;
         const ropeTiltDeg =
           phase === 'rope_descend' ? Math.sin(ropeDescentProgress * Math.PI * 2) * 8 : 0;
-        const outcomeElapsedMs =
-          phase === 'roulette_outcome' ? elapsedMs % 4200 : 0;
+        const outcomeElapsedMs = phase === 'roulette_outcome' ? elapsedMs % 4200 : 0;
 
         const sampled = sampleMascotAnimFrame({
           phase,
@@ -436,9 +476,9 @@ function MascotLabSection() {
           setLivePose(sampled.pose);
         }
 
-        if (stageTransformRef.current) {
-          stageTransformRef.current.style.transform = `translate3d(${sampled.bodyOffsetX.toFixed(1)}px, ${sampled.bodyOffsetY.toFixed(1)}px, 0) rotate(${sampled.bodyRotateDeg.toFixed(2)}deg) scale(${sampled.bodyScaleX.toFixed(3)}, ${sampled.bodyScaleY.toFixed(3)})`;
-        }
+        const tf = `translate3d(${sampled.bodyOffsetX.toFixed(1)}px, ${sampled.bodyOffsetY.toFixed(1)}px, 0) rotate(${sampled.bodyRotateDeg.toFixed(2)}deg) scale(${sampled.bodyScaleX.toFixed(3)}, ${sampled.bodyScaleY.toFixed(3)})`;
+        if (stageSnezhokRef.current) stageSnezhokRef.current.style.transform = tf;
+        if (stageUgolyokRef.current) stageUgolyokRef.current.style.transform = tf;
       }
 
       rafId = window.requestAnimationFrame(loop);
@@ -448,42 +488,89 @@ function MascotLabSection() {
     return () => window.cancelAnimationFrame(rafId);
   }, [phase, pressVariant, outcomeKind, rouletteSpeed, paused]);
 
-  const spriteEntries = (Object.entries(MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).map(
+  const snezhokEntries = (Object.entries(MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).map(
     ([label, url]) => ({ label, url })
   );
+  const ugolyokEntries = (
+    Object.entries(UGOLYOK_MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]
+  ).map(([label, url]) => ({ label, url }));
+
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const manifest = {
+    section: 'mascot',
+    fps: 24,
+    phases: MASCOT_PHASES.map((p) => p.id),
+    button_press_variants: [...MASCOT_BUTTON_PRESS_VARIANTS],
+    outcome_kinds: OUTCOME_KINDS.map((o) => o.id),
+  };
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-mascot-sprites.zip',
+      entries: snezhokEntries,
+      manifest: { character: 'snezhok', ...manifest },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-mascot-sprites.zip',
+      entries: ugolyokEntries,
+      manifest: { character: 'ugolyok', ...manifest },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
       <SectionHeader
-        title="1. Маскот Снежок (24 FPS)"
+        title="1. Маскот (24 FPS)"
         subtitle="Интерактивный предпросмотр всех фаз и 28 исходных спрайтов."
-        badge="SnezhokMascotCanvas"
-        download={{
-          archiveName: 'snezhok-mascot-sprites.zip',
-          entries: spriteEntries,
-          manifest: {
-            section: 'mascot',
-            fps: 24,
-            phases: MASCOT_PHASES.map((p) => p.id),
-            button_press_variants: [...MASCOT_BUTTON_PRESS_VARIANTS],
-            outcome_kinds: OUTCOME_KINDS.map((o) => o.id),
-          },
-        }}
+        badge="MascotCanvas"
+        downloads={downloads}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-5">
-        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex flex-col items-center justify-end pb-8 overflow-hidden">
+      <div className={`grid grid-cols-1 gap-5 ${charMode === 'both' ? 'lg:grid-cols-[440px_1fr]' : 'lg:grid-cols-[320px_1fr]'}`}>
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex items-end justify-center gap-4 pb-8 overflow-hidden">
           <div className="absolute top-3 left-3 font-mono text-[11px] text-[#9A968E]">
             pose: <span className="text-[#D4A853]">{livePose}</span>
           </div>
-          <div className="w-40 h-2 rounded-full bg-white/10 absolute bottom-7" />
-          <div ref={stageTransformRef} className="will-change-transform origin-bottom">
-            <SnezhokMascotCanvas
-              frameRef={frameRef}
-              facingLeft={facingLeft}
-              sizePx={196}
-            />
-          </div>
+          {showSnezhok && (
+            <div className="relative flex flex-col items-center">
+              <div className="w-32 h-2 rounded-full bg-white/10 absolute bottom-0" />
+              <div ref={stageSnezhokRef} className="will-change-transform origin-bottom">
+                <SnezhokMascotCanvas
+                  frameRef={frameRef}
+                  facingLeft={facingLeft}
+                  sizePx={charMode === 'both' ? 176 : 196}
+                />
+              </div>
+              {charMode === 'both' && (
+                <div className="absolute -bottom-6">
+                  <CharacterLabelBadge name="Снежок" />
+                </div>
+              )}
+            </div>
+          )}
+          {showUgolyok && (
+            <div className="relative flex flex-col items-center">
+              <div className="w-32 h-2 rounded-full bg-white/10 absolute bottom-0" />
+              <div ref={stageUgolyokRef} className="will-change-transform origin-bottom">
+                <UgolyokMascotCanvas
+                  frameRef={frameRef}
+                  facingLeft={facingLeft}
+                  sizePx={charMode === 'both' ? 176 : 196}
+                />
+              </div>
+              {charMode === 'both' && (
+                <div className="absolute -bottom-6">
+                  <CharacterLabelBadge name="Уголёк" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -602,17 +689,25 @@ function MascotLabSection() {
         </div>
       </div>
 
-      <div className="space-y-2">
-        <div className="text-xs font-medium text-[#9A968E]">
-          Все кадры маскота ({spriteEntries.length})
-        </div>
-        <SpriteThumbGrid entries={spriteEntries} checker />
-      </div>
+      {showSnezhok && (
+        <SpriteThumbGrid
+          title={`Снежок — все кадры маскота (${snezhokEntries.length})`}
+          entries={snezhokEntries}
+          checker
+        />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid
+          title={`Уголёк — все кадры маскота (${ugolyokEntries.length})`}
+          entries={ugolyokEntries}
+          checker
+        />
+      )}
     </section>
   );
 }
 
-function NewsMascotLabSection() {
+function NewsMascotLabSection({ charMode }: { charMode: CharacterMode }) {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [meta, setMeta] = useState<{ phase: string; pose: string; progress: number }>({
@@ -621,13 +716,19 @@ function NewsMascotLabSection() {
     progress: 0,
   });
 
-  const frameRef = useRef<MascotAnimFrame>({ ...INITIAL_FRAME, pose: 'broom_walk_1', seatAnchorRatio: 0.96 });
-  const actorRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<MascotAnimFrame>({
+    ...INITIAL_FRAME,
+    pose: 'broom_walk_1',
+    seatAnchorRatio: 0.96,
+  });
+  const actorSnezhokRef = useRef<HTMLDivElement | null>(null);
+  const actorUgolyokRef = useRef<HTMLDivElement | null>(null);
   const elapsedRef = useRef(0);
   const lastMetaRef = useRef('');
 
   useEffect(() => {
     preloadMascotSprites();
+    preloadUgolyokMascotSprites();
   }, []);
 
   useEffect(() => {
@@ -646,10 +747,10 @@ function NewsMascotLabSection() {
       const sample = sampleNewsMascotFrame(elapsedRef.current, false);
       frameRef.current = sample.frame;
 
-      if (actorRef.current) {
-        const xOffset = (1 - sample.walkProgress) * 260;
-        actorRef.current.style.transform = `translate3d(${(xOffset + sample.frame.bodyOffsetX).toFixed(1)}px, ${sample.frame.bodyOffsetY.toFixed(1)}px, 0) rotate(${sample.frame.bodyRotateDeg.toFixed(2)}deg) scale(${sample.frame.bodyScaleX.toFixed(3)}, ${sample.frame.bodyScaleY.toFixed(3)})`;
-      }
+      const xOffset = (1 - sample.walkProgress) * 240;
+      const tf = `translate3d(${(xOffset + sample.frame.bodyOffsetX).toFixed(1)}px, ${sample.frame.bodyOffsetY.toFixed(1)}px, 0) rotate(${sample.frame.bodyRotateDeg.toFixed(2)}deg) scale(${sample.frame.bodyScaleX.toFixed(3)}, ${sample.frame.bodyScaleY.toFixed(3)})`;
+      if (actorSnezhokRef.current) actorSnezhokRef.current.style.transform = tf;
+      if (actorUgolyokRef.current) actorUgolyokRef.current.style.transform = tf;
 
       const sig = `${sample.phase}:${sample.frame.pose}`;
       if (sig !== lastMetaRef.current) {
@@ -668,10 +769,46 @@ function NewsMascotLabSection() {
     return () => window.cancelAnimationFrame(rafId);
   }, [playing]);
 
-  const newsSpriteEntries: AssetDownloadEntry[] = NEWS_POSES.map((pose) => ({
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const snezhokNewsEntries: AssetDownloadEntry[] = NEWS_POSES.map((pose) => ({
     label: pose,
     url: MASCOT_SPRITE_URLS[pose],
   }));
+  const ugolyokNewsEntries: AssetDownloadEntry[] = NEWS_POSES.map((pose) => ({
+    label: pose,
+    url: UGOLYOK_MASCOT_SPRITE_URLS[pose],
+  }));
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-news-broom-sprites.zip',
+      entries: snezhokNewsEntries,
+      manifest: {
+        character: 'snezhok',
+        section: 'news_broom',
+        fps: 24,
+        timings_ms: { ...NEWS_MASCOT_TIMINGS_MS },
+        poses: [...NEWS_POSES],
+      },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-news-broom-sprites.zip',
+      entries: ugolyokNewsEntries,
+      manifest: {
+        character: 'ugolyok',
+        section: 'news_broom',
+        fps: 24,
+        timings_ms: { ...NEWS_MASCOT_TIMINGS_MS },
+        poses: [...NEWS_POSES],
+      },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-4">
@@ -679,19 +816,10 @@ function NewsMascotLabSection() {
         title="2. Лента новостей (хореография с метлой)"
         subtitle="Выход справа → подметание → поворот к посту → удивление."
         badge="sampleNewsMascotFrame"
-        download={{
-          archiveName: 'snezhok-news-broom-sprites.zip',
-          entries: newsSpriteEntries,
-          manifest: {
-            section: 'news_broom',
-            fps: 24,
-            timings_ms: { ...NEWS_MASCOT_TIMINGS_MS },
-            poses: [...NEWS_POSES],
-          },
-        }}
+        downloads={downloads}
       />
 
-      <div className="relative h-64 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center pb-5">
+      <div className="relative h-64 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center gap-6 pb-5">
         <div className="absolute top-3 left-3 flex flex-wrap gap-3 font-mono text-[11px] text-[#9A968E]">
           <span>
             phase: <span className="text-[#D4A853]">{meta.phase}</span>
@@ -706,9 +834,34 @@ function NewsMascotLabSection() {
         <div className="absolute left-6 bottom-6 top-12 w-36 rounded-lg border border-dashed border-white/15 bg-white/[0.02] flex items-center justify-center text-[11px] text-[#6E6A63]">
           Пост новостей
         </div>
-        <div ref={actorRef} className="will-change-transform origin-bottom">
-          <SnezhokMascotCanvas frameRef={frameRef} facingLeft={true} sizePx={184} />
-        </div>
+        {showSnezhok && (
+          <div ref={actorSnezhokRef} className="relative will-change-transform origin-bottom">
+            <SnezhokMascotCanvas
+              frameRef={frameRef}
+              facingLeft={true}
+              sizePx={charMode === 'both' ? 160 : 184}
+            />
+            {charMode === 'both' && (
+              <div className="text-center -mt-2">
+                <CharacterLabelBadge name="Снежок" />
+              </div>
+            )}
+          </div>
+        )}
+        {showUgolyok && (
+          <div ref={actorUgolyokRef} className="relative will-change-transform origin-bottom">
+            <UgolyokMascotCanvas
+              frameRef={frameRef}
+              facingLeft={true}
+              sizePx={charMode === 'both' ? 160 : 184}
+            />
+            {charMode === 'both' && (
+              <div className="text-center -mt-2">
+                <CharacterLabelBadge name="Уголёк" />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -747,17 +900,25 @@ function NewsMascotLabSection() {
         />
       </div>
 
-      <div className="space-y-2">
-        <div className="text-xs font-medium text-[#9A968E]">
-          Кадры хореографии ({newsSpriteEntries.length})
-        </div>
-        <SpriteThumbGrid entries={newsSpriteEntries} checker />
-      </div>
+      {showSnezhok && (
+        <SpriteThumbGrid
+          title={`Снежок — кадры хореографии (${snezhokNewsEntries.length})`}
+          entries={snezhokNewsEntries}
+          checker
+        />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid
+          title={`Уголёк — кадры хореографии (${ugolyokNewsEntries.length})`}
+          entries={ugolyokNewsEntries}
+          checker
+        />
+      )}
     </section>
   );
 }
 
-function FullBodyLabSection() {
+function FullBodyLabSection({ charMode }: { charMode: CharacterMode }) {
   const [state, setState] = useState<SnezhokDealerAnimState>('idle');
   const [dancing, setDancing] = useState(false);
   const [danceRoutine, setDanceRoutine] = useState<'tavern' | 'concert50s'>('tavern');
@@ -767,40 +928,95 @@ function FullBodyLabSection() {
   const [actionSeq, setActionSeq] = useState(0);
   const [danceSeq, setDanceSeq] = useState(0);
 
-  const entries = Object.entries(SNEZHOK_FULL_FRAME_URLS).map(([label, url]) => ({ label, url }));
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const snezhokEntries = Object.entries(SNEZHOK_FULL_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+  const ugolyokEntries = Object.entries(UGOLYOK_FULL_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-fullbody-sprites.zip',
+      entries: snezhokEntries,
+      manifest: {
+        character: 'snezhok',
+        section: 'fullbody_slots_concert',
+        states: [...DEALER_STATES],
+        dance_routines: ['tavern', 'concert50s'],
+      },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-fullbody-sprites.zip',
+      entries: ugolyokEntries,
+      manifest: {
+        character: 'ugolyok',
+        section: 'fullbody_slots_concert',
+        states: [...DEALER_STATES],
+        dance_routines: ['tavern', 'concert50s'],
+      },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
       <SectionHeader
-        title="3. Полноростовая Снежок — Слоты и Концерт"
+        title="3. Полноростовые портреты — Слоты и Концерт"
         subtitle="Все эмоции, тавернный танец, 50-секундная концертная хореография и прожекторы."
-        badge="SnezhokFullBodyPortrait"
-        download={{
-          archiveName: 'snezhok-fullbody-sprites.zip',
-          entries,
-          manifest: {
-            section: 'fullbody_slots_concert',
-            states: [...DEALER_STATES],
-            dance_routines: ['tavern', 'concert50s'],
-          },
-        }}
+        badge="FullBodyPortrait"
+        downloads={downloads}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
-        <div className="relative h-[420px] rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center pb-2">
+      <div className={`grid grid-cols-1 gap-5 ${charMode === 'both' ? 'lg:grid-cols-[540px_1fr]' : 'lg:grid-cols-[360px_1fr]'}`}>
+        <div className="relative h-[420px] rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center gap-2 pb-2">
           <SnezhokConcertShow active={concertOverlay} positioning="absolute" hideDancer />
-          <div className="relative z-10 w-[260px] h-[390px]">
-            <SnezhokFullBodyPortrait
-              state={state}
-              quipTrigger={`full-${quipSeq}`}
-              actionTrigger={actionSeq}
-              danceTrigger={danceSeq}
-              dancing={dancing}
-              danceRoutine={danceRoutine}
-              mirrored={mirrored}
-              className="w-full h-full"
-            />
-          </div>
+          {showSnezhok && (
+            <div className={`relative z-10 h-[390px] ${charMode === 'both' ? 'w-[245px]' : 'w-[260px]'}`}>
+              <SnezhokFullBodyPortrait
+                state={state}
+                quipTrigger={`full-${quipSeq}`}
+                actionTrigger={actionSeq}
+                danceTrigger={danceSeq}
+                dancing={dancing}
+                danceRoutine={danceRoutine}
+                mirrored={mirrored}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Снежок" />
+                </div>
+              )}
+            </div>
+          )}
+          {showUgolyok && (
+            <div className={`relative z-10 h-[390px] ${charMode === 'both' ? 'w-[245px]' : 'w-[260px]'}`}>
+              <UgolyokFullBodyPortrait
+                state={state}
+                quipTrigger={`full-u-${quipSeq}`}
+                actionTrigger={actionSeq}
+                danceTrigger={danceSeq}
+                dancing={dancing}
+                danceRoutine={danceRoutine}
+                mirrored={mirrored}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Уголёк" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -909,49 +1125,94 @@ function FullBodyLabSection() {
         </div>
       </div>
 
-      <SpriteThumbGrid entries={entries} checker />
+      {showSnezhok && (
+        <SpriteThumbGrid title="Снежок — полноростовые кадры (9)" entries={snezhokEntries} checker />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid title="Уголёк — полноростовые кадры (9)" entries={ugolyokEntries} checker />
+      )}
     </section>
   );
 }
 
-function DealerLabSection() {
+function DealerLabSection({ charMode }: { charMode: CharacterMode }) {
   const [state, setState] = useState<SnezhokDealerAnimState>('idle');
   const [mirrored, setMirrored] = useState(false);
   const [quipSeq, setQuipSeq] = useState(0);
   const [actionSeq, setActionSeq] = useState(0);
 
-  const entries = Object.entries(SNEZHOK_DEALER_FRAME_URLS).map(([label, url]) => ({
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const snezhokEntries = Object.entries(SNEZHOK_DEALER_FRAME_URLS).map(([label, url]) => ({
     label,
     url,
   }));
+  const ugolyokEntries = Object.entries(UGOLYOK_DEALER_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-blackjack-dealer-sprites.zip',
+      entries: snezhokEntries,
+      manifest: { character: 'snezhok', section: 'blackjack_dealer', states: [...DEALER_STATES] },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-blackjack-dealer-sprites.zip',
+      entries: ugolyokEntries,
+      manifest: { character: 'ugolyok', section: 'blackjack_dealer', states: [...DEALER_STATES] },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
       <SectionHeader
         title="4. Крупье Блэкджека"
         subtitle="Все 10 состояний, lip-sync, моргание, подмигивания и WebGL-физика волос."
-        badge="SnezhokDealerPortrait"
-        download={{
-          archiveName: 'snezhok-blackjack-dealer-sprites.zip',
-          entries,
-          manifest: {
-            section: 'blackjack_dealer',
-            states: [...DEALER_STATES],
-          },
-        }}
+        badge="DealerPortrait"
+        downloads={downloads}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5">
-        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center">
-          <div className="w-[290px] h-[290px]">
-            <SnezhokDealerPortrait
-              state={state}
-              quipTrigger={`dealer-${quipSeq}`}
-              actionTrigger={actionSeq}
-              mirrored={mirrored}
-              className="w-full h-full"
-            />
-          </div>
+      <div className={`grid grid-cols-1 gap-5 ${charMode === 'both' ? 'lg:grid-cols-[540px_1fr]' : 'lg:grid-cols-[340px_1fr]'}`}>
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center gap-2">
+          {showSnezhok && (
+            <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
+              <SnezhokDealerPortrait
+                state={state}
+                quipTrigger={`dealer-${quipSeq}`}
+                actionTrigger={actionSeq}
+                mirrored={mirrored}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Снежок" />
+                </div>
+              )}
+            </div>
+          )}
+          {showUgolyok && (
+            <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
+              <UgolyokDealerPortrait
+                state={state}
+                quipTrigger={`dealer-u-${quipSeq}`}
+                actionTrigger={actionSeq}
+                mirrored={mirrored}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Уголёк" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -1000,47 +1261,91 @@ function DealerLabSection() {
         </div>
       </div>
 
-      <SpriteThumbGrid entries={entries} checker />
+      {showSnezhok && (
+        <SpriteThumbGrid title="Снежок — крупье блэкджека (9)" entries={snezhokEntries} checker />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid title="Уголёк — крупье блэкджека (9)" entries={ugolyokEntries} checker />
+      )}
     </section>
   );
 }
 
-function DiceLabSection() {
+function DiceLabSection({ charMode }: { charMode: CharacterMode }) {
   const [state, setState] = useState<SnezhokDiceAnimState>('idle');
   const [quipSeq, setQuipSeq] = useState(0);
   const [actionSeq, setActionSeq] = useState(0);
 
-  const entries = Object.entries(SNEZHOK_DICE_FRAME_URLS).map(([label, url]) => ({
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const snezhokEntries = Object.entries(SNEZHOK_DICE_FRAME_URLS).map(([label, url]) => ({
     label,
     url,
   }));
+  const ugolyokEntries = Object.entries(UGOLYOK_DICE_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-dice-sprites.zip',
+      entries: snezhokEntries,
+      manifest: { character: 'snezhok', section: 'dice_poker', states: [...DICE_STATES] },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-dice-sprites.zip',
+      entries: ugolyokEntries,
+      manifest: { character: 'ugolyok', section: 'dice_poker', states: [...DICE_STATES] },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
       <SectionHeader
         title="5. Покер на костях"
         subtitle="Все 9 состояний за 3D-столом: тряска кружки, бросок, эмоции победы/поражения."
-        badge="SnezhokDicePortrait"
-        download={{
-          archiveName: 'snezhok-dice-sprites.zip',
-          entries,
-          manifest: {
-            section: 'dice_poker',
-            states: [...DICE_STATES],
-          },
-        }}
+        badge="DicePortrait"
+        downloads={downloads}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5">
-        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center">
-          <div className="w-[290px] h-[290px]">
-            <SnezhokDicePortrait
-              state={state}
-              quipTrigger={`dice-${quipSeq}`}
-              actionTrigger={actionSeq}
-              className="w-full h-full"
-            />
-          </div>
+      <div className={`grid grid-cols-1 gap-5 ${charMode === 'both' ? 'lg:grid-cols-[540px_1fr]' : 'lg:grid-cols-[340px_1fr]'}`}>
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center gap-2">
+          {showSnezhok && (
+            <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
+              <SnezhokDicePortrait
+                state={state}
+                quipTrigger={`dice-${quipSeq}`}
+                actionTrigger={actionSeq}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Снежок" />
+                </div>
+              )}
+            </div>
+          )}
+          {showUgolyok && (
+            <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
+              <UgolyokDicePortrait
+                state={state}
+                quipTrigger={`dice-u-${quipSeq}`}
+                actionTrigger={actionSeq}
+                className="w-full h-full"
+              />
+              {charMode === 'both' && (
+                <div className="absolute top-1 left-1/2 -translate-x-1/2">
+                  <CharacterLabelBadge name="Уголёк" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -1081,53 +1386,93 @@ function DiceLabSection() {
         </div>
       </div>
 
-      <SpriteThumbGrid entries={entries} checker />
+      {showSnezhok && (
+        <SpriteThumbGrid title="Снежок — покер на костях (8)" entries={snezhokEntries} checker />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid title="Уголёк — покер на костях (8)" entries={ugolyokEntries} checker />
+      )}
     </section>
   );
 }
 
-function MaidNpcLabSection() {
+function MaidNpcLabSection({ charMode }: { charMode: CharacterMode }) {
   const [frameIdx, setFrameIdx] = useState(0);
   const [fps, setFps] = useState(6);
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      setFrameIdx((idx) => (idx + 1) % MAID_WALK_URLS.length);
+      setFrameIdx((idx) => (idx + 1) % 4);
     }, Math.round(1000 / fps));
     return () => window.clearInterval(id);
   }, [fps]);
 
-  const allEntries = [
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+
+  const snezhokAll = [
     { label: 'idle', url: '/assets/npcs/maid_snezhok.png' },
     { label: 'sit', url: '/assets/npcs/maid_snezhok_sit.png' },
-    ...MAID_WALK_URLS.map((url, idx) => ({ label: `walk_${idx + 1}`, url })),
+    ...SNEZHOK_MAID_WALK_URLS.map((url, idx) => ({ label: `walk_${idx + 1}`, url })),
   ];
+  const ugolyokAll = [
+    { label: 'idle', url: UGOLYOK_MAID_IDLE_URL },
+    { label: 'sit', url: UGOLYOK_MAID_SIT_URL },
+    ...UGOLYOK_MAID_WALK_URLS.map((url, idx) => ({ label: `walk_${idx + 1}`, url })),
+  ];
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-maid-npc-sprites.zip',
+      entries: snezhokAll,
+      manifest: { character: 'snezhok', section: 'eldoria_maid_npc', walk_frames: 4, default_fps: 6 },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-maid-npc-sprites.zip',
+      entries: ugolyokAll,
+      manifest: { character: 'ugolyok', section: 'eldoria_maid_npc', walk_frames: 4, default_fps: 6 },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
       <SectionHeader
-        title="6. Горничная Снежок (Элдория NPC)"
+        title="6. Горничная (Элдория NPC)"
         subtitle="Цикл ходьбы (4 кадра), поза покоя и сидячая поза."
-        badge="maid_snezhok"
-        download={{
-          archiveName: 'snezhok-maid-npc-sprites.zip',
-          entries: allEntries,
-          manifest: {
-            section: 'eldoria_maid_npc',
-            walk_frames: 4,
-            default_fps: 6,
-          },
-        }}
+        badge="maid_npc"
+        downloads={downloads}
       />
 
       <div className="flex flex-wrap items-center gap-6">
-        <div className="w-40 h-40 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex items-center justify-center p-3">
-          <img
-            src={MAID_WALK_URLS[frameIdx]}
-            alt={`maid_snezhok_walk_${frameIdx + 1}`}
-            className="w-full h-full object-contain [image-rendering:pixelated]"
-          />
-        </div>
+        {showSnezhok && (
+          <div className="flex flex-col items-center gap-2">
+            <div className="w-40 h-40 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex items-center justify-center p-3">
+              <img
+                src={SNEZHOK_MAID_WALK_URLS[frameIdx]}
+                alt={`maid_snezhok_walk_${frameIdx + 1}`}
+                className="w-full h-full object-contain [image-rendering:pixelated]"
+              />
+            </div>
+            {charMode === 'both' && <CharacterLabelBadge name="Снежок" />}
+          </div>
+        )}
+        {showUgolyok && (
+          <div className="flex flex-col items-center gap-2">
+            <div className="w-40 h-40 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex items-center justify-center p-3">
+              <img
+                src={UGOLYOK_MAID_WALK_URLS[frameIdx]}
+                alt={`maid_ugolyok_walk_${frameIdx + 1}`}
+                className="w-full h-full object-contain"
+              />
+            </div>
+            {charMode === 'both' && <CharacterLabelBadge name="Уголёк" />}
+          </div>
+        )}
         <label className="space-y-1.5 min-w-[200px]">
           <div className="flex justify-between text-xs text-[#9A968E]">
             <span>Частота кадров ходьбы</span>
@@ -1145,16 +1490,18 @@ function MaidNpcLabSection() {
         </label>
       </div>
 
-      <SpriteThumbGrid entries={allEntries} checker />
+      {showSnezhok && <SpriteThumbGrid title="Снежок — NPC кадры (6)" entries={snezhokAll} checker />}
+      {showUgolyok && <SpriteThumbGrid title="Уголёк — NPC кадры (6)" entries={ugolyokAll} checker />}
     </section>
   );
 }
 
-function TransitionsLabSection() {
+function TransitionsLabSection({ charMode }: { charMode: CharacterMode }) {
   const [wheelTrigger, setWheelTrigger] = useState(0);
-  const [dragActive, setDragActive] = useState(false);
+  const [dragActive, setDragActive] = useState<'snezhok' | 'ugolyok' | null>(null);
   const [dragStatus, setDragStatus] = useState('Готово к запуску');
   const wheelRingRef = useRef<HTMLDivElement | null>(null);
+  const wheelRingUgolyokRef = useRef<HTMLDivElement | null>(null);
   const dragStageRef = useRef<HTMLDivElement | null>(null);
 
   const spinTelemetryRef = useRef<WheelSpinTelemetry>({
@@ -1192,23 +1539,59 @@ function TransitionsLabSection() {
       spinTelemetryRef.current.angularSpeedDegPerMs = degPerMs;
       spinTelemetryRef.current.rotationDeg = rotation;
 
-      if (wheelRingRef.current) {
-        wheelRingRef.current.style.transform = `rotate(${rotation.toFixed(1)}deg)`;
-      }
+      const rotCss = `rotate(${rotation.toFixed(1)}deg)`;
+      if (wheelRingRef.current) wheelRingRef.current.style.transform = rotCss;
+      if (wheelRingUgolyokRef.current) wheelRingUgolyokRef.current.style.transform = rotCss;
 
-      if (p < 1) {
-        rafId = window.requestAnimationFrame(tick);
-      }
+      if (p < 1) rafId = window.requestAnimationFrame(tick);
     };
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [wheelTrigger]);
 
-  const transitionEntries: AssetDownloadEntry[] = TRANSITION_POSES.map((pose) => ({
+  const showSnezhok = charMode !== 'ugolyok';
+  const showUgolyok = charMode !== 'snezhok';
+  const snezhokTransitionEntries: AssetDownloadEntry[] = TRANSITION_POSES.map((pose) => ({
     label: pose,
     url: MASCOT_SPRITE_URLS[pose],
   }));
+  const ugolyokTransitionEntries: AssetDownloadEntry[] = TRANSITION_POSES.map((pose) => ({
+    label: pose,
+    url: UGOLYOK_MASCOT_SPRITE_URLS[pose],
+  }));
+
+  const sceneManifest = {
+    section: 'transitions',
+    scenes: {
+      wheel_runner: {
+        poses: ['jump_air', 'crouch', 'run_1', 'run_2', 'run_3', 'run_4', 'stumble', 'fall_panic'],
+        approx_duration_ms: 4600,
+      },
+      auction_drag: {
+        poses: ['pull_1', 'pull_2', 'fall_panic', 'pant_lying'],
+        total_duration_ms: 5900,
+      },
+    },
+  };
+
+  const downloads: SectionDownloadConfig[] = [];
+  if (showSnezhok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Снежок ZIP' : 'Скачать исходники',
+      archiveName: 'snezhok-transitions-sprites.zip',
+      entries: snezhokTransitionEntries,
+      manifest: { character: 'snezhok', ...sceneManifest },
+    });
+  }
+  if (showUgolyok) {
+    downloads.push({
+      label: charMode === 'both' ? 'Уголёк ZIP' : 'Скачать исходники',
+      archiveName: 'ugolyok-transitions-sprites.zip',
+      entries: ugolyokTransitionEntries,
+      manifest: { character: 'ugolyok', ...sceneManifest },
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
@@ -1216,26 +1599,10 @@ function TransitionsLabSection() {
         title="7. Спецсцены переходов"
         subtitle="Бег внутри колеса аукциона и перетаскивание окна по канату."
         badge="WheelRunner & DragTransition"
-        download={{
-          archiveName: 'snezhok-transitions-sprites.zip',
-          entries: transitionEntries,
-          manifest: {
-            section: 'transitions',
-            scenes: {
-              wheel_runner: {
-                poses: ['jump_air', 'crouch', 'run_1', 'run_2', 'run_3', 'run_4', 'stumble', 'fall_panic'],
-                approx_duration_ms: 4600,
-              },
-              auction_drag: {
-                poses: ['pull_1', 'pull_2', 'fall_panic', 'pant_lying'],
-                total_duration_ms: 5900,
-              },
-            },
-          },
-        }}
+        downloads={downloads}
       />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0F] p-4 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -1253,15 +1620,31 @@ function TransitionsLabSection() {
               Запустить
             </button>
           </div>
-          <div className="relative mx-auto w-72 h-72 rounded-full border-4 border-[#D4A853]/40 bg-[#121218] overflow-hidden">
-            <div
-              ref={wheelRingRef}
-              className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,rgba(212,168,83,0.14)_0deg_45deg,transparent_45deg_90deg,rgba(212,168,83,0.14)_90deg_135deg,transparent_135deg_180deg,rgba(212,168,83,0.14)_180deg_225deg,transparent_225deg_270deg,rgba(212,168,83,0.14)_270deg_315deg,transparent_315deg_360deg)]"
-            />
-            <SnezhokWheelRunner
-              triggerCount={wheelTrigger}
-              spinTelemetryRef={spinTelemetryRef}
-            />
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            {showSnezhok && (
+              <div className="flex flex-col items-center gap-2">
+                <div className={`relative rounded-full border-4 border-[#D4A853]/40 bg-[#121218] overflow-hidden ${charMode === 'both' ? 'w-56 h-56' : 'w-72 h-72'}`}>
+                  <div
+                    ref={wheelRingRef}
+                    className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,rgba(212,168,83,0.14)_0deg_45deg,transparent_45deg_90deg,rgba(212,168,83,0.14)_90deg_135deg,transparent_135deg_180deg,rgba(212,168,83,0.14)_180deg_225deg,transparent_225deg_270deg,rgba(212,168,83,0.14)_270deg_315deg,transparent_315deg_360deg)]"
+                  />
+                  <SnezhokWheelRunner triggerCount={wheelTrigger} spinTelemetryRef={spinTelemetryRef} />
+                </div>
+                {charMode === 'both' && <CharacterLabelBadge name="Снежок" />}
+              </div>
+            )}
+            {showUgolyok && (
+              <div className="flex flex-col items-center gap-2">
+                <div className={`relative rounded-full border-4 border-[#EF4444]/40 bg-[#121218] overflow-hidden ${charMode === 'both' ? 'w-56 h-56' : 'w-72 h-72'}`}>
+                  <div
+                    ref={wheelRingUgolyokRef}
+                    className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,rgba(239,68,68,0.14)_0deg_45deg,transparent_45deg_90deg,rgba(239,68,68,0.14)_90deg_135deg,transparent_135deg_180deg,rgba(239,68,68,0.14)_180deg_225deg,transparent_225deg_270deg,rgba(239,68,68,0.14)_270deg_315deg,transparent_315deg_360deg)]"
+                  />
+                  <UgolyokWheelRunner triggerCount={wheelTrigger} spinTelemetryRef={spinTelemetryRef} />
+                </div>
+                {charMode === 'both' && <CharacterLabelBadge name="Уголёк" />}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1276,37 +1659,55 @@ function TransitionsLabSection() {
             <p className="text-[11px] font-mono text-[#D4A853] pt-1">{dragStatus}</p>
           </div>
 
-          <button
-            type="button"
-            disabled={dragActive}
-            onClick={() => {
-              setDragStatus('Идёт анимация...');
-              setDragActive(true);
-            }}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {dragActive ? 'Воспроизведение...' : 'Запустить сцену вытягивания'}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {showSnezhok && (
+              <button
+                type="button"
+                disabled={dragActive !== null}
+                onClick={() => {
+                  setDragStatus('Идёт анимация: Снежок...');
+                  setDragActive('snezhok');
+                }}
+                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {dragActive === 'snezhok' ? 'Воспроизведение...' : 'Запустить (Снежок)'}
+              </button>
+            )}
+            {showUgolyok && (
+              <button
+                type="button"
+                disabled={dragActive !== null}
+                onClick={() => {
+                  setDragStatus('Идёт анимация: Уголёк...');
+                  setDragActive('ugolyok');
+                }}
+                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold hover:bg-[#F87171] disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {dragActive === 'ugolyok' ? 'Воспроизведение...' : 'Запустить (Уголёк)'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {dragActive && (
+      {dragActive !== null && (
         <div className="fixed inset-0 z-[120] bg-black/75 flex items-center justify-center p-6">
           <div
             ref={dragStageRef}
             className="w-full max-w-2xl h-96 rounded-2xl border border-[#D4A853]/50 bg-[#141419] flex flex-col items-center justify-center gap-3 p-6 shadow-2xl"
           >
             <span className="font-mono text-xs uppercase tracking-wider text-[#D4A853]">
-              DEV Preview Stage
+              Preview Stage · {dragActive === 'ugolyok' ? 'Уголёк' : 'Снежок'}
             </span>
             <p className="text-sm text-[#D4D0C8] text-center">
-              Тестовое окно для проверки AuctionSnezhokDragTransition
+              Тестовое окно для проверки перетаскивания по канату
             </p>
             <button
               type="button"
               onClick={() => {
-                setDragActive(false);
+                setDragActive(null);
                 setDragStatus('Прервано вручную');
               }}
               className="mt-2 px-3 py-1.5 rounded-lg border border-white/15 text-xs text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
@@ -1314,45 +1715,92 @@ function TransitionsLabSection() {
               Закрыть
             </button>
           </div>
-          <AuctionSnezhokDragTransition
-            active={dragActive}
-            modalStageRef={dragStageRef}
-            onComplete={() => {
-              setDragActive(false);
-              setDragStatus('Сцена завершена');
-            }}
-          />
+          {dragActive === 'snezhok' ? (
+            <AuctionSnezhokDragTransition
+              active={true}
+              modalStageRef={dragStageRef}
+              onComplete={() => {
+                setDragActive(null);
+                setDragStatus('Сцена завершена (Снежок)');
+              }}
+            />
+          ) : (
+            <UgolyokDragTransition
+              active={true}
+              modalStageRef={dragStageRef}
+              onComplete={() => {
+                setDragActive(null);
+                setDragStatus('Сцена завершена (Уголёк)');
+              }}
+            />
+          )}
         </div>
       )}
 
-      <div className="space-y-2">
-        <div className="text-xs font-medium text-[#9A968E]">
-          Спрайты переходов ({transitionEntries.length})
-        </div>
-        <SpriteThumbGrid entries={transitionEntries} checker />
-      </div>
+      {showSnezhok && (
+        <SpriteThumbGrid
+          title={`Снежок — спрайты переходов (${snezhokTransitionEntries.length})`}
+          entries={snezhokTransitionEntries}
+          checker
+        />
+      )}
+      {showUgolyok && (
+        <SpriteThumbGrid
+          title={`Уголёк — спрайты переходов (${ugolyokTransitionEntries.length})`}
+          entries={ugolyokTransitionEntries}
+          checker
+        />
+      )}
     </section>
   );
 }
 
 export function SnezhokAnimationLabPage() {
   const [tab, setTab] = useState<LabTab>('all');
+  const [charMode, setCharMode] = useState<CharacterMode>('both');
 
   const show = (id: Exclude<LabTab, 'all'>) => tab === 'all' || tab === id;
 
   return (
     <div className="min-h-screen bg-[#0B0B0E] text-[#F5F3EE] px-4 sm:px-6 lg:px-8 py-6 max-w-7xl mx-auto space-y-6">
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
-        <div>
-          <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4A853] bg-[#D4A853]/10 border border-[#D4A853]/30 px-2.5 py-0.5 rounded-full mb-2">
-            Скрытая страница · без ссылки в меню
+      <header className="space-y-4 border-b border-white/[0.08] pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4A853] bg-[#D4A853]/10 border border-[#D4A853]/30 px-2.5 py-0.5 rounded-full mb-2">
+              Скрытая страница · без ссылки в меню
+            </div>
+            <h1 className="font-display text-3xl font-semibold text-[#F5F3EE]">
+              Лаборатория анимаций: Снежок и Уголёк
+            </h1>
+            <p className="text-sm text-[#9A968E] mt-1">
+              Единый стенд для проверки и скачивания исходников всех 60 спрайтов каждого маскота.
+            </p>
           </div>
-          <h1 className="font-display text-3xl font-semibold text-[#F5F3EE]">
-            Лаборатория анимаций Снежка
-          </h1>
-          <p className="text-sm text-[#9A968E] mt-1">
-            Единый стенд для проверки всех спрайтов, циклов, мимики и переходов.
-          </p>
+
+          <div className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#141419] p-1 self-start">
+            {(
+              [
+                { id: 'both', label: 'Обе (рядом)' },
+                { id: 'snezhok', label: 'Снежок' },
+                { id: 'ugolyok', label: 'Уголёк' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setCharMode(opt.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  charMode === opt.id
+                    ? opt.id === 'ugolyok'
+                      ? 'bg-[#EF4444] text-white'
+                      : 'bg-[#D4A853] text-[#0B0B0E]'
+                    : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <nav className="flex flex-wrap gap-1.5" aria-label="Разделы анимаций">
@@ -1374,13 +1822,13 @@ export function SnezhokAnimationLabPage() {
       </header>
 
       <div className="space-y-6">
-        {show('mascot') && <MascotLabSection />}
-        {show('news') && <NewsMascotLabSection />}
-        {show('full') && <FullBodyLabSection />}
-        {show('dealer') && <DealerLabSection />}
-        {show('dice') && <DiceLabSection />}
-        {show('maid') && <MaidNpcLabSection />}
-        {show('transitions') && <TransitionsLabSection />}
+        {show('mascot') && <MascotLabSection charMode={charMode} />}
+        {show('news') && <NewsMascotLabSection charMode={charMode} />}
+        {show('full') && <FullBodyLabSection charMode={charMode} />}
+        {show('dealer') && <DealerLabSection charMode={charMode} />}
+        {show('dice') && <DiceLabSection charMode={charMode} />}
+        {show('maid') && <MaidNpcLabSection charMode={charMode} />}
+        {show('transitions') && <TransitionsLabSection charMode={charMode} />}
       </div>
     </div>
   );
