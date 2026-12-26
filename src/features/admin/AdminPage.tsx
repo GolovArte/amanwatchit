@@ -211,7 +211,7 @@ export function AdminPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-users'] });
-    queryClient.invalidateQueries({ queryKey: ['me'] });
+    void refreshUser();
   };
 
   const approveMutation = useMutation({
@@ -474,7 +474,23 @@ export function AdminPage() {
       {/* TAB 1: Pending Requests */}
       {activeTab === 'requests' && (
         <section className="space-y-4">
-          {(requestsQuery.data ?? []).length === 0 ? (
+          {requestsQuery.isError ? (
+            <div className="p-6 rounded-xl border border-[#EF4444]/30 bg-[#1D1214] flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]">
+              <span>
+                Не удалось загрузить заявки:{' '}
+                {requestsQuery.error instanceof ApiError
+                  ? requestsQuery.error.detail
+                  : 'ошибка сети или сервера.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void requestsQuery.refetch()}
+                className="px-3 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
+          ) : (requestsQuery.data ?? []).length === 0 ? (
             <div className="p-10 rounded-xl border border-white/[0.08] bg-[#141419] text-center text-sm text-[#9A968E]">
               Новых заявок на рассмотрении нет.
             </div>
@@ -572,7 +588,23 @@ export function AdminPage() {
       {/* TAB 2: Catalog Management */}
       {activeTab === 'catalog' && (
         <section className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]">
-          {(catalogQuery.data ?? []).length === 0 ? (
+          {catalogQuery.isError ? (
+            <div className="p-6 bg-[#1D1214] flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]">
+              <span>
+                Не удалось загрузить каталог:{' '}
+                {catalogQuery.error instanceof ApiError
+                  ? catalogQuery.error.detail
+                  : 'ошибка сети или сервера.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void catalogQuery.refetch()}
+                className="px-3 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
+          ) : (catalogQuery.data ?? []).length === 0 ? (
             <div className="p-10 text-center text-sm text-[#9A968E]">Каталог пока пуст.</div>
           ) : (
             <table className="w-full text-left border-collapse text-sm">
@@ -756,6 +788,24 @@ export function AdminPage() {
           </form>
 
           {/* Select & Configure Auction */}
+          {auctionsQuery.isError && (
+            <div className="p-5 rounded-xl border border-[#EF4444]/30 bg-[#1D1214] flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]">
+              <span>
+                Не удалось загрузить список аукционов:{' '}
+                {auctionsQuery.error instanceof ApiError
+                  ? auctionsQuery.error.detail
+                  : 'ошибка сети или сервера.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void auctionsQuery.refetch()}
+                className="px-3 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
+          )}
+
           {(auctionsQuery.data ?? []).length > 0 && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Left selector */}
@@ -797,7 +847,24 @@ export function AdminPage() {
               </div>
 
               {/* Right auction configuration */}
-              {selectedAuction && (
+              {auctionDetailQuery.isError ? (
+                <div className="lg:col-span-8 p-6 rounded-xl border border-[#EF4444]/30 bg-[#1D1214] flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]">
+                  <span>
+                    Не удалось загрузить детали аукциона:{' '}
+                    {auctionDetailQuery.error instanceof ApiError
+                      ? auctionDetailQuery.error.detail
+                      : 'ошибка сети или сервера.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void auctionDetailQuery.refetch()}
+                    className="px-3 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+                  >
+                    Повторить
+                  </button>
+                </div>
+              ) : (
+                selectedAuction && (
                 <div className="lg:col-span-8 space-y-5">
                   <div className="p-6 rounded-xl border border-white/[0.08] bg-[#141419] space-y-5">
                     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1033,6 +1100,7 @@ export function AdminPage() {
                     )}
                   </div>
                 </div>
+                )
               )}
             </div>
           )}
@@ -1308,6 +1376,22 @@ export function AdminPage() {
               <div className="p-10 text-center text-sm text-[#9A968E]">
                 Загрузка списка пользователей...
               </div>
+            ) : usersQuery.isError ? (
+              <div className="p-6 bg-[#1D1214] flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]">
+                <span>
+                  Не удалось загрузить пользователей:{' '}
+                  {usersQuery.error instanceof ApiError
+                    ? usersQuery.error.detail
+                    : 'ошибка сети или сервера.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void usersQuery.refetch()}
+                  className="px-3 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+                >
+                  Повторить
+                </button>
+              </div>
             ) : (
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
@@ -1556,7 +1640,7 @@ export function AdminPage() {
                       : true
                   ).length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-xs text-[#9A968E]">
+                      <td colSpan={9} className="py-8 text-center text-xs text-[#9A968E]">
                         Пользователи не найдены.
                       </td>
                     </tr>

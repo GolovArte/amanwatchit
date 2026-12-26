@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { DicePokerOutcome } from '../../types';
 import {
   SnezhokLiveSpriteCanvas,
   type SnezhokLiveEnergyMode,
+  type SnezhokLiveSpriteCanvasHandle,
 } from './SnezhokLiveSpriteCanvas';
 
 /**
@@ -406,38 +407,62 @@ export interface SnezhokDicePortraitProps {
   className?: string;
 }
 
-export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
+function replayCssAnimation(el: HTMLElement | null): void {
+  if (!el || typeof el.getAnimations !== 'function') return;
+  const anims = el.getAnimations();
+  for (let i = 0; i < anims.length; i += 1) {
+    const anim = anims[i];
+    anim.cancel();
+    anim.play();
+  }
+}
+
+function pulseStateShift(el: HTMLElement | null): void {
+  if (!el) return;
+  if (!el.classList.contains('snezhok-dealer-state-shift')) {
+    el.classList.add('snezhok-dealer-state-shift');
+    return;
+  }
+  replayCssAnimation(el);
+}
+
+function readPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
   state,
   quipTrigger,
   actionTrigger = 0,
   className = '',
-}) => {
+}: SnezhokDicePortraitProps) {
   const [settledState, setSettledState] = useState<SnezhokDiceAnimState | null>(null);
-  const [stepIndex, setStepIndex] = useState<number>(0);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(false);
-  const [speakPulseKey, setSpeakPulseKey] = useState<number>(0);
-  const [stateShiftKey, setStateShiftKey] = useState<number>(0);
-  const [lipSyncFrame, setLipSyncFrame] = useState<SnezhokDiceFrameId | null>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(
+    readPrefersReducedMotion
+  );
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const rigMotionRef = useRef<HTMLDivElement | null>(null);
+  const stateShiftRef = useRef<HTMLDivElement | null>(null);
+  const spriteCanvasRef = useRef<SnezhokLiveSpriteCanvasHandle | null>(null);
 
   const prevQuipRef = useRef<string | undefined>(quipTrigger);
   const prevStateRef = useRef<SnezhokDiceAnimState>(state);
+  const prevActionTriggerRef = useRef<number>(actionTrigger);
+  const hasShiftedRef = useRef<boolean>(false);
+  const stepIndexRef = useRef<number>(0);
+  const lipSyncFrameRef = useRef<SnezhokDiceFrameId | null>(null);
 
   const settledToIdle = settledState !== null && settledState === state;
   const effectiveState: SnezhokDiceAnimState = settledToIdle ? 'idle' : state;
   const config = ANIM_CONFIGS[effectiveState] ?? ANIM_CONFIGS.idle;
   const effectiveStateRef = useRef<SnezhokDiceAnimState>(effectiveState);
+  const activeFrameIdRef = useRef<SnezhokDiceFrameId>(config.staticFrame);
+  const initialCanvasFrameUrlRef = useRef<string>(SNEZHOK_DICE_FRAME_URLS[config.staticFrame]);
+  const applyTimelineFrameRef = useRef<(() => void) | null>(null);
 
-  useEffect(() => {
-    effectiveStateRef.current = effectiveState;
-  }, [effectiveState]);
-
-  useEffect(() => {
-    if (prevStateRef.current !== state) {
-      prevStateRef.current = state;
-      setSettledState(null);
-      setStateShiftKey((k) => k + 1);
-    }
-  }, [state]);
+  effectiveStateRef.current = effectiveState;
 
   useEffect(() => {
     preloadDiceFrames();
@@ -447,20 +472,86 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const update = () => setPrefersReducedMotion(mq.matches);
-    update();
     mq.addEventListener('change', update);
     return () => mq.removeEventListener('change', update);
   }, []);
 
+  const stateJustChanged = prevStateRef.current !== state;
+  if (stateJustChanged) {
+    prevStateRef.current = state;
+    hasShiftedRef.current = true;
+  }
+
+  const activeSteps = useMemo(() => {
+    const includeBridge =
+      !settledToIdle &&
+      hasShiftedRef.current &&
+      config.entryBridge &&
+      config.entryBridge.length > 0;
+    if (includeBridge && config.entryBridge) {
+      return [...config.entryBridge, ...config.timeline];
+    }
+    return config.timeline;
+  }, [config.entryBridge, config.timeline, settledToIdle]);
+
+  const bridgeLength =
+    !settledToIdle && hasShiftedRef.current && config.entryBridge
+      ? config.entryBridge.length
+      : 0;
+
+  const isNeutralState = effectiveState === 'idle' || effectiveState === 'player_turn';
+
+  // Trigger secondary physics impulse & CSS shift pulse imperatively on state change (zero setState)
+  useEffect(() => {
+    if (!config.allowLipSync) {
+      lipSyncFrameRef.current = null;
+    }
+
+    if (prefersReducedMotion) {
+      stateShiftRef.current?.classList.remove('snezhok-dealer-state-shift');
+      return;
+    }
+
+    if (isNeutralState) {
+      if (hasShiftedRef.current) {
+        pulseStateShift(stateShiftRef.current);
+      }
+    } else {
+      stateShiftRef.current?.classList.remove('snezhok-dealer-state-shift');
+    }
+
+    if (effectiveState === 'throwing' && prevActionTriggerRef.current !== actionTrigger) {
+      replayCssAnimation(rigMotionRef.current);
+    }
+    prevActionTriggerRef.current = actionTrigger;
+
+    if (hasShiftedRef.current) {
+      const energy = mapDiceStateToLiveEnergy(effectiveState);
+      if (energy === 'burst') {
+        spriteCanvasRef.current?.injectImpulse(1.35);
+      } else if (energy === 'shake') {
+        spriteCanvasRef.current?.injectImpulse(0.9);
+      } else {
+        spriteCanvasRef.current?.injectImpulse(0.55);
+      }
+    }
+  }, [actionTrigger, config.allowLipSync, effectiveState, isNeutralState, prefersReducedMotion]);
+
+  // Imperative lip-sync syllable scheduler (zero React setState calls per syllable or cleanup)
   useEffect(() => {
     if (quipTrigger === undefined || prevQuipRef.current === quipTrigger) return;
     prevQuipRef.current = quipTrigger;
     if (prefersReducedMotion) return;
 
     const currentConfig = ANIM_CONFIGS[effectiveStateRef.current] ?? ANIM_CONFIGS.idle;
-    if (!currentConfig.allowLipSync) return;
+    if (!currentConfig.allowLipSync) {
+      lipSyncFrameRef.current = null;
+      return;
+    }
 
-    setSpeakPulseKey((k) => k + 1);
+    pulseStateShift(stateShiftRef.current);
+    spriteCanvasRef.current?.injectImpulse(0.55);
+
     const restFrame = currentConfig.lipSyncRestFrame;
     const syllables: readonly { frame: SnezhokDiceFrameId; ms: number }[] = [
       { frame: 'blink', ms: 85 },
@@ -475,6 +566,13 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
     let cancelled = false;
     const timers: number[] = [];
 
+    const setFrameDirect = (frameId: SnezhokDiceFrameId) => {
+      if (activeFrameIdRef.current === frameId) return;
+      activeFrameIdRef.current = frameId;
+      spriteCanvasRef.current?.setFrameUrl(SNEZHOK_DICE_FRAME_URLS[frameId]);
+      rootRef.current?.setAttribute('data-dice-frame', frameId);
+    };
+
     const startId = window.setTimeout(() => {
       if (cancelled) return;
       let elapsed = 0;
@@ -483,17 +581,20 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
           if (cancelled) return;
           const liveConfig = ANIM_CONFIGS[effectiveStateRef.current];
           if (!liveConfig?.allowLipSync) {
-            setLipSyncFrame(null);
+            lipSyncFrameRef.current = null;
             return;
           }
-          setLipSyncFrame(syl.frame);
+          lipSyncFrameRef.current = syl.frame;
+          setFrameDirect(syl.frame);
         }, elapsed);
         timers.push(id);
         elapsed += syl.ms;
       });
       timers.push(
         window.setTimeout(() => {
-          if (!cancelled) setLipSyncFrame(null);
+          if (cancelled) return;
+          lipSyncFrameRef.current = null;
+          applyTimelineFrameRef.current?.();
         }, elapsed)
       );
     }, currentConfig.lipSyncDelayMs);
@@ -502,29 +603,45 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
     return () => {
       cancelled = true;
       timers.forEach((id) => window.clearTimeout(id));
-      setLipSyncFrame(null);
+      lipSyncFrameRef.current = null;
+      applyTimelineFrameRef.current?.();
     };
   }, [quipTrigger, prefersReducedMotion]);
 
+  // Imperative frame timeline loop: updates WebGL texture & data attribute directly (zero setState per frame)
   useEffect(() => {
-    if (!config.allowLipSync) setLipSyncFrame(null);
-  }, [config.allowLipSync]);
+    const applyCurrentFrame = () => {
+      let nextFrame: SnezhokDiceFrameId;
+      if (prefersReducedMotion) {
+        nextFrame = config.staticFrame;
+      } else if (lipSyncFrameRef.current && config.allowLipSync) {
+        nextFrame = lipSyncFrameRef.current;
+      } else {
+        const safeIdx = Math.min(stepIndexRef.current, Math.max(0, activeSteps.length - 1));
+        nextFrame = activeSteps[safeIdx]?.frame ?? config.staticFrame;
+      }
 
-  const activeSteps = useMemo(() => {
-    const includeBridge =
-      !settledToIdle && stateShiftKey > 0 && config.entryBridge && config.entryBridge.length > 0;
-    if (includeBridge && config.entryBridge) {
-      return [...config.entryBridge, ...config.timeline];
+      if (activeFrameIdRef.current !== nextFrame) {
+        activeFrameIdRef.current = nextFrame;
+        spriteCanvasRef.current?.setFrameUrl(SNEZHOK_DICE_FRAME_URLS[nextFrame]);
+        rootRef.current?.setAttribute('data-dice-frame', nextFrame);
+      }
+    };
+
+    applyTimelineFrameRef.current = applyCurrentFrame;
+    stepIndexRef.current = 0;
+    if (!config.allowLipSync) {
+      lipSyncFrameRef.current = null;
     }
-    return config.timeline;
-  }, [config.entryBridge, config.timeline, settledToIdle, stateShiftKey]);
+    applyCurrentFrame();
 
-  const bridgeLength =
-    !settledToIdle && stateShiftKey > 0 && config.entryBridge ? config.entryBridge.length : 0;
-
-  useEffect(() => {
-    setStepIndex(0);
-    if (prefersReducedMotion || activeSteps.length <= 1) return;
+    if (prefersReducedMotion || activeSteps.length <= 1) {
+      return () => {
+        if (applyTimelineFrameRef.current === applyCurrentFrame) {
+          applyTimelineFrameRef.current = null;
+        }
+      };
+    }
 
     let cancelled = false;
     let current = 0;
@@ -539,17 +656,20 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
         if (next >= activeSteps.length) {
           if (config.loop) {
             current = bridgeLength < activeSteps.length ? bridgeLength : 0;
-            setStepIndex(current);
+            stepIndexRef.current = current;
+            applyCurrentFrame();
             scheduleNext();
           } else {
-            setStepIndex(activeSteps.length - 1);
+            stepIndexRef.current = activeSteps.length - 1;
+            applyCurrentFrame();
             if (config.settleToIdle) {
               setSettledState(state);
             }
           }
         } else {
           current = next;
-          setStepIndex(next);
+          stepIndexRef.current = next;
+          applyCurrentFrame();
           scheduleNext();
         }
       }, delay);
@@ -559,39 +679,32 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
     return () => {
       cancelled = true;
       window.clearTimeout(timeoutId);
+      if (applyTimelineFrameRef.current === applyCurrentFrame) {
+        applyTimelineFrameRef.current = null;
+      }
     };
   }, [
     actionTrigger,
     activeSteps,
     bridgeLength,
+    config.allowLipSync,
     config.loop,
     config.settleToIdle,
+    config.staticFrame,
     effectiveState,
     prefersReducedMotion,
     state,
   ]);
 
-  const activeFrameId: SnezhokDiceFrameId = useMemo(() => {
-    if (prefersReducedMotion) return config.staticFrame;
-    if (lipSyncFrame && config.allowLipSync) return lipSyncFrame;
-    const safeIdx = Math.min(stepIndex, Math.max(0, activeSteps.length - 1));
-    return activeSteps[safeIdx]?.frame ?? config.staticFrame;
-  }, [activeSteps, config.allowLipSync, config.staticFrame, lipSyncFrame, prefersReducedMotion, stepIndex]);
-
   const motionClass = prefersReducedMotion ? '' : config.motionClass;
-  const isNeutralState = effectiveState === 'idle' || effectiveState === 'player_turn';
-  const rigAnimKey =
-    effectiveState === 'throwing'
-      ? `throwing-${actionTrigger}`
-      : isNeutralState
-        ? 'neutral'
-        : effectiveState;
+  const emoteKey = `${effectiveState}-${actionTrigger}`;
 
   return (
     <div
+      ref={rootRef}
       data-dice-rig="snezhok"
       data-dice-state={effectiveState}
-      data-dice-frame={activeFrameId}
+      data-dice-frame={activeFrameIdRef.current}
       className={`relative select-none pointer-events-none ${className}`}
     >
       <div
@@ -601,34 +714,32 @@ export const SnezhokDicePortrait: React.FC<SnezhokDicePortraitProps> = ({
         } ${config.auraClass}`}
       />
 
+      {/* Unkeyed motion wrappers keep SnezhokLiveSpriteCanvas WebGL context & all 8 textures alive permanently */}
       <div
-        key={rigAnimKey}
+        ref={rigMotionRef}
         className={`relative w-full h-full flex items-end justify-center ${motionClass}`}
       >
         <div
-          key={`${stateShiftKey}-${speakPulseKey}`}
-          className={`relative w-full h-full flex items-end justify-center ${
-            !prefersReducedMotion &&
-            (speakPulseKey > 0 || stateShiftKey > 0) &&
-            isNeutralState
-              ? 'snezhok-dealer-state-shift'
-              : ''
-          }`}
+          ref={stateShiftRef}
+          className="relative w-full h-full flex items-end justify-center"
         >
           <div className="relative w-full h-full">
             <SnezhokLiveSpriteCanvas
-              activeFrameUrl={SNEZHOK_DICE_FRAME_URLS[activeFrameId]}
+              ref={spriteCanvasRef}
+              activeFrameUrl={initialCanvasFrameUrlRef.current}
               allFrameUrls={ALL_DICE_FRAME_URLS}
               energyMode={mapDiceStateToLiveEnergy(effectiveState)}
-              impulseTrigger={actionTrigger + stateShiftKey + speakPulseKey}
+              impulseTrigger={actionTrigger}
               reducedMotion={prefersReducedMotion}
               alt="Снежок за столом с костями"
             />
           </div>
 
-          {!prefersReducedMotion && !settledToIdle && <DiceComicEmote kind={config.emote} />}
+          {!prefersReducedMotion && !settledToIdle && config.emote && (
+            <DiceComicEmote key={emoteKey} kind={config.emote} />
+          )}
         </div>
       </div>
     </div>
   );
-};
+});

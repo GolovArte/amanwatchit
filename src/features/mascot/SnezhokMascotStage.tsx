@@ -508,6 +508,11 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const prevRegularSuccessSeqRef = useRef<number>(0);
   const prevRouletteSpinSeqRef = useRef<number>(0);
   const prevRouletteOutcomeKeyRef = useRef<string>('');
+  const timeoutIdsRef = useRef<Set<number>>(new Set());
+  const rafIdsRef = useRef<Set<number>>(new Set());
+  const ropeCanvasDirtyRef = useRef<boolean>(false);
+  const layoutDirtyRef = useRef<boolean>(true);
+  const lastSeatedCoordsRef = useRef<{ cardId: string | null; x: number; y: number } | null>(null);
   const rouletteRef = useRef<MascotRouletteProgress>(rouletteState);
   rouletteRef.current = rouletteState;
 
@@ -521,19 +526,81 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const cardSpriteSizeRef = useRef<number>(cardSpriteSizePx);
   cardSpriteSizeRef.current = cardSpriteSizePx;
 
+  const scheduleTimeout = useCallback((fn: () => void, delayMs: number) => {
+    const timerId = window.setTimeout(() => {
+      timeoutIdsRef.current.delete(timerId);
+      fn();
+    }, delayMs);
+    timeoutIdsRef.current.add(timerId);
+    return timerId;
+  }, []);
+
+  const scheduleRaf = useCallback((fn: () => void) => {
+    const id = window.requestAnimationFrame(() => {
+      rafIdsRef.current.delete(id);
+      fn();
+    });
+    rafIdsRef.current.add(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    const timeouts = timeoutIdsRef.current;
+    const rafs = rafIdsRef.current;
+    return () => {
+      for (const timerId of timeouts) {
+        window.clearTimeout(timerId);
+      }
+      timeouts.clear();
+      for (const rafId of rafs) {
+        window.cancelAnimationFrame(rafId);
+      }
+      rafs.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    layoutDirtyRef.current = true;
+    if (!enabled) return;
+
+    const markDirty = () => {
+      layoutDirtyRef.current = true;
+    };
+
+    window.addEventListener('scroll', markDirty, { passive: true });
+    window.addEventListener('resize', markDirty, { passive: true });
+    const bodyResizeObserver =
+      typeof ResizeObserver !== 'undefined' && document.body
+        ? new ResizeObserver(markDirty)
+        : null;
+    if (bodyResizeObserver && document.body) {
+      bodyResizeObserver.observe(document.body);
+    }
+
+    return () => {
+      window.removeEventListener('scroll', markDirty);
+      window.removeEventListener('resize', markDirty);
+      bodyResizeObserver?.disconnect();
+    };
+  }, [enabled, layoutVersion, isBetModalOpen, isOtherModalOpen]);
+
   const updatePhase = useCallback((next: MascotPhase) => {
     phaseRef.current = next;
+    layoutDirtyRef.current = true;
     setPhase(next);
   }, []);
 
-  const spawnBurst = useCallback((x: number, y: number, kind: BurstEffect['kind']) => {
-    if (reducedMotionRef.current && kind !== 'confetti') return;
-    const id = ++lastBurstIdRef.current;
-    setBursts((prev) => [...prev.slice(-7), { id, x, y, kind }]);
-    window.setTimeout(() => {
-      setBursts((prev) => prev.filter((b) => b.id !== id));
-    }, kind === 'confetti' ? 1300 : 760);
-  }, []);
+  const spawnBurst = useCallback(
+    (x: number, y: number, kind: BurstEffect['kind']) => {
+      if (reducedMotionRef.current && kind !== 'confetti') return;
+      const id = ++lastBurstIdRef.current;
+      setBursts((prev) => [...prev.slice(-7), { id, x, y, kind }]);
+      scheduleTimeout(() => {
+        setBursts((prev) => prev.filter((b) => b.id !== id));
+      }, kind === 'confetti' ? 1300 : 760);
+    },
+    [scheduleTimeout]
+  );
 
   const launchJump = useCallback(
     (
@@ -854,12 +921,16 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       stompReturnScheduledRef.current = false;
 
       if (!isOtherModalOpen) {
-        window.requestAnimationFrame(() => {
+        const rafId = scheduleRaf(() => {
           const perched = perchOnVisibleCard(true, true);
           if (!perched) {
             startRopeDescentToAuctions(quantizeMsTo24Fps(performance.now()));
           }
         });
+        return () => {
+          window.cancelAnimationFrame(rafId);
+          rafIdsRef.current.delete(rafId);
+        };
       }
     }
   }, [
@@ -868,6 +939,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     isOtherModalOpen,
     launchJump,
     perchOnVisibleCard,
+    scheduleRaf,
     startRopeDescentToAuctions,
   ]);
 
@@ -989,7 +1061,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           setPitDropped(false);
           setShowDizzyStars(false);
           setShowSweatDrop(false);
-          window.setTimeout(() => {
+          scheduleTimeout(() => {
             if (outcomeKindRef.current === 'pitfall_0') {
               spawnBurst(fxX, fxY - 12, 'smoke');
             }
@@ -1014,7 +1086,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           setShowDizzyStars(false);
           setShowSweatDrop(false);
           spawnBurst(fxX, fxY - 64, 'sparkle');
-          window.setTimeout(() => {
+          scheduleTimeout(() => {
             if (outcomeKindRef.current === 'hop_2') {
               spawnBurst(fxX, fxY - 82, 'confetti');
             }
@@ -1025,7 +1097,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           setShowSweatDrop(false);
           spawnBurst(fxX, fxY - 90, 'confetti');
           if (kind === 'sign_4') {
-            window.setTimeout(() => {
+            scheduleTimeout(() => {
               if (outcomeKindRef.current === 'sign_4') {
                 spawnBurst(fxX, fxY - 105, 'confetti');
               }
@@ -1094,14 +1166,14 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       spawnBurst(posRef.current.x, posRef.current.y - cardSpriteSizeRef.current * 0.72, 'heart');
 
       if (phaseRef.current === 'perched_card') {
-        window.setTimeout(() => {
+        scheduleTimeout(() => {
           if (phaseRef.current === 'perched_card' && !prevBetModalOpenRef.current) {
             perchOnVisibleCard(true, true);
           }
         }, Math.round(bounceDuration * 0.72));
       }
     },
-    [enabled, isBetModalOpen, perchOnVisibleCard, spawnBurst]
+    [enabled, isBetModalOpen, perchOnVisibleCard, scheduleTimeout, spawnBurst]
   );
 
   // Main unified 24 FPS animation sampler + live DOM anchor tracking loop
@@ -1432,66 +1504,89 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         if (isBetModalOpen || isOtherModalOpen || auctionOverlayOpen) {
           shouldShow = false;
         } else {
-          const vh = window.innerHeight;
-          // Trigger rope descent early while the very last catalog title card is STILL visible!
-          let startedRopeDescent = false;
-          if (now - lastOffscreenCheckMs > 100) {
-            const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
-            if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
-              lastOffscreenCheckMs = now;
-              startedRopeDescent = startRopeDescentToAuctions(steppedNow);
+          const cachedSeated = lastSeatedCoordsRef.current;
+          const needsDomCheck =
+            layoutDirtyRef.current ||
+            !cachedSeated ||
+            cachedSeated.cardId !== currentCardIdRef.current;
+
+          if (!needsDomCheck && cachedSeated) {
+            x = cachedSeated.x;
+            y = cachedSeated.y;
+          } else {
+            const vh = window.innerHeight;
+            // Trigger rope descent early while the very last catalog title card is STILL visible!
+            let startedRopeDescent = false;
+            if (now - lastOffscreenCheckMs > 100) {
+              const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+              if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
+                lastOffscreenCheckMs = now;
+                startedRopeDescent = startRopeDescentToAuctions(steppedNow);
+              }
             }
-          }
 
-          if (!startedRopeDescent) {
-            const cardEl = currentCardIdRef.current
-              ? document.querySelector<HTMLElement>(
-                  `[data-mascot-card-id="${CSS.escape(currentCardIdRef.current)}"]`
-                )
-              : null;
+            if (!startedRopeDescent) {
+              const cardEl = currentCardIdRef.current
+                ? document.querySelector<HTMLElement>(
+                    `[data-mascot-card-id="${CSS.escape(currentCardIdRef.current)}"]`
+                  )
+                : null;
 
-            if (cardEl) {
-              const rect = cardEl.getBoundingClientRect();
-              const isOffscreen =
-                rect.width <= 0 ||
-                rect.height <= 0 ||
-                rect.top < 54 ||
-                rect.top > vh - 60;
+              if (cardEl) {
+                const rect = cardEl.getBoundingClientRect();
+                const isOffscreen =
+                  rect.width <= 0 ||
+                  rect.height <= 0 ||
+                  rect.top < 54 ||
+                  rect.top > vh - 60;
 
-              if (isOffscreen) {
-                const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
-                if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
-                  lastOffscreenCheckMs = now;
-                  startRopeDescentToAuctions(steppedNow);
-                } else {
-                  if (now - lastOffscreenCheckMs > 240) {
+                if (isOffscreen) {
+                  lastSeatedCoordsRef.current = null;
+                  const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+                  if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
                     lastOffscreenCheckMs = now;
-                    const found = perchOnVisibleCard(false, false);
-                    if (!found) shouldShow = false;
-                  } else if (rect.bottom < 64 || rect.top > vh - 40) {
-                    // Never freeze sitting in mid-air over the Auctions header when the card is already off-screen
-                    shouldShow = false;
+                    startRopeDescentToAuctions(steppedNow);
+                  } else {
+                    if (now - lastOffscreenCheckMs > 240) {
+                      lastOffscreenCheckMs = now;
+                      const found = perchOnVisibleCard(false, false);
+                      if (!found) {
+                        shouldShow = false;
+                        layoutDirtyRef.current = false;
+                      }
+                    } else if (rect.bottom < 64 || rect.top > vh - 40) {
+                      // Never freeze sitting in mid-air over the Auctions header when the card is already off-screen
+                      shouldShow = false;
+                    }
                   }
+                } else {
+                  const seated = computeCardSeatedCoords(
+                    rect,
+                    seatRatioRef.current,
+                    cardSpriteSizeRef.current
+                  );
+                  x = seated.x;
+                  y = seated.y;
+                  lastSeatedCoordsRef.current = {
+                    cardId: currentCardIdRef.current,
+                    x: seated.x,
+                    y: seated.y,
+                  };
+                  layoutDirtyRef.current = false;
                 }
               } else {
-                const seated = computeCardSeatedCoords(
-                  rect,
-                  seatRatioRef.current,
-                  cardSpriteSizeRef.current
-                );
-                x = seated.x;
-                y = seated.y;
-              }
-            } else {
-              const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
-              if (
-                auctionInfo &&
-                shouldTriggerAuctionRopeDescent(auctionInfo, vh) &&
-                startRopeDescentToAuctions(steppedNow)
-              ) {
-                // Started rope descent directly into Auctions
-              } else {
-                shouldShow = false;
+                lastSeatedCoordsRef.current = null;
+                const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
+                if (
+                  auctionInfo &&
+                  shouldTriggerAuctionRopeDescent(auctionInfo, vh) &&
+                  startRopeDescentToAuctions(steppedNow)
+                ) {
+                  // Started rope descent directly into Auctions
+                } else {
+                  shouldShow = false;
+                  layoutDirtyRef.current = false;
+                }
               }
             }
           }
@@ -1570,7 +1665,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
       // Render or clear the pixel-art braided rappel rope canvas behind Snezhok
       const ropeCanvas = ropeCanvasRef.current;
-      if (ropeCanvas) {
+      const shouldDrawRope = Boolean(activeRopeGeom && ropeAlpha > 0.01 && shouldShow);
+      if (ropeCanvas && (shouldDrawRope || ropeCanvasDirtyRef.current)) {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1586,7 +1682,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           rCtx.clearRect(0, 0, vw, vh);
           rCtx.imageSmoothingEnabled = false;
 
-          if (activeRopeGeom && ropeAlpha > 0.01 && shouldShow) {
+          if (shouldDrawRope && activeRopeGeom) {
+            ropeCanvasDirtyRef.current = true;
             const pxSize = isDesktopRef.current ? 2.5 : 2;
             const { ropeTopX, ropeTopY, ropeBottomX } = activeRopeGeom;
             const ropeBottomY = activeRopeGeom.ropeBottomY - ropeRecoilPx;
@@ -1638,6 +1735,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             }
 
             rCtx.restore();
+          } else {
+            ropeCanvasDirtyRef.current = false;
           }
         }
       }

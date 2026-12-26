@@ -30,6 +30,7 @@ import {
   getTitleById,
   hasCatalogItemWonAuction,
 } from './titleCatalogService.ts';
+import { getLockedOutgoingCoins } from './shopService.ts';
 
 export const BASE_LOT_WEIGHT = 10;
 
@@ -837,17 +838,25 @@ export function addCoinsToAuctionLot(
     if (!user) {
       throw new AppError(404, 'Пользователь не найден.');
     }
-    if (user.coins_balance < amount) {
+    const lockedOutgoingCoins = getLockedOutgoingCoins(db, userId);
+    const availableCoins = Math.max(0, user.coins_balance - lockedOutgoingCoins);
+    if (availableCoins < amount) {
       throw new AppError(
         400,
-        `Недостаточно е-баллов на счету. Доступно: ${user.coins_balance}, требуется: ${amount}.`
+        lockedOutgoingCoins > 0
+          ? `Недостаточно свободных е-баллов на счету. Доступно: ${availableCoins} (в активных обменах зарезервировано ${lockedOutgoingCoins}), требуется: ${amount}.`
+          : `Недостаточно е-баллов на счету. Доступно: ${availableCoins}, требуется: ${amount}.`
       );
     }
 
-    db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(
-      amount,
-      userId
-    );
+    const deductResult = db
+      .prepare(
+        'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
+      )
+      .run(amount, userId, amount + lockedOutgoingCoins);
+    if (deductResult.changes !== 1) {
+      throw new AppError(400, 'Недостаточно свободных е-баллов на счету.');
+    }
     db.prepare('UPDATE catalog_items SET coins_total = coins_total + ? WHERE id = ?').run(
       amount,
       item.id
@@ -890,104 +899,126 @@ export function addCoinsToAuctionLot(
  * 3. Ensures total effective weight > 0.
  * 4. Marks auction `active`, locking catalog bets for its lots.
  */
+function startAuctionInTx(db: AppDatabase, auctionId: number): void {
+  const auction = db
+    .prepare('SELECT id, status, categories FROM auctions WHERE id = ?')
+    .get(auctionId) as { id: number; status: AuctionStatus; categories: string } | undefined;
+
+  if (!auction) {
+    throw new AppError(404, 'Аукцион не найден.');
+  }
+  if (auction.status !== 'draft') {
+    throw new AppError(409, 'Запустить можно только аукцион в статусе «Черновик».');
+  }
+
+  // Freeze latest catalog coins_total into auction_lots
+  db.prepare(
+    `UPDATE auction_lots
+     SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = auction_lots.catalog_item_id)
+     WHERE auction_id = ? AND is_active = 1`
+  ).run(auctionId);
+
+  const lots = db
+    .prepare(
+      `SELECT al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight, ci.category
+       FROM auction_lots al
+       JOIN catalog_items ci ON ci.id = al.catalog_item_id
+       WHERE al.auction_id = ? AND al.is_active = 1`
+    )
+    .all(auctionId) as Array<{
+    id: number;
+    catalog_item_id: number;
+    coins_total: number;
+    admin_bonus_weight: number;
+    category: TitleCategory;
+  }>;
+
+  if (lots.length === 0) {
+    throw new AppError(400, 'Добавьте хотя бы один лот перед запуском аукциона.');
+  }
+
+  const conflictingLot = db
+    .prepare(
+      `SELECT a.name AS auction_name, t.name AS title_name
+       FROM auction_lots al
+       JOIN auction_lots other_al ON other_al.catalog_item_id = al.catalog_item_id
+       JOIN auctions a ON a.id = other_al.auction_id
+       JOIN catalog_items ci ON ci.id = al.catalog_item_id
+       JOIN titles t ON t.id = ci.title_id
+       WHERE al.auction_id = ?
+         AND al.is_active = 1
+         AND other_al.auction_id != ?
+         AND other_al.is_active = 1
+         AND a.status = 'active'
+       LIMIT 1`
+    )
+    .get(auctionId, auctionId) as { auction_name: string; title_name: string } | undefined;
+
+  if (conflictingLot) {
+    throw new AppError(
+      409,
+      `Невозможно запустить аукцион: лот «${conflictingLot.title_name}» уже участвует в активном аукционе «${conflictingLot.auction_name}».`
+    );
+  }
+
+  const explicitCategories = parseCategories(auction.categories);
+  for (const lot of lots) {
+    if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
+      throw new AppError(
+        400,
+        'В списке лотов есть тайтл, который уже побеждал в аукционе. Уберите его перед запуском.'
+      );
+    }
+    if (!isCategoryAllowedInAuction(lot.category, explicitCategories)) {
+      throw new AppError(
+        400,
+        'В списке лотов есть тайтлы из отключённого типа контента. Уберите их или включите нужный чекбокс.'
+      );
+    }
+  }
+
+  const includedIds = new Set(lots.map((l) => l.catalog_item_id));
+  const mandatory = getMandatoryMinimumAnalysis(db, explicitCategories, includedIds);
+
+  if (mandatory.missingMandatoryIds.length > 0) {
+    throw new AppError(
+      400,
+      `Перед запуском необходимо включить все лоты с инвестированными е-баллами. Не хватает позиций: ${mandatory.missingMandatoryIds.length}.`
+    );
+  }
+
+  const totalWeight = lots.reduce(
+    (sum, l) => sum + computeLotEffectiveWeight(l.coins_total, l.admin_bonus_weight),
+    0
+  );
+  if (totalWeight <= 0) {
+    throw new AppError(
+      400,
+      'Суммарный эффективный вес всех лотов равен 0. Добавьте лоты или е-баллы.'
+    );
+  }
+
+  db.prepare("UPDATE auctions SET status = 'active' WHERE id = ?").run(auctionId);
+}
+
 export function startAuction(db: AppDatabase, auctionId: number): AuctionDTO {
   const tx = db.transaction(() => {
-    const auction = db
-      .prepare('SELECT id, status, categories FROM auctions WHERE id = ?')
-      .get(auctionId) as { id: number; status: AuctionStatus; categories: string } | undefined;
-
-    if (!auction) {
-      throw new AppError(404, 'Аукцион не найден.');
-    }
-    if (auction.status !== 'draft') {
-      throw new AppError(409, 'Запустить можно только аукцион в статусе «Черновик».');
-    }
-
-    // Freeze latest catalog coins_total into auction_lots
-    db.prepare(
-      `UPDATE auction_lots
-       SET coins_total = (SELECT coins_total FROM catalog_items WHERE id = auction_lots.catalog_item_id)
-       WHERE auction_id = ? AND is_active = 1`
-    ).run(auctionId);
-
-    const lots = db
-      .prepare(
-        `SELECT al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight, ci.category
-         FROM auction_lots al
-         JOIN catalog_items ci ON ci.id = al.catalog_item_id
-         WHERE al.auction_id = ? AND al.is_active = 1`
-      )
-      .all(auctionId) as Array<{
-      id: number;
-      catalog_item_id: number;
-      coins_total: number;
-      admin_bonus_weight: number;
-      category: TitleCategory;
-    }>;
-
-    if (lots.length === 0) {
-      throw new AppError(400, 'Добавьте хотя бы один лот перед запуском аукциона.');
-    }
-
-    const explicitCategories = parseCategories(auction.categories);
-    for (const lot of lots) {
-      if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
-        throw new AppError(
-          400,
-          'В списке лотов есть тайтл, который уже побеждал в аукционе. Уберите его перед запуском.'
-        );
-      }
-      if (!isCategoryAllowedInAuction(lot.category, explicitCategories)) {
-        throw new AppError(
-          400,
-          'В списке лотов есть тайтлы из отключённого типа контента. Уберите их или включите нужный чекбокс.'
-        );
-      }
-    }
-
-    const includedIds = new Set(lots.map((l) => l.catalog_item_id));
-    const mandatory = getMandatoryMinimumAnalysis(db, explicitCategories, includedIds);
-
-    if (mandatory.missingMandatoryIds.length > 0) {
-      throw new AppError(
-        400,
-        `Перед запуском необходимо включить все лоты с инвестированными е-баллами. Не хватает позиций: ${mandatory.missingMandatoryIds.length}.`
-      );
-    }
-
-    const totalWeight = lots.reduce(
-      (sum, l) => sum + computeLotEffectiveWeight(l.coins_total, l.admin_bonus_weight),
-      0
-    );
-    if (totalWeight <= 0) {
-      throw new AppError(
-        400,
-        'Суммарный эффективный вес всех лотов равен 0. Добавьте лоты или е-баллы.'
-      );
-    }
-
-    db.prepare("UPDATE auctions SET status = 'active' WHERE id = ?").run(auctionId);
+    startAuctionInTx(db, auctionId);
   });
 
   tx.immediate();
   return getAuctionById(db, auctionId);
 }
 
-/**
- * Executes a server-authoritative weighted random wheel spin using the auction's
- * configured mode engine (`elimination`, `classic`, or any future registered mode).
- *
- * - For multi-round modes (like `elimination`), each spin eliminates 1 lot and records
- *   an immutable row in `auction_spin_rounds`, keeping the auction `active` until 1 lot remains.
- * - Once the mode resolves a final winner, persists the immutable final record in `spins`,
- *   archives the winning catalog item, and marks the auction `completed`.
- */
-export function spinAuction(
+type SpinTxOutcome =
+  | { isFinal: true; spinId: number; roundId: number; roundNumber: number }
+  | { isFinal: false; roundId: number; roundNumber: number };
+
+function spinAuctionInTx(
   db: AppDatabase,
   auctionId: number,
   adminId: number
-): SpinStepResultDTO {
-  const tx = db.transaction(() => {
+): SpinTxOutcome {
     const auction = db
       .prepare('SELECT id, name, auction_type, status, categories FROM auctions WHERE id = ?')
       .get(auctionId) as
@@ -1046,16 +1077,10 @@ export function spinAuction(
       poster_url: string | null;
     }>;
 
-    // Double-check mandatory invested-lots rule & category rules before spin
+    // Check category rules for already-fixed auction lots before spin.
+    // Mandatory invested-lots inclusion is enforced at startAuction so external catalog bets
+    // placed while the auction is active cannot deadlock an already-running wheel.
     const explicitCategories = parseCategories(auction.categories);
-    const includedIds = new Set(allLotRows.map((l) => l.catalog_item_id));
-    const mandatory = getMandatoryMinimumAnalysis(db, explicitCategories, includedIds);
-    if (mandatory.missingMandatoryIds.length > 0) {
-      throw new AppError(
-        400,
-        'Перед запуском колеса необходимо включить все лоты с инвестированными е-баллами.'
-      );
-    }
 
     for (const lot of allLotRows) {
       if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
@@ -1296,9 +1321,9 @@ export function spinAuction(
       roundId,
       roundNumber,
     };
-  });
+}
 
-  const outcome = tx.immediate();
+function formatSpinOutcome(db: AppDatabase, outcome: SpinTxOutcome): SpinStepResultDTO {
   if (outcome.isFinal) {
     const finalSpin = getSpinById(db, outcome.spinId);
     return {
@@ -1309,6 +1334,25 @@ export function spinAuction(
     };
   }
   return getSpinEliminationStepById(db, outcome.roundId);
+}
+
+/**
+ * Executes a server-authoritative weighted random wheel spin using the auction's
+ * configured mode engine (`elimination`, `classic`, or any future registered mode).
+ *
+ * - For multi-round modes (like `elimination`), each spin eliminates 1 lot and records
+ *   an immutable row in `auction_spin_rounds`, keeping the auction `active` until 1 lot remains.
+ * - Once the mode resolves a final winner, persists the immutable final record in `spins`,
+ *   archives the winning catalog item, and marks the auction `completed`.
+ */
+export function spinAuction(
+  db: AppDatabase,
+  auctionId: number,
+  adminId: number
+): SpinStepResultDTO {
+  const tx = db.transaction(() => spinAuctionInTx(db, auctionId, adminId));
+  const outcome = tx.immediate();
+  return formatSpinOutcome(db, outcome);
 }
 
 function getSpinEliminationStepById(db: AppDatabase, roundId: number): SpinEliminationStepDTO {
@@ -1663,18 +1707,23 @@ export function launchAndSpinAuction(
   auctionId: number,
   adminId: number
 ): SpinStepResultDTO {
-  const row = db
-    .prepare('SELECT id, status FROM auctions WHERE id = ?')
-    .get(auctionId) as { id: number; status: AuctionStatus } | undefined;
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare('SELECT id, status FROM auctions WHERE id = ?')
+      .get(auctionId) as { id: number; status: AuctionStatus } | undefined;
 
-  if (!row) {
-    throw new AppError(404, 'Аукцион не найден.');
-  }
+    if (!row) {
+      throw new AppError(404, 'Аукцион не найден.');
+    }
 
-  if (row.status === 'draft') {
-    startAuction(db, auctionId);
-  }
+    if (row.status === 'draft') {
+      startAuctionInTx(db, auctionId);
+    }
 
-  return spinAuction(db, auctionId, adminId);
+    return spinAuctionInTx(db, auctionId, adminId);
+  });
+
+  const outcome = tx.immediate();
+  return formatSpinOutcome(db, outcome);
 }
 

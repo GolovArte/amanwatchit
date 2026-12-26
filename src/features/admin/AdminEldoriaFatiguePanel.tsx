@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BatteryCharging,
@@ -92,19 +92,38 @@ export function AdminEldoriaFatiguePanel() {
   });
 
   const [draft, setDraft] = useState<FatigueDraft>(() => toDraft(DEFAULT_FATIGUE_VALUES));
-  const [initialized, setInitialized] = useState(false);
+  const lastSyncedDraftRef = useRef<FatigueDraft | null>(null);
 
   useEffect(() => {
-    if (settingsQuery.data && !initialized) {
-      setDraft(toDraft(settingsQuery.data));
-      setInitialized(true);
-    }
-  }, [settingsQuery.data, initialized]);
+    if (!settingsQuery.data) return;
+    const nextDraft = toDraft(settingsQuery.data);
+    setDraft((prev) => {
+      const synced = lastSyncedDraftRef.current;
+      const isClean =
+        !synced ||
+        (prev.base_fatigue === synced.base_fatigue &&
+          prev.dialogue_cost === synced.dialogue_cost &&
+          prev.quest_cost === synced.quest_cost &&
+          prev.battle_cost === synced.battle_cost &&
+          prev.trade_cost === synced.trade_cost &&
+          prev.sleep_hours === synced.sleep_hours &&
+          prev.sleep_minutes === synced.sleep_minutes &&
+          prev.idle_recovery_per_tick === synced.idle_recovery_per_tick &&
+          prev.idle_recovery_cap_pct === synced.idle_recovery_cap_pct);
+      if (!isClean) {
+        return prev;
+      }
+      lastSyncedDraftRef.current = nextDraft;
+      return nextDraft;
+    });
+  }, [settingsQuery.data]);
 
   const saveMutation = useMutation({
     mutationFn: api.updateAdminIdleRpgFatigueSettings,
     onSuccess: (updated) => {
-      setDraft(toDraft(updated));
+      const nextDraft = toDraft(updated);
+      lastSyncedDraftRef.current = nextDraft;
+      setDraft(nextDraft);
       queryClient.setQueryData(['admin-idle-rpg-fatigue-settings'], updated);
       queryClient.invalidateQueries({ queryKey: ['idle-rpg-state'] });
       notify('Настройки усталости и сна в Элдории сохранены.', 'success');

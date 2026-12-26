@@ -59,7 +59,7 @@ import {
 } from '../../types';
 
 export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
-  const { user, updateBalanceLocal } = useAuth();
+  const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { auctionLaunchEffect } = useSiteTheme();
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -257,7 +257,7 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
       queryClient.invalidateQueries({ queryKey: ['auctions'] });
       queryClient.invalidateQueries({ queryKey: ['catalog'] });
       queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
-      queryClient.invalidateQueries({ queryKey: ['me'] });
+      void refreshUser();
       setCoinDrafts((prev) => ({ ...prev, [variables.lotId]: '' }));
       notify(`Добавлено ${variables.amount} е-баллов в лот.`, 'success');
     },

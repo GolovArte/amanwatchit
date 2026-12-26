@@ -429,12 +429,15 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       let rewardResult: MiniGameRunResultDTO | null = null;
       let rewardError: string | null = null;
 
+      let token = sessionTokenRef.current;
+      if (!token && sessionPromiseRef.current) {
+        token = await sessionPromiseRef.current;
+      }
+      sessionTokenRef.current = null;
+      sessionPromiseRef.current = null;
+
       if (finalScore > 0 && config.enabled) {
         try {
-          let token = sessionTokenRef.current;
-          if (!token && sessionPromiseRef.current) {
-            token = await sessionPromiseRef.current;
-          }
           if (!token) {
             rewardError = 'Игровая сессия не была открыта. Попробуйте запустить врата заново.';
           } else {
@@ -451,25 +454,29 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         }
       }
 
-      // Persist campaign / endless progress to server SQLite
-      try {
-        if (mode === 'campaign') {
-          const updated = await api.recordSector13GateResult({
-            gate_id: gate.gateId,
-            victory,
-            stars: starsEarned,
-            score: finalScore,
-          });
-          setCampaign(updated);
-        } else {
-          const updated = await api.recordSector13EndlessResult({
-            wave: waveRef.current,
-            score: finalScore,
-          });
-          setCampaign(updated);
+      // Persist campaign / endless progress to server SQLite using the verified session token
+      if (token) {
+        try {
+          if (mode === 'campaign') {
+            const updated = await api.recordSector13GateResult({
+              session_token: token,
+              gate_id: gate.gateId,
+              victory,
+              stars: starsEarned,
+              score: finalScore,
+            });
+            setCampaign(updated);
+          } else {
+            const updated = await api.recordSector13EndlessResult({
+              session_token: token,
+              wave: waveRef.current,
+              score: finalScore,
+            });
+            setCampaign(updated);
+          }
+        } catch {
+          // Keep gameplay summary accessible even if offline hiccup occurs
         }
-      } catch {
-        // Keep gameplay summary accessible even if offline hiccup occurs
       }
 
       const nextSummary: RunSummaryData = {
@@ -564,24 +571,22 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       canvasHandleRef.current?.clearVfx();
       setScreen('PLAYING');
 
-      // Acquire server-signed mini-game session token for е-баллы (awaited in finalizeRun if still pending)
-      if (config.enabled) {
-        const tokenPromise = onStartSession()
-          .then((token) => {
-            if (runEpochRef.current === startEpoch) {
-              sessionTokenRef.current = token;
-              if (scoreRef.current === 0) {
-                runStartedAtRef.current = Date.now();
-              }
+      // Acquire server-signed mini-game session token for campaign progression & е-баллы
+      const tokenPromise = onStartSession()
+        .then((token) => {
+          if (runEpochRef.current === startEpoch) {
+            sessionTokenRef.current = token;
+            if (scoreRef.current === 0) {
+              runStartedAtRef.current = Date.now();
             }
-            return token;
-          })
-          .catch(() => null);
-        sessionPromiseRef.current = tokenPromise;
-        await tokenPromise;
-      }
+          }
+          return token;
+        })
+        .catch(() => null);
+      sessionPromiseRef.current = tokenPromise;
+      await tokenPromise;
     },
-    [config.enabled, onStartSession, pushBanter, syncFrenzy]
+    [onStartSession, pushBanter, syncFrenzy]
   );
 
   const handleLaunchGate = (gate: GateSpec, skipIntro = false) => {

@@ -275,25 +275,33 @@ const PortraitSpotlightDialogue: React.FC<PortraitSpotlightDialogueProps> = ({
   useEffect(() => {
     const updateDockHeight = () => {
       const dockEl = bottomDockRef.current;
-      if (!dockEl) {
-        setDockHeightPx(Math.max(18, safeBottomPx + 14));
-        return;
-      }
-      const rect = dockEl.getBoundingClientRect();
-      setDockHeightPx(Math.max(76, Math.round(rect.height + safeBottomPx + 16)));
+      const nextHeight = !dockEl
+        ? Math.max(18, safeBottomPx + 14)
+        : Math.max(76, Math.round(dockEl.getBoundingClientRect().height + safeBottomPx + 16));
+      setDockHeightPx((prev) => (prev === nextHeight ? prev : nextHeight));
+    };
+
+    let rafId = 0;
+    const scheduleUpdate = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        updateDockHeight();
+      });
     };
 
     updateDockHeight();
     const dockEl = bottomDockRef.current;
     let ro: ResizeObserver | null = null;
     if (dockEl && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateDockHeight);
+      ro = new ResizeObserver(scheduleUpdate);
       ro.observe(dockEl);
     }
-    window.addEventListener('resize', updateDockHeight);
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', updateDockHeight);
+      window.removeEventListener('resize', scheduleUpdate);
     };
   }, [bottomDockRef, safeBottomPx, bubble.text]);
 

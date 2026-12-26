@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { IgdbSearchResultDTO } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 
@@ -253,9 +254,14 @@ export class IgdbClient {
     return creds;
   }
 
+  private buildCredentialSignature(clientId: string, clientSecret: string): string {
+    const secretHash = crypto.createHash('sha256').update(clientSecret).digest('hex');
+    return `${clientId}:${secretHash}`;
+  }
+
   private async fetchNewAccessToken(): Promise<string> {
     const { clientId, clientSecret } = this.assertConfigured();
-    const credentialSignature = `${clientId}:${clientSecret.length}`;
+    const credentialSignature = this.buildCredentialSignature(clientId, clientSecret);
 
     const body = new URLSearchParams({
       client_id: clientId,
@@ -276,7 +282,6 @@ export class IgdbClient {
         body: body.toString(),
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         if (response.status === 400 || response.status === 401 || response.status === 403) {
@@ -305,15 +310,16 @@ export class IgdbClient {
       this.tokenCredentialSignature = credentialSignature;
       return this.accessToken;
     } catch (err: unknown) {
-      clearTimeout(timeoutId);
       if (err instanceof AppError) throw err;
       throw new AppError(504, 'Не удалось авторизоваться в IGDB по таймауту. Попробуйте позже или введите игру вручную.');
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
   private async getAccessToken(options: { forceRefresh?: boolean; failedToken?: string } = {}): Promise<string> {
     const { clientId, clientSecret } = this.assertConfigured();
-    const credentialSignature = `${clientId}:${clientSecret.length}`;
+    const credentialSignature = this.buildCredentialSignature(clientId, clientSecret);
     if (this.tokenCredentialSignature && this.tokenCredentialSignature !== credentialSignature) {
       this.accessToken = null;
       this.tokenExpiresAt = 0;
@@ -371,7 +377,6 @@ export class IgdbClient {
           body: apicalypseBody,
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
 
         if (response.ok) {
           const parsed = (await response.json()) as unknown;
@@ -400,7 +405,6 @@ export class IgdbClient {
 
         throw new AppError(502, `Ошибка запроса к IGDB (HTTP ${response.status}).`);
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
         if (err instanceof AppError) {
           if (err.statusCode === 502 && attempt < MAX_RETRIES - 1 && err === lastError) {
             continue;
@@ -414,6 +418,8 @@ export class IgdbClient {
           continue;
         }
         throw new AppError(504, 'Не удалось связаться с IGDB по таймауту. Попробуйте позже или введите игру вручную.');
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 

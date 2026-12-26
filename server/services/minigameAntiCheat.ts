@@ -233,17 +233,19 @@ export interface AntiCheatFailure {
   ok: false;
   reason: string;
   userMessage: string;
+  softReject?: boolean;
 }
 
 export type AntiCheatResult = AntiCheatVerdict | AntiCheatFailure;
 
 export function validateDurationAndCaps(params: {
+  gameId?: string;
   rule: MiniGameAntiCheatRule;
   score: number;
   serverElapsedMs: number;
   clientDurationMs: number | null;
 }): AntiCheatResult {
-  const { rule, score, serverElapsedMs, clientDurationMs } = params;
+  const { gameId, rule, score, serverElapsedMs, clientDurationMs } = params;
 
   if (serverElapsedMs < 0) {
     return {
@@ -270,10 +272,14 @@ export function validateDurationAndCaps(params: {
   }
 
   if (score > 0 && serverElapsedMs < rule.min_duration_ms) {
+    const isMinesweeperEarlyLoss = gameId === 'minesweeper' && score <= 300;
     return {
       ok: false,
       reason: `duration_too_short:${serverElapsedMs}ms<${rule.min_duration_ms}ms`,
-      userMessage: 'Забег завершился слишком быстро для начисления очков. Сыграйте полноценную партию.',
+      userMessage: isMinesweeperEarlyLoss
+        ? 'Партия в Сапёре завершилась слишком быстро для начисления очков. Попробуйте ещё раз!'
+        : 'Забег завершился слишком быстро для начисления очков. Сыграйте полноценную партию.',
+      ...(isMinesweeperEarlyLoss ? { softReject: true } : {}),
     };
   }
 

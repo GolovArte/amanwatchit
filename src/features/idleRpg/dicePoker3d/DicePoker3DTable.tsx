@@ -125,6 +125,7 @@ const _vecB = new THREE.Vector3();
 const _vecC = new THREE.Vector3();
 const _quatDelta = new THREE.Quaternion();
 const _axisTmp = new THREE.Vector3();
+const _eulerTmp = new THREE.Euler();
 const _pointerNdc = new THREE.Vector2();
 const _dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.85);
 const _planeHit = new THREE.Vector3();
@@ -278,7 +279,9 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
 
       // Mandatory procedural studio environment map for PBR brass/obsidian/ivory highlights
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      const roomEnv = new RoomEnvironment();
+      const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+      roomEnv.dispose();
       scene.environment = envRT.texture;
       pmremGenerator.dispose();
 
@@ -430,6 +433,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       let snezhokCupDelayRemaining = 0;
       let pendingSnezhokRoll: { indices: number[]; values: DicePokerDieValue[] } | null = null;
       let cupGrabNotified = false;
+      let lastSnezhokCupPhase: 'idle' | 'shaking' | 'throwing' = 'idle';
       let lastCursor = '';
 
       // Cached canvas rect so pointermove NEVER forces synchronous browser layout!
@@ -452,32 +456,47 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         }
       };
 
+      const notifySnezhokCupPhase = (nextPhase: 'idle' | 'shaking' | 'throwing') => {
+        if (lastSnezhokCupPhase !== nextPhase) {
+          lastSnezhokCupPhase = nextPhase;
+          propsRef.current.onSnezhokCupPhaseChange(nextPhase);
+        }
+      };
+
       const notifyShakeCharge = (charge: number) => {
         propsRef.current.onPlayerCupShakeCharge?.(charge);
       };
 
+      const setDieVisibility = (d: DieBody, visible: boolean) => {
+        if (d.visible === visible && d.bundle.mesh.visible === visible) return;
+        d.visible = visible;
+        d.bundle.mesh.visible = visible;
+        d.bundle.shadowDisc.visible = visible;
+        if (!visible) {
+          d.bundle.statusRingMat.opacity = 0;
+        }
+      };
+
       // Scoop dice off the velvet felt when the player starts controlling the cup:
       // - At the start of a new round (idle / resolved): clear ALL 10 dice from the table!
-      // - During reroll: tuck only the selected reroll dice into the cup while shaking.
+      // - During reroll: tuck ONLY the selected reroll dice into the cup while keeping the rest on the felt.
       const scoopDiceIntoCupForHold = () => {
         const p = propsRef.current;
         if (p.phase !== 'player_reroll') {
           for (const d of allDice) {
-            if (d.state === 'rest' && d.visible) {
-              d.visible = false;
-              d.bundle.mesh.visible = false;
-              d.bundle.shadowDisc.visible = false;
-              d.bundle.statusRingMat.opacity = 0;
+            if (d.state === 'rest') {
+              setDieVisibility(d, false);
             }
           }
         } else {
-          for (const idx of p.selectedRerollIndices) {
-            const d = playerDiceBodies[idx];
-            if (d && d.state === 'rest' && d.visible) {
-              d.visible = false;
-              d.bundle.mesh.visible = false;
-              d.bundle.shadowDisc.visible = false;
-              d.bundle.statusRingMat.opacity = 0;
+          for (const d of playerDiceBodies) {
+            if (d.state === 'rest') {
+              setDieVisibility(d, !p.selectedRerollIndices.includes(d.index));
+            }
+          }
+          for (const d of snezhokDiceBodies) {
+            if (d.state === 'rest') {
+              setDieVisibility(d, true);
             }
           }
         }
@@ -486,10 +505,8 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       const restoreRerollDiceIfCancelled = () => {
         if (propsRef.current.phase !== 'player_reroll' || rollSequenceActive) return;
         for (const d of playerDiceBodies) {
-          if (d.state === 'rest' && !d.visible) {
-            d.visible = true;
-            d.bundle.mesh.visible = true;
-            d.bundle.shadowDisc.visible = true;
+          if (d.state === 'rest') {
+            setDieVisibility(d, true);
           }
         }
       };
@@ -583,13 +600,12 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           }
 
           // Random initial tumbling orientation & lively angular velocity
-          body.quat.setFromEuler(
-            new THREE.Euler(
-              Math.random() * Math.PI * 2,
-              Math.random() * Math.PI * 2,
-              Math.random() * Math.PI * 2
-            )
+          _eulerTmp.set(
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2
           );
+          body.quat.setFromEuler(_eulerTmp);
           body.omega.set(
             (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 9),
             (Math.random() - 0.5) * 8,
@@ -599,6 +615,10 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           body.settleYaw = (Math.random() - 0.5) * 1.15;
           writeDieTargetQuaternion(targetVal, body.settleYaw, body.targetQuat);
         });
+
+        // Clear queued indices immediately after release so stale Roll 1 indices can never be re-launched
+        cup.pendingIndices = [];
+        cup.pendingValues = [];
 
         playDiceImpactSfx(0.42, 'wood');
       };
@@ -651,16 +671,17 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           cup.pourPower = 1.06;
         }
 
-        // Tuck rolling dice inside the cup until pour release
+        // Tuck ONLY the rolling dice inside the cup until pour release;
+        // guarantee any unselected (kept) dice remain visible right where they sit on the felt.
         const bodies = isPlayer ? playerDiceBodies : snezhokDiceBodies;
-        for (const idx of indices) {
-          const b = bodies[idx];
-          if (b) {
+        const rollingSet = new Set(indices);
+        for (const b of bodies) {
+          if (rollingSet.has(b.index)) {
             b.state = 'in_cup';
-            b.visible = false;
-            b.bundle.mesh.visible = false;
-            b.bundle.shadowDisc.visible = false;
-            b.bundle.statusRingMat.opacity = 0;
+            setDieVisibility(b, false);
+          } else if (b.state === 'rest' || b.state === 'in_cup') {
+            b.state = 'rest';
+            setDieVisibility(b, true);
           }
         }
 
@@ -668,7 +689,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         if (alreadyShaken) {
           cup.mode = 'pouring';
           cup.pourDuration = 0.38;
-          if (!isPlayer) propsRef.current.onSnezhokCupPhaseChange('throwing');
+          if (!isPlayer) notifySnezhokCupPhase('throwing');
         } else {
           cup.mode = 'auto_shake';
           cup.shakeDuration = isPlayer ? (skipShake ? 0.22 : 0.28) : 0.38;
@@ -679,7 +700,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
             isPlayer ? cup.pourOriginZ : -1.8
           );
           playDiceCupShakeSfx(0.82);
-          if (!isPlayer) propsRef.current.onSnezhokCupPhaseChange('shaking');
+          if (!isPlayer) notifySnezhokCupPhase('shaking');
         }
       };
 
@@ -720,11 +741,44 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         syncSet(snezhokDiceBodies, sDice, SNEZHOK_REST_SLOTS);
       };
 
+      let reducedMotionTimerId: number | null = null;
       const triggerRoll = (payload: RollTriggerPayload) => {
         if (prefersReducedMotion) {
-          syncBoardInstant(payload.playerDice, payload.snezhokDice);
-          propsRef.current.onSnezhokCupPhaseChange('idle');
-          window.setTimeout(() => propsRef.current.onRollSettled(), 90);
+          const isFullInitialRoll =
+            payload.playerRollIndices.length === 5 && payload.snezhokRollIndices.length === 5;
+          if (isFullInitialRoll) {
+            syncBoardInstant(payload.playerDice, payload.snezhokDice);
+          } else {
+            const updatePartial = (
+              bodies: DieBody[],
+              indices: readonly number[],
+              vals: readonly DicePokerDieValue[]
+            ) => {
+              const rolledSet = new Set(indices);
+              for (const b of bodies) {
+                const v = vals[b.index] ?? b.targetValue;
+                b.targetValue = v;
+                b.state = 'rest';
+                setDieVisibility(b, true);
+                if (rolledSet.has(b.index)) {
+                  writeDieTargetQuaternion(v, b.settleYaw, b.targetQuat);
+                  b.quat.copy(b.targetQuat);
+                }
+              }
+            };
+            updatePartial(playerDiceBodies, payload.playerRollIndices, payload.playerDice);
+            updatePartial(snezhokDiceBodies, payload.snezhokRollIndices, payload.snezhokDice);
+          }
+          notifySnezhokCupPhase('idle');
+          if (reducedMotionTimerId !== null) {
+            window.clearTimeout(reducedMotionTimerId);
+          }
+          reducedMotionTimerId = window.setTimeout(() => {
+            reducedMotionTimerId = null;
+            if (!disposed) {
+              propsRef.current.onRollSettled();
+            }
+          }, 90);
           return;
         }
 
@@ -740,11 +794,23 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
             Boolean(payload.fromManualCup)
           );
         } else {
-          // Player kept all 5 dice; ensure values are synced
+          // Player kept all 5 dice; leave every die untouched on the felt and return cup cleanly
           payload.playerDice.forEach((v, i) => {
-            if (playerDiceBodies[i]) playerDiceBodies[i].targetValue = v;
+            const b = playerDiceBodies[i];
+            if (b) {
+              b.targetValue = v;
+              if (b.state === 'in_cup') b.state = 'rest';
+              setDieVisibility(b, true);
+            }
           });
-          if (playerCup.mode === 'grabbed') {
+          playerCup.pendingIndices = [];
+          playerCup.pendingValues = [];
+          playerCup.diceReleased = true;
+          if (
+            playerCup.mode === 'grabbed' ||
+            playerCup.mode === 'following' ||
+            playerCup.mode === 'auto_shake'
+          ) {
             playerCup.mode = 'returning';
             playerCup.modeElapsed = 0;
           }
@@ -761,7 +827,12 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           pendingSnezhokRoll = null;
           snezhokCupDelayRemaining = 0;
           payload.snezhokDice.forEach((v, i) => {
-            if (snezhokDiceBodies[i]) snezhokDiceBodies[i].targetValue = v;
+            const b = snezhokDiceBodies[i];
+            if (b) {
+              b.targetValue = v;
+              if (b.state === 'in_cup') b.state = 'rest';
+              setDieVisibility(b, true);
+            }
           });
         }
 
@@ -786,11 +857,9 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           playerCup.diceReleased = true;
         }
         playerDiceBodies.forEach((b) => {
-          if (b.state === 'in_cup') {
+          if (b.state === 'in_cup' || (propsRef.current.phase === 'player_reroll' && b.state === 'rest')) {
             b.state = 'rest';
-            b.visible = true;
-            b.bundle.mesh.visible = true;
-            b.bundle.shadowDisc.visible = true;
+            setDieVisibility(b, true);
           }
         });
       };
@@ -830,13 +899,19 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         notifyShakeCharge(0);
         notifyCupGrabbed(false);
 
+        // Clear any stale Roll-1 indices and hold cup in auto_shake until server returns
+        // the authoritative reroll indices (prevents prematurely pouring all 5 dice during network latency!)
+        playerCup.pendingIndices = [];
+        playerCup.pendingValues = [];
         playerCup.pourOriginX = originX;
         playerCup.pourOriginZ = originZ;
         playerCup.pourDirX = dirX;
         playerCup.pourDirZ = dirZ;
         playerCup.pourPower = power;
         playerCup.diceReleased = false;
-        playerCup.mode = wasShaken ? 'pouring' : 'auto_shake';
+        playerCup.targetPos.set(originX, 1.82, originZ);
+        playerCup.shakeDuration = wasShaken ? 0.01 : 0.24;
+        playerCup.mode = 'auto_shake';
         playerCup.modeElapsed = 0;
 
         p.onManualCupThrow({
@@ -1144,14 +1219,19 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       canvas.addEventListener('webglcontextlost', onContextLost);
       canvas.addEventListener('webglcontextrestored', onContextRestored);
 
-      // ResizeObserver for crisp container-fit rendering & cached rect sync
+      // ResizeObserver for crisp container-fit rendering & cached rect sync (deferred to rAF to avoid RO loop errors)
+      let resizeRafId = 0;
       const resizeObserver = new ResizeObserver(() => {
-        if (!container) return;
-        const w = Math.max(240, container.clientWidth);
-        const h = Math.max(240, container.clientHeight);
-        applyCameraFraming(w / h);
-        renderer.setSize(w, h, false);
-        refreshCanvasRect();
+        if (resizeRafId) return;
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = 0;
+          if (disposed || !container) return;
+          const w = Math.max(240, container.clientWidth);
+          const h = Math.max(240, container.clientHeight);
+          applyCameraFraming(w / h);
+          renderer.setSize(w, h, false);
+          refreshCanvasRect();
+        });
       });
       resizeObserver.observe(container);
 
@@ -1229,9 +1309,11 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         } else if (cup.mode === 'following' || cup.mode === 'grabbed') {
           if (
             cup.mode === 'following' &&
+            !propsRef.current.isBusy &&
             (!propsRef.current.canThrowPlayerCup ||
-              propsRef.current.isBusy ||
-              (!pointerInsideCanvas && cursorFollowHoldUntil > 0 && performance.now() > cursorFollowHoldUntil))
+              (!pointerInsideCanvas &&
+                cursorFollowHoldUntil > 0 &&
+                performance.now() > cursorFollowHoldUntil))
           ) {
             cup.mode = 'returning';
             cup.modeElapsed = 0;
@@ -1268,10 +1350,11 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
             playDiceCupShakeSfx(0.75);
           }
 
-          if (cup.modeElapsed >= cup.shakeDuration) {
+          // Only transition into pouring once server-authoritative dice indices are queued!
+          if (cup.pendingIndices.length > 0 && cup.modeElapsed >= cup.shakeDuration) {
             cup.mode = 'pouring';
             cup.modeElapsed = 0;
-            if (!isPlayer) propsRef.current.onSnezhokCupPhaseChange('throwing');
+            if (!isPlayer) notifySnezhokCupPhase('throwing');
           }
         } else if (cup.mode === 'pouring') {
           const tipSign = isPlayer ? -1 : 1;
@@ -1311,7 +1394,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           if (cup.pos.distanceTo(cup.restPos) < 0.04) {
             cup.pos.copy(cup.restPos);
             cup.mode = 'rest';
-            if (!isPlayer) propsRef.current.onSnezhokCupPhaseChange('idle');
+            if (!isPlayer) notifySnezhokCupPhase('idle');
           }
         }
 
@@ -1487,11 +1570,6 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
                 } else if (bMoving) {
                   b.pos.x += _vecB.x * overlap * 1.9;
                   b.pos.z += _vecB.z * overlap * 1.9;
-                } else {
-                  a.pos.x -= _vecB.x * overlap;
-                  a.pos.z -= _vecB.z * overlap;
-                  b.pos.x += _vecB.x * overlap;
-                  b.pos.z += _vecB.z * overlap;
                 }
 
                 // Impulse exchange for tactile die clink
@@ -1545,6 +1623,22 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         // Sync visual meshes, selection hover lift, contact shadows & scoring rings
         const p = propsRef.current;
         const isReroll = p.phase === 'player_reroll' && !p.isBusy;
+
+        // Keep reroll die visibility strictly in sync with selectedRerollIndices:
+        // when holding/shaking the cup during reroll, ONLY selected dice are tucked in the cup;
+        // unselected dice ALWAYS stay visible on the felt (including when toggled via bottom dock!).
+        if (p.phase === 'player_reroll' && !rollSequenceActive) {
+          const cupHoldingSelected =
+            playerCup.mode === 'following' ||
+            playerCup.mode === 'grabbed' ||
+            playerCup.mode === 'auto_shake';
+          for (const d of playerDiceBodies) {
+            if (d.state === 'rest') {
+              const tucked = cupHoldingSelected && p.selectedRerollIndices.includes(d.index);
+              setDieVisibility(d, !tucked);
+            }
+          }
+        }
 
         for (const d of allDice) {
           const isSelected =
@@ -1625,7 +1719,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
 
           if (!cupsBusy && !anyDieActive) {
             rollSequenceActive = false;
-            propsRef.current.onSnezhokCupPhaseChange('idle');
+            notifySnezhokCupPhase('idle');
             propsRef.current.onRollSettled();
           }
         }
@@ -1648,7 +1742,12 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       return () => {
         disposed = true;
         controllerRef.current = null;
+        if (reducedMotionTimerId !== null) {
+          window.clearTimeout(reducedMotionTimerId);
+          reducedMotionTimerId = null;
+        }
         cancelAnimationFrame(frameId);
+        if (resizeRafId) cancelAnimationFrame(resizeRafId);
         window.clearTimeout(frameId);
         resizeObserver.disconnect();
         canvas.removeEventListener('pointerenter', onPointerEnter);
@@ -1661,9 +1760,13 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
         window.removeEventListener('resize', refreshCanvasRect);
         canvas.removeEventListener('webglcontextlost', onContextLost);
         canvas.removeEventListener('webglcontextrestored', onContextRestored);
+        scene.environment = null;
         envRT.dispose();
         pool.dispose();
         renderer.dispose();
+        if (canvas.parentNode === container) {
+          container.removeChild(canvas);
+        }
       };
     }, []);
 

@@ -16,15 +16,15 @@ export interface DicePokerComboGuideRow {
 }
 
 export const DICE_POKER_COMBO_GUIDE: readonly DicePokerComboGuideRow[] = [
-  { rank: 'five_of_a_kind', title: 'Покер (5 одинаковых)', example: '6·6·6·6·6', note: 'Победа ×3' },
-  { rank: 'four_of_a_kind', title: 'Каре (4 одинаковых)', example: '5·5·5·5·2', note: 'Победа ×2.5' },
-  { rank: 'full_house', title: 'Фулл-хаус (3 + 2)', example: '4·4·4·2·2', note: 'Победа ×2' },
-  { rank: 'six_high_straight', title: 'Большой стрит', example: '2·3·4·5·6', note: 'Победа ×2' },
-  { rank: 'five_high_straight', title: 'Малый стрит', example: '1·2·3·4·5', note: 'Победа ×2' },
-  { rank: 'three_of_a_kind', title: 'Тройка (Сет)', example: '3·3·3·6·1', note: 'Победа ×2' },
-  { rank: 'two_pairs', title: 'Две пары', example: '5·5·2·2·6', note: 'Победа ×2' },
-  { rank: 'one_pair', title: 'Пара', example: '4·4·6·3·1', note: 'Победа ×2' },
-  { rank: 'high_card', title: 'Старшая кость', example: '6·4·3·2·1', note: 'Победа ×2' },
+  { rank: 'five_of_a_kind', title: 'Покер (5 одинаковых)', example: '6·6·6·6·6', note: 'Победа ×2.4' },
+  { rank: 'four_of_a_kind', title: 'Каре (4 одинаковых)', example: '5·5·5·5·2', note: 'Победа ×2.1' },
+  { rank: 'full_house', title: 'Фулл-хаус (3 + 2)', example: '4·4·4·2·2', note: 'Победа ×1.85' },
+  { rank: 'six_high_straight', title: 'Большой стрит', example: '2·3·4·5·6', note: 'Победа ×1.85' },
+  { rank: 'five_high_straight', title: 'Малый стрит', example: '1·2·3·4·5', note: 'Победа ×1.85' },
+  { rank: 'three_of_a_kind', title: 'Тройка (Сет)', example: '3·3·3·6·1', note: 'Победа ×1.85' },
+  { rank: 'two_pairs', title: 'Две пары', example: '5·5·2·2·6', note: 'Победа ×1.85' },
+  { rank: 'one_pair', title: 'Пара', example: '4·4·6·3·1', note: 'Победа ×1.85' },
+  { rank: 'high_card', title: 'Старшая кость', example: '6·4·3·2·1', note: 'Победа ×1.85' },
 ];
 
 export function evaluateDicePokerHand(
@@ -181,16 +181,9 @@ export function chooseSnezhokDiceRerollIndices(
   playerFinalHand: DicePokerHandEvalDTO
 ): number[] {
   const myHand = evaluateDicePokerHand(dice);
-  const alreadyWinning = compareDicePokerHands(myHand, playerFinalHand) > 0;
-
+  // Never throw away a hand that is already beating the player's final hand
+  if (compareDicePokerHands(myHand, playerFinalHand) > 0) return [];
   if (myHand.rank === 'five_of_a_kind') return [];
-  if (myHand.rank === 'full_house' && alreadyWinning) return [];
-  if (
-    (myHand.rank === 'six_high_straight' || myHand.rank === 'five_high_straight') &&
-    alreadyWinning
-  ) {
-    return [];
-  }
 
   const allIdx = [0, 1, 2, 3, 4];
   const keepSet = new Set<number>();
@@ -198,9 +191,32 @@ export function chooseSnezhokDiceRerollIndices(
   if (
     myHand.rank === 'four_of_a_kind' ||
     myHand.rank === 'three_of_a_kind' ||
-    myHand.rank === 'two_pairs' ||
     myHand.rank === 'one_pair'
   ) {
+    myHand.scoring_indices.forEach((i) => keepSet.add(i));
+    return allIdx.filter((i) => !keepSet.has(i));
+  }
+
+  if (myHand.rank === 'two_pairs') {
+    // Against Full House / Quads / Poker, keeping only the higher pair gives a shot at Quads or higher Full House
+    if (playerFinalHand.rank_score >= 6) {
+      const counts = new Map<number, number[]>();
+      dice.forEach((v, idx) => {
+        const arr = counts.get(v) ?? [];
+        arr.push(idx);
+        counts.set(v, arr);
+      });
+      let bestPairVal = 0;
+      let bestPairIndices: number[] = [];
+      for (const [val, idxs] of counts.entries()) {
+        if (idxs.length === 2 && val > bestPairVal) {
+          bestPairVal = val;
+          bestPairIndices = idxs;
+        }
+      }
+      bestPairIndices.forEach((i) => keepSet.add(i));
+      return allIdx.filter((i) => !keepSet.has(i));
+    }
     myHand.scoring_indices.forEach((i) => keepSet.add(i));
     return allIdx.filter((i) => !keepSet.has(i));
   }
@@ -222,28 +238,29 @@ export function chooseSnezhokDiceRerollIndices(
   }
 
   if (myHand.rank === 'five_high_straight' || myHand.rank === 'six_high_straight') {
-    // Losing to a stronger hand -> keep the highest 2 dice or reroll all to chase pairs/triples
     const maxVal = Math.max(...dice);
     const keepIdx = dice.indexOf(maxVal as DicePokerDieValue);
     if (keepIdx >= 0) keepSet.add(keepIdx);
     return allIdx.filter((i) => !keepSet.has(i));
   }
 
-  // High card: check for 4-card straight draw (1-2-3-4, 2-3-4-5, or 3-4-5-6)
-  const windows: readonly number[][] = [
-    [2, 3, 4, 5],
-    [3, 4, 5, 6],
-    [1, 2, 3, 4],
-  ];
-  for (const win of windows) {
-    const matchedIdx: number[] = [];
-    for (const face of win) {
-      const idx = dice.findIndex((d, i) => d === face && !matchedIdx.includes(i));
-      if (idx !== -1) matchedIdx.push(idx);
-    }
-    if (matchedIdx.length === 4) {
-      matchedIdx.forEach((i) => keepSet.add(i));
-      return allIdx.filter((i) => !keepSet.has(i));
+  // High card: chase 4-card straight only if a straight can beat/tie the player's hand
+  if (playerFinalHand.rank_score <= 5) {
+    const windows: readonly number[][] = [
+      [2, 3, 4, 5],
+      [3, 4, 5, 6],
+      [1, 2, 3, 4],
+    ];
+    for (const win of windows) {
+      const matchedIdx: number[] = [];
+      for (const face of win) {
+        const idx = dice.findIndex((d, i) => d === face && !matchedIdx.includes(i));
+        if (idx !== -1) matchedIdx.push(idx);
+      }
+      if (matchedIdx.length === 4) {
+        matchedIdx.forEach((i) => keepSet.add(i));
+        return allIdx.filter((i) => !keepSet.has(i));
+      }
     }
   }
 
@@ -270,7 +287,7 @@ const SNEZHOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[
     'О-о-о, кости! Старая добрая забава всех трактиров Элдории. Ставь золотые и тряси стаканчик, хозяин!',
     'Пять костей, два броска и никакой магии… ну, кроме моего обаяния! Готов раскинуть партию в покер на костях?',
     'Деревянный лоток протёрт, кости тёплые от камина. Посмотрим, чей бросок сегодня звонче!',
-    'В костях всё просто: собери комбинацию старше моей — и забирай двойной куш. А за Покер я даже тройную выплачу… если сможешь, хи-хи!',
+    'В костях всё просто: собери комбинацию старше моей — и забирай выигрыш ×1.85. А за Каре и Покер я накину бонус до ×2.4… если сможешь, хи-хи!',
   ],
   roll1: [
     'Хм-м, любопытный бросок! Ну давай, думай, какие кости оставишь, а какие отправишь на переброс!',

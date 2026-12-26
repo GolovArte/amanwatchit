@@ -1,4 +1,5 @@
 import type { AppDatabase } from '../db/database.ts';
+import { purgeExpiredSessions } from '../services/authService.ts';
 import { grantDailyBonusToAllActiveUsers } from '../services/coinService.ts';
 import { grantInventoryPassiveBonusToAllActiveUsers } from '../services/shopService.ts';
 
@@ -6,11 +7,13 @@ const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Every 15 minutes (idempotent per UT
 
 /**
  * Starts a lightweight background worker that idempotently grants daily coins
- * and inventory passive bonuses to all active users once per calendar day.
+ * and inventory passive bonuses to all active users once per calendar day,
+ * and cleans up expired sessions.
  */
 export function startDailyBonusScheduler(db: AppDatabase): () => void {
   const runTick = () => {
     try {
+      purgeExpiredSessions(db);
       const result = grantDailyBonusToAllActiveUsers(db);
       if (result.grantedCount > 0) {
         console.log(

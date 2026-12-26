@@ -331,7 +331,13 @@ function getNewsPostRowById(
     .get(viewerUserId, viewerUserId, viewerUserId, viewerUserId, postId) as NewsPostRow | undefined;
 }
 
-function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): string[] {
+export const MAX_DAILY_NEWS_LIKE_REWARD_COINS = 30;
+
+function validateAndNormalizeImageUrls(
+  db: AppDatabase,
+  rawImages: unknown,
+  options?: { allowAtLeast?: number }
+): string[] {
   if (rawImages === undefined || rawImages === null) {
     return [];
   }
@@ -340,13 +346,15 @@ function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): str
   }
 
   const maxImages = getNewsSettings(db).max_images_per_post;
-  if (rawImages.length > maxImages) {
-    if (maxImages === 0) {
+  const effectiveMaxImages =
+    options?.allowAtLeast !== undefined ? Math.max(maxImages, options.allowAtLeast) : maxImages;
+  if (rawImages.length > effectiveMaxImages) {
+    if (effectiveMaxImages === 0) {
       throw new AppError(400, 'Прикрепление изображений к постам сейчас отключено администратором.');
     }
     throw new AppError(
       400,
-      `К одному посту можно прикрепить не более ${maxImages} изображений.`
+      `К одному посту можно прикрепить не более ${effectiveMaxImages} изображений.`
     );
   }
 
@@ -385,7 +393,8 @@ function validateAndNormalizeImageUrls(db: AppDatabase, rawImages: unknown): str
 
 function validatePostFields(
   db: AppDatabase,
-  input: { title?: unknown; body?: unknown; image_urls?: unknown }
+  input: { title?: unknown; body?: unknown; image_urls?: unknown },
+  options?: { allowAtLeastImages?: number }
 ): { title: string; body: string; imageUrls: string[] } {
   let title = '';
   if (input.title !== undefined && input.title !== null) {
@@ -409,7 +418,9 @@ function validatePostFields(
     }
   }
 
-  const imageUrls = validateAndNormalizeImageUrls(db, input.image_urls);
+  const imageUrls = validateAndNormalizeImageUrls(db, input.image_urls, {
+    allowAtLeast: options?.allowAtLeastImages,
+  });
 
   if (!body && imageUrls.length === 0) {
     throw new AppError(400, 'Добавьте текст новости или прикрепите хотя бы одну картинку.');
@@ -578,6 +589,9 @@ export function createNewsPost(
   if (!canUserPublishNews(actor)) {
     throw new AppError(403, 'Публиковать новости могут только администратор и избранные авторы.');
   }
+  if (actor.role !== 'admin' && !actor.news_post_terms_accepted) {
+    throw new AppError(403, 'Перед публикацией новости необходимо принять правила размещения публикаций.');
+  }
 
   const { title, body, imageUrls } = validatePostFields(db, input);
   const censoredImageUrls = validateCensoredImageUrls(input.censored_image_urls, imageUrls);
@@ -635,16 +649,28 @@ export function updateNewsPost(
     throw new AppError(403, 'Недостаточно прав для редактирования этой новости.');
   }
 
+  const existingImageUrls = parseImageUrlsJson(existing.image_urls_json);
   const nextTitleInput = input.title !== undefined ? input.title : existing.title;
   const nextBodyInput = input.body !== undefined ? input.body : existing.body;
   const nextImagesInput =
-    input.image_urls !== undefined ? input.image_urls : parseImageUrlsJson(existing.image_urls_json);
+    input.image_urls !== undefined ? input.image_urls : existingImageUrls;
 
-  const { title, body, imageUrls } = validatePostFields(db, {
-    title: nextTitleInput,
-    body: nextBodyInput,
-    image_urls: nextImagesInput,
-  });
+  // Do not block editing or pinning an existing post when max_images_per_post was lowered
+  const allowAtLeastImages =
+    input.image_urls === undefined ||
+    (Array.isArray(input.image_urls) && input.image_urls.length <= existingImageUrls.length)
+      ? existingImageUrls.length
+      : undefined;
+
+  const { title, body, imageUrls } = validatePostFields(
+    db,
+    {
+      title: nextTitleInput,
+      body: nextBodyInput,
+      image_urls: nextImagesInput,
+    },
+    { allowAtLeastImages }
+  );
 
   const rawExistingCensored = existing.censored_image_urls_json
     ? parseImageUrlsJson(existing.censored_image_urls_json)
@@ -664,18 +690,28 @@ export function updateNewsPost(
     nextPinned = input.is_pinned ? 1 : 0;
   }
 
-  db.prepare(
-    `UPDATE news_posts
-     SET title = ?, body = ?, image_urls_json = ?, censored_image_urls_json = ?, is_pinned = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    title,
-    body,
-    JSON.stringify(imageUrls),
-    JSON.stringify(censoredImageUrls),
-    nextPinned,
-    postId
-  );
+  const nextImageUrlsJson = JSON.stringify(imageUrls);
+  const nextCensoredJson = JSON.stringify(censoredImageUrls);
+  const existingCensoredJson = JSON.stringify(rawExistingCensored);
+  const contentChanged =
+    title !== existing.title ||
+    body !== existing.body ||
+    nextImageUrlsJson !== existing.image_urls_json ||
+    nextCensoredJson !== existingCensoredJson;
+
+  if (contentChanged) {
+    db.prepare(
+      `UPDATE news_posts
+       SET title = ?, body = ?, image_urls_json = ?, censored_image_urls_json = ?, is_pinned = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(title, body, nextImageUrlsJson, nextCensoredJson, nextPinned, postId);
+  } else {
+    db.prepare(
+      `UPDATE news_posts
+       SET is_pinned = ?
+       WHERE id = ?`
+    ).run(nextPinned, postId);
+  }
 
   const updated = getNewsPostRowById(db, postId, actor.id);
   if (!updated) {
@@ -752,22 +788,37 @@ export function toggleNewsPostLike(
           .get(postId, actor.id) as { ok: number } | undefined;
 
         if (!alreadyRewarded) {
-          db.prepare(
-            `INSERT INTO news_post_like_rewards (post_id, liker_user_id, author_id, coins_awarded)
-             VALUES (?, ?, ?, ?)`
-          ).run(postId, actor.id, postRow.author_id, settings.coins_per_like);
-
-          db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
-            settings.coins_per_like,
-            postRow.author_id
+          const todayEarnedRow = db
+            .prepare(
+              `SELECT COALESCE(SUM(amount), 0) AS earned_today
+               FROM coin_transactions
+               WHERE user_id = ? AND reason = 'news_like_reward' AND date(created_at) = date('now')`
+            )
+            .get(postRow.author_id) as { earned_today: number };
+          const remainingDailyAllowance = Math.max(
+            0,
+            MAX_DAILY_NEWS_LIKE_REWARD_COINS - (todayEarnedRow?.earned_today ?? 0)
           );
+          const grantAmount = Math.min(settings.coins_per_like, remainingDailyAllowance);
 
-          db.prepare(
-            `INSERT INTO coin_transactions (user_id, amount, reason, related_news_post_id)
-             VALUES (?, ?, 'news_like_reward', ?)`
-          ).run(postRow.author_id, settings.coins_per_like, postId);
+          if (grantAmount > 0) {
+            db.prepare(
+              `INSERT INTO news_post_like_rewards (post_id, liker_user_id, author_id, coins_awarded)
+               VALUES (?, ?, ?, ?)`
+            ).run(postId, actor.id, postRow.author_id, grantAmount);
 
-          coinsAwarded = settings.coins_per_like;
+            db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
+              grantAmount,
+              postRow.author_id
+            );
+
+            db.prepare(
+              `INSERT INTO coin_transactions (user_id, amount, reason, related_news_post_id)
+               VALUES (?, ?, 'news_like_reward', ?)`
+            ).run(postRow.author_id, grantAmount, postId);
+
+            coinsAwarded = grantAmount;
+          }
         }
       }
     }

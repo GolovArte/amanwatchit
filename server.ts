@@ -6,16 +6,25 @@ import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/app.ts';
 import {
   createDatabase,
-  ensureAdminChapter25Completed,
-  ensureAdminLevel7,
-  ensureAdminStarterLegendaryGrant,
+  runAdminHeroMigrations,
 } from './server/db/database.ts';
 import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
-import { scheduleStartupImageOptimization } from './server/services/imageStorageMigrationService.ts';
-import { resolveFallbackOpusPath } from './server/services/audioOptimizationService.ts';
-import { scheduleStartupAudioOptimization } from './server/services/audioStorageMigrationService.ts';
+import {
+  getImageStorageStats,
+  startImageOptimizationJob,
+  waitForImageOptimizationJob,
+} from './server/services/imageStorageMigrationService.ts';
+import {
+  checkFfmpegOpusAvailable,
+  resolveFallbackOpusPath,
+} from './server/services/audioOptimizationService.ts';
+import {
+  getAudioStorageStats,
+  startAudioOptimizationJob,
+  waitForAudioOptimizationJob,
+} from './server/services/audioStorageMigrationService.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
 function resolvePort(): number {
@@ -46,9 +55,7 @@ async function startServer() {
 
   // Seed or sync admin if ADMIN_USERNAME & ADMIN_PASSWORD are provided via env
   syncEnvAdmin(db);
-  ensureAdminChapter25Completed(db);
-  ensureAdminStarterLegendaryGrant(db);
-  ensureAdminLevel7(db);
+  runAdminHeroMigrations(db);
 
   // Retroactively credit previously written qualifying reviews (> 30 chars) once per (user, title)
   const backfill = backfillAllWatchedReviewRewards(db);
@@ -58,14 +65,44 @@ async function startServer() {
     );
   }
 
-  // Start idempotent daily bonus scheduler
+  // Start idempotent daily bonus scheduler (also periodically purges expired sessions)
   startDailyBonusScheduler(db);
 
-  // Schedule gentle background WebP conversion + VACUUM for any legacy images in SQLite
-  scheduleStartupImageOptimization(db);
+  // Run startup image WebP optimization and audio Opus optimization sequentially so VACUUM never overlaps
+  const startupOptimizeTimer = setTimeout(() => {
+    void (async () => {
+      if (!db.open) return;
+      try {
+        const imgStats = getImageStorageStats(db);
+        if (imgStats.pending_images > 0) {
+          console.log(
+            `[ImageOptimizer] Найдено ${imgStats.pending_images} неоптимизированных изображений — запускаем фоновую конвертацию в WebP...`
+          );
+          startImageOptimizationJob(db, { trigger: 'startup' });
+          await waitForImageOptimizationJob(db);
+        }
+      } catch (err) {
+        console.error('[ImageOptimizer] Ошибка запуска фоновой оптимизации:', err);
+      }
 
-  // Schedule gentle single-worker Opus conversion 6s after boot (staggered after image optimizer)
-  scheduleStartupAudioOptimization(db);
+      if (!db.open) return;
+      try {
+        const ffmpegReady = await checkFfmpegOpusAvailable();
+        if (!ffmpegReady || !db.open) return;
+        const audioStats = getAudioStorageStats(db);
+        if (audioStats.pending_files > 0) {
+          console.log(
+            `[AudioOptimizer] Найдено ${audioStats.pending_files} неоптимизированных аудиофайлов — запускаем щадящую фоновую конвертацию в Opus...`
+          );
+          startAudioOptimizationJob(db, { trigger: 'startup' });
+          await waitForAudioOptimizationJob(db);
+        }
+      } catch (err) {
+        console.error('[AudioOptimizer] Ошибка запуска фоновой оптимизации аудио:', err);
+      }
+    })();
+  }, 3000);
+  startupOptimizeTimer.unref();
 
   const realtimeHub = new RealtimeHub();
   const app = createApiApp(db, { realtimeHub });

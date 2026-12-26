@@ -172,7 +172,7 @@ import {
   formatDurationMinutesShort,
   type NpcConversationEntry,
 } from './idleRpgUiUtils';
-import { BattleArenaOverlay } from './overlays/BattleArenaOverlay';
+import { BattleArenaOverlay, IdleTickProgressFill } from './overlays/BattleArenaOverlay';
 import { WorldMapOverlay } from './overlays/WorldMapOverlay';
 import { NpcAndShopOverlay } from './overlays/NpcAndShopOverlay';
 import { QuestsJournalOverlay } from './overlays/QuestsJournalOverlay';
@@ -552,7 +552,21 @@ export function IdleRpgPage() {
   const wasInTavernRef = useRef<boolean>(false);
   const [latestCompletion, setLatestCompletion] = useState<QuestCompletionRewardDTO | null>(null);
   const [latestOutcome, setLatestOutcome] = useState<QuestCheckOutcomeDTO | null>(null);
-  const [tickProgress, setTickProgress] = useState<number>(0);
+  const tickProgressValueRef = useRef<number>(0);
+  const tickProgressListenersRef = useRef<Set<(pct: number) => void>>(new Set());
+  const subscribeTickProgress = useCallback((listener: (pct: number) => void) => {
+    tickProgressListenersRef.current.add(listener);
+    listener(tickProgressValueRef.current);
+    return () => {
+      tickProgressListenersRef.current.delete(listener);
+    };
+  }, []);
+  const emitTickProgress = useCallback((pct: number) => {
+    tickProgressValueRef.current = pct;
+    for (const listener of tickProgressListenersRef.current) {
+      listener(pct);
+    }
+  }, []);
   const [sfxMuted, setSfxMuted] = useState<boolean>(() => isRpgSfxMuted());
   const [walkAnimationsEnabled, setWalkAnimationsEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
@@ -1614,23 +1628,30 @@ export function IdleRpgPage() {
     }
   }, [state?.hero.is_sleeping, state?.hero.sleep_ends_at_ms, nowMs, tickMutation]);
 
-  // Live idle heartbeat: progress bar + automatic server tick every 6s while page is visible
+  const tickMutationRef = useRef(tickMutation);
+  tickMutationRef.current = tickMutation;
+
+  // Live idle heartbeat: progress bar (DOM ref subscription, zero page re-renders) + automatic server tick every 6s while page is visible
   const tickIntervalMs = state?.tick_interval_ms ?? 6000;
   useEffect(() => {
-    if (!state || !state.hero.character_created) return;
+    if (!state || !state.hero.character_created) {
+      emitTickProgress(0);
+      return;
+    }
     let elapsed = 0;
     const stepMs = 200;
+    emitTickProgress(0);
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
       }
       elapsed += stepMs;
-      setTickProgress(Math.min(100, Math.round((elapsed / tickIntervalMs) * 100)));
+      emitTickProgress(Math.min(100, Math.round((elapsed / tickIntervalMs) * 100)));
       if (elapsed >= tickIntervalMs) {
         elapsed = 0;
-        setTickProgress(0);
-        if (!tickMutation.isPending) {
-          tickMutation.mutate();
+        emitTickProgress(0);
+        if (!tickMutationRef.current.isPending) {
+          tickMutationRef.current.mutate();
         }
       }
     }, stepMs);
@@ -1640,6 +1661,7 @@ export function IdleRpgPage() {
     state?.hero.location_id,
     state?.hero.in_battle_arena,
     tickIntervalMs,
+    emitTickProgress,
   ]);
 
   const travelMutation = useMutation({
@@ -2142,8 +2164,21 @@ export function IdleRpgPage() {
   });
 
   const completeQuestSkirmishMutation = useMutation({
-    mutationFn: ({ questId, sessionToken }: { questId: string; sessionToken: string }) =>
-      api.completeIdleRpgQuestSkirmish(questId, sessionToken),
+    mutationFn: ({
+      questId,
+      sessionToken,
+      summary,
+    }: {
+      questId: string;
+      sessionToken: string;
+      summary: {
+        rounds_cleared: number;
+        enemies_defeated: number;
+        total_damage_dealt: number;
+        turns_played: number;
+        typing_attempts: number;
+      };
+    }) => api.completeIdleRpgQuestSkirmish(questId, sessionToken, summary),
     onSuccess: (next, { questId }) => {
       activeSkirmishSessionTokenRef.current = null;
       lastWonSkirmishQuestIdRef.current = questId;
@@ -2422,9 +2457,19 @@ export function IdleRpgPage() {
       );
     };
     syncSize();
-    const observer = new ResizeObserver(syncSize);
+    let rafId = 0;
+    const observer = new ResizeObserver(() => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncSize();
+      });
+    });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [state?.hero.character_created]);
 
   const recordBackdropNaturalSize = useCallback((url: string, width: number, height: number) => {
@@ -5287,14 +5332,14 @@ export function IdleRpgPage() {
             onConsumeItem={async (instanceId, targetNpcId) => {
               await useConsumableMutation.mutateAsync({ instanceId, targetNpcId });
             }}
-            onComplete={(outcome) => {
+            onComplete={(outcome, summary) => {
               if (outcome === 'victory' && skirmishConfig.tutorialQuestId) {
                 const questId = skirmishConfig.tutorialQuestId;
                 const sessionToken =
                   activeSkirmishSessionTokenRef.current?.questId === questId
                     ? activeSkirmishSessionTokenRef.current.token
                     : '';
-                completeQuestSkirmishMutation.mutate({ questId, sessionToken });
+                completeQuestSkirmishMutation.mutate({ questId, sessionToken, summary });
               }
             }}
             onExit={() => {
@@ -6385,9 +6430,9 @@ export function IdleRpgPage() {
                     Следующий ход
                   </span>
                   <div className="w-28 sm:w-36 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                    <div
+                    <IdleTickProgressFill
+                      subscribe={subscribeTickProgress}
                       className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#D4A853] to-[#FDE68A]"
-                      style={{ width: `${tickProgress}%` }}
                     />
                   </div>
                 </div>
@@ -7606,9 +7651,9 @@ export function IdleRpgPage() {
                 <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0B0B0E]/85 border border-[#D4A853]/35">
                   <span className="text-[10px] font-medium text-[#E5E0D6]">Ход</span>
                   <div className="w-24 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                    <div
+                    <IdleTickProgressFill
+                      subscribe={subscribeTickProgress}
                       className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#D4A853] to-[#FDE68A]"
-                      style={{ width: `${tickProgress}%` }}
                     />
                   </div>
                 </div>
@@ -7628,7 +7673,7 @@ export function IdleRpgPage() {
             companions={companions}
             activeCombat={activeCombat}
             stageEnemy={stageEnemy}
-            tickProgress={tickProgress}
+            subscribeTickProgress={subscribeTickProgress}
             heroCombatPose={heroCombatPose}
             enemyCombatPose={enemyCombatPose}
             heroPoseRef={heroPoseRef}

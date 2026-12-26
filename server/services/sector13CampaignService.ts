@@ -10,6 +10,12 @@ import {
   type Sector13TotemId,
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
+import {
+  getMiniGameAntiCheatRule,
+  validateDurationAndCaps,
+  validateRunCheckpointsProgression,
+  type SessionCheckpointRecord,
+} from './minigameAntiCheat.ts';
 
 interface CampaignRow {
   user_id: number;
@@ -35,6 +41,129 @@ const GATE_TO_UNLOCKED_TOTEM: Record<number, Sector13TotemId> = {
   7: 'shendu',
   8: 'shendu',
 };
+
+interface Sector13ServerGateSpec {
+  crystalTarget: number;
+  star2Score: number;
+  star3Score: number;
+  minVictoryDurationMs: number;
+  minVictoryScore: number;
+}
+
+const SECTOR13_GATE_SERVER_SPECS: Readonly<Record<number, Sector13ServerGateSpec>> = {
+  1: { crystalTarget: 12, star2Score: 7500, star3Score: 13000, minVictoryDurationMs: 8_000, minVictoryScore: 960 },
+  2: { crystalTarget: 15, star2Score: 9500, star3Score: 16000, minVictoryDurationMs: 9_500, minVictoryScore: 1200 },
+  3: { crystalTarget: 17, star2Score: 11500, star3Score: 19000, minVictoryDurationMs: 11_000, minVictoryScore: 1360 },
+  4: { crystalTarget: 19, star2Score: 13500, star3Score: 22000, minVictoryDurationMs: 12_500, minVictoryScore: 1520 },
+  5: { crystalTarget: 21, star2Score: 15500, star3Score: 25000, minVictoryDurationMs: 14_000, minVictoryScore: 1680 },
+  6: { crystalTarget: 22, star2Score: 17500, star3Score: 28000, minVictoryDurationMs: 15_500, minVictoryScore: 1760 },
+  7: { crystalTarget: 25, star2Score: 20000, star3Score: 32000, minVictoryDurationMs: 17_000, minVictoryScore: 2000 },
+  8: { crystalTarget: 28, star2Score: 24000, star3Score: 38000, minVictoryDurationMs: 18_500, minVictoryScore: 2240 },
+};
+
+interface VerifiedSector13Session {
+  serverElapsedMs: number;
+}
+
+function verifyAndConsumeSector13SessionInTx(
+  db: AppDatabase,
+  userId: number,
+  rawToken: unknown,
+  score: number,
+  nowMs: number
+): VerifiedSector13Session {
+  const sessionToken = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!sessionToken) {
+    throw new AppError(400, 'Отсутствует токен игровой сессии «Сектора 13». Начните забег заново.');
+  }
+
+  const session = db
+    .prepare(
+      `SELECT token, user_id, game_id, started_at_ms, completed_at, invalidated_at, final_score, sector13_progress_recorded_at
+       FROM minigame_sessions
+       WHERE token = ?`
+    )
+    .get(sessionToken) as
+    | {
+        token: string;
+        user_id: number;
+        game_id: string;
+        started_at_ms: number;
+        completed_at: string | null;
+        invalidated_at: string | null;
+        final_score: number | null;
+        sector13_progress_recorded_at: string | null;
+      }
+    | undefined;
+
+  if (!session || session.user_id !== userId || session.game_id !== 'sector13_match3') {
+    throw new AppError(400, 'Недействительная игровая сессия «Сектора 13». Начните забег заново.');
+  }
+
+  if (session.invalidated_at !== null) {
+    throw new AppError(409, 'Эта игровая сессия уже закрыта новой сессией. Начните забег заново.');
+  }
+
+  if (session.sector13_progress_recorded_at !== null) {
+    throw new AppError(409, 'Прогресс кампании для этой игровой сессии уже был засчитан.');
+  }
+
+  const rule = getMiniGameAntiCheatRule('sector13_match3');
+  const serverElapsedMs = Math.max(0, nowMs - Number(session.started_at_ms));
+
+  if (session.completed_at !== null) {
+    if (serverElapsedMs > rule.max_session_age_ms) {
+      throw new AppError(400, 'Игровая сессия устарела. Начните новый забег.');
+    }
+    if (session.final_score !== null && Number(session.final_score) !== score) {
+      throw new AppError(400, 'Счёт кампании не совпадает с подтверждённым результатом забега.');
+    }
+  } else {
+    const durationVerdict = validateDurationAndCaps({
+      rule,
+      score,
+      serverElapsedMs,
+      clientDurationMs: null,
+    });
+    if (!durationVerdict.ok) {
+      throw new AppError(400, durationVerdict.userMessage);
+    }
+
+    const checkpoints = db
+      .prepare(
+        `SELECT score, events_count, received_at_ms
+         FROM minigame_session_checkpoints
+         WHERE session_token = ?
+         ORDER BY received_at_ms ASC`
+      )
+      .all(sessionToken) as SessionCheckpointRecord[];
+
+    const checkpointsVerdict = validateRunCheckpointsProgression({
+      rule,
+      score,
+      sessionStartedAtMs: Number(session.started_at_ms),
+      nowMs,
+      checkpoints,
+    });
+    if (!checkpointsVerdict.ok) {
+      throw new AppError(400, checkpointsVerdict.userMessage);
+    }
+  }
+
+  const consumeRes = db
+    .prepare(
+      `UPDATE minigame_sessions
+       SET sector13_progress_recorded_at = datetime('now')
+       WHERE token = ? AND sector13_progress_recorded_at IS NULL AND invalidated_at IS NULL`
+    )
+    .run(sessionToken);
+
+  if (consumeRes.changes !== 1) {
+    throw new AppError(409, 'Прогресс кампании для этой игровой сессии уже был засчитан.');
+  }
+
+  return { serverElapsedMs };
+}
 
 function defaultGates(): Record<number, Sector13GateProgressDTO> {
   const out: Record<number, Sector13GateProgressDTO> = {};
@@ -249,6 +378,7 @@ export function recordSector13GateResult(
   db: AppDatabase,
   userId: number,
   payload: {
+    session_token?: unknown;
     gate_id?: unknown;
     victory?: unknown;
     stars?: unknown;
@@ -256,27 +386,58 @@ export function recordSector13GateResult(
   }
 ): Sector13CampaignStateDTO {
   const gateId = Number(payload.gate_id);
-  if (!Number.isInteger(gateId) || gateId < 1 || gateId > 8) {
+  const gateSpec = SECTOR13_GATE_SERVER_SPECS[gateId];
+  if (!Number.isInteger(gateId) || !gateSpec) {
     throw new AppError(400, 'Некорректный номер Врат Демона (допустимо 1–8).');
   }
   const victory = Boolean(payload.victory);
-  const rawStars = Number(payload.stars ?? 0);
-  if (!Number.isInteger(rawStars) || rawStars < 0 || rawStars > 3) {
-    throw new AppError(400, 'Количество звёзд должно быть от 0 до 3.');
-  }
   const score = Math.floor(Number(payload.score ?? 0));
-  if (!Number.isFinite(score) || score < 0 || score > 5_000_000) {
+  const rule = getMiniGameAntiCheatRule('sector13_match3');
+  if (!Number.isFinite(score) || score < 0 || score > rule.max_score_cap) {
     throw new AppError(400, 'Некорректное значение счёта.');
   }
 
-  return db.transaction(() => {
+  const nowMs = Date.now();
+
+  const tx = db.transaction(() => {
     const state = getSector13CampaignState(db, userId);
     if (gateId > state.unlocked_gate) {
       throw new AppError(403, 'Эти Врата Демона ещё запечатаны. Пройдите предыдущие врата.');
     }
 
+    const { serverElapsedMs } = verifyAndConsumeSector13SessionInTx(
+      db,
+      userId,
+      payload.session_token,
+      score,
+      nowMs
+    );
+
+    if (victory) {
+      if (serverElapsedMs < gateSpec.minVictoryDurationMs) {
+        throw new AppError(
+          400,
+          'Прохождение врат завершилось слишком быстро. Сыграйте полноценную партию.'
+        );
+      }
+      if (score < gateSpec.minVictoryScore) {
+        throw new AppError(
+          400,
+          'Недостаточный счёт для подтверждения победы на этих Вратах.'
+        );
+      }
+    }
+
+    // Stars are strictly derived server-side from verified score thresholds (never trusting client payload.stars)
+    const effectiveStars = victory
+      ? score >= gateSpec.star3Score
+        ? 3
+        : score >= gateSpec.star2Score
+          ? 2
+          : 1
+      : 0;
+
     const prevGate = state.gates[gateId];
-    const effectiveStars = victory ? Math.max(1, rawStars) : 0;
     state.gates[gateId] = {
       gate_id: gateId,
       completed: prevGate.completed || victory,
@@ -310,27 +471,59 @@ export function recordSector13GateResult(
     state.available_stars = Math.max(0, state.total_stars_earned - state.stars_spent);
 
     return saveState(db, userId, state);
-  })();
+  });
+
+  return tx.immediate();
 }
 
 export function recordSector13EndlessResult(
   db: AppDatabase,
   userId: number,
   payload: {
+    session_token?: unknown;
     wave?: unknown;
     score?: unknown;
   }
 ): Sector13CampaignStateDTO {
   const wave = Math.floor(Number(payload.wave ?? 0));
   const score = Math.floor(Number(payload.score ?? 0));
-  if (!Number.isFinite(wave) || wave < 1 || wave > 999) {
+  const rule = getMiniGameAntiCheatRule('sector13_match3');
+  if (!Number.isFinite(wave) || wave < 1 || wave > 200) {
     throw new AppError(400, 'Некорректный номер волны.');
   }
-  if (!Number.isFinite(score) || score < 0 || score > 5_000_000) {
+  if (!Number.isFinite(score) || score < 0 || score > rule.max_score_cap) {
     throw new AppError(400, 'Некорректное значение счёта.');
   }
 
-  return db.transaction(() => {
+  const nowMs = Date.now();
+
+  const tx = db.transaction(() => {
+    const { serverElapsedMs } = verifyAndConsumeSector13SessionInTx(
+      db,
+      userId,
+      payload.session_token,
+      score,
+      nowMs
+    );
+
+    if (wave > 1) {
+      const clearedWaves = wave - 1;
+      const minElapsedMs = clearedWaves * 6_000;
+      const minScore = clearedWaves * 1_000;
+      if (serverElapsedMs < minElapsedMs) {
+        throw new AppError(
+          400,
+          'Слишком быстрое прохождение волн Бесконечного разлома.'
+        );
+      }
+      if (score < minScore) {
+        throw new AppError(
+          400,
+          'Счёт не соответствует количеству пройденных волн.'
+        );
+      }
+    }
+
     const state = getSector13CampaignState(db, userId);
     state.endless_best_wave = Math.max(state.endless_best_wave, wave);
     state.endless_best_score = Math.max(state.endless_best_score, score);
@@ -344,7 +537,9 @@ export function recordSector13EndlessResult(
     state.available_stars = Math.max(0, state.total_stars_earned - state.stars_spent);
 
     return saveState(db, userId, state);
-  })();
+  });
+
+  return tx.immediate();
 }
 
 export function upgradeSector13Item(

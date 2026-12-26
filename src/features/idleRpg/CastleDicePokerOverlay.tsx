@@ -154,6 +154,16 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     isResolution: boolean;
   } | null>(null);
 
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pendingResultRef.current = null;
+      table3DRef.current?.cancelPendingPour();
+    };
+  }, []);
+
   const onSyncIdleStateRef = useRef(onSyncIdleState);
   useEffect(() => {
     onSyncIdleStateRef.current = onSyncIdleState;
@@ -286,6 +296,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
   const handleRollSettled = useCallback(() => {
     const pending = pendingResultRef.current;
     pendingResultRef.current = null;
+    if (!isMountedRef.current) return;
     setIsRolling(false);
 
     if (!pending) return;
@@ -330,6 +341,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
       try {
         const res = await api.startCastleDicePoker(betAmount);
+        if (!isMountedRef.current) return;
         pendingResultRef.current = {
           round: res.round,
           state: res.state,
@@ -346,6 +358,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
           fromManualCup,
         });
       } catch (err) {
+        if (!isMountedRef.current) return;
         pendingResultRef.current = null;
         table3DRef.current?.cancelPendingPour();
         setIsRolling(false);
@@ -369,6 +382,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
       try {
         const res = await api.rerollCastleDicePoker(selectedReroll);
+        if (!isMountedRef.current) return;
         pendingResultRef.current = {
           round: res.round,
           state: res.state,
@@ -383,6 +397,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
           fromManualCup,
         });
       } catch (err) {
+        if (!isMountedRef.current) return;
         pendingResultRef.current = null;
         table3DRef.current?.cancelPendingPour();
         setIsRolling(false);
@@ -533,7 +548,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
               Покер на костях со Снежком
             </h3>
             <span className="hidden lg:inline text-[11px] text-[#C8BEAA]/80">
-              3D-стол · 5 костей · 2 броска · Каре ×2.5 · Покер ×3
+              3D-стол · 5 костей · 2 броска · Победа ×1.85 · Каре ×2.1 · Покер ×2.4
             </span>
           </div>
           {round && round.rounds_played > 0 && (

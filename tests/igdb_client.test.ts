@@ -191,7 +191,17 @@ describe('IgdbClient — автоматическое получение и об
     expect(health.status).toBe(200);
     expect(health.body.igdb_configured).toBe(true);
 
-    const search = await request(app).get('/api/v1/metadata/igdb/search?q=Disco');
+    const unauthSearch = await request(app).get('/api/v1/metadata/igdb/search?q=Disco');
+    expect(unauthSearch.status).toBe(401);
+
+    const agent = request.agent(app);
+    const setupRes = await agent
+      .post('/api/v1/auth/setup-admin')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'igdb_admin', password: 'Password123!' });
+    expect(setupRes.status).toBe(201);
+
+    const search = await agent.get('/api/v1/metadata/igdb/search?q=Disco');
     expect(search.status).toBe(200);
     expect(search.body.results).toHaveLength(1);
     expect(search.body.results[0].name).toBe('Disco Elysium');

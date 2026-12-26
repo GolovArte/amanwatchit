@@ -1,5 +1,6 @@
 import React, {
   forwardRef,
+  memo,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -101,10 +102,9 @@ function easeOutCubic(t: number): number {
   return 1 - u * u * u;
 }
 
-export const RunicSlots3DMachine = forwardRef<
-  RunicSlots3DMachineHandle,
-  RunicSlots3DMachineProps
->(function RunicSlots3DMachine(props, ref) {
+export const RunicSlots3DMachine = memo(
+  forwardRef<RunicSlots3DMachineHandle, RunicSlots3DMachineProps>(
+    function RunicSlots3DMachine(props, ref) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglLost, setWebglLost] = useState(false);
 
@@ -164,8 +164,10 @@ export const RunicSlots3DMachine = forwardRef<
 
     // Mandatory studio reflections so brass, chrome, and ruby pop authentically
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    scene.environment = envRT.texture;
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 40);
@@ -620,7 +622,14 @@ export const RunicSlots3DMachine = forwardRef<
       needsRenderHint = true;
     };
     syncSize();
-    const resizeObserver = new ResizeObserver(syncSize);
+    let resizeRafId = 0;
+    const resizeObserver = new ResizeObserver(() => {
+      if (resizeRafId) return;
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (!disposed) syncSize();
+      });
+    });
     resizeObserver.observe(container);
 
     // Software WebGL GPU-sync pacing helper
@@ -1021,6 +1030,7 @@ export const RunicSlots3DMachine = forwardRef<
       apiRef.current = null;
       clearScheduledTimers();
       cancelAnimationFrame(frameId);
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
       canvas.removeEventListener('pointermove', onPointerMove);
@@ -1030,7 +1040,8 @@ export const RunicSlots3DMachine = forwardRef<
       canvas.removeEventListener('pointerleave', onPointerLeave);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
-      envTex.dispose();
+      scene.environment = null;
+      envRT.dispose();
       pool.disposeAll();
       renderer.dispose();
       if (canvas.parentNode === container) {
@@ -1052,4 +1063,5 @@ export const RunicSlots3DMachine = forwardRef<
       )}
     </div>
   );
-});
+  })
+);

@@ -634,6 +634,7 @@ interface RejectedRunOutcome {
   userMessage: string;
   elapsedMs: number;
   invalidateToken?: string;
+  softReject?: boolean;
 }
 
 interface AcceptedRunOutcome {
@@ -747,6 +748,7 @@ export function submitMiniGameRun(
     }
 
     const durationVerdict = validateDurationAndCaps({
+      gameId: meta.game_id,
       rule,
       score,
       serverElapsedMs,
@@ -760,6 +762,7 @@ export function submitMiniGameRun(
         userMessage: durationVerdict.userMessage,
         elapsedMs: serverElapsedMs,
         invalidateToken: sessionToken,
+        softReject: durationVerdict.softReject,
       };
     }
 
@@ -811,10 +814,11 @@ export function submitMiniGameRun(
     const consumeRes = db
       .prepare(
         `UPDATE minigame_sessions
-         SET completed_at = datetime('now')
+         SET completed_at = datetime('now'),
+             final_score = ?
          WHERE token = ? AND completed_at IS NULL AND invalidated_at IS NULL`
       )
-      .run(sessionToken);
+      .run(score, sessionToken);
 
     if (consumeRes.changes !== 1) {
       return {
@@ -904,16 +908,18 @@ export function submitMiniGameRun(
          WHERE token = ? AND completed_at IS NULL AND invalidated_at IS NULL`
       ).run(outcome.invalidateToken);
     }
-    recordMiniGameSecurityEvent(db, {
-      userId,
-      username,
-      gameId: meta.game_id,
-      score,
-      elapsedMs: outcome.elapsedMs,
-      reason: outcome.reason,
-      ip: clientIp,
-      nowMs,
-    });
+    if (!outcome.softReject) {
+      recordMiniGameSecurityEvent(db, {
+        userId,
+        username,
+        gameId: meta.game_id,
+        score,
+        elapsedMs: outcome.elapsedMs,
+        reason: outcome.reason,
+        ip: clientIp,
+        nowMs,
+      });
+    }
     throw new AppError(outcome.statusCode, outcome.userMessage);
   }
 

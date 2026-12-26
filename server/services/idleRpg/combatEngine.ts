@@ -36,6 +36,7 @@ import {
   buildCompanionList,
   addRpgItemToInventory,
   applyLevelUps,
+  syncFatigueZeroQuestProgressInTx,
 } from './core.ts';
 
 function upsertCombatEffect(
@@ -444,14 +445,14 @@ function resolveCombatTick(
         name: 'Второе дыхание',
         type: 'buff',
         target: 'hero',
-        description: `+25% защ, +${hotAmt} HP/тик, +4 уст.`,
+        description: `+25% защ, +${hotAmt} HP/тик, −4 уст.`,
         remaining_ticks: 2,
         defense_pct: 25,
         hot_heal: hotAmt,
       });
       fatigueRestored += 4;
       triggeredPositive = true;
-      enemyActionDesc = `${heroName} уклонился (0 урона → бафф «Второе дыхание», +4 уст.)`;
+      enemyActionDesc = `${heroName} уклонился (0 урона → бафф «Второе дыхание», −4 уст.)`;
     } else {
       nextHeroEffects = upsertCombatEffect(nextHeroEffects, {
         id: 'counter_stance',
@@ -645,6 +646,7 @@ export function settleIdleTicksInTx(
         JSON.stringify(wokenLogs),
         hero.user_id
       );
+      syncFatigueZeroQuestProgressInTx(db, hero.user_id, sleepWorld, 0);
       const updatedHero = db
         .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
         .get(hero.user_id) as HeroRow;
@@ -684,7 +686,7 @@ export function settleIdleTicksInTx(
   let fatigue =
     hero.fatigue === null || hero.fatigue === undefined
       ? 0
-      : clampNumber(hero.fatigue, 0, computed.stats.maxFatigue);
+      : Math.max(0, Math.round(hero.fatigue));
 
   const elapsedMs = Math.max(0, nowMs - hero.last_tick_at_ms);
   const rawTicks = Math.floor(elapsedMs / IDLE_RPG_TICK_INTERVAL_MS);
@@ -1051,6 +1053,10 @@ export function settleIdleTicksInTx(
     locationArenaId,
     hero.user_id
   );
+
+  if (fatigue <= 0) {
+    syncFatigueZeroQuestProgressInTx(db, hero.user_id, world, fatigue);
+  }
 
   const updatedHero = db
     .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')

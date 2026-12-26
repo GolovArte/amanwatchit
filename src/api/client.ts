@@ -133,6 +133,104 @@ export interface SetupStatusResponse {
 
 const API_BASE = '/api/v1';
 
+const UNAUTHORIZED_IGNORED_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/register-premium',
+  '/auth/setup-admin',
+  '/auth/logout',
+]);
+
+type UnauthorizedHandler = () => void;
+const unauthorizedHandlers = new Set<UnauthorizedHandler>();
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandlers.add(handler);
+  return () => {
+    unauthorizedHandlers.delete(handler);
+  };
+}
+
+function notifyUnauthorized(path: string): void {
+  if (UNAUTHORIZED_IGNORED_PATHS.has(path)) {
+    return;
+  }
+  for (const handler of unauthorizedHandlers) {
+    try {
+      handler();
+    } catch {
+      // Never let a listener exception break ApiError propagation
+    }
+  }
+}
+
+async function parseApiResponse<T>(
+  response: Response,
+  path: string,
+  fallbackErrorPrefix: string
+): Promise<T> {
+  const contentType = response.headers.get('content-type') ?? '';
+  let parsed: unknown = null;
+  if (contentType.includes('application/json')) {
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      notifyUnauthorized(path);
+    }
+    if (response.status === 429) {
+      throw new ApiError(
+        429,
+        'Слишком много запросов к серверу (Rate exceeded). Подождите 10–15 секунд и повторите.'
+      );
+    }
+    const detail =
+      parsed &&
+      typeof parsed === 'object' &&
+      'detail' in parsed &&
+      typeof (parsed as { detail?: unknown }).detail === 'string'
+        ? (parsed as { detail: string }).detail
+        : `${fallbackErrorPrefix} (HTTP ${response.status}).`;
+    throw new ApiError(response.status, detail);
+  }
+
+  return parsed as T;
+}
+
+async function uploadBinary<T>(
+  path: string,
+  file: File,
+  options: {
+    extraHeaders?: Record<string, string>;
+    networkErrorMessage: string;
+    fallbackErrorPrefix: string;
+  }
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...options.extraHeaders,
+      },
+      body: file,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(0, options.networkErrorMessage);
+  }
+
+  return parseApiResponse<T>(response, path, options.fallbackErrorPrefix);
+}
+
 async function requestJson<T>(
   path: string,
   options: {
@@ -167,34 +265,7 @@ async function requestJson<T>(
     throw new ApiError(0, 'Не удалось подключиться к серверу. Проверьте соединение и повторите попытку.');
   }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  let parsed: unknown = null;
-  if (contentType.includes('application/json')) {
-    try {
-      parsed = await response.json();
-    } catch {
-      parsed = null;
-    }
-  }
-
-  if (!response.ok) {
-    if (response.status === 429) {
-      throw new ApiError(
-        429,
-        'Слишком много запросов к серверу (Rate exceeded). Подождите 10–15 секунд и повторите.'
-      );
-    }
-    const detail =
-      parsed &&
-      typeof parsed === 'object' &&
-      'detail' in parsed &&
-      typeof (parsed as { detail?: unknown }).detail === 'string'
-        ? (parsed as { detail: string }).detail
-        : `Ошибка запроса (HTTP ${response.status}).`;
-    throw new ApiError(response.status, detail);
-  }
-
-  return parsed as T;
+  return parseApiResponse<T>(response, path, 'Ошибка запроса');
 }
 
 export const api = {
@@ -843,11 +914,13 @@ export const api = {
     onChange: (settings: SiteAppearanceSettingsDTO) => void
   ): () => void {
     let active = true;
+    let lastSyncedAt = 0;
 
     const sync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
       }
+      lastSyncedAt = Date.now();
       api
         .getSiteAppearanceSettings()
         .then((settings) => {
@@ -858,12 +931,26 @@ export const api = {
         });
     };
 
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (lastSyncedAt === 0 || Date.now() - lastSyncedAt >= 15_000) {
+          sync();
+        }
+      }
+    };
+
     sync();
     const intervalId = window.setInterval(sync, 120_000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
       active = false;
       window.clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   },
 
@@ -928,6 +1015,7 @@ export const api = {
   },
 
   recordSector13GateResult(payload: {
+    session_token: string;
     gate_id: number;
     victory: boolean;
     stars: number;
@@ -940,6 +1028,7 @@ export const api = {
   },
 
   recordSector13EndlessResult(payload: {
+    session_token: string;
     wave: number;
     score: number;
   }): Promise<Sector13CampaignStateDTO> {
@@ -1222,45 +1311,11 @@ export const api = {
     );
   },
 
-  async uploadAdminShopImage(file: File): Promise<ShopImageUploadResponseDTO> {
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/admin/shop/images`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: file,
-        credentials: 'include',
-      });
-    } catch {
-      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
-    }
-
-    const contentType = response.headers.get('content-type') ?? '';
-    let parsed: unknown = null;
-    if (contentType.includes('application/json')) {
-      try {
-        parsed = await response.json();
-      } catch {
-        parsed = null;
-      }
-    }
-
-    if (!response.ok) {
-      const detail =
-        parsed &&
-        typeof parsed === 'object' &&
-        'detail' in parsed &&
-        typeof (parsed as { detail?: unknown }).detail === 'string'
-          ? (parsed as { detail: string }).detail
-          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
-      throw new ApiError(response.status, detail);
-    }
-
-    return parsed as ShopImageUploadResponseDTO;
+  uploadAdminShopImage(file: File): Promise<ShopImageUploadResponseDTO> {
+    return uploadBinary<ShopImageUploadResponseDTO>('/admin/shop/images', file, {
+      networkErrorMessage: 'Не удалось загрузить изображение. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки изображения',
+    });
   },
 
   listShopCraftRecipes(): Promise<ShopCraftRecipeDTO[]> {
@@ -1412,45 +1467,11 @@ export const api = {
     });
   },
 
-  async uploadDenImage(file: File): Promise<DenCustomImageUploadResponseDTO> {
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/den/images`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: file,
-        credentials: 'include',
-      });
-    } catch {
-      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
-    }
-
-    const contentType = response.headers.get('content-type') ?? '';
-    let parsed: unknown = null;
-    if (contentType.includes('application/json')) {
-      try {
-        parsed = await response.json();
-      } catch {
-        parsed = null;
-      }
-    }
-
-    if (!response.ok) {
-      const detail =
-        parsed &&
-        typeof parsed === 'object' &&
-        'detail' in parsed &&
-        typeof (parsed as { detail?: unknown }).detail === 'string'
-          ? (parsed as { detail: string }).detail
-          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
-      throw new ApiError(response.status, detail);
-    }
-
-    return parsed as DenCustomImageUploadResponseDTO;
+  uploadDenImage(file: File): Promise<DenCustomImageUploadResponseDTO> {
+    return uploadBinary<DenCustomImageUploadResponseDTO>('/den/images', file, {
+      networkErrorMessage: 'Не удалось загрузить изображение. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки изображения',
+    });
   },
 
   getAdminDenSettings(): Promise<DenSettingsDTO> {
@@ -1715,10 +1736,20 @@ export const api = {
     });
   },
 
-  completeIdleRpgQuestSkirmish(quest_id: string, session_token: string): Promise<IdleRpgStateDTO> {
+  completeIdleRpgQuestSkirmish(
+    quest_id: string,
+    session_token: string,
+    summary: {
+      rounds_cleared: number;
+      enemies_defeated: number;
+      total_damage_dealt: number;
+      turns_played: number;
+      typing_attempts: number;
+    }
+  ): Promise<IdleRpgStateDTO> {
     return requestJson<IdleRpgStateDTO>('/idle-rpg/quests/skirmish-complete', {
       method: 'POST',
-      body: { quest_id, session_token },
+      body: { quest_id, session_token, summary },
     });
   },
 
@@ -1969,45 +2000,11 @@ export const api = {
     );
   },
 
-  async uploadNewsImage(file: File): Promise<NewsImageUploadResponseDTO> {
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/news/images`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: file,
-        credentials: 'include',
-      });
-    } catch {
-      throw new ApiError(0, 'Не удалось загрузить изображение. Проверьте соединение.');
-    }
-
-    const contentType = response.headers.get('content-type') ?? '';
-    let parsed: unknown = null;
-    if (contentType.includes('application/json')) {
-      try {
-        parsed = await response.json();
-      } catch {
-        parsed = null;
-      }
-    }
-
-    if (!response.ok) {
-      const detail =
-        parsed &&
-        typeof parsed === 'object' &&
-        'detail' in parsed &&
-        typeof (parsed as { detail?: unknown }).detail === 'string'
-          ? (parsed as { detail: string }).detail
-          : `Ошибка загрузки изображения (HTTP ${response.status}).`;
-      throw new ApiError(response.status, detail);
-    }
-
-    return parsed as NewsImageUploadResponseDTO;
+  uploadNewsImage(file: File): Promise<NewsImageUploadResponseDTO> {
+    return uploadBinary<NewsImageUploadResponseDTO>('/news/images', file, {
+      networkErrorMessage: 'Не удалось загрузить изображение. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки изображения',
+    });
   },
 
   uploadNewsImageFromUrl(url: string): Promise<NewsImageUploadResponseDTO> {
@@ -2017,46 +2014,14 @@ export const api = {
     });
   },
 
-  async uploadIdleRpgAudio(file: File): Promise<EldoriaAudioUploadResponseDTO> {
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/admin/idle-rpg/audio`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Audio-Filename': encodeURIComponent(file.name || 'track'),
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: file,
-        credentials: 'include',
-      });
-    } catch {
-      throw new ApiError(0, 'Не удалось загрузить аудиофайл. Проверьте соединение.');
-    }
-
-    const contentType = response.headers.get('content-type') ?? '';
-    let parsed: unknown = null;
-    if (contentType.includes('application/json')) {
-      try {
-        parsed = await response.json();
-      } catch {
-        parsed = null;
-      }
-    }
-
-    if (!response.ok) {
-      const detail =
-        parsed &&
-        typeof parsed === 'object' &&
-        'detail' in parsed &&
-        typeof (parsed as { detail?: unknown }).detail === 'string'
-          ? (parsed as { detail: string }).detail
-          : `Ошибка загрузки аудио (HTTP ${response.status}).`;
-      throw new ApiError(response.status, detail);
-    }
-
-    return parsed as EldoriaAudioUploadResponseDTO;
+  uploadIdleRpgAudio(file: File): Promise<EldoriaAudioUploadResponseDTO> {
+    return uploadBinary<EldoriaAudioUploadResponseDTO>('/admin/idle-rpg/audio', file, {
+      extraHeaders: {
+        'X-Audio-Filename': encodeURIComponent(file.name || 'track'),
+      },
+      networkErrorMessage: 'Не удалось загрузить аудиофайл. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки аудио',
+    });
   },
 
   getAdminImageStorageStats(): Promise<ImageStorageStatsDTO> {

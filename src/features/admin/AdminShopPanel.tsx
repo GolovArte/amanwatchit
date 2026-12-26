@@ -1344,7 +1344,7 @@ function GrantShopItemModal({
   onGrant: (payload: { itemId: string; user_id: number; quantity: number }) => void;
 }) {
   const { notify } = useToast();
-  const backdropClose = useBackdropClose(onCancel, !isPending);
+  const backdropClose = useBackdropClose(onCancel, isPending);
 
   const activeUsers = useMemo(
     () =>
@@ -1645,6 +1645,12 @@ export function AdminShopPanel() {
     queryClient.invalidateQueries({ queryKey: ['admin-shop-items'] });
     queryClient.invalidateQueries({ queryKey: ['shop-items'] });
     queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-inventory-users'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-user-inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-craft-recipes'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-shop-craft-recipes'] });
+    queryClient.invalidateQueries({ queryKey: ['minigame-cosmetics'] });
+    queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
     queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
     queryClient.invalidateQueries({ queryKey: ['den-state'] });

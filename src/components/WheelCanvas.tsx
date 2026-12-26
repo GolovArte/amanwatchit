@@ -354,6 +354,9 @@ export function WheelCanvas({
   const [activeLocalSpin, setActiveLocalSpin] = useState<SpinStepResultDTO | null>(null);
   const [modalSpin, setModalSpin] = useState<SpinStepResultDTO | null>(null);
   const [activePointerTitle, setActivePointerTitle] = useState<string>('');
+  const pointerTitleElRef = useRef<HTMLParagraphElement | null>(null);
+  const activePointerTitleRef = useRef<string>('');
+  const isSpinningRef = useRef<boolean>(false);
   const [isSoundMuted, setIsSoundMuted] = useState<boolean>(() => readWheelSoundMuted());
   const isSoundMutedRef = useRef<boolean>(isSoundMuted);
 
@@ -538,7 +541,17 @@ export function WheelCanvas({
         (s) => pointerLocalAngle >= s.start_angle && pointerLocalAngle < s.end_angle
       );
       if (underPointer) {
-        setActivePointerTitle(underPointer.title_name);
+        const nextTitle = underPointer.title_name;
+        if (nextTitle !== activePointerTitleRef.current) {
+          activePointerTitleRef.current = nextTitle;
+          if (pointerTitleElRef.current) {
+            pointerTitleElRef.current.textContent = nextTitle;
+            pointerTitleElRef.current.title = nextTitle;
+          }
+          if (!isSpinningRef.current) {
+            setActivePointerTitle(nextTitle);
+          }
+        }
       }
     },
     [normalizedSectors, effectiveSpin, isOutcomeRevealed]
@@ -554,6 +567,7 @@ export function WheelCanvas({
 
   useEffect(() => {
     return () => {
+      isSpinningRef.current = false;
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
       }
@@ -629,6 +643,7 @@ export function WheelCanvas({
 
       const finishSpin = () => {
         animFrameRef.current = null;
+        isSpinningRef.current = false;
         setPointerDeflection(0);
         rotationRef.current = finalLandRotation;
         if (spinTelemetryRef?.current) {
@@ -644,6 +659,7 @@ export function WheelCanvas({
         setIsAnimating(false);
         onAnimationStateChange?.(false);
         drawWheel(finalLandRotation);
+        setActivePointerTitle(activePointerTitleRef.current);
         if (isFinalSpinResult(result)) {
           playWheelVictorySound(isSoundMutedRef.current);
         } else {
@@ -664,6 +680,7 @@ export function WheelCanvas({
         spinTelemetryRef.current.rotationDeg = startRotation;
       }
 
+      isSpinningRef.current = true;
       setIsAnimating(true);
       onAnimationStateChange?.(true);
       setPointerDeflection(0);
@@ -877,14 +894,13 @@ export function WheelCanvas({
     <div className="w-full min-w-0 flex flex-col items-center">
       {/* Live pointer indicator */}
       <div className={`mb-3 h-6 w-full ${maxWidthClassName} min-w-0 flex items-center justify-center px-2`}>
-        {activePointerTitle && (
-          <p
-            title={activePointerTitle}
-            className="w-full text-center text-xs font-medium text-[#F5F3EE] truncate"
-          >
-            {activePointerTitle}
-          </p>
-        )}
+        <p
+          ref={pointerTitleElRef}
+          title={activePointerTitle || undefined}
+          className="w-full text-center text-xs font-medium text-[#F5F3EE] truncate"
+        >
+          {activePointerTitle}
+        </p>
       </div>
 
       {/* Wheel frame + 12 o'clock brass pointer */}

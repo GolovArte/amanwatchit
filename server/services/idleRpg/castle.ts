@@ -35,7 +35,7 @@ import type {
   RunicSlotOutcome,
   RunicSlotSymbolId,
 } from '../../../src/types/idleRpg.ts';
-import { requireNotSleeping } from './settings.ts';
+import { requireCharacterCreated, requireNotSleeping } from './settings.ts';
 import {
   type HeroRow,
   parseLog,
@@ -88,7 +88,7 @@ interface ServerBlackjackSession {
   cardSeq: number;
 }
 
-const castleBlackjackSessions = new Map<number, ServerBlackjackSession>();
+const CASTLE_BLACKJACK_RESHUFFLE_THRESHOLD = 130;
 
 function buildShuffledBlackjackShoe(decks = 6, startSeq = 1): {
   cards: BlackjackCardDTO[];
@@ -113,32 +113,80 @@ function buildShuffledBlackjackShoe(decks = 6, startSeq = 1): {
   return { cards, nextSeq: seq };
 }
 
-function getOrCreateBlackjackSession(userId: number): ServerBlackjackSession {
-  let session = castleBlackjackSessions.get(userId);
-  if (!session) {
-    const built = buildShuffledBlackjackShoe(6, 1);
-    session = {
-      shoe: built.cards,
-      handId: null,
-      status: 'idle',
-      bet: 0,
-      playerCards: [],
-      dealerCards: [],
-      outcome: null,
-      payout: 0,
-      netDelta: 0,
-      handsPlayed: 0,
-      handsWon: 0,
-      netSessionGold: 0,
-      cardSeq: built.nextSeq,
-    };
-    castleBlackjackSessions.set(userId, session);
+function createFreshBlackjackSession(): ServerBlackjackSession {
+  const built = buildShuffledBlackjackShoe(6, 1);
+  return {
+    shoe: built.cards,
+    handId: null,
+    status: 'idle',
+    bet: 0,
+    playerCards: [],
+    dealerCards: [],
+    outcome: null,
+    payout: 0,
+    netDelta: 0,
+    handsPlayed: 0,
+    handsWon: 0,
+    netSessionGold: 0,
+    cardSeq: built.nextSeq,
+  };
+}
+
+function loadBlackjackSessionInTx(db: AppDatabase, userId: number): ServerBlackjackSession {
+  const row = db
+    .prepare(
+      `SELECT state_json FROM idle_rpg_castle_sessions WHERE user_id = ? AND game_type = 'blackjack'`
+    )
+    .get(userId) as { state_json: string } | undefined;
+
+  if (row?.state_json) {
+    try {
+      const parsed = JSON.parse(row.state_json) as Partial<ServerBlackjackSession>;
+      if (parsed && Array.isArray(parsed.shoe)) {
+        const builtFallback = parsed.shoe.length === 0 ? buildShuffledBlackjackShoe(6, 1) : null;
+        return {
+          shoe: builtFallback ? builtFallback.cards : parsed.shoe,
+          handId: typeof parsed.handId === 'string' ? parsed.handId : null,
+          status:
+            parsed.status === 'player_turn' || parsed.status === 'resolved' ? parsed.status : 'idle',
+          bet: Number.isFinite(parsed.bet) ? Math.max(0, Math.floor(parsed.bet!)) : 0,
+          playerCards: Array.isArray(parsed.playerCards) ? parsed.playerCards : [],
+          dealerCards: Array.isArray(parsed.dealerCards) ? parsed.dealerCards : [],
+          outcome: parsed.outcome ?? null,
+          payout: Number.isFinite(parsed.payout) ? Math.max(0, Math.floor(parsed.payout!)) : 0,
+          netDelta: Number.isFinite(parsed.netDelta) ? Math.floor(parsed.netDelta!) : 0,
+          handsPlayed: Number.isFinite(parsed.handsPlayed) ? Math.max(0, Math.floor(parsed.handsPlayed!)) : 0,
+          handsWon: Number.isFinite(parsed.handsWon) ? Math.max(0, Math.floor(parsed.handsWon!)) : 0,
+          netSessionGold: Number.isFinite(parsed.netSessionGold) ? Math.floor(parsed.netSessionGold!) : 0,
+          cardSeq: Number.isFinite(parsed.cardSeq)
+            ? Math.max(1, Math.floor(parsed.cardSeq!))
+            : builtFallback?.nextSeq ?? 1,
+        };
+      }
+    } catch {
+      // Fallback to fresh session if persisted JSON is malformed
+    }
   }
-  return session;
+  return createFreshBlackjackSession();
+}
+
+function saveBlackjackSessionInTx(
+  db: AppDatabase,
+  userId: number,
+  session: ServerBlackjackSession,
+  nowMs: number
+): void {
+  db.prepare(
+    `INSERT INTO idle_rpg_castle_sessions (user_id, game_type, state_json, updated_at)
+     VALUES (?, 'blackjack', ?, ?)
+     ON CONFLICT(user_id, game_type) DO UPDATE SET
+       state_json = excluded.state_json,
+       updated_at = excluded.updated_at`
+  ).run(userId, JSON.stringify(session), Math.floor(nowMs));
 }
 
 function drawShoeCard(session: ServerBlackjackSession): BlackjackCardDTO {
-  if (session.shoe.length < 30) {
+  if (session.shoe.length < CASTLE_BLACKJACK_RESHUFFLE_THRESHOLD) {
     const rebuilt = buildShuffledBlackjackShoe(6, session.cardSeq);
     session.shoe = rebuilt.cards;
     session.cardSeq = rebuilt.nextSeq;
@@ -304,7 +352,7 @@ export function getCastleBlackjackState(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
-    const session = getOrCreateBlackjackSession(userId);
+    const session = loadBlackjackSessionInTx(db, userId);
     return {
       hand: toBlackjackHandDto(session, hero.gold),
       state: buildStateDto(db, hero, nowMs, null),
@@ -335,6 +383,7 @@ export function dealCastleBlackjackHand(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
@@ -344,7 +393,7 @@ export function dealCastleBlackjackHand(
       throw new AppError(400, 'Завершите бой, прежде чем садиться за карточный стол.');
     }
 
-    const session = getOrCreateBlackjackSession(userId);
+    const session = loadBlackjackSessionInTx(db, userId);
     if (session.status === 'player_turn') {
       throw new AppError(400, 'Сначала завершите текущую раздачу.');
     }
@@ -379,6 +428,8 @@ export function dealCastleBlackjackHand(
       updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
     }
 
+    saveBlackjackSessionInTx(db, userId, session, nowMs);
+
     return {
       hand: toBlackjackHandDto(session, updatedHero.gold),
       state: buildStateDto(db, updatedHero, nowMs, null),
@@ -402,13 +453,14 @@ export function actCastleBlackjackHand(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Карточный стол доступен только в вашем замке.');
     }
 
-    const session = getOrCreateBlackjackSession(userId);
+    const session = loadBlackjackSessionInTx(db, userId);
     if (session.status !== 'player_turn') {
       throw new AppError(400, 'Сейчас нет активной раздачи — сделайте ставку.');
     }
@@ -445,6 +497,8 @@ export function actCastleBlackjackHand(
       updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
     }
 
+    saveBlackjackSessionInTx(db, userId, session, nowMs);
+
     return {
       hand: toBlackjackHandDto(session, updatedHero.gold),
       state: buildStateDto(db, updatedHero, nowMs, null),
@@ -474,32 +528,55 @@ interface ServerSlotsSession {
   spinsWon: number;
   biggestWin: number;
   netSessionGold: number;
+  updatedAtMs: number;
 }
 
+const CASTLE_SLOTS_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+const CASTLE_SLOTS_CACHE_MAX_ENTRIES = 500;
 const castleSlotsSessions = new Map<number, ServerSlotsSession>();
 
 const RUNIC_SLOT_TOTAL_WEIGHT = RUNIC_SLOT_SYMBOLS.reduce((sum, s) => sum + s.weight, 0);
 
-function getOrCreateSlotsSession(userId: number): ServerSlotsSession {
-  let session = castleSlotsSessions.get(userId);
-  if (!session) {
-    session = {
-      spinId: null,
-      reels: ['sword', 'chest', 'potion'],
-      bet: 0,
-      outcome: null,
-      comboLabel: null,
-      multiplier: 0,
-      payout: 0,
-      netDelta: 0,
-      spinsPlayed: 0,
-      spinsWon: 0,
-      biggestWin: 0,
-      netSessionGold: 0,
-    };
-    castleSlotsSessions.set(userId, session);
+function createDefaultSlotsSession(nowMs: number): ServerSlotsSession {
+  return {
+    spinId: null,
+    reels: ['sword', 'chest', 'potion'],
+    bet: 0,
+    outcome: null,
+    comboLabel: null,
+    multiplier: 0,
+    payout: 0,
+    netDelta: 0,
+    spinsPlayed: 0,
+    spinsWon: 0,
+    biggestWin: 0,
+    netSessionGold: 0,
+    updatedAtMs: nowMs,
+  };
+}
+
+function pruneSlotsSessionCache(nowMs: number): void {
+  for (const [uid, entry] of castleSlotsSessions.entries()) {
+    if (nowMs - entry.updatedAtMs > CASTLE_SLOTS_CACHE_TTL_MS) {
+      castleSlotsSessions.delete(uid);
+    }
   }
-  return session;
+  while (castleSlotsSessions.size > CASTLE_SLOTS_CACHE_MAX_ENTRIES) {
+    const oldestKey = castleSlotsSessions.keys().next().value;
+    if (oldestKey === undefined) break;
+    castleSlotsSessions.delete(oldestKey);
+  }
+}
+
+function getSlotsSessionSnapshot(userId: number, nowMs: number): ServerSlotsSession {
+  const existing = castleSlotsSessions.get(userId);
+  if (existing && nowMs - existing.updatedAtMs <= CASTLE_SLOTS_CACHE_TTL_MS) {
+    return {
+      ...existing,
+      reels: [...existing.reels] as [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId],
+    };
+  }
+  return createDefaultSlotsSession(nowMs);
 }
 
 function rollRunicSlotSymbol(): RunicSlotSymbolId {
@@ -599,10 +676,11 @@ export function getCastleSlotsState(
   userId: number,
   nowMs = Date.now()
 ): CastleSlotsResponseDTO {
+  pruneSlotsSessionCache(nowMs);
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
-    const session = getOrCreateSlotsSession(userId);
+    const session = getSlotsSessionSnapshot(userId, nowMs);
     return {
       spin: toSlotsSpinDto(session),
       state: buildStateDto(db, hero, nowMs, null),
@@ -629,9 +707,12 @@ export function spinCastleSlots(
     );
   }
 
+  let committedSession: ServerSlotsSession | null = null;
+
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
@@ -641,7 +722,8 @@ export function spinCastleSlots(
       throw new AppError(400, 'Недостаточно золота для этой ставки.');
     }
 
-    const session = getOrCreateSlotsSession(userId);
+    // Clone snapshot so RAM cache is never mutated if SQLite transaction rolls back
+    const nextSession = getSlotsSessionSnapshot(userId, nowMs);
     const reels: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId] = [
       rollRunicSlotSymbol(),
       rollRunicSlotSymbol(),
@@ -652,22 +734,23 @@ export function spinCastleSlots(
     const netDelta = payout - parsedBet;
     const nextGold = Math.max(0, hero.gold + netDelta);
 
-    session.spinId = `slot_${nowMs}_${crypto.randomInt(1000, 9999)}`;
-    session.reels = reels;
-    session.bet = parsedBet;
-    session.outcome = evalResult.outcome;
-    session.comboLabel = evalResult.comboLabel;
-    session.multiplier = evalResult.multiplier;
-    session.payout = payout;
-    session.netDelta = netDelta;
-    session.spinsPlayed += 1;
+    nextSession.spinId = `slot_${nowMs}_${crypto.randomInt(1000, 9999)}`;
+    nextSession.reels = reels;
+    nextSession.bet = parsedBet;
+    nextSession.outcome = evalResult.outcome;
+    nextSession.comboLabel = evalResult.comboLabel;
+    nextSession.multiplier = evalResult.multiplier;
+    nextSession.payout = payout;
+    nextSession.netDelta = netDelta;
+    nextSession.spinsPlayed += 1;
     if (payout > 0) {
-      session.spinsWon += 1;
+      nextSession.spinsWon += 1;
     }
-    if (payout > session.biggestWin) {
-      session.biggestWin = payout;
+    if (payout > nextSession.biggestWin) {
+      nextSession.biggestWin = payout;
     }
-    session.netSessionGold += netDelta;
+    nextSession.netSessionGold += netDelta;
+    nextSession.updatedAtMs = nowMs;
 
     let nextLogsJson = hero.log_json;
     if (evalResult.outcome === 'jackpot') {
@@ -699,13 +782,20 @@ export function spinCastleSlots(
       updated_at: new Date(nowMs).toISOString(),
     };
 
+    committedSession = nextSession;
     return {
-      spin: toSlotsSpinDto(session),
+      spin: toSlotsSpinDto(nextSession),
       state: buildStateDto(db, updatedHero, nowMs, null),
     };
   });
 
-  return tx.immediate();
+  const result = tx.immediate();
+  if (committedSession) {
+    castleSlotsSessions.delete(userId);
+    castleSlotsSessions.set(userId, committedSession);
+    pruneSlotsSessionCache(nowMs);
+  }
+  return result;
 }
 
 // ============================================================================
@@ -732,30 +822,86 @@ interface ServerDicePokerSession {
   netSessionGold: number;
 }
 
-const castleDicePokerSessions = new Map<number, ServerDicePokerSession>();
+function createFreshDicePokerSession(): ServerDicePokerSession {
+  return {
+    roundId: null,
+    phase: 'idle',
+    bet: 0,
+    playerDice: [],
+    snezhokDice: [],
+    playerRerolledIndices: [],
+    snezhokRerolledIndices: [],
+    outcome: null,
+    multiplier: 0,
+    payout: 0,
+    netDelta: 0,
+    roundsPlayed: 0,
+    roundsWon: 0,
+    netSessionGold: 0,
+  };
+}
 
-function getOrCreateDicePokerSession(userId: number): ServerDicePokerSession {
-  let session = castleDicePokerSessions.get(userId);
-  if (!session) {
-    session = {
-      roundId: null,
-      phase: 'idle',
-      bet: 0,
-      playerDice: [],
-      snezhokDice: [],
-      playerRerolledIndices: [],
-      snezhokRerolledIndices: [],
-      outcome: null,
-      multiplier: 0,
-      payout: 0,
-      netDelta: 0,
-      roundsPlayed: 0,
-      roundsWon: 0,
-      netSessionGold: 0,
-    };
-    castleDicePokerSessions.set(userId, session);
+function loadDicePokerSessionInTx(db: AppDatabase, userId: number): ServerDicePokerSession {
+  const row = db
+    .prepare(
+      `SELECT state_json FROM idle_rpg_castle_sessions WHERE user_id = ? AND game_type = 'dice_poker'`
+    )
+    .get(userId) as { state_json: string } | undefined;
+
+  if (row?.state_json) {
+    try {
+      const parsed = JSON.parse(row.state_json) as Partial<ServerDicePokerSession>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          roundId: typeof parsed.roundId === 'string' ? parsed.roundId : null,
+          phase:
+            parsed.phase === 'player_reroll' || parsed.phase === 'resolved'
+              ? parsed.phase
+              : 'idle',
+          bet: Number.isFinite(parsed.bet) ? Math.max(0, Math.floor(parsed.bet!)) : 0,
+          playerDice: Array.isArray(parsed.playerDice) ? parsed.playerDice : [],
+          snezhokDice: Array.isArray(parsed.snezhokDice) ? parsed.snezhokDice : [],
+          playerRerolledIndices: Array.isArray(parsed.playerRerolledIndices)
+            ? parsed.playerRerolledIndices
+            : [],
+          snezhokRerolledIndices: Array.isArray(parsed.snezhokRerolledIndices)
+            ? parsed.snezhokRerolledIndices
+            : [],
+          outcome: parsed.outcome ?? null,
+          multiplier: Number.isFinite(parsed.multiplier) ? Number(parsed.multiplier) : 0,
+          payout: Number.isFinite(parsed.payout) ? Math.max(0, Math.floor(parsed.payout!)) : 0,
+          netDelta: Number.isFinite(parsed.netDelta) ? Math.floor(parsed.netDelta!) : 0,
+          roundsPlayed: Number.isFinite(parsed.roundsPlayed)
+            ? Math.max(0, Math.floor(parsed.roundsPlayed!))
+            : 0,
+          roundsWon: Number.isFinite(parsed.roundsWon)
+            ? Math.max(0, Math.floor(parsed.roundsWon!))
+            : 0,
+          netSessionGold: Number.isFinite(parsed.netSessionGold)
+            ? Math.floor(parsed.netSessionGold!)
+            : 0,
+        };
+      }
+    } catch {
+      // Fallback to fresh session
+    }
   }
-  return session;
+  return createFreshDicePokerSession();
+}
+
+function saveDicePokerSessionInTx(
+  db: AppDatabase,
+  userId: number,
+  session: ServerDicePokerSession,
+  nowMs: number
+): void {
+  db.prepare(
+    `INSERT INTO idle_rpg_castle_sessions (user_id, game_type, state_json, updated_at)
+     VALUES (?, 'dice_poker', ?, ?)
+     ON CONFLICT(user_id, game_type) DO UPDATE SET
+       state_json = excluded.state_json,
+       updated_at = excluded.updated_at`
+  ).run(userId, JSON.stringify(session), Math.floor(nowMs));
 }
 
 function rollSingleDie(): DicePokerDieValue {
@@ -805,7 +951,7 @@ export function getCastleDicePokerState(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
-    const session = getOrCreateDicePokerSession(userId);
+    const session = loadDicePokerSessionInTx(db, userId);
     return {
       round: toDicePokerRoundDto(session),
       state: buildStateDto(db, hero, nowMs, null),
@@ -835,13 +981,14 @@ export function startCastleDicePokerRound(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Сыграть в Покер на костях со Снежком можно только в вашем замке.');
     }
 
-    const session = getOrCreateDicePokerSession(userId);
+    const session = loadDicePokerSessionInTx(db, userId);
     if (session.phase === 'player_reroll') {
       throw new AppError(400, 'Сначала завершите текущий раунд — сделайте второй бросок или оставьте кости.');
     }
@@ -871,6 +1018,8 @@ export function startCastleDicePokerRound(
     session.multiplier = 0;
     session.payout = 0;
     session.netDelta = -parsedBet;
+
+    saveDicePokerSessionInTx(db, userId, session, nowMs);
 
     return {
       round: toDicePokerRoundDto(session),
@@ -903,13 +1052,14 @@ export function rerollCastleDicePokerRound(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Стол для Покера на костях доступен только в вашем замке.');
     }
 
-    const session = getOrCreateDicePokerSession(userId);
+    const session = loadDicePokerSessionInTx(db, userId);
     if (session.phase !== 'player_reroll' || session.playerDice.length !== 5 || session.snezhokDice.length !== 5) {
       throw new AppError(400, 'Нет активного раунда — сначала сделайте ставку и первый бросок.');
     }
@@ -933,13 +1083,13 @@ export function rerollCastleDicePokerRound(
     if (cmp > 0) {
       if (playerFinalHand.rank === 'five_of_a_kind') {
         outcome = 'poker_win';
-        multiplier = 3;
+        multiplier = 2.4;
       } else if (playerFinalHand.rank === 'four_of_a_kind') {
         outcome = 'quads_win';
-        multiplier = 2.5;
+        multiplier = 2.1;
       } else {
         outcome = 'win';
-        multiplier = 2;
+        multiplier = 1.85;
       }
     } else if (cmp === 0) {
       outcome = 'draw';
@@ -982,6 +1132,8 @@ export function rerollCastleDicePokerRound(
        WHERE user_id = ?`
     ).run(nextGold, nextLogsJson, userId);
 
+    saveDicePokerSessionInTx(db, userId, session, nowMs);
+
     const updatedHero: HeroRow = {
       ...hero,
       gold: nextGold,
@@ -1016,6 +1168,7 @@ export function startCastleRoomConstruction(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {

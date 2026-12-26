@@ -122,6 +122,14 @@ interface ActiveCritCutsceneState {
   onFinish: () => void;
 }
 
+export interface SkirmishCompletionSummary {
+  rounds_cleared: number;
+  enemies_defeated: number;
+  total_damage_dealt: number;
+  turns_played: number;
+  typing_attempts: number;
+}
+
 interface SkirmishArenaOverlayProps {
   config: SkirmishConfig;
   hero: IdleRpgHeroDTO;
@@ -131,7 +139,7 @@ interface SkirmishArenaOverlayProps {
   /** Admin-only flag for internal testing controls (never enabled for regular players). */
   isAdmin?: boolean;
   onConsumeItem?: (instanceId: string, targetNpcId?: string | null) => Promise<void> | void;
-  onComplete?: (outcome: 'victory' | 'defeat') => void;
+  onComplete?: (outcome: 'victory' | 'defeat', summary: SkirmishCompletionSummary) => void;
   onExit: () => void;
 }
 
@@ -362,6 +370,7 @@ export function SkirmishArenaOverlay({
   const pendingPlayersRef = useRef<SkirmishUnit[]>([]);
   const skipTutorialOnReplayRef = useRef(false);
   const completionReportedRef = useRef(false);
+  const turnsPlayedRef = useRef(0);
   const battlefieldRef = useRef<HTMLDivElement | null>(null);
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
   const typingInputRef = useRef<HTMLInputElement | null>(null);
@@ -569,6 +578,7 @@ export function SkirmishArenaOverlay({
       const unit = currentUnits.find((u) => u.uid === uid && u.hp > 0);
       if (!unit) return;
 
+      turnsPlayedRef.current += 1;
       setTurnCursor(cursor);
       setTypingState(null);
       setLungeUid(null);
@@ -814,6 +824,7 @@ export function SkirmishArenaOverlay({
     const initialBag = buildSkirmishConsumableBag(inventory, activeConfig.mode);
     pendingPlayersRef.current = initialPlayers;
     completionReportedRef.current = false;
+    turnsPlayedRef.current = 0;
     setConsumableBag(initialBag);
     setStats(INITIAL_STATS);
     setFinalOutcome(null);
@@ -843,9 +854,15 @@ export function SkirmishArenaOverlay({
   useEffect(() => {
     if (phase === 'SUMMARY' && finalOutcome && !completionReportedRef.current) {
       completionReportedRef.current = true;
-      onComplete?.(finalOutcome);
+      onComplete?.(finalOutcome, {
+        rounds_cleared: stats.roundsCleared,
+        enemies_defeated: stats.enemiesDefeated,
+        total_damage_dealt: stats.damageDealt,
+        turns_played: Math.max(turnsPlayedRef.current, stats.roundsCleared),
+        typing_attempts: stats.typingSuccesses + stats.typingFailures,
+      });
     }
-  }, [finalOutcome, onComplete, phase]);
+  }, [finalOutcome, onComplete, phase, stats]);
 
   const advanceAfterAction = useCallback(
     (nextUnits: SkirmishUnit[], currentOrder: string[], currentCursor: number) => {
@@ -1184,11 +1201,11 @@ export function SkirmishArenaOverlay({
             ? `Дезориентация! Введите усложнённую фразу для «${skill.name}» (время -25%).`
             : `Введите английское слово для «${skill.name}» без ошибок (раскладка EN или RU учитывается автоматически).`
       );
-      window.setTimeout(() => {
+      scheduleTimeout(() => {
         typingInputRef.current?.focus();
       }, 20);
     },
-    [lastPromptText]
+    [lastPromptText, scheduleTimeout]
   );
 
   const executeSkipTurn = useCallback(
@@ -1900,7 +1917,9 @@ export function SkirmishArenaOverlay({
     setHitUids([]);
     setPopups([]);
 
-    const defeatedNow = units.filter((u) => u.side === 'enemy' && u.hp > 0).length;
+    const livingWaveEnemies = units.filter((u) => u.side === 'enemy' && u.hp > 0);
+    const defeatedNow = livingWaveEnemies.length;
+    const remainingEnemyHp = livingWaveEnemies.reduce((sum, u) => sum + u.hp, 0);
     const nextUnits = units.map((u) => {
       if (u.side === 'enemy') {
         return { ...u, hp: 0 };
@@ -1914,11 +1933,13 @@ export function SkirmishArenaOverlay({
           u.side === 'player' && idx === 0 ? { ...u, hp: Math.max(1, u.hp) } : u
         );
 
+    turnsPlayedRef.current = Math.max(turnsPlayedRef.current + 1, roundNumber);
     setUnits(finalizedUnits);
-    if (defeatedNow > 0) {
+    if (defeatedNow > 0 || remainingEnemyHp > 0) {
       setStats((prev) => ({
         ...prev,
         enemiesDefeated: prev.enemiesDefeated + defeatedNow,
+        damageDealt: prev.damageDealt + remainingEnemyHp,
       }));
     }
     advanceAfterAction(finalizedUnits, turnOrderUids, turnCursor);
@@ -2014,16 +2035,24 @@ export function SkirmishArenaOverlay({
 
   useEffect(() => {
     if (!isActionMenuVisible) return;
-    const handleResize = () => recomputeFlyoutPlacement();
+    let rafId = 0;
+    const handleResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        recomputeFlyoutPlacement();
+      });
+    };
     window.addEventListener('resize', handleResize);
     const observer =
       typeof ResizeObserver !== 'undefined' && battlefieldRef.current
-        ? new ResizeObserver(() => recomputeFlyoutPlacement())
+        ? new ResizeObserver(handleResize)
         : null;
     if (observer && battlefieldRef.current) {
       observer.observe(battlefieldRef.current);
     }
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
       observer?.disconnect();
     };

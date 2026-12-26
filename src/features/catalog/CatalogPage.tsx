@@ -110,7 +110,7 @@ export function CatalogPage() {
 
   useBodyScrollLock(Boolean(selectedDetailItemId !== null || activeBetItem || watchedModalItem));
   useModalBackNavigation(selectedDetailItemId !== null, closeDetailModal);
-  useModalBackNavigation(Boolean(activeBetItem && !isLuckySpinLocked), closeBetModal);
+  useModalBackNavigation(Boolean(activeBetItem), closeBetModal, { locked: isLuckySpinLocked });
   useModalBackNavigation(Boolean(watchedModalItem), () => setWatchedModalItem(null));
 
   const catalogQuery = useQuery({

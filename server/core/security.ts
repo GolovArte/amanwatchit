@@ -58,8 +58,15 @@ function isRequestHttps(req?: Request): boolean {
   return false;
 }
 
+function isTestEnvironment(): boolean {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    (process.env.VITEST === 'true' && process.env.NODE_ENV !== 'production')
+  );
+}
+
 function shouldUseSecureCookie(req?: Request): boolean {
-  if (process.env.NODE_ENV === 'test') {
+  if (isTestEnvironment()) {
     return false;
   }
   const envFlag = process.env.COOKIE_SECURE?.trim().toLowerCase();
@@ -108,18 +115,35 @@ export function clearSessionCookie(res: Response, req?: Request): void {
   );
 }
 
-function isAllowedHostUrl(rawUrl: string, req: Request): boolean {
+export function isAllowedOriginUrl(rawUrl: string, req: Request): boolean {
   try {
     const parsed = new URL(rawUrl);
-    const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
-    const host = forwardedHost || req.headers.host;
-    if (host && parsed.host === host) {
-      return true;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
     }
+
+    if (process.env.NODE_ENV !== 'production') {
+      if (parsed.origin === 'http://localhost:3000' || parsed.origin === 'http://127.0.0.1:3000') {
+        return true;
+      }
+    }
+
     const appUrl = process.env.APP_URL;
     if (appUrl) {
-      const parsedAppUrl = new URL(appUrl);
-      if (parsed.host === parsedAppUrl.host) {
+      try {
+        const parsedAppUrl = new URL(appUrl);
+        if (parsed.origin === parsedAppUrl.origin) {
+          return true;
+        }
+      } catch {
+        // ignore invalid APP_URL
+      }
+    }
+
+    const host = req.headers.host?.trim();
+    if (host && parsed.host === host) {
+      const expectedProtocol = req.secure || req.protocol === 'https' ? 'https:' : 'http:';
+      if (parsed.protocol === expectedProtocol) {
         return true;
       }
     }
@@ -130,27 +154,33 @@ function isAllowedHostUrl(rawUrl: string, req: Request): boolean {
 }
 
 /**
- * Verify CSRF safety for state-changing cookie-authenticated requests:
- * accepts requests carrying X-Requested-With header or matching same-host Origin/Referer.
+ * Verify CSRF safety for state-changing requests:
+ * - Always validates Origin (and Referer) when present, even if X-Requested-With is set.
+ * - Rejects cookie-authenticated state-changing requests that omit both Origin and Referer
+ *   (except in NODE_ENV === 'test').
  */
 export function verifyCsrfProtection(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
     return true;
   }
-  const requestedWith = req.headers['x-requested-with'];
-  if (typeof requestedWith === 'string' && requestedWith.length > 0) {
-    return true;
-  }
+
   const origin = req.headers.origin;
   if (origin) {
-    return isAllowedHostUrl(origin, req);
+    return isAllowedOriginUrl(origin, req);
   }
+
   const referer = req.headers.referer;
   if (referer) {
-    return isAllowedHostUrl(referer, req);
+    return isAllowedOriginUrl(referer, req);
   }
-  // Non-browser clients / supertest without Origin or Referer header
+
+  const hasSessionCookie = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
+  if (hasSessionCookie) {
+    return isTestEnvironment();
+  }
+
+  // Non-browser unauthenticated requests without Origin/Referer (e.g. login/register tools)
   return true;
 }
 
@@ -162,15 +192,27 @@ export interface RateLimiterOptions {
 
 const MAX_RATE_LIMIT_BUCKETS = 2000;
 
+function pruneExpiredBuckets<T extends { resetAt: number }>(
+  buckets: Map<string, T>,
+  now: number
+): void {
+  for (const [k, v] of buckets.entries()) {
+    if (v.resetAt <= now) {
+      buckets.delete(k);
+    }
+  }
+}
+
 /**
  * Lightweight bounded in-memory sliding-window rate limiter per client IP.
+ * Prunes expired buckets before falling back to FIFO eviction.
  */
 export function createRateLimiter(options: RateLimiterOptions) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
   const message = options.message ?? 'Слишком много запросов. Пожалуйста, подождите немного.';
 
   return (req: Request, res: Response, next: NextFunction) => {
-    if (process.env.NODE_ENV === 'test') {
+    if (isTestEnvironment()) {
       next();
       return;
     }
@@ -180,6 +222,9 @@ export function createRateLimiter(options: RateLimiterOptions) {
     const existing = buckets.get(key);
 
     if (!existing || existing.resetAt <= now) {
+      if (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        pruneExpiredBuckets(buckets, now);
+      }
       if (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
         const oldestKey = buckets.keys().next().value;
         if (oldestKey !== undefined) {
@@ -200,5 +245,70 @@ export function createRateLimiter(options: RateLimiterOptions) {
     }
 
     next();
+  };
+}
+
+export interface LoginFailureGuard {
+  checkLocked(username: string): { locked: boolean; retryAfterSec: number };
+  recordFailure(username: string): void;
+  reset(username: string): void;
+}
+
+export function createLoginFailureGuard(options: {
+  windowMs: number;
+  maxFailures: number;
+}): LoginFailureGuard {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+
+  const normalizeKey = (username: string): string => username.trim().toLowerCase().slice(0, 64);
+
+  return {
+    checkLocked(username: string) {
+      if (isTestEnvironment()) {
+        return { locked: false, retryAfterSec: 0 };
+      }
+      const key = normalizeKey(username);
+      if (!key) return { locked: false, retryAfterSec: 0 };
+      const now = Date.now();
+      const entry = buckets.get(key);
+      if (!entry || entry.resetAt <= now) {
+        if (entry) buckets.delete(key);
+        return { locked: false, retryAfterSec: 0 };
+      }
+      if (entry.count >= options.maxFailures) {
+        return {
+          locked: true,
+          retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+        };
+      }
+      return { locked: false, retryAfterSec: 0 };
+    },
+    recordFailure(username: string) {
+      if (isTestEnvironment()) return;
+      const key = normalizeKey(username);
+      if (!key) return;
+      const now = Date.now();
+      const entry = buckets.get(key);
+      if (!entry || entry.resetAt <= now) {
+        if (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+          pruneExpiredBuckets(buckets, now);
+        }
+        if (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+          const oldestKey = buckets.keys().next().value;
+          if (oldestKey !== undefined) {
+            buckets.delete(oldestKey);
+          }
+        }
+        buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+        return;
+      }
+      entry.count += 1;
+    },
+    reset(username: string) {
+      const key = normalizeKey(username);
+      if (key) {
+        buckets.delete(key);
+      }
+    },
   };
 }

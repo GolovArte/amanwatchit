@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import dns from 'dns/promises';
+import http from 'http';
+import https from 'https';
 import net from 'net';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
@@ -79,6 +81,104 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false;
 }
 
+function parseIpv6Hextets(raw: string): number[] | null {
+  const ip = raw.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!ip || ip.includes('%') || net.isIP(ip) !== 6) {
+    return null;
+  }
+
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegmentList = (segment: string): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(':');
+    const result: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (!token) return null;
+      if (token.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const ipv4Int = ipv4ToInt(token);
+        if (ipv4Int === null) return null;
+        result.push((ipv4Int >>> 16) & 0xffff, ipv4Int & 0xffff);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        result.push(parseInt(token, 16));
+      }
+    }
+    return result;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const hextets = parseSegmentList(doubleColonParts[0]);
+    return hextets && hextets.length === 8 ? hextets : null;
+  }
+
+  const left = parseSegmentList(doubleColonParts[0]);
+  const right = parseSegmentList(doubleColonParts[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateOrReservedIpv6(ip: string): boolean {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return true;
+
+  // ::/128 (unspecified), ::1/128 (loopback), ::/96 (IPv4-compatible deprecated, e.g. ::127.0.0.1)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return true;
+  }
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return true;
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return true;
+  }
+  // 64:ff9b:1::/48 (NAT64 local-use prefix)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) {
+    return true;
+  }
+  // 100::/64 (discard-only)
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) {
+    return true;
+  }
+  // 2001::/23 (IETF protocol assignments, including Teredo 2001::/32 & benchmarking)
+  if (h[0] === 0x2001 && (h[1] & 0xfe00) === 0x0000) {
+    return true;
+  }
+  // 2001:db8::/32 (documentation)
+  if (h[0] === 0x2001 && h[1] === 0x0db8) {
+    return true;
+  }
+  // 2002::/16 (6to4)
+  if (h[0] === 0x2002) {
+    return true;
+  }
+  // fc00::/7 (unique local)
+  if ((h[0] & 0xfe00) === 0xfc00) {
+    return true;
+  }
+  // fe80::/10 (link-local)
+  if ((h[0] & 0xffc0) === 0xfe80) {
+    return true;
+  }
+  // fec0::/10 (deprecated site-local)
+  if ((h[0] & 0xffc0) === 0xfec0) {
+    return true;
+  }
+  // ff00::/8 (multicast)
+  if ((h[0] & 0xff00) === 0xff00) {
+    return true;
+  }
+
+  return false;
+}
+
 export function isPrivateOrReservedIp(rawIp: string): boolean {
   const ip = rawIp.trim().replace(/^\[|\]$/g, '').toLowerCase();
   const ipType = net.isIP(ip);
@@ -86,36 +186,57 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
     return isPrivateOrReservedIpv4(ip);
   }
   if (ipType === 6) {
-    if (ip === '::' || ip === '::1') return true;
-    // IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1 or ::ffff:7f00:1
-    if (ip.startsWith('::ffff:')) {
-      const tail = ip.slice('::ffff:'.length);
-      if (net.isIP(tail) === 4) {
-        return isPrivateOrReservedIpv4(tail);
-      }
-      const hexParts = tail.split(':');
-      if (hexParts.length === 2) {
-        const hi = parseInt(hexParts[0], 16);
-        const lo = parseInt(hexParts[1], 16);
-        if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-          const ipv4 = `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
-          return isPrivateOrReservedIpv4(ipv4);
-        }
-      }
-      return true;
-    }
-    const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
-    if (Number.isNaN(firstHextet)) return true;
-    // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast, fec0::/10 site-local
-    if ((firstHextet & 0xfe00) === 0xfc00) return true;
-    if ((firstHextet & 0xffc0) === 0xfe80) return true;
-    if ((firstHextet & 0xffc0) === 0xfec0) return true;
-    if ((firstHextet & 0xff00) === 0xff00) return true;
-    // 2001:db8::/32 documentation
-    if (ip.startsWith('2001:db8:')) return true;
-    return false;
+    return isPrivateOrReservedIpv6(ip);
   }
   return true;
+}
+
+interface ResolvedRemoteTarget {
+  url: URL;
+  address: string;
+  family: 4 | 6;
+}
+
+async function resolveSafeRemoteImageTarget(rawUrl: string): Promise<ResolvedRemoteTarget> {
+  const parsed = await assertSafeRemoteImageUrl(rawUrl, { skipDnsLookup: true });
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const ipType = net.isIP(host);
+  if (ipType === 4 || ipType === 6) {
+    return {
+      url: parsed,
+      address: host,
+      family: ipType,
+    };
+  }
+
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new AppError(400, 'Не удалось определить адрес сервера для указанной ссылки на изображение.');
+  }
+
+  if (records.length === 0) {
+    throw new AppError(400, 'Не удалось определить адрес сервера для указанной ссылки на изображение.');
+  }
+
+  for (const record of records) {
+    if (isPrivateOrReservedIp(record.address)) {
+      throw new AppError(400, 'Загрузка изображений с приватных и внутренних адресов запрещена.');
+    }
+  }
+
+  const chosen = records[0];
+  const family = net.isIP(chosen.address);
+  if (family !== 4 && family !== 6) {
+    throw new AppError(400, 'Не удалось определить корректный IP-адрес сервера.');
+  }
+
+  return {
+    url: parsed,
+    address: chosen.address,
+    family,
+  };
 }
 
 /**
@@ -252,111 +373,179 @@ export function detectRasterImageContentType(buffer: Buffer): AllowedRasterMimeT
   return null;
 }
 
-async function readResponseWithSizeLimit(response: Response, maxBytes: number): Promise<Buffer> {
+interface PinnedFetchResponse {
+  statusCode: number;
+  location: string | null;
+  contentType: string | null;
+  data: Buffer;
+}
+
+function requestWithPinnedIp(
+  target: ResolvedRemoteTarget,
+  maxBytes: number,
+  timeoutMs: number
+): Promise<PinnedFetchResponse> {
   const maxMbLabel = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
-  const declaredLen = response.headers.get('content-length');
-  if (declaredLen) {
-    const parsedLen = Number(declaredLen);
-    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
-    }
-  }
+  const isHttps = target.url.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const host = target.url.hostname.replace(/^\[|\]$/g, '');
 
-  if (!response.body) {
-    const arr = await response.arrayBuffer();
-    if (arr.byteLength > maxBytes) {
-      throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
-    }
-    return Buffer.from(arr);
-  }
+  return new Promise<PinnedFetchResponse>((resolve, reject) => {
+    let settled = false;
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+    const finishOk = (value: PinnedFetchResponse) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
 
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let total = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore cancel errors
-        }
-        throw new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`);
+    const pinnedLookup: http.RequestOptions['lookup'] = (
+      _hostname,
+      lookupOpts,
+      callback
+    ) => {
+      if (typeof lookupOpts === 'object' && lookupOpts !== null && lookupOpts.all) {
+        (
+          callback as (
+            err: NodeJS.ErrnoException | null,
+            addresses: Array<{ address: string; family: number }>
+          ) => void
+        )(null, [{ address: target.address, family: target.family }]);
+        return;
       }
-      chunks.push(Buffer.from(value));
-    }
-  }
+      callback(null, target.address, target.family);
+    };
 
-  return Buffer.concat(chunks, total);
+    const reqOptions: https.RequestOptions = {
+      protocol: target.url.protocol,
+      hostname: target.url.hostname,
+      port: target.url.port ? Number(target.url.port) : isHttps ? 443 : 80,
+      path: `${target.url.pathname}${target.url.search}`,
+      method: 'GET',
+      headers: {
+        Host: target.url.host,
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,video/mp4,*/*;q=0.5',
+        'User-Agent': 'WatchlistWheel-ShopImageCache/1.0',
+      },
+      lookup: pinnedLookup,
+      ...(isHttps && net.isIP(host) === 0 ? { servername: host } : {}),
+    };
+
+    const req = transport.request(reqOptions, (res) => {
+      const statusCode = res.statusCode ?? 0;
+      const rawLocation = res.headers.location;
+      const location = Array.isArray(rawLocation) ? rawLocation[0] ?? null : rawLocation ?? null;
+      const rawContentType = res.headers['content-type'];
+      const contentType = Array.isArray(rawContentType)
+        ? rawContentType[0] ?? null
+        : rawContentType ?? null;
+
+      if (statusCode >= 300 && statusCode < 400) {
+        res.resume();
+        finishOk({ statusCode, location, contentType, data: Buffer.alloc(0) });
+        return;
+      }
+
+      if (statusCode < 200 || statusCode >= 300) {
+        res.resume();
+        finishError(
+          new AppError(
+            400,
+            'Не удалось загрузить изображение по указанной ссылке. Проверьте доступность файла.'
+          )
+        );
+        return;
+      }
+
+      const rawLength = res.headers['content-length'];
+      const declaredLen = Array.isArray(rawLength) ? Number(rawLength[0]) : Number(rawLength);
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        req.destroy();
+        finishError(new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+
+      res.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.byteLength;
+        if (total > maxBytes) {
+          req.destroy();
+          finishError(new AppError(400, `Файл слишком большой (максимум ${maxMbLabel} МБ).`));
+          return;
+        }
+        chunks.push(buf);
+      });
+
+      res.on('end', () => {
+        finishOk({
+          statusCode,
+          location,
+          contentType,
+          data: Buffer.concat(chunks, total),
+        });
+      });
+
+      res.on('error', () => {
+        finishError(new AppError(400, 'Не удалось загрузить изображение по указанной ссылке.'));
+      });
+    });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finishError(
+        new AppError(400, 'Превышено время ожидания при загрузке изображения по ссылке.')
+      );
+    }, timeoutMs);
+
+    req.on('error', () => {
+      finishError(new AppError(400, 'Не удалось загрузить изображение по указанной ссылке.'));
+    });
+
+    req.end();
+  });
 }
 
 /**
- * Downloads a remote image/GIF/MP4 with SSRF checks, manual redirect validation, timeout, and size cap.
+ * Downloads a remote image/GIF/MP4 with SSRF checks, pinned IP connection (DNS rebinding safe),
+ * manual redirect validation, timeout across headers + body, and streaming size cap.
  */
 export async function fetchRemoteShopImage(
   rawUrl: string,
   options?: { maxBytes?: number }
 ): Promise<DownloadedRemoteImage> {
   const maxBytes = options?.maxBytes ?? MAX_IMAGE_BYTES;
-  let currentUrl = (await assertSafeRemoteImageUrl(rawUrl)).toString();
+  let currentTarget = await resolveSafeRemoteImageTarget(rawUrl);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const response = await requestWithPinnedIp(currentTarget, maxBytes, FETCH_TIMEOUT_MS);
 
-    let response: Response;
-    try {
-      response = await fetch(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,video/mp4,*/*;q=0.5',
-          'User-Agent': 'WatchlistWheel-ShopImageCache/1.0',
-        },
-      });
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new AppError(400, 'Превышено время ожидания при загрузке изображения по ссылке.');
-      }
-      throw new AppError(400, 'Не удалось загрузить изображение по указанной ссылке.');
-    }
-
-    if (response.status >= 300 && response.status < 400) {
-      clearTimeout(timer);
-      const location = response.headers.get('location');
-      if (!location || hop === MAX_REDIRECTS) {
+    if (response.statusCode >= 300 && response.statusCode < 400) {
+      if (!response.location || hop === MAX_REDIRECTS) {
         throw new AppError(400, 'Слишком много перенаправлений при загрузке изображения.');
       }
-      const nextUrl = new URL(location, currentUrl).toString();
-      currentUrl = (await assertSafeRemoteImageUrl(nextUrl)).toString();
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(response.location, currentTarget.url.toString()).toString();
+      } catch {
+        throw new AppError(400, 'Некорректный адрес перенаправления при загрузке изображения.');
+      }
+      currentTarget = await resolveSafeRemoteImageTarget(nextUrl);
       continue;
     }
 
-    if (!response.ok) {
-      clearTimeout(timer);
-      throw new AppError(
-        400,
-        `Сервер изображения вернул ошибку HTTP ${response.status}. Проверьте ссылку.`
-      );
-    }
-
-    try {
-      const data = await readResponseWithSizeLimit(response, maxBytes);
-      clearTimeout(timer);
-      return {
-        data,
-        contentType: response.headers.get('content-type'),
-      };
-    } catch (err) {
-      clearTimeout(timer);
-      throw err;
-    }
+    return {
+      data: response.data,
+      contentType: response.contentType,
+    };
   }
 
   throw new AppError(400, 'Не удалось загрузить изображение по указанной ссылке.');

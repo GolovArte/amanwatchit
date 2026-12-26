@@ -65,6 +65,7 @@ interface CastleRunicSlotsOverlayProps {
 }
 
 const BET_PRESETS = [10, 25, 50, 100, 250, 500] as const;
+const EMPTY_HIGHLIGHTED_REELS: ReadonlySet<number> = new Set<number>();
 
 function mapSlotStateToSnezhokAnim(
   isSpinning: boolean,
@@ -192,6 +193,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     }));
   }, []);
 
+  const isMountedRef = useRef<boolean>(true);
   const tickIntervalRef = useRef<number | null>(null);
 
   const stopTickInterval = useCallback(() => {
@@ -202,7 +204,9 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       stopTickInterval();
       if (pendingStateRef.current) {
         onSyncIdleStateRef.current(pendingStateRef.current);
@@ -326,6 +330,11 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
 
       try {
         const res = await api.spinCastleSlots(betAmount);
+        if (!isMountedRef.current) {
+          stopTickInterval();
+          onSyncIdleStateRef.current(res.state);
+          return;
+        }
         pendingStateRef.current = res.state;
         const reducedMotion =
           typeof window !== 'undefined' &&
@@ -336,9 +345,11 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
           outcome: res.spin.outcome,
           reducedMotion,
           onAnticipationChange: (anticipating) => {
+            if (!isMountedRef.current) return;
             setIsReelThreeAnticipating(anticipating);
           },
           onReelStopped: (idx, sym) => {
+            if (!isMountedRef.current) return;
             const symKind =
               sym === 'rune' || sym === 'chest'
                 ? 'high'
@@ -359,6 +370,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
             }
           },
           onAllSettled: () => {
+            if (!isMountedRef.current) return;
             stopTickInterval();
             setIsReelThreeAnticipating(false);
             setSpinData(res.spin);
@@ -390,6 +402,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
         });
       } catch (err) {
         stopTickInterval();
+        if (!isMountedRef.current) return;
         machine3DRef.current?.abortSpin();
         setIsSpinning(false);
         setIsReelThreeAnticipating(false);
@@ -403,6 +416,13 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     },
     [betAmount, effectiveGold, heroGold, isSpinning, pushQuip, stopTickInterval]
   );
+
+  // Stable callback ref so memoized RunicSlots3DMachine never re-renders due to a new inline arrow function
+  const handleSpinRef = useRef(handleSpin);
+  handleSpinRef.current = handleSpin;
+  const handlePullSpin = useCallback((fromLeverDrag: boolean) => {
+    void handleSpinRef.current(fromLeverDrag);
+  }, []);
 
   // Keyboard shortcuts: Space to spin, Esc to return
   useEffect(() => {
@@ -435,7 +455,9 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
 
   // Highlight matching 3D reels on win or skull curse
   const highlightedReelIndices = useMemo(() => {
-    if (!showOutcome || !revealedOutcome || revealedOutcome === 'lose') return new Set<number>();
+    if (!showOutcome || !revealedOutcome || revealedOutcome === 'lose') {
+      return EMPTY_HIGHLIGHTED_REELS;
+    }
     const counts: Record<string, number[]> = {};
     displayReels.forEach((sym, i) => {
       if (!counts[sym]) counts[sym] = [];
@@ -617,7 +639,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
               highlightedReelIndices={highlightedReelIndices}
               outcome={revealedOutcome}
               showOutcome={showOutcome}
-              onPullSpin={(fromLeverDrag) => void handleSpin(fromLeverDrag)}
+              onPullSpin={handlePullSpin}
               onLeverHoverChange={setLeverHovered}
             />
           </div>

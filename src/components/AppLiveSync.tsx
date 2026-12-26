@@ -194,14 +194,46 @@ export function AppLiveSync() {
       return;
     }
 
-    let closed = false;
+    const RECONNECT_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
+    let disposed = false;
     let hasOpenedBefore = false;
     let consecutiveErrors = 0;
-    const source = new EventSource('/api/v1/events', { withCredentials: true });
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const teardownSource = () => {
+      if (!source) return;
+      source.removeEventListener('open', onOpen);
+      source.removeEventListener('error', onError);
+      source.removeEventListener('version', onVersion as EventListener);
+      source.removeEventListener('notifications:updated', onNotificationsUpdated as EventListener);
+      source.close();
+      source = null;
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer !== null) return;
+      const delayIdx = Math.min(Math.max(0, consecutiveErrors - 1), RECONNECT_DELAYS_MS.length - 1);
+      const delayMs = RECONNECT_DELAYS_MS[delayIdx];
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed) {
+          connect();
+        }
+      }, delayMs);
+    };
 
     const onOpen = () => {
-      if (closed) return;
+      if (disposed) return;
       consecutiveErrors = 0;
+      clearReconnectTimer();
       if (hasOpenedBefore && user) {
         // Re-sync notifications after any reconnect so nothing pushed during downtime is missed
         void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
@@ -210,18 +242,19 @@ export function AppLiveSync() {
     };
 
     const onError = () => {
-      if (closed) return;
+      if (disposed) return;
       consecutiveErrors += 1;
-      if (consecutiveErrors >= 3) {
-        closed = true;
-        source.close();
-      }
+      teardownSource();
+      scheduleReconnect();
     };
 
     const onVersion = (event: MessageEvent) => {
-      if (closed) return;
+      if (disposed) return;
       try {
         const parsed = JSON.parse(String(event.data ?? '{}')) as VersionPayload;
+        if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+          consecutiveErrors = 0;
+        }
         handleDetectedVersion(parsed.version);
       } catch {
         // ignore malformed event
@@ -229,10 +262,11 @@ export function AppLiveSync() {
     };
 
     const onNotificationsUpdated = (event: MessageEvent) => {
-      if (closed) return;
+      if (disposed) return;
       let payload: NotificationEventPayload = {};
       try {
         payload = JSON.parse(String(event.data ?? '{}')) as NotificationEventPayload;
+        consecutiveErrors = 0;
       } catch {
         payload = {};
       }
@@ -260,18 +294,45 @@ export function AppLiveSync() {
       }
     };
 
-    source.addEventListener('open', onOpen);
-    source.addEventListener('error', onError);
-    source.addEventListener('version', onVersion as EventListener);
-    source.addEventListener('notifications:updated', onNotificationsUpdated as EventListener);
+    const connect = () => {
+      if (disposed) return;
+      clearReconnectTimer();
+      teardownSource();
+      const next = new EventSource('/api/v1/events', { withCredentials: true });
+      source = next;
+      next.addEventListener('open', onOpen);
+      next.addEventListener('error', onError);
+      next.addEventListener('version', onVersion as EventListener);
+      next.addEventListener('notifications:updated', onNotificationsUpdated as EventListener);
+    };
+
+    const reconnectIfNeeded = () => {
+      if (disposed) return;
+      if (source && source.readyState === EventSource.OPEN) return;
+      consecutiveErrors = 0;
+      connect();
+    };
+
+    const onOnline = () => {
+      reconnectIfNeeded();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        reconnectIfNeeded();
+      }
+    };
+
+    connect();
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      closed = true;
-      source.removeEventListener('open', onOpen);
-      source.removeEventListener('error', onError);
-      source.removeEventListener('version', onVersion as EventListener);
-      source.removeEventListener('notifications:updated', onNotificationsUpdated as EventListener);
-      source.close();
+      disposed = true;
+      clearReconnectTimer();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      teardownSource();
     };
   }, [user?.id, queryClient, handleDetectedVersion]);
 

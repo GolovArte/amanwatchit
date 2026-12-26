@@ -5,6 +5,10 @@ import path from 'path';
 import { promisify } from 'util';
 import sharp from 'sharp';
 import { AppError } from '../core/errors.ts';
+import {
+  MAX_ANIMATED_IMAGE_FRAMES,
+  MAX_IMAGE_INPUT_PIXELS,
+} from './imageOptimizationService.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -14,15 +18,33 @@ export const NEWS_MP4_MAX_DIMENSION = 1280;
 export const NEWS_MP4_MAX_DURATION_SEC = 30;
 export const NEWS_MP4_FFMPEG_TIMEOUT_MS = 30_000;
 export const NEWS_MP4_CONTENT_TYPE = 'video/mp4';
+export const MAX_VIDEO_QUEUE_DEPTH = 10;
 
 export type NewsAnimatedSourceType = 'image/gif' | 'image/webp' | 'video/mp4';
 
-// Single-lane sequential conversion queue so concurrent GIF/MP4 uploads
-// never spawn parallel ffmpeg processes or overload server CPU.
+// Single-lane bounded sequential conversion queue so concurrent GIF/MP4 uploads
+// never spawn parallel ffmpeg processes or exhaust server memory.
 let videoQueueTail: Promise<void> = Promise.resolve();
+let pendingVideoJobs = 0;
 
 function enqueueVideoConversion<T>(task: () => Promise<T>): Promise<T> {
-  const result = videoQueueTail.then(task, task);
+  if (pendingVideoJobs >= MAX_VIDEO_QUEUE_DEPTH) {
+    return Promise.reject(
+      new AppError(
+        503,
+        'Очередь обработки GIF/видео временно переполнена. Попробуйте повторить загрузку через несколько секунд.'
+      )
+    );
+  }
+  pendingVideoJobs += 1;
+  const runTask = async (): Promise<T> => {
+    try {
+      return await task();
+    } finally {
+      pendingVideoJobs = Math.max(0, pendingVideoJobs - 1);
+    }
+  };
+  const result = videoQueueTail.then(runTask, runTask);
   videoQueueTail = result.then(
     () => undefined,
     () => undefined
@@ -112,7 +134,11 @@ export async function isAnimatedWebpBuffer(buffer: Buffer): Promise<boolean> {
     return false;
   }
   try {
-    const meta = await sharp(buffer, { animated: true, failOn: 'none' }).metadata();
+    const meta = await sharp(buffer, {
+      animated: true,
+      limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
+      failOn: 'none',
+    }).metadata();
     return (meta.pages ?? 1) > 1;
   } catch {
     return false;
@@ -234,8 +260,26 @@ export async function optimizeNewsAnimationToMp4(
       // Animated WebP is converted to a temporary GIF via sharp first because older ffmpeg builds
       // have incomplete animated WebP demuxing support.
       if (sourceType === 'image/webp') {
+        const meta = await sharp(rawBuffer, {
+          animated: true,
+          limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
+          failOn: 'none',
+        }).metadata();
+        const pages = meta.pages ?? 1;
+        if (pages > MAX_ANIMATED_IMAGE_FRAMES) {
+          throw new AppError(
+            400,
+            `Анимация содержит слишком много кадров (максимум ${MAX_ANIMATED_IMAGE_FRAMES}).`
+          );
+        }
         const gifInputPath = path.join(tmpDir, 'in.gif');
-        const gifBuf = await sharp(rawBuffer, { animated: true, failOn: 'none' }).gif().toBuffer();
+        const gifBuf = await sharp(rawBuffer, {
+          animated: true,
+          limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
+          failOn: 'none',
+        })
+          .gif()
+          .toBuffer();
         fs.writeFileSync(gifInputPath, gifBuf);
         await runFfmpegCommand(
           buildMp4TranscodeArgs(gifInputPath, outputPath, NEWS_MP4_MAX_DIMENSION, 24)

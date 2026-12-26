@@ -411,7 +411,7 @@ function getLockedOutgoingQuantity(db: AppDatabase, userId: number, itemId: stri
   return row?.locked ?? 0;
 }
 
-function getLockedOutgoingCoins(db: AppDatabase, userId: number): number {
+export function getLockedOutgoingCoins(db: AppDatabase, userId: number): number {
   const row = db
     .prepare(
       `SELECT COALESCE(SUM(offered_coins), 0) AS locked
@@ -481,6 +481,31 @@ export function recordUserItemAcquisition(
   ).run(userId, itemId, quantity, source);
 }
 
+function trimExcessDenWallPlacementsForItem(
+  db: AppDatabase,
+  userId: number,
+  itemId: string,
+  ownedQuantity: number
+): void {
+  const safeOwned = Math.max(0, Math.floor(ownedQuantity));
+  const placedRows = db
+    .prepare(
+      `SELECT id
+       FROM den_wall_placements
+       WHERE user_id = ? AND item_id = ?
+       ORDER BY z_index DESC, id DESC`
+    )
+    .all(userId, itemId) as Array<{ id: number }>;
+
+  const excess = placedRows.length - safeOwned;
+  if (excess <= 0) return;
+
+  const deleteStmt = db.prepare('DELETE FROM den_wall_placements WHERE id = ? AND user_id = ?');
+  for (let i = 0; i < excess; i += 1) {
+    deleteStmt.run(placedRows[i].id, userId);
+  }
+}
+
 function decrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): number {
   const existing = db
     .prepare('SELECT id, quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
@@ -493,6 +518,7 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
   const remaining = existing.quantity - amount;
   if (remaining <= 0) {
     db.prepare('DELETE FROM user_inventory WHERE id = ? AND user_id = ?').run(existing.id, userId);
+    trimExcessDenWallPlacementsForItem(db, userId, itemId, 0);
     return 0;
   }
 
@@ -501,6 +527,7 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
      SET quantity = ?, updated_at = datetime('now')
      WHERE id = ? AND user_id = ?`
   ).run(remaining, existing.id, userId);
+  trimExcessDenWallPlacementsForItem(db, userId, itemId, remaining);
   return remaining;
 }
 
@@ -857,23 +884,27 @@ export function purchaseShopItem(
       throw new AppError(400, 'Некорректная стоимость покупки.');
     }
 
-    if (userRow.coins_balance < totalPrice) {
+    const lockedOutgoingCoins = getLockedOutgoingCoins(db, userId);
+    const availableBalance = Math.max(0, userRow.coins_balance - lockedOutgoingCoins);
+    if (availableBalance < totalPrice) {
       throw new AppError(
         400,
-        `Недостаточно е-баллов. Нужно ${totalPrice}, у вас ${userRow.coins_balance}.`
+        lockedOutgoingCoins > 0
+          ? `Недостаточно свободных е-баллов (нужно ${totalPrice}, доступно ${availableBalance}, в активных обменах зарезервировано ${lockedOutgoingCoins}).`
+          : `Недостаточно е-баллов. Нужно ${totalPrice}, у вас ${userRow.coins_balance}.`
       );
     }
 
-    // Deduct balance atomically with optimistic balance guard
+    // Deduct balance atomically with optimistic balance guard accounting for trade escrow
     if (totalPrice > 0) {
       const updateResult = db
         .prepare(
           'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
         )
-        .run(totalPrice, userId, totalPrice);
+        .run(totalPrice, userId, totalPrice + lockedOutgoingCoins);
 
       if (updateResult.changes !== 1) {
-        throw new AppError(400, 'Недостаточно е-баллов для завершения покупки.');
+        throw new AppError(400, 'Недостаточно свободных е-баллов для завершения покупки.');
       }
 
       db.prepare(
@@ -1225,33 +1256,46 @@ function buildPassiveBonusStatus(
          si.name AS item_name,
          si.category,
          ui.quantity,
+         COALESCE(cd.locked_quantity, 0) AS trade_locked_qty,
          si.daily_passive_bonus,
          si.effect_type,
          si.effect_payload
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
+       LEFT JOIN inventory_trade_passive_cooldown cd
+         ON cd.user_id = ui.user_id
+        AND cd.item_id = ui.item_id
+        AND cd.date_key = ?
        WHERE ui.user_id = ? AND ui.quantity > 0
        ORDER BY si.daily_passive_bonus DESC, si.sort_order ASC, si.id ASC`
     )
-    .all(userId) as Array<{
+    .all(dateKey, userId) as Array<{
     item_id: string;
     item_name: string;
     category: string;
     quantity: number;
+    trade_locked_qty: number;
     daily_passive_bonus: number;
     effect_type: string;
     effect_payload: string;
   }>;
 
   const itemNameById = loadShopItemNameMap(db);
+  const eligibleRows = rows
+    .map((r) => ({
+      ...r,
+      eligible_quantity: Math.max(0, r.quantity - (r.trade_locked_qty ?? 0)),
+    }))
+    .filter((r) => r.eligible_quantity > 0);
+
   const calculated = calculateInventoryPassiveBonus(
-    rows.map((r) => ({
+    eligibleRows.map((r) => ({
       item_id: r.item_id,
       item_name: r.item_name,
       category: VALID_SHOP_CATEGORIES.has(r.category as ShopItemCategory)
         ? (r.category as ShopItemCategory)
         : 'collectible',
-      quantity: r.quantity,
+      quantity: r.eligible_quantity,
       daily_passive_bonus: r.daily_passive_bonus ?? 0,
       effect_type: VALID_SHOP_EFFECT_TYPES.has(r.effect_type as ShopItemEffectType)
         ? (r.effect_type as ShopItemEffectType)
@@ -1961,27 +2005,35 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
       }
     }
 
-    // Verify balances when coins are part of the trade
+    // Verify balances when coins are part of the trade (accounting for outgoing trade escrow)
+    let senderOtherLockedCoins = 0;
     if (offeredCoins > 0) {
       const senderRow = db
         .prepare('SELECT coins_balance FROM users WHERE id = ?')
         .get(trade.sender_id) as { coins_balance: number } | undefined;
-      if (!senderRow || senderRow.coins_balance < offeredCoins) {
+      const senderTotalLocked = getLockedOutgoingCoins(db, trade.sender_id);
+      senderOtherLockedCoins = Math.max(0, senderTotalLocked - offeredCoins);
+      if (!senderRow || senderRow.coins_balance - senderOtherLockedCoins < offeredCoins) {
         throw new AppError(
           400,
-          'У отправителя недостаточно е-баллов на балансе для завершения обмена.'
+          'У отправителя недостаточно свободных е-баллов на балансе для завершения обмена.'
         );
       }
     }
 
+    let recipientLockedCoins = 0;
     if (requestedCoins > 0) {
       const recipientRow = db
         .prepare('SELECT coins_balance FROM users WHERE id = ?')
         .get(recipientId) as { coins_balance: number } | undefined;
-      if (!recipientRow || recipientRow.coins_balance < requestedCoins) {
+      recipientLockedCoins = getLockedOutgoingCoins(db, recipientId);
+      const recipientAvailable = Math.max(0, (recipientRow?.coins_balance ?? 0) - recipientLockedCoins);
+      if (!recipientRow || recipientAvailable < requestedCoins) {
         throw new AppError(
           400,
-          `У вас недостаточно е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
+          recipientLockedCoins > 0
+            ? `У вас недостаточно свободных е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е, доступно ${recipientAvailable.toLocaleString('ru-RU')} Е с учётом активных обменов).`
+            : `У вас недостаточно е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
         );
       }
     }
@@ -2008,15 +2060,25 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
       throw new AppError(400, 'Этот обмен уже был обработан.');
     }
 
-    // Perform atomic item swap
+    const tradeDateKey = getTodayDateKey();
+    const recordTradePassiveCooldown = db.prepare(
+      `INSERT INTO inventory_trade_passive_cooldown (user_id, item_id, date_key, locked_quantity)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, item_id, date_key) DO UPDATE SET
+         locked_quantity = locked_quantity + excluded.locked_quantity`
+    );
+
+    // Perform atomic item swap & lock newly traded-in items from same-day passive bonus claims
     if (offeredDef && trade.offered_quantity > 0) {
       decrementInventory(db, trade.sender_id, offeredDef.id, trade.offered_quantity);
       incrementInventory(db, recipientId, offeredDef.id, trade.offered_quantity);
+      recordTradePassiveCooldown.run(recipientId, offeredDef.id, tradeDateKey, trade.offered_quantity);
     }
 
     if (requestedDef && trade.requested_quantity > 0) {
       decrementInventory(db, recipientId, requestedDef.id, trade.requested_quantity);
       incrementInventory(db, trade.sender_id, requestedDef.id, trade.requested_quantity);
+      recordTradePassiveCooldown.run(trade.sender_id, requestedDef.id, tradeDateKey, trade.requested_quantity);
     }
 
     // Perform atomic coin transfer + audit ledger entries
@@ -2025,11 +2087,11 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
         .prepare(
           'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
         )
-        .run(offeredCoins, trade.sender_id, offeredCoins);
+        .run(offeredCoins, trade.sender_id, offeredCoins + senderOtherLockedCoins);
       if (debitRes.changes !== 1) {
         throw new AppError(
           400,
-          'У отправителя недостаточно е-баллов на балансе для завершения обмена.'
+          'У отправителя недостаточно свободных е-баллов на балансе для завершения обмена.'
         );
       }
       db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
@@ -2052,11 +2114,11 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
         .prepare(
           'UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?'
         )
-        .run(requestedCoins, recipientId, requestedCoins);
+        .run(requestedCoins, recipientId, requestedCoins + recipientLockedCoins);
       if (debitRes.changes !== 1) {
         throw new AppError(
           400,
-          `У вас недостаточно е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
+          `У вас недостаточно свободных е-баллов для завершения обмена (нужно ${requestedCoins.toLocaleString('ru-RU')} Е).`
         );
       }
       db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
@@ -2268,6 +2330,12 @@ export function createShopItemForAdmin(
       : Number(payload.sell_price);
   if (!Number.isInteger(parsedSellPrice) || parsedSellPrice < 0 || parsedSellPrice > 1_000_000) {
     throw new AppError(400, 'Цена продажи должна быть целым числом от 0 до 1 000 000.');
+  }
+  if (parsedPrice > 0 && parsedSellPrice > parsedPrice) {
+    throw new AppError(
+      400,
+      'Цена продажи не может превышать цену покупки предмета в магазине.'
+    );
   }
 
   const parsedPassiveBonus =
@@ -2547,6 +2615,12 @@ export function updateShopItemForAdmin(
         throw new AppError(400, 'Цена продажи должна быть целым числом от 0 до 1 000 000.');
       }
       nextSellPrice = parsedSellPrice;
+    }
+    if (nextPrice > 0 && nextSellPrice > nextPrice) {
+      throw new AppError(
+        400,
+        'Цена продажи не может превышать цену покупки предмета в магазине.'
+      );
     }
 
     let nextPassiveBonus = existing.daily_passive_bonus;

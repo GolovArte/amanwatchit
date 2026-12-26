@@ -317,9 +317,9 @@ export function AdminMiniGamesPanel() {
   const deleteRunMutation = useMutation({
     mutationFn: ({ gameId, runId }: { gameId: string; runId: number }) =>
       api.deleteAdminMiniGameRun(gameId, runId),
-    onSuccess: () => {
+    onSuccess: (_res, variables) => {
       setPendingDeleteRunId(null);
-      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', moderationGameId] });
+      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', variables.gameId] });
       queryClient.invalidateQueries({ queryKey: ['minigames'] });
       notify('Забег удалён, таблица рекордов пересчитана.', 'success');
     },
@@ -331,9 +331,9 @@ export function AdminMiniGamesPanel() {
   const deleteUserRunsMutation = useMutation({
     mutationFn: ({ gameId, userId }: { gameId: string; userId: number }) =>
       api.deleteAdminMiniGameUserRuns(gameId, userId),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
       setPendingDeleteUserId(null);
-      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', moderationGameId] });
+      queryClient.invalidateQueries({ queryKey: ['admin-minigame-runs', variables.gameId] });
       queryClient.invalidateQueries({ queryKey: ['minigames'] });
       notify(`Удалено забегов игрока: ${res.deleted_count}. Рекорды пересчитаны.`, 'success');
     },

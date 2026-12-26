@@ -804,7 +804,25 @@ export function NewsPage() {
   }, [feedTab, hasUnreadPosts]);
 
   const markViewsMutation = useMutation({
-    mutationFn: api.markNewsPostsViewed,
+    mutationFn: async (postIds: number[]) => {
+      const mergedViews: Record<number, { views_count: number; viewer_usernames: string[] }> = {};
+      let latestUnreadCount = 0;
+      let latestHasUnread = false;
+
+      for (let i = 0; i < postIds.length; i += 100) {
+        const chunk = postIds.slice(i, i + 100);
+        const res = await api.markNewsPostsViewed(chunk);
+        latestUnreadCount = res.unread_count;
+        latestHasUnread = res.has_unread;
+        Object.assign(mergedViews, res.views_by_post);
+      }
+
+      return {
+        unread_count: latestUnreadCount,
+        has_unread: latestHasUnread,
+        views_by_post: mergedViews,
+      };
+    },
     onSuccess: (res) => {
       queryClient.setQueryData<{
         unread_count: number;

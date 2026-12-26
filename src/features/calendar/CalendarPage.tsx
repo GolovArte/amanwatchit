@@ -1264,6 +1264,45 @@ export function CalendarPage() {
         )}
       </div>
 
+      {/* Query Error Banner */}
+      {(eventsQuery.isError ||
+        usersQuery.isError ||
+        winnersQuery.isError ||
+        siteTitlesQuery.isError ||
+        catalogQuery.isError) && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#EF4444]/35 bg-[#1D1214]/90 backdrop-blur-md p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-[#FCA5A5]"
+        >
+          <span>
+            Не удалось загрузить часть данных календаря (
+            {[
+              eventsQuery.isError && 'события',
+              usersQuery.isError && 'участники',
+              winnersQuery.isError && 'победители',
+              siteTitlesQuery.isError && 'тайтлы сайта',
+              catalogQuery.isError && 'каталог',
+            ]
+              .filter(Boolean)
+              .join(', ')}
+            ).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (eventsQuery.isError) void eventsQuery.refetch();
+              if (usersQuery.isError) void usersQuery.refetch();
+              if (winnersQuery.isError) void winnersQuery.refetch();
+              if (siteTitlesQuery.isError) void siteTitlesQuery.refetch();
+              if (catalogQuery.isError) void catalogQuery.refetch();
+            }}
+            className="px-3.5 py-1.5 rounded-lg border border-[#EF4444]/40 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 transition-colors cursor-pointer"
+          >
+            Повторить
+          </button>
+        </div>
+      )}
+
       {/* Personal Calendar User Switcher */}
       {activeTab === 'personal' && (
         <section

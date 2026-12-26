@@ -306,7 +306,6 @@ export class MangaDexClient {
           },
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
 
         if (response.ok) {
           return (await response.json()) as T;
@@ -331,7 +330,6 @@ export class MangaDexClient {
 
         throw new AppError(502, `Ошибка запроса к MangaDex (HTTP ${response.status}).`);
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
         if (err instanceof AppError) {
           if (err.statusCode === 502 && attempt < MAX_RETRIES - 1 && err === lastError) {
             continue;
@@ -348,6 +346,8 @@ export class MangaDexClient {
           504,
           'Не удалось связаться с MangaDex по таймауту. Попробуйте позже или введите тайтл вручную.'
         );
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 

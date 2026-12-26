@@ -118,13 +118,27 @@ export const MirroredDenBackdrop: React.FC<{ hideAman?: boolean }> = ({
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setWallSize({ width: rect.width, height: rect.height });
+        setWallSize((prev) =>
+          Math.abs(prev.width - rect.width) > 0.5 || Math.abs(prev.height - rect.height) > 0.5
+            ? { width: rect.width, height: rect.height }
+            : prev
+        );
       }
     };
     update();
-    const obs = new ResizeObserver(update);
+    let rafId = 0;
+    const obs = new ResizeObserver(() => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        update();
+      });
+    });
     obs.observe(el);
-    return () => obs.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      obs.disconnect();
+    };
   }, [wallSegments]);
 
   const sortedPlacements = useMemo(

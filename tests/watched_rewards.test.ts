@@ -45,6 +45,23 @@ async function setupAdminAndUser(app: ReturnType<typeof createApiApp>) {
   return { adminAgent, userAgent, user: regRes.body, admin: setupRes.body };
 }
 
+let nextSeedTmdbId = 500000;
+function seedVerifiedTitle(
+  db: AppDatabase,
+  name: string,
+  mediaType: 'movie' | 'tv' = 'movie'
+): number {
+  nextSeedTmdbId += 1;
+  return Number(
+    db
+      .prepare(
+        `INSERT INTO titles (tmdb_id, media_type, name, genres, raw_payload)
+         VALUES (?, ?, ?, '[]', '{}')`
+      )
+      .run(nextSeedTmdbId, mediaType, name).lastInsertRowid
+  );
+}
+
 describe('Награды за отзывы на странице «Просмотр»', () => {
   let db: AppDatabase | null = null;
 
@@ -64,16 +81,19 @@ describe('Награды за отзывы на странице «Просмо�
     const { userAgent, user } = await setupAdminAndUser(app);
     const startBalance: number = user.coins_balance;
 
+    const verifiedTitleId = seedVerifiedTitle(db, 'Фильм с коротким отзывом');
+
     // 1. Exactly 30 chars => no reward ("больше 30 символов")
     const exact30 = 'а'.repeat(30);
     const shortRes = await userAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Фильм с коротким отзывом',
+        title_id: verifiedTitleId,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-01',
+        rating: 4,
         notes: exact30,
       });
     expect(shortRes.status).toBe(201);
@@ -114,10 +134,11 @@ describe('Награды за отзывы на странице «Просмо�
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Фильм с коротким отзывом',
+        title_id: verifiedTitleId,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-02',
+        rating: 5,
         notes: 'Повторно добавил тот же самый фильм с очень длинным отзывом для проверки защиты.',
       });
     expect(readdRes.status).toBe(201);
@@ -137,12 +158,15 @@ describe('Награды за отзывы на странице «Просмо�
     const { userAgent, user } = await setupAdminAndUser(app);
     const startBalance: number = user.coins_balance;
 
+    const plannedTitleId = seedVerifiedTitle(db, 'Запланированный шедевр', 'movie');
+    const watchingTitleId = seedVerifiedTitle(db, 'Сериал в процессе', 'tv');
+
     // 1. Add in plan_to_watch WITHOUT notes => awards +1 immediately, milestone count remains 0
     const plannedRes = await userAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Запланированный шедевр',
+        title_id: plannedTitleId,
         category: 'movie',
         watch_status: 'plan_to_watch',
         watched_date: '2026-05-01',
@@ -162,7 +186,7 @@ describe('Награды за отзывы на странице «Просмо�
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Сериал в процессе',
+        title_id: watchingTitleId,
         category: 'series',
         watch_status: 'watching',
         watched_date: '2026-05-02',
@@ -185,6 +209,7 @@ describe('Награды за отзывы на странице «Просмо�
       .send({
         watch_status: 'watched',
         watched_date: '2026-05-03',
+        rating: 4,
         notes: 'Короткий отзыв',
       });
     expect(moveShortRes.status).toBe(200);
@@ -220,11 +245,12 @@ describe('Награды за отзывы на странице «Просмо�
     // Add 3 titles to plan_to_watch/watching first (+3 coins, 0 milestone progress)
     let plannedToPromoteId = 0;
     for (let j = 1; j <= 3; j += 1) {
+      const tId = seedVerifiedTitle(db, `Непросмотренный тайтл #${j}`);
       const res = await userAgent
         .post('/api/v1/watched')
         .set('X-Requested-With', 'XMLHttpRequest')
         .send({
-          name: `Непросмотренный тайтл #${j}`,
+          title_id: tId,
           category: 'movie',
           watch_status: j === 1 ? 'plan_to_watch' : 'watching',
           watched_date: '2026-05-01',
@@ -237,14 +263,16 @@ describe('Награды за отзывы на странице «Просмо�
 
     // Add 9 titles directly in watched with >30-char reviews (+9 coins, milestone progress 9/10)
     for (let i = 1; i <= 9; i += 1) {
+      const tId = seedVerifiedTitle(db, `Тайтл для отзыва #${i}`);
       const res = await userAgent
         .post('/api/v1/watched')
         .set('X-Requested-With', 'XMLHttpRequest')
         .send({
-          name: `Тайтл для отзыва #${i}`,
+          title_id: tId,
           category: 'movie',
           watch_status: 'watched',
           watched_date: '2026-05-01',
+          rating: 5,
           notes: `Подробный и честный отзыв на тайтл номер ${i}, в котором точно больше тридцати символов.`,
         });
       expect(res.status).toBe(201);
@@ -267,6 +295,7 @@ describe('Награды за отзывы на странице «Просмо�
       .send({
         watch_status: 'watched',
         watched_date: '2026-05-05',
+        rating: 5,
         notes: 'Наконец-то посмотрел этот запланированный фильм — превзошёл все ожидания!',
       });
     expect(tenthRes.status).toBe(200);
@@ -366,15 +395,20 @@ describe('Награды за отзывы на странице «Просмо�
       updated_by_username: 'admin_rewards',
     });
 
+    const custom1Id = seedVerifiedTitle(db, 'Кастомный фильм 1');
+    const custom2Id = seedVerifiedTitle(db, 'Кастомный фильм 2');
+    const custom3Id = seedVerifiedTitle(db, 'Кастомный фильм 3');
+
     // Review #1 (12 chars > 10) => +3 coins
     const r1 = await userAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Кастомный фильм 1',
+        title_id: custom1Id,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-01',
+        rating: 4,
         notes: 'Отличный фильм!',
       });
     expect(r1.status).toBe(201);
@@ -390,10 +424,11 @@ describe('Награды за отзывы на странице «Просмо�
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Кастомный фильм 2',
+        title_id: custom2Id,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-01',
+        rating: 5,
         notes: 'Второй отличный фильм!',
       });
     expect(r2.status).toBe(201);
@@ -417,10 +452,11 @@ describe('Награды за отзывы на странице «Просмо�
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Кастомный фильм 3',
+        title_id: custom3Id,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-01',
+        rating: 5,
         notes: 'Награды выключены, но отзыв всё равно сохранится отлично.',
       });
     expect(r3.status).toBe(201);
@@ -435,15 +471,17 @@ describe('Награды за отзывы на странице «Просмо�
     });
     const { adminAgent, userAgent, user } = await setupAdminAndUser(app);
     const startBalance: number = user.coins_balance;
+    const verifiedTitleId = seedVerifiedTitle(db, 'Фильм без отзыва');
 
     const created = await userAgent
       .post('/api/v1/watched')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({
-        name: 'Фильм без отзыва',
+        title_id: verifiedTitleId,
         category: 'movie',
         watch_status: 'watched',
         watched_date: '2026-05-01',
+        rating: 4,
       });
     expect(created.status).toBe(201);
     expect(created.body.reward).toBeNull();
@@ -599,39 +637,36 @@ describe('Награды за отзывы на странице «Просмо�
     const startBalance: number = user.coins_balance;
 
     // Seed pre-existing watched entries directly in DB (simulating reviews written before rewards existed)
-    const insertTitle = db.prepare(
-      `INSERT INTO titles (tmdb_id, media_type, name, genres, raw_payload)
-       VALUES (NULL, 'movie', ?, '[]', '{}')`
-    );
     const insertWatched = db.prepare(
       `INSERT INTO watched_entries (
-         title_id, custom_name, category, watch_status, watched_date, notes, added_by_user_id
-       ) VALUES (?, NULL, 'movie', ?, '2026-04-01', ?, ?)`
+         title_id, custom_name, category, watch_status, watched_date, rating, notes, added_by_user_id
+       ) VALUES (?, NULL, 'movie', ?, '2026-04-01', ?, ?, ?)`
     );
 
     // 10 qualifying historical watched reviews (> 30 chars) => +10 base + 5 milestone bonus = +15
     for (let i = 1; i <= 10; i += 1) {
-      const tId = Number(insertTitle.run(`Старый фильм #${i}`).lastInsertRowid);
+      const tId = seedVerifiedTitle(db, `Старый фильм #${i}`);
       insertWatched.run(
         tId,
         'watched',
+        4,
         `Этот отзыв был написан давно для фильма #${i}, в нём больше тридцати символов.`,
         user.id
       );
     }
 
     // 1 historical watching entry WITHOUT notes => +1 base coin (no milestone credit)
-    const watchingTitleId = Number(insertTitle.run('Старый сериал в процессе').lastInsertRowid);
-    insertWatched.run(watchingTitleId, 'watching', null, user.id);
+    const watchingTitleId = seedVerifiedTitle(db, 'Старый сериал в процессе', 'tv');
+    insertWatched.run(watchingTitleId, 'watching', null, null, user.id);
 
     // 1 historical plan_to_watch entry with short note => +1 base coin (no milestone credit)
-    const plannedTitleId = Number(insertTitle.run('Старый фильм в планах').lastInsertRowid);
-    insertWatched.run(plannedTitleId, 'plan_to_watch', 'Потом', user.id);
+    const plannedTitleId = seedVerifiedTitle(db, 'Старый фильм в планах');
+    insertWatched.run(plannedTitleId, 'plan_to_watch', null, 'Потом', user.id);
 
     // 1 historical watched entry with a short review (<= 30 chars) => skipped until expanded
-    const shortTitleId = Number(insertTitle.run('Старый фильм с коротким отзывом').lastInsertRowid);
+    const shortTitleId = seedVerifiedTitle(db, 'Старый фильм с коротким отзывом');
     const shortEntryId = Number(
-      insertWatched.run(shortTitleId, 'watched', 'Неплохой фильм', user.id).lastInsertRowid
+      insertWatched.run(shortTitleId, 'watched', 4, 'Неплохой фильм', user.id).lastInsertRowid
     );
 
     // Run startup backfill -> 10 watched (+10 + 5 bonus) + 2 watching/planned (+2) = 12 entries, +17 coins
@@ -688,18 +723,11 @@ describe('Награды за отзывы на странице «Просмо�
     const { userAgent, user } = await setupAdminAndUser(app);
     const startBalance: number = user.coins_balance;
 
-    const titleId = Number(
-      db
-        .prepare(
-          `INSERT INTO titles (tmdb_id, media_type, name, genres, raw_payload)
-           VALUES (NULL, 'movie', 'Фильм до запуска наград', '[]', '{}')`
-        )
-        .run().lastInsertRowid
-    );
+    const titleId = seedVerifiedTitle(db, 'Фильм до запуска наград');
     db.prepare(
       `INSERT INTO watched_entries (
-         title_id, custom_name, category, watch_status, watched_date, notes, added_by_user_id
-       ) VALUES (?, NULL, 'movie', 'watched', '2026-04-10', ?, ?)`
+         title_id, custom_name, category, watch_status, watched_date, rating, notes, added_by_user_id
+       ) VALUES (?, NULL, 'movie', 'watched', '2026-04-10', 5, ?, ?)`
     ).run(
       titleId,
       'Отличный фильм с прекрасной атмосферой и глубоким смыслом, очень рекомендую.',

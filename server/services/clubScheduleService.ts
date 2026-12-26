@@ -589,89 +589,116 @@ export async function createWatchedEntry(
     getProgressModeForCategory(category)
   );
 
-  // Check if user already has this title in one of their lists
-  const existingEntry = db
-    .prepare(
-      'SELECT id, watch_status, watched_season, watched_episode FROM watched_entries WHERE title_id = ? AND added_by_user_id = ? LIMIT 1'
-    )
-    .get(titleId, userId) as
-    | { id: number; watch_status: WatchStatus; watched_season: number; watched_episode: number }
-    | undefined;
+  const tx = db.transaction(() => {
+    // Check if user already has this title in one of their lists
+    const existingEntry = db
+      .prepare(
+        'SELECT id, watch_status, watched_season, watched_episode FROM watched_entries WHERE title_id = ? AND added_by_user_id = ? LIMIT 1'
+      )
+      .get(titleId, userId) as
+      | { id: number; watch_status: WatchStatus; watched_season: number; watched_episode: number }
+      | undefined;
 
-  if (existingEntry) {
-    if (existingEntry.watch_status === watchStatus) {
-      const titleDto = titleId ? getTitleById(db, titleId) : null;
-      const statusLabel = getWatchStatusLabel(
+    if (existingEntry) {
+      if (existingEntry.watch_status === watchStatus) {
+        const titleDto = titleId ? getTitleById(db, titleId) : null;
+        const statusLabel = getWatchStatusLabel(
+          watchStatus,
+          getMediaDomainForEntry(category, titleDto)
+        );
+        throw new AppError(409, `Этот тайтл уже есть в вашем списке «${statusLabel}».`);
+      }
+      const nextSeason =
+        payload.watched_season !== undefined ? watchedSeason : existingEntry.watched_season;
+      const nextEpisode =
+        payload.watched_episode !== undefined ? watchedEpisode : existingEntry.watched_episode;
+
+      // Move existing entry to the target watch_status seamlessly
+      db.prepare(
+        `UPDATE watched_entries
+         SET watch_status = ?, category = ?, watched_season = ?, watched_episode = ?,
+             watched_date = ?, rating = ?, notes = COALESCE(?, notes)
+         WHERE id = ?`
+      ).run(
         watchStatus,
-        getMediaDomainForEntry(category, titleDto)
+        category,
+        nextSeason,
+        nextEpisode,
+        watchedDate,
+        rating,
+        notes,
+        existingEntry.id
       );
-      throw new AppError(
-        409,
-        `Этот тайтл уже есть в вашем списке «${statusLabel}».`
+
+      // Remove stale collection membership when leaving the 'watched' status
+      if (existingEntry.watch_status === 'watched' && watchStatus !== 'watched') {
+        db.prepare('DELETE FROM watched_collection_items WHERE watched_entry_id = ?').run(
+          existingEntry.id
+        );
+      }
+
+      const movedRow = getWatchedRowById(db, existingEntry.id)!;
+      const reward = evaluateWatchedReviewReward(
+        db,
+        userId,
+        movedRow.title_id,
+        movedRow.id,
+        movedRow.watch_status,
+        movedRow.notes
       );
+      return {
+        ...hydrateWatchedRow(db, movedRow),
+        reward,
+      };
     }
-    const nextSeason =
-      payload.watched_season !== undefined ? watchedSeason : existingEntry.watched_season;
-    const nextEpisode =
-      payload.watched_episode !== undefined ? watchedEpisode : existingEntry.watched_episode;
 
-    // Move existing entry to the target watch_status seamlessly
-    db.prepare(
-      `UPDATE watched_entries
-       SET watch_status = ?, category = ?, watched_season = ?, watched_episode = ?,
-           watched_date = ?, rating = ?, notes = COALESCE(?, notes)
-       WHERE id = ?`
-    ).run(watchStatus, category, nextSeason, nextEpisode, watchedDate, rating, notes, existingEntry.id);
+    let entryId: number;
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO watched_entries (
+             title_id, custom_name, category, watch_status,
+             watched_season, watched_episode, watched_date, rating, notes, added_by_user_id
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          titleId,
+          customName,
+          category,
+          watchStatus,
+          watchedSeason,
+          watchedEpisode,
+          watchedDate,
+          rating,
+          notes,
+          userId
+        );
+      entryId = Number(info.lastInsertRowid);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE constraint failed')) {
+        throw new AppError(409, 'Этот тайтл уже добавлен в ваш список.');
+      }
+      throw err;
+    }
 
-    const movedRow = getWatchedRowById(db, existingEntry.id)!;
+    const row = getWatchedRowById(db, entryId)!;
     const reward = evaluateWatchedReviewReward(
       db,
       userId,
-      movedRow.title_id,
-      movedRow.id,
-      movedRow.watch_status,
-      movedRow.notes
+      row.title_id,
+      row.id,
+      row.watch_status,
+      row.notes
     );
     return {
-      ...hydrateWatchedRow(db, movedRow),
+      ...hydrateWatchedRow(db, row),
       reward,
     };
-  }
+  });
 
-  const info = db
-    .prepare(
-      `INSERT INTO watched_entries (
-         title_id, custom_name, category, watch_status,
-         watched_season, watched_episode, watched_date, rating, notes, added_by_user_id
-       )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      titleId,
-      customName,
-      category,
-      watchStatus,
-      watchedSeason,
-      watchedEpisode,
-      watchedDate,
-      rating,
-      notes,
-      userId
-    );
-
-  const row = getWatchedRowById(db, Number(info.lastInsertRowid))!;
-  const reward = evaluateWatchedReviewReward(
-    db,
-    userId,
-    row.title_id,
-    row.id,
-    row.watch_status,
-    row.notes
-  );
-  return {
-    ...hydrateWatchedRow(db, row),
-    reward,
-  };
+  return tx.immediate();
 }
 
 export function updateWatchedEntry(

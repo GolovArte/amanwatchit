@@ -74,9 +74,9 @@ export function getCachedFfmpegOpusAvailable(): boolean {
 }
 
 /**
- * Validates audio magic bytes (or explicit safe audio MIME fallback).
+ * Validates audio magic bytes strictly from binary signatures (never trusting client Content-Type).
  */
-export function detectAudioContentType(buf: Buffer, headerMime?: string): string | null {
+export function detectAudioContentType(buf: Buffer, _headerMime?: string): string | null {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
   // WAV: "RIFF....WAVE"
   if (
@@ -97,7 +97,11 @@ export function detectAudioContentType(buf: Buffer, headerMime?: string): string
   if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
     return 'audio/webm';
   }
-  // MP3: "ID3" or MPEG frame sync 0xFF 0xE0
+  // ADTS AAC: 0xFF 0xF0 / 0xFF 0xF1 / 0xFF 0xF8 / 0xFF 0xF9
+  if (buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0) {
+    return 'audio/aac';
+  }
+  // MP3: "ID3" or MPEG audio frame sync 0xFF 0xE0
   if (
     buf.subarray(0, 3).toString('ascii') === 'ID3' ||
     (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
@@ -106,23 +110,18 @@ export function detectAudioContentType(buf: Buffer, headerMime?: string): string
   }
   // MP4 / M4A: "ftyp" at byte 4
   if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
-    return 'audio/mp4';
-  }
-  const cleanMime = (headerMime ?? '').split(';')[0].trim().toLowerCase();
-  if (
-    cleanMime === 'audio/wav' ||
-    cleanMime === 'audio/wave' ||
-    cleanMime === 'audio/x-wav' ||
-    cleanMime === 'audio/mpeg' ||
-    cleanMime === 'audio/mp3' ||
-    cleanMime === 'audio/ogg' ||
-    cleanMime === 'audio/opus' ||
-    cleanMime === 'audio/webm' ||
-    cleanMime === 'audio/mp4' ||
-    cleanMime === 'audio/aac' ||
-    cleanMime === 'audio/flac'
-  ) {
-    return cleanMime === 'audio/opus' ? 'audio/ogg' : cleanMime;
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (
+      brand === 'M4A ' ||
+      brand === 'M4B ' ||
+      brand === 'isom' ||
+      brand === 'iso2' ||
+      brand === 'mp41' ||
+      brand === 'mp42' ||
+      brand === 'qt  '
+    ) {
+      return 'audio/mp4';
+    }
   }
   return null;
 }
@@ -350,18 +349,13 @@ export async function optimizeAudioBufferToOpus(
       const outputBuffer = fs.readFileSync(tmpOut);
 
       if (!isOggOpusBuffer(outputBuffer) || outputBuffer.length === 0) {
-        return {
-          data: rawBuffer,
-          contentType: detectedMime,
-          sizeBytes: rawBuffer.length,
-          originalBytes: rawBuffer.length,
-          converted: false,
-          profile,
-          bitrateKbps,
-        };
+        throw new AppError(
+          400,
+          'Не удалось обработать аудиофайл. Проверьте, что файл не повреждён и является корректным аудио.'
+        );
       }
 
-      // Keep original if Opus output didn't actually save space
+      // Keep original if Opus output didn't actually save space (input was verified valid by ffmpeg)
       if (outputBuffer.length >= rawBuffer.length) {
         return {
           data: rawBuffer,
@@ -383,17 +377,14 @@ export async function optimizeAudioBufferToOpus(
         profile,
         bitrateKbps,
       };
-    } catch {
-      // Safe fallback: never break uploads if a quirky audio file fails transcoding
-      return {
-        data: rawBuffer,
-        contentType: detectedMime,
-        sizeBytes: rawBuffer.length,
-        originalBytes: rawBuffer.length,
-        converted: false,
-        profile,
-        bitrateKbps,
-      };
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      throw new AppError(
+        400,
+        'Не удалось обработать аудиофайл. Проверьте, что файл не повреждён и является корректным аудио.'
+      );
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

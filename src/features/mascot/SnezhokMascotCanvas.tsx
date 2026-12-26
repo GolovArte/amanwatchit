@@ -123,40 +123,117 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     let rafId = 0;
     let lastDrawnKey = '';
+    let disposed = false;
+    let pendingLoadImg: HTMLImageElement | null = null;
+    let pendingLoadHandler: (() => void) | null = null;
 
-    const drawLoop = () => {
+    const detachImageLoad = () => {
+      if (pendingLoadImg && pendingLoadHandler) {
+        pendingLoadImg.removeEventListener('load', pendingLoadHandler);
+      }
+      pendingLoadImg = null;
+      pendingLoadHandler = null;
+    };
+
+    const drawCurrentFrame = (force = false) => {
+      if (disposed) return;
       const frame = frameRef.current;
-      if (frame) {
-        const primaryImg = imageCache.get(frame.pose);
-        const primaryLoaded = primaryImg && primaryImg.complete && primaryImg.naturalWidth > 0 ? 1 : 0;
-        const drawKey = `${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${primaryLoaded}`;
+      if (!frame) return;
 
-        if (drawKey !== lastDrawnKey) {
-          lastDrawnKey = drawKey;
-          ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
+      const primaryImg = imageCache.get(frame.pose);
+      const primaryLoaded =
+        primaryImg && primaryImg.complete && primaryImg.naturalWidth > 0 ? 1 : 0;
+      const drawKey = `${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${primaryLoaded}`;
 
-          ctx.save();
-          const shouldFlip = frame.flipXOverride ?? facingLeftRef.current;
-          if (shouldFlip) {
-            ctx.translate(CANVAS_RES, 0);
-            ctx.scale(-1, 1);
-          }
+      if (force || drawKey !== lastDrawnKey) {
+        lastDrawnKey = drawKey;
+        ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
 
-          if (primaryImg) {
-            drawCrispMascotFrame(ctx, primaryImg, frame);
-          }
-          ctx.restore();
+        ctx.save();
+        const shouldFlip = frame.flipXOverride ?? facingLeftRef.current;
+        if (shouldFlip) {
+          ctx.translate(CANVAS_RES, 0);
+          ctx.scale(-1, 1);
         }
+
+        if (primaryImg) {
+          drawCrispMascotFrame(ctx, primaryImg, frame);
+        }
+        ctx.restore();
       }
 
+      if (prefersReducedMotion && primaryImg && !primaryLoaded && pendingLoadImg !== primaryImg) {
+        detachImageLoad();
+        pendingLoadImg = primaryImg;
+        pendingLoadHandler = () => {
+          detachImageLoad();
+          drawCurrentFrame(true);
+        };
+        primaryImg.addEventListener('load', pendingLoadHandler, { once: true });
+      }
+    };
+
+    if (prefersReducedMotion) {
+      drawCurrentFrame(true);
+      return () => {
+        disposed = true;
+        detachImageLoad();
+      };
+    }
+
+    const drawLoop = () => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
+      drawCurrentFrame(false);
       rafId = window.requestAnimationFrame(drawLoop);
     };
 
-    rafId = window.requestAnimationFrame(drawLoop);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [frameRef]);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = window.requestAnimationFrame(drawLoop);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        lastDrawnKey = '';
+        startLoop();
+      }
+    };
+
+    startLoop();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      disposed = true;
+      stopLoop();
+      detachImageLoad();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [frameRef, facingLeft, sizePx]);
 
   return (
     <canvas

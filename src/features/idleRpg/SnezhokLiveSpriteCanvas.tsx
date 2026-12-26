@@ -1,4 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  memo,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 
 export type SnezhokLiveEnergyMode = 'calm' | 'lively' | 'shake' | 'burst';
 
@@ -21,6 +28,78 @@ export interface SnezhokLiveSpriteCanvasProps {
   crossFadeMs?: number;
   alt: string;
   className?: string;
+}
+
+export interface SnezhokLiveSpriteCanvasHandle {
+  /** Swap the displayed sprite frame URL directly in WebGL (or fallback img) with zero React re-render. */
+  setFrameUrl: (url: string) => void;
+  /** Update spring-damper physics energy mode directly with zero React re-render. */
+  setEnergyMode: (mode: SnezhokLiveEnergyMode) => void;
+  /** Update horizontal flip directly with zero React re-render. */
+  setMirrored: (mirrored: boolean) => void;
+  /** Update crossfade duration directly with zero React re-render. */
+  setCrossFadeMs: (ms: number) => void;
+  /** Inject a secondary spring-damper physics impulse into hair & bust motion with zero React re-render. */
+  injectImpulse: (strength: number) => void;
+}
+
+const decodedSpriteCache = new Map<string, HTMLImageElement>();
+const spriteLoadPromises = new Map<string, Promise<HTMLImageElement | null>>();
+
+function preloadAndDecodeSprite(url: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined' || !url) return Promise.resolve(null);
+  const cached = decodedSpriteCache.get(url);
+  if (cached) return Promise.resolve(cached);
+  const existing = spriteLoadPromises.get(url);
+  if (existing) return existing;
+
+  const promise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (ok && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        decodedSpriteCache.set(url, img);
+        resolve(img);
+      } else {
+        spriteLoadPromises.delete(url);
+        resolve(null);
+      }
+    };
+
+    const runDecode = () => {
+      if (typeof img.decode === 'function') {
+        img
+          .decode()
+          .then(() => finish(true))
+          .catch(() => finish(img.complete && img.naturalWidth > 0));
+      } else {
+        finish(true);
+      }
+    };
+
+    img.onload = runDecode;
+    img.onerror = () => finish(false);
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) {
+      runDecode();
+    }
+  });
+
+  spriteLoadPromises.set(url, promise);
+  return promise;
+}
+
+/** Preloads and decodes all sprite URLs into the shared GPU-ready image cache. */
+export function preloadSnezhokSprites(urls: readonly string[]): void {
+  const unique = new Set(urls);
+  unique.forEach((url) => {
+    void preloadAndDecodeSprite(url);
+  });
 }
 
 const GRID_COLS = 28;
@@ -250,38 +329,87 @@ function buildGridGeometry(): { uvs: Float32Array; indices: Uint16Array } {
  * Smoothly animates her side hair locks, bangs, and maid bodice/bust with
  * spring-damper secondary motion and zero double-outline ghosting.
  */
-export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = ({
-  activeFrameUrl,
-  allFrameUrls,
-  energyMode,
-  impulseTrigger,
-  mirrored = false,
-  reducedMotion = false,
-  framing = 'bust',
-  crossFadeMs = 0,
-  alt,
-  className = '',
-}) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [webglReady, setWebglReady] = useState<boolean>(false);
-  const [webglFailed, setWebglFailed] = useState<boolean>(false);
+export const SnezhokLiveSpriteCanvas = memo(
+  forwardRef<SnezhokLiveSpriteCanvasHandle, SnezhokLiveSpriteCanvasProps>(
+    function SnezhokLiveSpriteCanvas(
+      {
+        activeFrameUrl,
+        allFrameUrls,
+        energyMode,
+        impulseTrigger,
+        mirrored = false,
+        reducedMotion = false,
+        framing = 'bust',
+        crossFadeMs = 0,
+        alt,
+        className = '',
+      },
+      ref
+    ) {
+      const containerRef = useRef<HTMLDivElement | null>(null);
+      const canvasRef = useRef<HTMLCanvasElement | null>(null);
+      const fallbackImgRef = useRef<HTMLImageElement | null>(null);
+      const webglReadyRef = useRef<boolean>(false);
+      const [webglFailed, setWebglFailed] = useState<boolean>(false);
 
-  const liveStateRef = useRef({
-    activeFrameUrl,
-    energyMode,
-    mirrored,
-    crossFadeMs,
-  });
-  useEffect(() => {
-    liveStateRef.current.activeFrameUrl = activeFrameUrl;
-    liveStateRef.current.energyMode = energyMode;
-    liveStateRef.current.mirrored = mirrored;
-    liveStateRef.current.crossFadeMs = crossFadeMs;
-  }, [activeFrameUrl, energyMode, mirrored, crossFadeMs]);
+      const liveStateRef = useRef({
+        activeFrameUrl,
+        energyMode,
+        mirrored,
+        crossFadeMs,
+      });
+      const prevActiveFrameUrlPropRef = useRef(activeFrameUrl);
 
-  // Physics impulse hook called whenever impulseTrigger or energyMode spikes
-  const injectImpulseRef = useRef<((strength: number) => void) | null>(null);
+      useEffect(() => {
+        if (prevActiveFrameUrlPropRef.current !== activeFrameUrl) {
+          prevActiveFrameUrlPropRef.current = activeFrameUrl;
+          liveStateRef.current.activeFrameUrl = activeFrameUrl;
+          if (
+            fallbackImgRef.current &&
+            fallbackImgRef.current.getAttribute('src') !== activeFrameUrl
+          ) {
+            fallbackImgRef.current.src = activeFrameUrl;
+          }
+        }
+        liveStateRef.current.energyMode = energyMode;
+        liveStateRef.current.mirrored = mirrored;
+        liveStateRef.current.crossFadeMs = crossFadeMs;
+      }, [activeFrameUrl, energyMode, mirrored, crossFadeMs]);
+
+      // Physics impulse hook called whenever impulseTrigger or energyMode spikes
+      const injectImpulseRef = useRef<((strength: number) => void) | null>(null);
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          setFrameUrl: (url: string) => {
+            if (!url) return;
+            liveStateRef.current.activeFrameUrl = url;
+            if (
+              fallbackImgRef.current &&
+              fallbackImgRef.current.getAttribute('src') !== url
+            ) {
+              fallbackImgRef.current.src = url;
+            }
+          },
+          setEnergyMode: (mode: SnezhokLiveEnergyMode) => {
+            liveStateRef.current.energyMode = mode;
+          },
+          setMirrored: (nextMirrored: boolean) => {
+            liveStateRef.current.mirrored = nextMirrored;
+            if (fallbackImgRef.current) {
+              fallbackImgRef.current.style.transform = nextMirrored ? 'scaleX(-1)' : '';
+            }
+          },
+          setCrossFadeMs: (ms: number) => {
+            liveStateRef.current.crossFadeMs = ms;
+          },
+          injectImpulse: (strength: number) => {
+            injectImpulseRef.current?.(strength);
+          },
+        }),
+        []
+      );
   const prevImpulseRef = useRef<number>(impulseTrigger);
   const prevEnergyRef = useRef<SnezhokLiveEnergyMode>(energyMode);
 
@@ -305,8 +433,18 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
   const frameUrlsKey = allFrameUrls.join('|');
 
   useEffect(() => {
+    const syncCanvasDisplay = (showCanvas: boolean) => {
+      webglReadyRef.current = showCanvas;
+      if (canvasRef.current) {
+        canvasRef.current.style.opacity = showCanvas ? '1' : '0';
+      }
+      if (fallbackImgRef.current) {
+        fallbackImgRef.current.style.opacity = showCanvas ? '0' : '1';
+      }
+    };
+
     if (reducedMotion) {
-      setWebglReady(false);
+      syncCanvasDisplay(false);
       return;
     }
 
@@ -394,35 +532,39 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
     const textures = new Map<string, WebGLTexture>();
     let firstTextureLoaded = false;
 
-    const uploadTexture = (url: string) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.referrerPolicy = 'no-referrer';
-      img.onload = () => {
-        if (disposed) return;
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          spriteAspect = img.naturalWidth / img.naturalHeight;
-        }
-        const tex = gl.createTexture();
-        if (!tex) return;
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        textures.set(url, tex);
-        if (!firstTextureLoaded) {
-          firstTextureLoaded = true;
-          setWebglReady(true);
-        }
-      };
-      img.src = url;
+    const uploadDecodedImage = (url: string, img: HTMLImageElement) => {
+      if (disposed || gl.isContextLost() || textures.has(url)) return;
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        spriteAspect = img.naturalWidth / img.naturalHeight;
+      }
+      const tex = gl.createTexture();
+      if (!tex) return;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      textures.set(url, tex);
+      if (!firstTextureLoaded) {
+        firstTextureLoaded = true;
+        // Toggle visibility directly on DOM refs — zero setState inside img.onload / decode!
+        syncCanvasDisplay(true);
+      }
     };
 
     const uniqueUrls = Array.from(new Set(allFrameUrls));
-    uniqueUrls.forEach(uploadTexture);
+    uniqueUrls.forEach((url) => {
+      const cached = decodedSpriteCache.get(url);
+      if (cached) {
+        uploadDecodedImage(url, cached);
+      } else {
+        void preloadAndDecodeSprite(url).then((img) => {
+          if (img) uploadDecodedImage(url, img);
+        });
+      }
+    });
 
     let canvasW = 240;
     let canvasH = 320;
@@ -441,7 +583,15 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
     };
     syncSize();
 
-    const resizeObserver = new ResizeObserver(syncSize);
+    let resizeRafId = 0;
+    const scheduleSyncSize = () => {
+      if (resizeRafId) return;
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (!disposed) syncSize();
+      });
+    };
+    const resizeObserver = new ResizeObserver(scheduleSyncSize);
     resizeObserver.observe(container);
 
     // 2nd-order spring-damper physics state for bust & hair secondary motion
@@ -460,7 +610,7 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
-      setWebglReady(false);
+      syncCanvasDisplay(false);
     };
     canvas.addEventListener('webglcontextlost', onContextLost);
 
@@ -602,46 +752,54 @@ export const SnezhokLiveSpriteCanvas: React.FC<SnezhokLiveSpriteCanvasProps> = (
       disposed = true;
       injectImpulseRef.current = null;
       cancelAnimationFrame(rafId);
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       resizeObserver.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
-      textures.forEach((tex) => gl.deleteTexture(tex));
+      if (!gl.isContextLost()) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        textures.forEach((tex) => gl.deleteTexture(tex));
+        if (uvBuf) gl.deleteBuffer(uvBuf);
+        if (idxBuf) gl.deleteBuffer(idxBuf);
+        gl.deleteProgram(program);
+      }
       textures.clear();
-      if (uvBuf) gl.deleteBuffer(uvBuf);
-      if (idxBuf) gl.deleteBuffer(idxBuf);
-      gl.deleteProgram(program);
     };
   }, [frameUrlsKey, framing, reducedMotion]);
 
-  const showLiveCanvas = !reducedMotion && !webglFailed && webglReady;
+  const showFallbackImmediately = reducedMotion || webglFailed;
 
   return (
     <div ref={containerRef} className={`relative w-full h-full ${className}`}>
-      {/* Live2D-style WebGL mesh canvas (shader-graded + atmospheric drop-shadow) */}
-      {!reducedMotion && !webglFailed && (
+      {/* Live2D-style WebGL mesh canvas (opacity toggled directly on DOM ref — zero setState on load!) */}
+      {!showFallbackImmediately && (
         <canvas
           ref={canvasRef}
           aria-label={alt}
           role="img"
-          className={`absolute inset-0 w-full h-full pointer-events-none drop-shadow-[0_14px_26px_rgba(0,0,0,0.85)] ${
-            showLiveCanvas ? 'opacity-100' : 'opacity-0'
-          }`}
+          style={{ opacity: webglReadyRef.current ? 1 : 0 }}
+          className="absolute inset-0 w-full h-full pointer-events-none drop-shadow-[0_14px_26px_rgba(0,0,0,0.85)]"
         />
       )}
 
-      {/* Fallback crisp pixel-art image stack while WebGL initializes or under reduced motion */}
-      {!showLiveCanvas && (
-        <img
-          src={activeFrameUrl}
-          alt={alt}
-          referrerPolicy="no-referrer"
-          draggable={false}
-          style={{
-            imageRendering: 'pixelated',
-            transform: mirrored ? 'scaleX(-1)' : undefined,
-          }}
-          className="absolute inset-0 w-full h-full object-contain object-bottom drop-shadow-[0_14px_26px_rgba(0,0,0,0.85)] brightness-[0.96] contrast-[1.03] saturate-[0.96] sepia-[0.08]"
-        />
-      )}
+      {/* Fallback crisp pixel-art image shown while WebGL warms up or under reduced motion */}
+      <img
+        ref={fallbackImgRef}
+        src={liveStateRef.current.activeFrameUrl}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        draggable={false}
+        style={{
+          imageRendering: 'pixelated',
+          transform: mirrored ? 'scaleX(-1)' : undefined,
+          opacity: !showFallbackImmediately && webglReadyRef.current ? 0 : 1,
+        }}
+        className="absolute inset-0 w-full h-full object-contain object-bottom pointer-events-none drop-shadow-[0_14px_26px_rgba(0,0,0,0.85)] brightness-[0.96] contrast-[1.03] saturate-[0.96] sepia-[0.08]"
+      />
     </div>
   );
-};
+    }
+  )
+);

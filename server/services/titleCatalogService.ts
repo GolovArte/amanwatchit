@@ -25,6 +25,7 @@ import type { ComicVineClient } from '../integrations/comicvineClient.ts';
 import type { IgdbClient } from '../integrations/igdbClient.ts';
 import type { MangaDexClient } from '../integrations/mangadexClient.ts';
 import type { TmdbClient } from '../integrations/tmdbClient.ts';
+import { getLockedOutgoingCoins } from './shopService.ts';
 
 const VALID_CATEGORIES: ReadonlySet<TitleCategory> = new Set([
   'movie',
@@ -901,6 +902,14 @@ export async function addTitleDirectlyToCatalog(
   mangadexClient?: MangaDexClient,
   comicvineClient?: ComicVineClient
 ): Promise<{ request: TitleRequestDTO; catalog_item: CatalogItemDTO }> {
+  // Validate explicit category upfront so an invalid value never leaves a dangling pending request
+  if (
+    payload.category !== undefined &&
+    payload.category !== null &&
+    payload.category !== ''
+  ) {
+    assertValidCategory(payload.category);
+  }
   const createdReq = await createTitleRequest(
     db,
     tmdbClient,
@@ -1188,88 +1197,105 @@ export function updateCatalogItem(
   updates: { category?: unknown; status?: unknown; why_watch?: unknown },
   actor?: CatalogUpdateActor
 ): CatalogItemDTO {
-  const existing = db
-    .prepare('SELECT id, title_id, category, status, added_by_user_id FROM catalog_items WHERE id = ?')
-    .get(itemId) as
-    | {
-        id: number;
-        title_id: number;
-        category: TitleCategory;
-        status: CatalogStatus;
-        added_by_user_id: number;
-      }
-    | undefined;
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT id, title_id, category, status, added_by_user_id FROM catalog_items WHERE id = ?')
+      .get(itemId) as
+      | {
+          id: number;
+          title_id: number;
+          category: TitleCategory;
+          status: CatalogStatus;
+          added_by_user_id: number;
+        }
+      | undefined;
 
-  if (!existing) {
-    throw new AppError(404, 'Позиция каталога не найдена.');
-  }
-
-  const isAdmin = !actor || actor.role === 'admin';
-  const isOwner = Boolean(actor && existing.added_by_user_id === actor.id);
-
-  if ((updates.category !== undefined || updates.status !== undefined) && !isAdmin) {
-    throw new AppError(403, 'Только администратор может изменять категорию или статус лота.');
-  }
-
-  const hasWhyWatchUpdate = Object.prototype.hasOwnProperty.call(updates, 'why_watch');
-  let cleanWhyWatch: string | null | undefined = undefined;
-  if (hasWhyWatchUpdate && updates.why_watch !== undefined) {
-    if (!isAdmin && !isOwner) {
-      throw new AppError(
-        403,
-        'Вы можете редактировать поле «Почему стоит посмотреть» только у своих лотов.'
-      );
+    if (!existing) {
+      throw new AppError(404, 'Позиция каталога не найдена.');
     }
-    if (!isAdmin && existing.status !== 'active') {
-      throw new AppError(
-        409,
-        'Нельзя редактировать комментарий у архивного или уже завершившегося лота.'
-      );
+
+    const isAdmin = !actor || actor.role === 'admin';
+    const isOwner = Boolean(actor && existing.added_by_user_id === actor.id);
+
+    if ((updates.category !== undefined || updates.status !== undefined) && !isAdmin) {
+      throw new AppError(403, 'Только администратор может изменять категорию или статус лота.');
     }
-    if (updates.why_watch === null) {
-      cleanWhyWatch = null;
-    } else if (typeof updates.why_watch === 'string') {
-      const trimmed = updates.why_watch.trim();
-      if (trimmed.length > 1000) {
+
+    const hasWhyWatchUpdate = Object.prototype.hasOwnProperty.call(updates, 'why_watch');
+    let cleanWhyWatch: string | null | undefined = undefined;
+    if (hasWhyWatchUpdate && updates.why_watch !== undefined) {
+      if (!isAdmin && !isOwner) {
         throw new AppError(
-          400,
-          'Комментарий «Почему стоит посмотреть» не должен превышать 1000 символов.'
+          403,
+          'Вы можете редактировать поле «Почему стоит посмотреть» только у своих лотов.'
         );
       }
-      cleanWhyWatch = trimmed.length > 0 ? trimmed : null;
-    } else {
-      throw new AppError(400, 'Поле «Почему стоит посмотреть» должно быть строкой.');
-    }
-  }
-
-  const nextCategory =
-    updates.category !== undefined ? assertValidCategory(updates.category) : existing.category;
-
-  let nextStatus = existing.status;
-  if (updates.status !== undefined) {
-    if (updates.status !== 'active' && updates.status !== 'archived') {
-      throw new AppError(400, 'Недопустимый статус позиции каталога (active или archived).');
-    }
-    if (updates.status === 'active' && hasCatalogItemWonAuction(db, itemId)) {
-      throw new AppError(
-        409,
-        'Победивший раунд остаётся в архиве для сохранения истории. Верните тайтл в новый раунд со страницы «Победители» или через «Добавить лот».'
-      );
-    }
-    if (updates.status === 'active') {
-      const otherActive = db
-        .prepare(
-          "SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active' AND id != ? LIMIT 1"
-        )
-        .get(existing.title_id, itemId);
-      if (otherActive) {
-        throw new AppError(409, 'Для этого тайтла уже существует активный лот.');
+      if (!isAdmin && existing.status !== 'active') {
+        throw new AppError(
+          409,
+          'Нельзя редактировать комментарий у архивного или уже завершившегося лота.'
+        );
+      }
+      if (updates.why_watch === null) {
+        cleanWhyWatch = null;
+      } else if (typeof updates.why_watch === 'string') {
+        const trimmed = updates.why_watch.trim();
+        if (trimmed.length > 1000) {
+          throw new AppError(
+            400,
+            'Комментарий «Почему стоит посмотреть» не должен превышать 1000 символов.'
+          );
+        }
+        cleanWhyWatch = trimmed.length > 0 ? trimmed : null;
+      } else {
+        throw new AppError(400, 'Поле «Почему стоит посмотреть» должно быть строкой.');
       }
     }
-    nextStatus = updates.status;
-  }
 
-  const tx = db.transaction(() => {
+    const nextCategory =
+      updates.category !== undefined ? assertValidCategory(updates.category) : existing.category;
+
+    let nextStatus = existing.status;
+    if (updates.status !== undefined) {
+      if (updates.status !== 'active' && updates.status !== 'archived') {
+        throw new AppError(400, 'Недопустимый статус позиции каталога (active или archived).');
+      }
+      if (updates.status === 'archived') {
+        const activeAuction = db
+          .prepare(
+            `SELECT a.name
+             FROM auction_lots al
+             JOIN auctions a ON a.id = al.auction_id
+             WHERE al.catalog_item_id = ? AND al.is_active = 1 AND a.status = 'active'
+             LIMIT 1`
+          )
+          .get(itemId) as { name: string } | undefined;
+        if (activeAuction) {
+          throw new AppError(
+            409,
+            `Нельзя архивировать лот, пока он участвует в запущенном аукционе «${activeAuction.name}».`
+          );
+        }
+      }
+      if (updates.status === 'active' && hasCatalogItemWonAuction(db, itemId)) {
+        throw new AppError(
+          409,
+          'Победивший раунд остаётся в архиве для сохранения истории. Верните тайтл в новый раунд со страницы «Победители» или через «Добавить лот».'
+        );
+      }
+      if (updates.status === 'active') {
+        const otherActive = db
+          .prepare(
+            "SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active' AND id != ? LIMIT 1"
+          )
+          .get(existing.title_id, itemId);
+        if (otherActive) {
+          throw new AppError(409, 'Для этого тайтла уже существует активный лот.');
+        }
+      }
+      nextStatus = updates.status;
+    }
+
     if (nextCategory !== existing.category || nextStatus !== existing.status) {
       db.prepare('UPDATE catalog_items SET category = ?, status = ? WHERE id = ?').run(
         nextCategory,
@@ -1392,10 +1418,14 @@ export function placeCatalogBet(
     if (!user) {
       throw new AppError(404, 'Пользователь не найден.');
     }
-    if (user.coins_balance < stakedAmount) {
+    const lockedOutgoingCoins = getLockedOutgoingCoins(db, userId);
+    const availableBalance = Math.max(0, user.coins_balance - lockedOutgoingCoins);
+    if (availableBalance < stakedAmount) {
       throw new AppError(
         400,
-        `Недостаточно е-баллов. Доступно: ${user.coins_balance}, требуется: ${stakedAmount}.`
+        lockedOutgoingCoins > 0
+          ? `Недостаточно свободных е-баллов. Доступно: ${availableBalance}, требуется: ${stakedAmount} (в активных обменах зарезервировано ${lockedOutgoingCoins}).`
+          : `Недостаточно е-баллов. Доступно: ${user.coins_balance}, требуется: ${stakedAmount}.`
       );
     }
 
@@ -1407,10 +1437,12 @@ export function placeCatalogBet(
     // Always round to a whole integer so lot weights never have a fractional part
     const effectiveAmount = Math.max(0, Math.round(stakedAmount * multiplier));
 
-    db.prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ?').run(
-      stakedAmount,
-      userId
-    );
+    const debitRes = db
+      .prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?')
+      .run(stakedAmount, userId, stakedAmount + lockedOutgoingCoins);
+    if (debitRes.changes !== 1) {
+      throw new AppError(400, 'Недостаточно свободных е-баллов для выполнения ставки.');
+    }
 
     if (effectiveAmount > 0) {
       db.prepare(
@@ -1544,11 +1576,17 @@ export function refundCatalogItemBets(
 ): { refunded_users: number; refunded_total: number; catalog_item: CatalogItemDTO } {
   const tx = db.transaction(() => {
     const item = db
-      .prepare('SELECT id, coins_total FROM catalog_items WHERE id = ?')
-      .get(catalogItemId) as { id: number; coins_total: number } | undefined;
+      .prepare('SELECT id, status, coins_total FROM catalog_items WHERE id = ?')
+      .get(catalogItemId) as { id: number; status: CatalogStatus; coins_total: number } | undefined;
 
     if (!item) {
       throw new AppError(404, 'Позиция каталога не найдена.');
+    }
+    if (hasCatalogItemWonAuction(db, catalogItemId)) {
+      throw new AppError(409, 'Нельзя вернуть ставки по лоту, который уже победил в аукционе.');
+    }
+    if (item.status !== 'active') {
+      throw new AppError(409, 'Возврат ставок доступен только для активных позиций каталога.');
     }
 
     const locked = db
@@ -1565,13 +1603,14 @@ export function refundCatalogItemBets(
       throw new AppError(409, 'Нельзя вернуть ставки, пока тайтл участвует в запущенном аукционе.');
     }
 
+    // Refund based on actually staked coins (COALESCE(staked_amount, amount)), never lucky-multiplied amounts
     const grouped = db
       .prepare(
-        `SELECT user_id, CAST(ROUND(SUM(amount)) AS INTEGER) AS total
+        `SELECT user_id, CAST(ROUND(SUM(COALESCE(staked_amount, amount))) AS INTEGER) AS total
          FROM lot_bets
          WHERE catalog_item_id = ?
          GROUP BY user_id
-         HAVING SUM(amount) > 0`
+         HAVING SUM(COALESCE(staked_amount, amount)) > 0`
       )
       .all(catalogItemId) as Array<{ user_id: number; total: number }>;
 
@@ -1579,17 +1618,30 @@ export function refundCatalogItemBets(
       throw new AppError(400, 'По этой позиции каталога нет ставок для возврата.');
     }
 
+    const remainingPool = Math.max(0, Math.floor(item.coins_total));
+    if (remainingPool <= 0) {
+      throw new AppError(400, 'По этой позиции каталога не осталось доступных е-баллов для возврата.');
+    }
+
+    const totalStaked = grouped.reduce((sum, row) => sum + row.total, 0);
+    // Cap total refund by remaining coins_total (e.g. after 25% post-auction decay)
+    const scale = totalStaked > remainingPool ? remainingPool / totalStaked : 1;
+
+    let refundedUsers = 0;
     let refundedTotal = 0;
     for (const row of grouped) {
+      const refundAmount = scale < 1 ? Math.floor(row.total * scale) : row.total;
+      if (refundAmount <= 0) continue;
       db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(
-        row.total,
+        refundAmount,
         row.user_id
       );
       db.prepare(
         `INSERT INTO coin_transactions (user_id, amount, reason, related_catalog_item_id)
          VALUES (?, ?, 'refund', ?)`
-      ).run(row.user_id, row.total, catalogItemId);
-      refundedTotal += row.total;
+      ).run(row.user_id, refundAmount, catalogItemId);
+      refundedUsers += 1;
+      refundedTotal += refundAmount;
     }
 
     db.prepare('DELETE FROM lot_bets WHERE catalog_item_id = ?').run(catalogItemId);
@@ -1601,7 +1653,7 @@ export function refundCatalogItemBets(
          AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
     ).run(catalogItemId);
 
-    return { refunded_users: grouped.length, refunded_total: refundedTotal };
+    return { refunded_users: refundedUsers, refunded_total: refundedTotal };
   });
 
   const summary = tx.immediate();

@@ -382,7 +382,9 @@ export function runMigrations(db: AppDatabase): void {
       started_at TEXT NOT NULL DEFAULT (datetime('now')),
       started_at_ms INTEGER NOT NULL,
       completed_at TEXT,
-      invalidated_at TEXT
+      invalidated_at TEXT,
+      final_score INTEGER,
+      sector13_progress_recorded_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_minigame_sessions_user_game
       ON minigame_sessions(user_id, game_id);
@@ -1609,6 +1611,15 @@ export function runMigrations(db: AppDatabase): void {
       PRIMARY KEY (user_id, room_id)
     );
     CREATE INDEX IF NOT EXISTS idx_idle_rpg_castle_rooms_user ON idle_rpg_castle_rooms(user_id);
+
+    CREATE TABLE IF NOT EXISTS idle_rpg_castle_sessions (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_type TEXT NOT NULL CHECK (game_type IN ('blackjack', 'dice_poker')),
+      state_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, game_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idle_rpg_castle_sessions_updated ON idle_rpg_castle_sessions(updated_at);
   `);
 
   // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
@@ -1715,6 +1726,12 @@ export function runMigrations(db: AppDatabase): void {
   if (!minigameSessionCols.some((c) => c.name === 'invalidated_at')) {
     db.exec('ALTER TABLE minigame_sessions ADD COLUMN invalidated_at TEXT');
   }
+  if (!minigameSessionCols.some((c) => c.name === 'final_score')) {
+    db.exec('ALTER TABLE minigame_sessions ADD COLUMN final_score INTEGER');
+  }
+  if (!minigameSessionCols.some((c) => c.name === 'sector13_progress_recorded_at')) {
+    db.exec('ALTER TABLE minigame_sessions ADD COLUMN sector13_progress_recorded_at TEXT');
+  }
 
   // Idempotent migration relaxing den_wall_placements.y_percent CHECK for multi-segment walls
   const denWallTableSqlRow = db
@@ -1758,6 +1775,36 @@ export function runMigrations(db: AppDatabase): void {
       db.pragma('foreign_keys = ON');
     }
   }
+
+  // Table tracking items received via trade on a given UTC day so they cannot be
+  // double-claimed for inventory passive bonus on the same day across multiple accounts.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inventory_trade_passive_cooldown (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES shop_items(id) ON DELETE CASCADE,
+      date_key TEXT NOT NULL,
+      locked_quantity INTEGER NOT NULL DEFAULT 0 CHECK (locked_quantity >= 0),
+      PRIMARY KEY (user_id, item_id, date_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_trade_passive_cooldown_date
+      ON inventory_trade_passive_cooldown(date_key);
+  `);
+
+  // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries
+  // before enforcing the partial unique index.
+  db.exec(`
+    DELETE FROM watched_entries
+    WHERE title_id IS NOT NULL
+      AND id NOT IN (
+        SELECT MAX(id)
+        FROM watched_entries
+        WHERE title_id IS NOT NULL
+        GROUP BY added_by_user_id, title_id
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_watched_entries_user_title_unique
+      ON watched_entries(added_by_user_id, title_id)
+      WHERE title_id IS NOT NULL;
+  `);
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
   syncShopCatalog(db);
@@ -1807,13 +1854,21 @@ export function runMigrations(db: AppDatabase): void {
     backfillTx.immediate();
   }
 
+  runAdminHeroMigrations(db);
+  ensureLockedCastleAndUpperDistrictRelocated(db);
+  ensureTestlohHeroAndNewYearCh12(db);
+}
+
+/**
+ * Runs one-time idempotent admin hero migrations. Safe to call both during
+ * `runMigrations` and right after `syncEnvAdmin(db)` on server startup.
+ */
+export function runAdminHeroMigrations(db: AppDatabase): void {
   ensureAdminChapter25Completed(db);
   ensureAdminStarterLegendaryGrant(db);
   ensureAdminLevel7(db);
   ensureAdminNewYearActsAndLevel12(db);
-  ensureLockedCastleAndUpperDistrictRelocated(db);
   ensureAdminCastleUnlocked(db);
-  ensureTestlohHeroAndNewYearCh12(db);
 }
 
 /**
@@ -1830,8 +1885,8 @@ export function ensureAdminChapter25Completed(db: AppDatabase): void {
   }
 
   const adminUser = db
-    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
-    .get() as { id: number } | undefined;
+    .prepare("SELECT id, username FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    .get() as { id: number; username: string } | undefined;
   if (!adminUser) {
     return;
   }
@@ -1901,8 +1956,8 @@ export function ensureAdminStarterLegendaryGrant(db: AppDatabase): void {
   }
 
   const adminUser = db
-    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
-    .get() as { id: number } | undefined;
+    .prepare("SELECT id, username FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    .get() as { id: number; username: string } | undefined;
   if (!adminUser) {
     return;
   }
@@ -1959,8 +2014,8 @@ export function ensureAdminLevel7(db: AppDatabase): void {
   }
 
   const adminUser = db
-    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
-    .get() as { id: number } | undefined;
+    .prepare("SELECT id, username FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    .get() as { id: number; username: string } | undefined;
   if (!adminUser) {
     return;
   }
@@ -2016,8 +2071,8 @@ export function ensureAdminNewYearActsAndLevel12(db: AppDatabase): void {
   }
 
   const adminUser = db
-    .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
-    .get() as { id: number } | undefined;
+    .prepare("SELECT id, username FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    .get() as { id: number; username: string } | undefined;
   if (!adminUser) {
     return;
   }
@@ -2208,23 +2263,29 @@ export function ensureAdminCastleUnlocked(db: AppDatabase): void {
 
   const tx = db.transaction(() => {
     const adminUser = db
-      .prepare("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+      .prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
       .get() as { id: number } | undefined;
 
-    if (adminUser) {
-      db.prepare(
+    if (!adminUser) {
+      return;
+    }
+
+    const updateRes = db
+      .prepare(
         `UPDATE idle_rpg_heroes
          SET castle_unlocked = 1,
              updated_at = datetime('now')
          WHERE user_id = ?`
-      ).run(adminUser.id);
-    }
+      )
+      .run(adminUser.id);
 
-    db.prepare(
-      `INSERT INTO site_settings (key, value, updated_at)
-       VALUES ('idle_rpg_admin_castle_unlocked_v1', '1', datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
-    ).run();
+    if (updateRes.changes > 0) {
+      db.prepare(
+        `INSERT INTO site_settings (key, value, updated_at)
+         VALUES ('idle_rpg_admin_castle_unlocked_v1', '1', datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+      ).run();
+    }
   });
 
   tx.immediate();
@@ -2272,6 +2333,9 @@ const TESTLOH_COMPLETED_QUESTS: ReadonlyArray<{
  * and Manya into the party, and sealing all 12 talismans in the Vault.
  */
 export function ensureTestlohHeroAndNewYearCh12(db: AppDatabase): void {
+  if (process.env.ENABLE_DEV_TESTLOH_SEED !== '1') {
+    return;
+  }
   const alreadyApplied = db
     .prepare("SELECT value FROM site_settings WHERE key = 'idle_rpg_testloh_ny_ch12_v1'")
     .get() as { value: string } | undefined;

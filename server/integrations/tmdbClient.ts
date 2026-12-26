@@ -186,7 +186,6 @@ export class TmdbClient {
           headers,
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
 
         if (response.ok) {
           return (await response.json()) as T;
@@ -212,7 +211,6 @@ export class TmdbClient {
 
         throw new AppError(502, `Ошибка запроса к TMDB (HTTP ${response.status}).`);
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
         if (err instanceof AppError) {
           if (err.statusCode === 502 && attempt < MAX_RETRIES - 1 && err === lastError) {
             continue;
@@ -226,6 +224,8 @@ export class TmdbClient {
           continue;
         }
         throw new AppError(504, 'Не удалось связаться с TMDB по таймауту. Попробуйте позже или введите тайтл вручную.');
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 

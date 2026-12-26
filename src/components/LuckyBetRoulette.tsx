@@ -204,25 +204,43 @@ export function LuckyBetRoulette({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const viewportWidth = viewportEl.clientWidth || 440;
     const startIndex = 3;
+    let viewportWidth = viewportEl.clientWidth || 440;
     const getOffsetForIndex = (idx: number) =>
       idx * TILE_PITCH + TILE_WIDTH / 2 - viewportWidth / 2;
 
-    const startX = getOffsetForIndex(startIndex);
-    const targetX = getOffsetForIndex(LANDING_INDEX);
-    const totalDistance = targetX - startX;
+    let startX = getOffsetForIndex(startIndex);
+    let targetX = getOffsetForIndex(LANDING_INDEX);
+    let totalDistance = targetX - startX;
 
     let rafId = 0;
     let lastCrossedIndex = startIndex;
     let completed = false;
     const startedAt = performance.now();
 
+    const syncViewportMetrics = () => {
+      const nextWidth = viewportEl.clientWidth;
+      if (nextWidth <= 0 || nextWidth === viewportWidth) return;
+      viewportWidth = nextWidth;
+      startX = getOffsetForIndex(startIndex);
+      targetX = getOffsetForIndex(LANDING_INDEX);
+      totalDistance = targetX - startX;
+      if (completed) {
+        trackEl.style.transform = `translate3d(${-targetX}px, 0, 0)`;
+      }
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncViewportMetrics) : null;
+    resizeObserver?.observe(viewportEl);
+    window.addEventListener('resize', syncViewportMetrics, { passive: true });
+
     playWheelSpinStartSound(mutedRef.current);
 
     const finalize = () => {
       if (completed) return;
       completed = true;
+      syncViewportMetrics();
       trackEl.style.transform = `translate3d(${-targetX}px, 0, 0)`;
       setCenteredIndex(LANDING_INDEX);
       setPhase('revealed');
@@ -242,6 +260,8 @@ export function LuckyBetRoulette({
       const timer = window.setTimeout(finalize, 180);
       return () => {
         window.clearTimeout(timer);
+        resizeObserver?.disconnect();
+        window.removeEventListener('resize', syncViewportMetrics);
       };
     }
 
@@ -279,6 +299,8 @@ export function LuckyBetRoulette({
       if (rafId) {
         window.cancelAnimationFrame(rafId);
       }
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncViewportMetrics);
     };
   }, [roll.multiplier]);
 

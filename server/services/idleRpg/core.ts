@@ -639,7 +639,7 @@ export function resolveHeroFatigueState(
   const currentFatigue =
     hero.fatigue === null || hero.fatigue === undefined
       ? 0
-      : clampNumber(hero.fatigue, 0, stats.maxFatigue);
+      : Math.max(0, Math.round(hero.fatigue));
   return { classInfo, stats, activeBuffs, buffBonus, currentFatigue };
 }
 

@@ -29,6 +29,7 @@ import {
   getIdleRpgFatigueSettings,
   getIdleRpgSiteCoinsLimitSettings,
   serializeFatigueBuffs,
+  requireCharacterCreated,
   requireNotSleeping,
   requireNotExhausted,
   addFatigue,
@@ -82,6 +83,7 @@ export function acceptQuest(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
 
     const settings = getIdleRpgFatigueSettings(db);
@@ -226,6 +228,81 @@ export function acceptQuest(
 }
 
 export const MIN_QUEST_SKIRMISH_DURATION_MS = 4000;
+const SKIRMISH_MAX_ENEMIES_PER_WAVE = 4;
+
+export interface QuestSkirmishSummaryPayload {
+  rounds_cleared?: unknown;
+  enemies_defeated?: unknown;
+  total_damage_dealt?: unknown;
+  turns_played?: unknown;
+  typing_attempts?: unknown;
+}
+
+export function computeMinQuestSkirmishDurationMs(quest: QuestDefinition): number {
+  const waveCount = Math.max(1, quest.skirmishChallenge?.waveEnemyIds.length ?? 1);
+  return Math.max(MIN_QUEST_SKIRMISH_DURATION_MS, waveCount * MIN_QUEST_SKIRMISH_DURATION_MS);
+}
+
+function validateQuestSkirmishSummary(
+  world: ReturnType<typeof getEldoriaWorldRegistry>,
+  quest: QuestDefinition,
+  summary: unknown
+): void {
+  const challenge = quest.skirmishChallenge;
+  if (!challenge) return;
+
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) {
+    throw new AppError(400, 'Отсутствует боевая сводка стычки. Пройдите бой полностью.');
+  }
+
+  const record = summary as QuestSkirmishSummaryPayload;
+  const waves = challenge.waveEnemyIds;
+  const expectedRounds = Math.max(1, waves.length);
+
+  let expectedEnemies = 0;
+  let expectedTotalHp = 0;
+  for (const wave of waves) {
+    const capped = wave.slice(0, SKIRMISH_MAX_ENEMIES_PER_WAVE);
+    for (const enemyId of capped) {
+      expectedEnemies += 1;
+      const enemy = world.enemyMap[enemyId];
+      expectedTotalHp += enemy ? Math.max(25, enemy.maxHp) : 25;
+    }
+  }
+  expectedEnemies = Math.max(1, expectedEnemies);
+  const minExpectedDamage = Math.max(20, Math.floor(expectedTotalHp * 0.85));
+
+  const roundsCleared = Number(record.rounds_cleared);
+  const enemiesDefeated = Number(record.enemies_defeated);
+  const totalDamageDealt = Number(record.total_damage_dealt);
+  const turnsPlayed = Number(record.turns_played);
+
+  if (!Number.isInteger(roundsCleared) || roundsCleared !== expectedRounds) {
+    throw new AppError(
+      400,
+      'Количество пройденных раундов не соответствует требованиям сюжетной стычки.'
+    );
+  }
+  if (!Number.isInteger(enemiesDefeated) || enemiesDefeated < expectedEnemies) {
+    throw new AppError(
+      400,
+      'Недостаточно побеждённых противников для засчитывания победы в стычке.'
+    );
+  }
+  if (
+    !Number.isFinite(totalDamageDealt) ||
+    totalDamageDealt < minExpectedDamage ||
+    totalDamageDealt > 500_000
+  ) {
+    throw new AppError(
+      400,
+      'Боевая сводка урона не соответствует характеристикам противников в стычке.'
+    );
+  }
+  if (!Number.isInteger(turnsPlayed) || turnsPlayed < expectedRounds) {
+    throw new AppError(400, 'Некорректное число ходов в боевой сводке стычки.');
+  }
+}
 
 function isStageEligibleForSkirmish(stage: QuestStage): boolean {
   return Boolean(
@@ -309,7 +386,10 @@ export function startQuestSkirmish(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
+
+    const minDurationMs = computeMinQuestSkirmishDurationMs(quest);
 
     const qRow = db
       .prepare(`SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? AND status = 'active'`)
@@ -338,7 +418,7 @@ export function startQuestSkirmish(
         state: buildStateDto(db, updatedHero, nowMs, null),
         skirmish_session_token: null,
         started_at_ms: null,
-        min_duration_ms: MIN_QUEST_SKIRMISH_DURATION_MS,
+        min_duration_ms: minDurationMs,
       };
     }
 
@@ -361,7 +441,7 @@ export function startQuestSkirmish(
       state: buildStateDto(db, updatedHero, nowMs, null),
       skirmish_session_token: token,
       started_at_ms: Math.floor(nowMs),
-      min_duration_ms: MIN_QUEST_SKIRMISH_DURATION_MS,
+      min_duration_ms: minDurationMs,
     };
   });
 
@@ -373,6 +453,7 @@ export function completeQuestSkirmish(
   userId: number,
   questId: unknown,
   sessionToken: unknown,
+  summary: unknown,
   nowMs = Date.now()
 ): IdleRpgStateDTO {
   if (typeof questId !== 'string' || !questId.trim()) {
@@ -387,6 +468,8 @@ export function completeQuestSkirmish(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
+    requireNotSleeping(hero, nowMs);
 
     const qRow = db
       .prepare(`SELECT * FROM idle_rpg_quests WHERE user_id = ? AND quest_id = ? AND status = 'active'`)
@@ -424,10 +507,13 @@ export function completeQuestSkirmish(
     ) {
       throw new AppError(403, 'Недействительный токен стычки. Начните бой заново.');
     }
+    const minDurationMs = computeMinQuestSkirmishDurationMs(quest);
     const elapsedMs = nowMs - progress.skirmish_started_at_ms;
-    if (elapsedMs < MIN_QUEST_SKIRMISH_DURATION_MS) {
+    if (elapsedMs < minDurationMs) {
       throw new AppError(400, 'Стычка завершилась слишком быстро. Повторите попытку.');
     }
+
+    validateQuestSkirmishSummary(world, quest, summary);
 
     const pendingNextStageId =
       progress.skirmish_pending_next_stage_id && quest.stages[progress.skirmish_pending_next_stage_id]
@@ -532,6 +618,7 @@ export function resolveQuestChoice(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    requireCharacterCreated(hero);
     requireNotSleeping(hero, nowMs);
     const settings = getIdleRpgFatigueSettings(db);
 

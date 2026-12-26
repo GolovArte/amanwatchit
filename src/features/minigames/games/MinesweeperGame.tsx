@@ -307,6 +307,13 @@ export function MinesweeperGame({
         setDinoMessage('БАБАХ! Мои чешуйки... Кликни по мне, чтобы начать заново!');
 
         const durationMs = startedAtMs > 0 ? Date.now() - startedAtMs : 0;
+        if (durationMs < 2000) {
+          submittedRef.current = true;
+          sessionTokenRef.current = null;
+          sessionPromiseRef.current = null;
+          onCancelSession?.();
+          return;
+        }
         void finalizeAndSubmitRun(keptScore, durationMs);
         return;
       }

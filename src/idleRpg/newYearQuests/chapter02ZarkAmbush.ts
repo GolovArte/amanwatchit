@@ -112,7 +112,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Кукольный театр, который ночью обчищает комоды по всему Дубовому Щиту? Даже у Aman увели шёлковые трусы со снежинками!',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_line_03_hero.wav',
         },
         {
           npcId: 'peddler_zark',
@@ -139,7 +138,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'И кстати, Зарк… почему твоя повозка за спиной только что рыкнула басом и чуть не подпрыгнула?',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_line_07_hero.wav',
         },
         {
           npcId: 'peddler_zark',
@@ -180,7 +178,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Отлично! Как раз закрепим боевые навыки после тренировки у Aman. Айрис, прикроешь с фланга?',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_line_13_hero.wav',
         },
         {
           npcId: 'detective_iris',
@@ -200,7 +197,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'К бою! Покажем бандитам Зарка, как работает настоящий отряд!',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_confrontation_line_16_hero.wav',
         },
       ],
       choices: [
@@ -283,7 +279,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Гномики-трусокрады?! Погоди, ты сейчас серьёзно?',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_line_07_hero.wav',
         },
         {
           npcId: 'peddler_zark',
@@ -331,7 +326,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Подожди, Зарк. А этот грозный кот-берсерк как вообще оказался у тебя в клетке?',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_line_14_hero.wav',
         },
         {
           npcId: 'peddler_zark',
@@ -372,7 +366,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Показать язык коту-берсерку с огромным тесаком… Похоже, у этих гномиков совсем отсутствует инстинкт самосохранения.',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_line_20_hero.wav',
         },
         {
           npcId: 'manya',
@@ -427,7 +420,6 @@ export const CHAPTER_02_ZARK_AMBUSH: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Добро пожаловать в отряд, Маня! Гномики-трусокрады ещё пожалеют, что связались с Дубовым Щитом!',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_02_zark_ambush/zark_legend_and_manya_line_28_hero.wav',
         },
       ],
       choices: [

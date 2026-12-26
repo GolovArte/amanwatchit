@@ -140,29 +140,57 @@ export const SnezhokWheelRunner: React.FC<SnezhokWheelRunnerProps> = ({
     const fxCanvas = fxCanvasRef.current;
     const fxCtx = fxCanvas?.getContext('2d') ?? null;
 
-    const boxSize = Math.max(240, container?.clientWidth || 480);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    // Oversized FX canvas around the wheel so flying stars & dust extend well outside the wheel rim
-    const fxMargin = Math.round(boxSize * 0.65);
-    const fxW = boxSize + fxMargin * 2;
-    const fxH = boxSize + fxMargin * 2;
+    let boxSize = 480;
+    let fxMargin = 0;
+    let fxW = 0;
+    let fxH = 0;
+    let sizePx = 128;
+    let cx = 240;
+    let cy = 240;
+    let wheelRadius = 222;
+    let trackRadius = wheelRadius * 0.89;
+    let px = 2.5;
 
-    if (fxCanvas && fxCtx) {
-      fxCanvas.width = Math.round(fxW * dpr);
-      fxCanvas.height = Math.round(fxH * dpr);
-      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      fxCtx.imageSmoothingEnabled = false;
+    const recalcLayout = () => {
+      const nextBoxSize = Math.max(240, container?.clientWidth || 480);
+      boxSize = nextBoxSize;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Oversized FX canvas around the wheel so flying stars & dust extend well outside the wheel rim
+      fxMargin = Math.round(boxSize * 0.65);
+      fxW = boxSize + fxMargin * 2;
+      fxH = boxSize + fxMargin * 2;
+
+      if (fxCanvas && fxCtx) {
+        const targetW = Math.round(fxW * dpr);
+        const targetH = Math.round(fxH * dpr);
+        if (fxCanvas.width !== targetW || fxCanvas.height !== targetH) {
+          fxCanvas.width = targetW;
+          fxCanvas.height = targetH;
+        }
+        fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        fxCtx.imageSmoothingEnabled = false;
+      }
+
+      sizePx = Math.round(Math.max(82, Math.min(144, boxSize * 0.265)));
+      setSpriteSizePx(sizePx);
+
+      cx = boxSize / 2;
+      cy = boxSize / 2;
+      wheelRadius = boxSize / 2 - 18;
+      // Inner track radius where Snezhok's boots touch the inside of the wheel rim
+      trackRadius = wheelRadius * 0.89;
+      px = boxSize >= 420 ? 2.5 : 2;
+    };
+
+    recalcLayout();
+    const resizeObserver =
+      container && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(recalcLayout)
+        : null;
+    if (container && resizeObserver) {
+      resizeObserver.observe(container);
     }
-
-    const sizePx = Math.round(Math.max(82, Math.min(144, boxSize * 0.265)));
-    setSpriteSizePx(sizePx);
-
-    const cx = boxSize / 2;
-    const cy = boxSize / 2;
-    const wheelRadius = boxSize / 2 - 18;
-    // Inner track radius where Snezhok's boots touch the inside of the wheel rim
-    const trackRadius = wheelRadius * 0.89;
-    const px = boxSize >= 420 ? 2.5 : 2;
+    window.addEventListener('resize', recalcLayout, { passive: true });
 
     playSnezhokWheelHopInSound(readWheelSoundMuted());
 
@@ -541,6 +569,8 @@ export const SnezhokWheelRunner: React.FC<SnezhokWheelRunnerProps> = ({
     rafId = window.requestAnimationFrame(tick);
 
     return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', recalcLayout);
       window.cancelAnimationFrame(rafId);
       stopFlingAudio?.();
     };

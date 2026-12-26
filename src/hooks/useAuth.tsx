@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, api, type SetupStatusResponse } from '../api/client';
+import { ApiError, api, registerUnauthorizedHandler, type SetupStatusResponse } from '../api/client';
+import { useToast } from '../components/Layout';
 import type { UserDTO } from '../types';
 
 interface AuthContextValue {
@@ -24,8 +25,29 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const { notify } = useToast();
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserDTO | null>(null);
+  const userRef = useRef<UserDTO | null>(null);
+  const lastSessionExpiredToastAtRef = useRef(0);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    return registerUnauthorizedHandler(() => {
+      if (!userRef.current) return;
+      userRef.current = null;
+      setUser(null);
+      queryClient.clear();
+      const now = Date.now();
+      if (now - lastSessionExpiredToastAtRef.current >= 5_000) {
+        lastSessionExpiredToastAtRef.current = now;
+        notify('Сессия истекла. Войдите снова.', 'error');
+      }
+    });
+  }, [notify, queryClient]);
 
   const setupQuery = useQuery({
     queryKey: ['setup-status'],
@@ -68,6 +90,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(
     async (username: string, password: string) => {
       const profile = await api.login(username, password);
+      queryClient.clear();
+      userRef.current = profile;
       setUser(profile);
       queryClient.setQueryData(['me'], profile);
       return profile;
@@ -78,6 +102,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const register = useCallback(
     async (username: string, password: string) => {
       const profile = await api.register(username, password);
+      queryClient.clear();
+      userRef.current = profile;
       setUser(profile);
       queryClient.setQueryData(['me'], profile);
       return profile;
@@ -88,6 +114,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const registerPremium = useCallback(
     async (username: string, password: string) => {
       const profile = await api.registerPremium(username, password);
+      queryClient.clear();
+      userRef.current = profile;
       setUser(profile);
       queryClient.setQueryData(['me'], profile);
       return profile;
@@ -98,6 +126,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const setupFirstAdmin = useCallback(
     async (username: string, password: string) => {
       const profile = await api.setupFirstAdmin(username, password);
+      queryClient.clear();
+      userRef.current = profile;
       setUser(profile);
       queryClient.setQueryData(['me'], profile);
       queryClient.invalidateQueries({ queryKey: ['setup-status'] });

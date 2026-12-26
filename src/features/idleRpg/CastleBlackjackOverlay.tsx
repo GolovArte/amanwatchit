@@ -312,10 +312,13 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     timersRef.current.push(id);
   }, []);
 
+  const isMountedRef = useRef<boolean>(true);
   const hasStartedBetMusicRef = useRef<boolean>(false);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       clearAllTimers();
       if (dealBurstTimerRef.current !== null) {
         window.clearTimeout(dealBurstTimerRef.current);
@@ -552,6 +555,10 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
 
     try {
       const res = await api.dealCastleBlackjack(wager);
+      if (!isMountedRef.current) {
+        onSyncIdleStateRef.current(res.state);
+        return;
+      }
       setHand(res.hand);
       setRevealedDealerCount(Math.min(2, res.hand.dealer_cards.length));
       playCardDealSfx();
@@ -565,9 +572,12 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         setNextQuip('deal');
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       setErrorMsg(err instanceof ApiError ? err.message : 'Не удалось начать раздачу.');
     } finally {
-      setIsMutating(false);
+      if (isMountedRef.current) {
+        setIsMutating(false);
+      }
     }
   }, [
     betAmount,
@@ -600,6 +610,10 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
 
       try {
         const res = await api.actCastleBlackjack(action);
+        if (!isMountedRef.current) {
+          onSyncIdleStateRef.current(res.state);
+          return;
+        }
         setHand(res.hand);
 
         if (res.hand.status === 'resolved') {
@@ -614,9 +628,12 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
           setNextQuip(action === 'double' ? 'double' : 'hit');
         }
       } catch (err) {
+        if (!isMountedRef.current) return;
         setErrorMsg(err instanceof ApiError ? err.message : 'Не удалось выполнить ход.');
       } finally {
-        setIsMutating(false);
+        if (isMountedRef.current) {
+          setIsMutating(false);
+        }
       }
     },
     [

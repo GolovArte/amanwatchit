@@ -30,13 +30,27 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const nextToastIdRef = useRef(1);
+  const timerIdsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const timers = timerIdsRef.current;
+    return () => {
+      for (const timerId of timers) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const notify = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
+    const id = nextToastIdRef.current++;
     setToasts((prev) => [...prev, { id, kind, text }]);
-    setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      timerIdsRef.current.delete(timerId);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4200);
+    timerIdsRef.current.add(timerId);
   }, []);
 
   return (

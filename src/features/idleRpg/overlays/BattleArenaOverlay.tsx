@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ArrowLeft, BatteryCharging, Swords } from 'lucide-react';
 import type { BattleArenaDefinition } from '../../../idleRpg/battleArenas';
 import type {
@@ -17,6 +17,26 @@ import { PixelEnemySprite, PixelHeroSprite, PixelNpcSprite } from '../PixelSprit
 
 export type ArenaTransitionPhase = 'idle' | 'entering' | 'entered' | 'exiting' | 'exited';
 
+export type TickProgressSubscriber = (listener: (pct: number) => void) => () => void;
+
+export const IdleTickProgressFill = React.memo(function IdleTickProgressFill({
+  subscribe,
+  className,
+}: {
+  subscribe: TickProgressSubscriber;
+  className: string;
+}) {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    return subscribe((pct) => {
+      if (barRef.current) {
+        barRef.current.style.width = `${pct}%`;
+      }
+    });
+  }, [subscribe]);
+  return <div ref={barRef} className={className} style={{ width: '0%' }} />;
+});
+
 export interface BattleArenaOverlayProps {
   inBattleArena: boolean;
   activeBattleArena: BattleArenaDefinition | null;
@@ -28,7 +48,7 @@ export interface BattleArenaOverlayProps {
   companions: RpgCompanionDTO[];
   activeCombat: RpgActiveCombatDTO | null;
   stageEnemy: EnemyDefinition | null;
-  tickProgress: number;
+  subscribeTickProgress: TickProgressSubscriber;
   heroCombatPose: { pose: SpriteCombatPose; key: number };
   enemyCombatPose: { pose: SpriteCombatPose; key: number };
   heroPoseRef: React.RefObject<HTMLDivElement | null>;
@@ -49,7 +69,7 @@ export function BattleArenaOverlay({
   companions,
   activeCombat,
   stageEnemy,
-  tickProgress,
+  subscribeTickProgress,
   heroCombatPose,
   enemyCombatPose,
   heroPoseRef,
@@ -135,9 +155,9 @@ export function BattleArenaOverlay({
                       Ход
                     </span>
                     <div className="w-16 sm:w-28 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                      <div
+                      <IdleTickProgressFill
+                        subscribe={subscribeTickProgress}
                         className="h-full transition-[width] duration-200 bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#FDE047]"
-                        style={{ width: `${tickProgress}%` }}
                       />
                     </div>
                   </div>

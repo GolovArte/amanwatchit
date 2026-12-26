@@ -748,12 +748,21 @@ export const SkirmishVfxOverlay: React.FC<SkirmishVfxOverlayProps> = ({ cues }) 
     };
 
     resize();
-    const ro = new ResizeObserver(resize);
+    let rafId = 0;
+    const scheduleResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        resize();
+      });
+    };
+    const ro = new ResizeObserver(scheduleResize);
     ro.observe(parent);
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', scheduleResize);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', scheduleResize);
     };
   }, []);
 

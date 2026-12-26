@@ -155,28 +155,231 @@ const VALID_SPEAKER_ROLES = new Set(['npc', 'hero', 'villain', 'narrator']);
 const ENTITY_ID_REGEX = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
-const BUILTIN_LOCATION_IDS = new Set(RPG_LOCATION_LIST.map((x) => x.id));
-const BUILTIN_NPC_IDS = new Set(RPG_NPC_LIST.map((x) => x.id));
-const BUILTIN_ENEMY_IDS = new Set(RPG_ENEMY_LIST.map((x) => x.id));
-const BUILTIN_EQUIPMENT_IDS = new Set(RPG_EQUIPMENT_LIST.map((x) => x.id));
-const BUILTIN_CONSUMABLE_IDS = new Set(RPG_CONSUMABLE_LIST.map((x) => x.id));
-const BUILTIN_QUEST_IDS = new Set(RPG_QUEST_LIST.map((x) => x.id));
+const BUILTIN_LOCATION_MAP = new Map<string, LocationDefinition>(
+  RPG_LOCATION_LIST.map((x) => [x.id, x])
+);
+const BUILTIN_NPC_MAP = new Map<string, NpcDefinition>(RPG_NPC_LIST.map((x) => [x.id, x]));
+const BUILTIN_ENEMY_MAP = new Map<string, EnemyDefinition>(RPG_ENEMY_LIST.map((x) => [x.id, x]));
+const BUILTIN_EQUIPMENT_MAP = new Map<string, EquipmentTemplate>(
+  RPG_EQUIPMENT_LIST.map((x) => [x.id, x])
+);
+const BUILTIN_CONSUMABLE_MAP = new Map<string, RpgConsumableTemplate>(
+  RPG_CONSUMABLE_LIST.map((x) => [x.id, x])
+);
+const BUILTIN_QUEST_MAP = new Map<string, QuestDefinition>(RPG_QUEST_LIST.map((x) => [x.id, x]));
 
 function isBuiltInEntity(entityType: IdleRpgEntityType, entityId: string): boolean {
   switch (entityType) {
     case 'location':
-      return BUILTIN_LOCATION_IDS.has(entityId);
+      return BUILTIN_LOCATION_MAP.has(entityId);
     case 'npc':
-      return BUILTIN_NPC_IDS.has(entityId);
+      return BUILTIN_NPC_MAP.has(entityId);
     case 'enemy':
-      return BUILTIN_ENEMY_IDS.has(entityId);
+      return BUILTIN_ENEMY_MAP.has(entityId);
     case 'equipment':
-      return BUILTIN_EQUIPMENT_IDS.has(entityId);
+      return BUILTIN_EQUIPMENT_MAP.has(entityId);
     case 'consumable':
-      return BUILTIN_CONSUMABLE_IDS.has(entityId);
+      return BUILTIN_CONSUMABLE_MAP.has(entityId);
     case 'quest':
-      return BUILTIN_QUEST_IDS.has(entityId);
+      return BUILTIN_QUEST_MAP.has(entityId);
   }
+}
+
+function preserveBuiltInLocationSystemFields(
+  override: LocationDefinition,
+  builtIn?: LocationDefinition
+): LocationDefinition {
+  if (!builtIn) return override;
+
+  const builtInZonesById = new Map<string, LocationZoneDefinition>(
+    (builtIn.zones ?? []).map((z) => [z.id, z])
+  );
+  const mergedZones = Array.isArray(override.zones)
+    ? override.zones.map((zone) => {
+        const builtInZone = builtInZonesById.get(zone.id);
+        if (!builtInZone) return zone;
+        const walkableBounds =
+          zone.walkableBounds ??
+          (builtInZone.walkableBounds ? { ...builtInZone.walkableBounds } : undefined);
+        const entryX = zone.entryX ?? builtInZone.entryX;
+        const entryY = zone.entryY ?? builtInZone.entryY;
+        const exitCorner = zone.exitCorner ?? builtInZone.exitCorner;
+        const parentZoneId = zone.parentZoneId ?? builtInZone.parentZoneId;
+        const parentDoorPosition =
+          zone.parentDoorPosition ??
+          (builtInZone.parentDoorPosition ? { ...builtInZone.parentDoorPosition } : undefined);
+        const requiredCompletedQuestId =
+          zone.requiredCompletedQuestId ?? builtInZone.requiredCompletedQuestId;
+        return {
+          ...zone,
+          ...(walkableBounds !== undefined ? { walkableBounds } : {}),
+          ...(entryX !== undefined ? { entryX } : {}),
+          ...(entryY !== undefined ? { entryY } : {}),
+          ...(exitCorner !== undefined ? { exitCorner } : {}),
+          ...(parentZoneId !== undefined ? { parentZoneId } : {}),
+          ...(parentDoorPosition !== undefined ? { parentDoorPosition } : {}),
+          ...(requiredCompletedQuestId !== undefined ? { requiredCompletedQuestId } : {}),
+        };
+      })
+    : override.zones;
+
+  const arenaBiome = override.arenaBiome ?? builtIn.arenaBiome;
+  const walkableBounds =
+    override.walkableBounds ??
+    (builtIn.walkableBounds ? { ...builtIn.walkableBounds } : undefined);
+  const scrollableWorld =
+    override.scrollableWorld ??
+    (builtIn.scrollableWorld ? structuredClone(builtIn.scrollableWorld) : undefined);
+  const overviewPortals =
+    override.overviewPortals ??
+    (builtIn.overviewPortals ? structuredClone(builtIn.overviewPortals) : undefined);
+  const overviewTabLabel = override.overviewTabLabel ?? builtIn.overviewTabLabel;
+  const exitCornerLabel = override.exitCornerLabel ?? builtIn.exitCornerLabel;
+  const isPrivateHome = override.isPrivateHome ?? builtIn.isPrivateHome;
+  const requiredCompletedQuestId =
+    override.requiredCompletedQuestId ?? builtIn.requiredCompletedQuestId;
+  const raidRequiredCompletedQuestId =
+    override.raidRequiredCompletedQuestId ?? builtIn.raidRequiredCompletedQuestId;
+  const requiresCastleVisited = override.requiresCastleVisited ?? builtIn.requiresCastleVisited;
+
+  return {
+    ...override,
+    ...(arenaBiome !== undefined ? { arenaBiome } : {}),
+    ...(walkableBounds !== undefined ? { walkableBounds } : {}),
+    ...(scrollableWorld !== undefined ? { scrollableWorld } : {}),
+    ...(overviewPortals !== undefined ? { overviewPortals } : {}),
+    ...(overviewTabLabel !== undefined ? { overviewTabLabel } : {}),
+    ...(exitCornerLabel !== undefined ? { exitCornerLabel } : {}),
+    ...(isPrivateHome !== undefined ? { isPrivateHome } : {}),
+    ...(requiredCompletedQuestId !== undefined ? { requiredCompletedQuestId } : {}),
+    ...(raidRequiredCompletedQuestId !== undefined ? { raidRequiredCompletedQuestId } : {}),
+    ...(requiresCastleVisited !== undefined ? { requiresCastleVisited } : {}),
+    ...(mergedZones !== undefined ? { zones: mergedZones } : {}),
+  };
+}
+
+function preserveBuiltInNpcSystemFields(
+  override: NpcDefinition,
+  builtIn?: NpcDefinition
+): NpcDefinition {
+  if (!builtIn) return override;
+  const recruitUnlockQuestId = override.recruitUnlockQuestId ?? builtIn.recruitUnlockQuestId;
+  return {
+    ...override,
+    ...(recruitUnlockQuestId !== undefined ? { recruitUnlockQuestId } : {}),
+  };
+}
+
+function preserveBuiltInEnemySystemFields(
+  override: EnemyDefinition,
+  builtIn?: EnemyDefinition
+): EnemyDefinition {
+  if (!builtIn) return override;
+  const skirmishSkillCount = override.skirmishSkillCount ?? builtIn.skirmishSkillCount;
+  return {
+    ...override,
+    ...(skirmishSkillCount !== undefined ? { skirmishSkillCount } : {}),
+  };
+}
+
+function preserveBuiltInConsumableSystemFields(
+  override: RpgConsumableTemplate,
+  builtIn?: RpgConsumableTemplate
+): RpgConsumableTemplate {
+  if (!builtIn) return override;
+  const cleansesDebuffs = override.cleansesDebuffs ?? builtIn.cleansesDebuffs;
+  const skirmishBuffId = override.skirmishBuffId ?? builtIn.skirmishBuffId;
+  const skirmishBuffTurns = override.skirmishBuffTurns ?? builtIn.skirmishBuffTurns;
+  return {
+    ...override,
+    ...(cleansesDebuffs !== undefined ? { cleansesDebuffs } : {}),
+    ...(skirmishBuffId !== undefined ? { skirmishBuffId } : {}),
+    ...(skirmishBuffTurns !== undefined ? { skirmishBuffTurns } : {}),
+  };
+}
+
+function preserveBuiltInQuestSystemFields(
+  override: QuestDefinition,
+  builtIn?: QuestDefinition
+): QuestDefinition {
+  if (!builtIn) return override;
+
+  const mergedStages: Record<string, QuestStage> = {};
+  if (override.stages && typeof override.stages === 'object') {
+    for (const [stageKey, stage] of Object.entries(override.stages)) {
+      if (
+        stageKey === '__proto__' ||
+        stageKey === 'constructor' ||
+        stageKey === 'prototype' ||
+        !stage ||
+        typeof stage !== 'object'
+      ) {
+        continue;
+      }
+      const builtInStage = builtIn.stages[stage.id] ?? builtIn.stages[stageKey];
+      if (!builtInStage) {
+        mergedStages[stageKey] = stage;
+        continue;
+      }
+
+      const builtInChoicesById = new Map<string, QuestChoice>(
+        builtInStage.choices.map((c) => [c.id, c])
+      );
+      const mergedChoices = Array.isArray(stage.choices)
+        ? stage.choices.map((choice) => {
+            const builtInChoice = builtInChoicesById.get(choice.id);
+            if (!builtInChoice) return choice;
+            const triggersSkirmishOnSuccess =
+              choice.triggersSkirmishOnSuccess ?? builtInChoice.triggersSkirmishOnSuccess;
+            const teleportHeroLocationIdOnSuccess =
+              choice.teleportHeroLocationIdOnSuccess ??
+              builtInChoice.teleportHeroLocationIdOnSuccess;
+            return {
+              ...choice,
+              ...(triggersSkirmishOnSuccess !== undefined ? { triggersSkirmishOnSuccess } : {}),
+              ...(teleportHeroLocationIdOnSuccess !== undefined
+                ? { teleportHeroLocationIdOnSuccess }
+                : {}),
+            };
+          })
+        : stage.choices;
+
+      const requiredSkirmishComplete =
+        stage.requiredSkirmishComplete ?? builtInStage.requiredSkirmishComplete;
+      const requiredFatigueZero = stage.requiredFatigueZero ?? builtInStage.requiredFatigueZero;
+
+      mergedStages[stageKey] = {
+        ...stage,
+        ...(requiredSkirmishComplete !== undefined ? { requiredSkirmishComplete } : {}),
+        ...(requiredFatigueZero !== undefined ? { requiredFatigueZero } : {}),
+        choices: mergedChoices,
+      };
+    }
+  }
+
+  const skirmishChallenge =
+    override.skirmishChallenge ??
+    (builtIn.skirmishChallenge ? structuredClone(builtIn.skirmishChallenge) : undefined);
+  const prerequisiteQuestIds =
+    override.prerequisiteQuestIds ??
+    (builtIn.prerequisiteQuestIds ? [...builtIn.prerequisiteQuestIds] : undefined);
+  const autoRecruitNpcIdsOnComplete =
+    override.autoRecruitNpcIdsOnComplete ??
+    (builtIn.autoRecruitNpcIdsOnComplete ? [...builtIn.autoRecruitNpcIdsOnComplete] : undefined);
+  const autoAcceptNextQuestId = override.autoAcceptNextQuestId ?? builtIn.autoAcceptNextQuestId;
+  const postCompleteHeroReset =
+    override.postCompleteHeroReset ??
+    (builtIn.postCompleteHeroReset ? { ...builtIn.postCompleteHeroReset } : undefined);
+
+  return {
+    ...override,
+    ...(skirmishChallenge !== undefined ? { skirmishChallenge } : {}),
+    ...(prerequisiteQuestIds !== undefined ? { prerequisiteQuestIds } : {}),
+    ...(autoRecruitNpcIdsOnComplete !== undefined ? { autoRecruitNpcIdsOnComplete } : {}),
+    ...(autoAcceptNextQuestId !== undefined ? { autoAcceptNextQuestId } : {}),
+    ...(postCompleteHeroReset !== undefined ? { postCompleteHeroReset } : {}),
+    stages: mergedStages,
+  };
 }
 
 export function assertValidEntityType(raw: unknown): IdleRpgEntityType {
@@ -644,27 +847,30 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
         }
       : undefined;
 
-  return {
-    id,
-    name,
-    subtitle,
-    description,
-    type,
-    locationKind,
-    mapPosition,
-    connectedLocationIds,
-    recommendedLevel,
-    minLevel,
-    backdropUrl,
-    ...(walkableBounds ? { walkableBounds } : {}),
-    ...(scrollableWorld ? { scrollableWorld } : {}),
-    accentHex,
-    enemyIds,
-    npcIds,
-    ...(zones ? { zones } : {}),
-    ...(peacefulGoldPerTick !== undefined ? { peacefulGoldPerTick } : {}),
-    ...(peacefulHealPerTick !== undefined ? { peacefulHealPerTick } : {}),
-  };
+  return preserveBuiltInLocationSystemFields(
+    {
+      id,
+      name,
+      subtitle,
+      description,
+      type,
+      locationKind,
+      mapPosition,
+      connectedLocationIds,
+      recommendedLevel,
+      minLevel,
+      backdropUrl,
+      ...(walkableBounds ? { walkableBounds } : {}),
+      ...(scrollableWorld ? { scrollableWorld } : {}),
+      accentHex,
+      enemyIds,
+      npcIds,
+      ...(zones ? { zones } : {}),
+      ...(peacefulGoldPerTick !== undefined ? { peacefulGoldPerTick } : {}),
+      ...(peacefulHealPerTick !== undefined ? { peacefulHealPerTick } : {}),
+    },
+    BUILTIN_LOCATION_MAP.get(id)
+  );
 }
 
 function validateNpcPayload(raw: unknown): NpcDefinition {
@@ -722,27 +928,30 @@ function validateNpcPayload(raw: unknown): NpcDefinition {
     }
   }
 
-  return {
-    id,
-    name,
-    roleTitle,
-    ...(description ? { description } : {}),
-    gender,
-    locationId,
-    ...(zoneId ? { zoneId } : {}),
-    ...(homeLocationId ? { homeLocationId } : {}),
-    ...(homeZoneId ? { homeZoneId } : {}),
-    ...(canRoam === false ? { canRoam: false } : {}),
-    spriteKey,
-    greeting,
-    ...(greetingAudioUrl ? { greetingAudioUrl } : {}),
-    ...(voiceProfile ? { voiceProfile } : {}),
-    equippedIds,
-    ...(shopItemIds.length > 0 ? { shopItemIds } : {}),
-    ...(shopConsumableIds.length > 0 ? { shopConsumableIds } : {}),
-    ...(canRest ? { canRest: true } : {}),
-    recruitable,
-  };
+  return preserveBuiltInNpcSystemFields(
+    {
+      id,
+      name,
+      roleTitle,
+      ...(description ? { description } : {}),
+      gender,
+      locationId,
+      ...(zoneId ? { zoneId } : {}),
+      ...(homeLocationId ? { homeLocationId } : {}),
+      ...(homeZoneId ? { homeZoneId } : {}),
+      ...(canRoam === false ? { canRoam: false } : {}),
+      spriteKey,
+      greeting,
+      ...(greetingAudioUrl ? { greetingAudioUrl } : {}),
+      ...(voiceProfile ? { voiceProfile } : {}),
+      equippedIds,
+      ...(shopItemIds.length > 0 ? { shopItemIds } : {}),
+      ...(shopConsumableIds.length > 0 ? { shopConsumableIds } : {}),
+      ...(canRest ? { canRest: true } : {}),
+      recruitable,
+    },
+    BUILTIN_NPC_MAP.get(id)
+  );
 }
 
 function validateEnemyPayload(raw: unknown): EnemyDefinition {
@@ -775,22 +984,25 @@ function validateEnemyPayload(raw: unknown): EnemyDefinition {
   const dropChance = assertBoundedFloat(src.dropChance, 'Шанс дропа', 0, 1, 0.25);
   const lootPoolIds = normalizeStringIdArray(src.lootPoolIds, 48);
 
-  return {
-    id,
-    name,
-    level,
-    spriteKey,
-    ...(isBoss ? { isBoss: true } : {}),
-    ...(skirmishSkillCount ? { skirmishSkillCount } : {}),
-    maxHp,
-    damage,
-    defense,
-    xpReward,
-    goldMin,
-    goldMax,
-    dropChance,
-    lootPoolIds,
-  };
+  return preserveBuiltInEnemySystemFields(
+    {
+      id,
+      name,
+      level,
+      spriteKey,
+      ...(isBoss ? { isBoss: true } : {}),
+      ...(skirmishSkillCount ? { skirmishSkillCount } : {}),
+      maxHp,
+      damage,
+      defense,
+      xpReward,
+      goldMin,
+      goldMax,
+      dropChance,
+      lootPoolIds,
+    },
+    BUILTIN_ENEMY_MAP.get(id)
+  );
 }
 
 function validateEquipmentPayload(raw: unknown): EquipmentTemplate {
@@ -884,21 +1096,24 @@ function validateConsumablePayload(raw: unknown): RpgConsumableTemplate {
       ? assertBoundedInt(src.buffDurationMinutes, 'Длительность баффа (мин)', 1, 1440, 30)
       : undefined;
 
-  return {
-    id,
-    name,
-    rarity,
-    levelReq,
-    iconKey,
-    description,
-    restoreFatigue,
-    ...(restoreHp !== undefined ? { restoreHp } : {}),
-    ...(buffName && buffMaxFatigue && buffDurationMinutes
-      ? { buffName, buffMaxFatigue, buffDurationMinutes }
-      : {}),
-    sellGold,
-    buyGold,
-  };
+  return preserveBuiltInConsumableSystemFields(
+    {
+      id,
+      name,
+      rarity,
+      levelReq,
+      iconKey,
+      description,
+      restoreFatigue,
+      ...(restoreHp !== undefined ? { restoreHp } : {}),
+      ...(buffName && buffMaxFatigue && buffDurationMinutes
+        ? { buffName, buffMaxFatigue, buffDurationMinutes }
+        : {}),
+      sellGold,
+      buyGold,
+    },
+    BUILTIN_CONSUMABLE_MAP.get(id)
+  );
 }
 
 function validateQuestPayload(raw: unknown): QuestDefinition {
@@ -1172,57 +1387,64 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
       ? rew.siteInventoryItemId.trim().slice(0, 80)
       : undefined;
 
-  return {
-    id,
-    title,
-    summary,
-    npcId,
-    locationId,
-    minLevel,
-    ...(repeatableDaily ? { repeatableDaily: true } : {}),
-    ...(storylineId ? { storylineId } : {}),
-    ...(storylineStep !== undefined ? { storylineStep } : {}),
-    ...(prerequisiteQuestId ? { prerequisiteQuestId } : {}),
-    ...(grantsTalismanId ? { grantsTalismanId } : {}),
-    ...(submitsTalismanId ? { submitsTalismanId } : {}),
-    ...(equipsAllTalismansOnAccept ? { equipsAllTalismansOnAccept: true } : {}),
-    ...(sealsAllTalismansOnComplete ? { sealsAllTalismansOnComplete: true } : {}),
-    ...(introDialogue.length > 0 ? { introDialogue } : {}),
-    ...(npcMovesOnAccept.length > 0 ? { npcMovesOnAccept } : {}),
-    ...(npcMovesOnComplete.length > 0 ? { npcMovesOnComplete } : {}),
-    ...(requiredVisitLocationId ? { requiredVisitLocationId } : {}),
-    ...(requiredTalkNpcId ? { requiredTalkNpcId } : {}),
-    ...(requiredKills > 0 ? { requiredKills } : {}),
-    ...(requiredBattleLocationId ? { requiredBattleLocationId } : {}),
-    ...(requiredEnemyId ? { requiredEnemyId } : {}),
-    initialStageId,
-    stages: parsedStages,
-    rewards: {
-      xp: assertBoundedInt(rew.xp, 'Награда XP', 0, 100000, 60),
-      gold: assertBoundedInt(rew.gold, 'Награда золота', 0, 500000, 30),
-      siteCoins: assertBoundedInt(rew.siteCoins, 'Награда Е-баллов', 0, 10000, 0),
-      ...(rpgItemIds.length > 0 ? { rpgItemIds } : {}),
-      ...(siteInventoryItemId ? { siteInventoryItemId } : {}),
+  return preserveBuiltInQuestSystemFields(
+    {
+      id,
+      title,
+      summary,
+      npcId,
+      locationId,
+      minLevel,
+      ...(repeatableDaily ? { repeatableDaily: true } : {}),
+      ...(storylineId ? { storylineId } : {}),
+      ...(storylineStep !== undefined ? { storylineStep } : {}),
+      ...(prerequisiteQuestId ? { prerequisiteQuestId } : {}),
+      ...(grantsTalismanId ? { grantsTalismanId } : {}),
+      ...(submitsTalismanId ? { submitsTalismanId } : {}),
+      ...(equipsAllTalismansOnAccept ? { equipsAllTalismansOnAccept: true } : {}),
+      ...(sealsAllTalismansOnComplete ? { sealsAllTalismansOnComplete: true } : {}),
+      ...(introDialogue.length > 0 ? { introDialogue } : {}),
+      ...(npcMovesOnAccept.length > 0 ? { npcMovesOnAccept } : {}),
+      ...(npcMovesOnComplete.length > 0 ? { npcMovesOnComplete } : {}),
+      ...(requiredVisitLocationId ? { requiredVisitLocationId } : {}),
+      ...(requiredTalkNpcId ? { requiredTalkNpcId } : {}),
+      ...(requiredKills > 0 ? { requiredKills } : {}),
+      ...(requiredBattleLocationId ? { requiredBattleLocationId } : {}),
+      ...(requiredEnemyId ? { requiredEnemyId } : {}),
+      initialStageId,
+      stages: parsedStages,
+      rewards: {
+        xp: assertBoundedInt(rew.xp, 'Награда XP', 0, 100000, 60),
+        gold: assertBoundedInt(rew.gold, 'Награда золота', 0, 500000, 30),
+        siteCoins: assertBoundedInt(rew.siteCoins, 'Награда Е-баллов', 0, 10000, 0),
+        ...(rpgItemIds.length > 0 ? { rpgItemIds } : {}),
+        ...(siteInventoryItemId ? { siteInventoryItemId } : {}),
+      },
     },
-  };
+    BUILTIN_QUEST_MAP.get(id)
+  );
 }
 
 function mergeListWithOverrides<T extends { id: string }>(
   builtInList: readonly T[],
-  rows: CustomEntityRow[]
+  rows: CustomEntityRow[],
+  mergeBuiltInOverride?: (override: T, builtIn: T) => T
 ): { list: T[]; origins: Record<string, IdleRpgEntityOrigin> } {
   const orderedIds: string[] = [];
+  const builtInById = new Map<string, T>();
   const byId = new Map<string, T>();
   const origins: Record<string, IdleRpgEntityOrigin> = {};
 
   for (const item of builtInList) {
     orderedIds.push(item.id);
+    builtInById.set(item.id, item);
     byId.set(item.id, item);
     origins[item.id] = 'builtin';
   }
 
   for (const row of rows) {
-    const isBuiltIn = origins[row.entity_id] !== undefined;
+    const builtIn = builtInById.get(row.entity_id);
+    const isBuiltIn = builtIn !== undefined;
     if (row.is_deleted === 1) {
       if (!isBuiltIn) {
         byId.delete(row.entity_id);
@@ -1236,7 +1458,9 @@ function mergeListWithOverrides<T extends { id: string }>(
       if (!byId.has(parsed.id)) {
         orderedIds.push(parsed.id);
       }
-      byId.set(parsed.id, parsed);
+      const merged =
+        builtIn && mergeBuiltInOverride ? mergeBuiltInOverride(parsed, builtIn) : parsed;
+      byId.set(parsed.id, merged);
       origins[parsed.id] = isBuiltIn ? 'overridden' : 'custom';
     } catch {
       // Skip corrupted JSON safely
@@ -1274,12 +1498,32 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
     }
   }
 
-  const locMerged = mergeListWithOverrides(RPG_LOCATION_LIST, byType.location);
-  const npcMerged = mergeListWithOverrides(RPG_NPC_LIST, byType.npc);
-  const enemyMerged = mergeListWithOverrides(RPG_ENEMY_LIST, byType.enemy);
+  const locMerged = mergeListWithOverrides(
+    RPG_LOCATION_LIST,
+    byType.location,
+    preserveBuiltInLocationSystemFields
+  );
+  const npcMerged = mergeListWithOverrides(
+    RPG_NPC_LIST,
+    byType.npc,
+    preserveBuiltInNpcSystemFields
+  );
+  const enemyMerged = mergeListWithOverrides(
+    RPG_ENEMY_LIST,
+    byType.enemy,
+    preserveBuiltInEnemySystemFields
+  );
   const equipMerged = mergeListWithOverrides(RPG_EQUIPMENT_LIST, byType.equipment);
-  const consMerged = mergeListWithOverrides(RPG_CONSUMABLE_LIST, byType.consumable);
-  const questMerged = mergeListWithOverrides(RPG_QUEST_LIST, byType.quest);
+  const consMerged = mergeListWithOverrides(
+    RPG_CONSUMABLE_LIST,
+    byType.consumable,
+    preserveBuiltInConsumableSystemFields
+  );
+  const questMerged = mergeListWithOverrides(
+    RPG_QUEST_LIST,
+    byType.quest,
+    preserveBuiltInQuestSystemFields
+  );
 
   // Auto-sync NPC -> Location & Zone membership so moving an NPC removes them from old locations/zones and places them into the new one
   const locations = locMerged.list.map((loc) => ({

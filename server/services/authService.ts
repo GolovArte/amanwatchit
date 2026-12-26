@@ -12,6 +12,9 @@ import {
 import { getTodayDateKey, grantDailyBonusIfEligible } from './coinService.ts';
 import { claimInventoryPassiveBonus } from './shopService.ts';
 
+// Precomputed scrypt hash used to equalize login response timing when a username does not exist
+const DUMMY_PASSWORD_HASH = hashPassword('dummy-timing-guard-watchlist-wheel');
+
 interface UserRow {
   id: number;
   username: string;
@@ -88,6 +91,12 @@ export function deleteSession(db: AppDatabase, token: string): void {
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
+export function purgeExpiredSessions(db: AppDatabase): number {
+  const nowIso = new Date().toISOString();
+  const res = db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
+  return Number(res.changes);
+}
+
 export function hasAnyAdmin(db: AppDatabase): boolean {
   const row = db
     .prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
@@ -103,7 +112,7 @@ export function isEnvAdminConfigured(): boolean {
 
 /**
  * Synchronizes an admin account from environment variables (ADMIN_USERNAME / ADMIN_PASSWORD)
- * when explicitly configured. Never creates unreachable random passwords.
+ * when explicitly configured. Revokes existing admin sessions whenever ADMIN_PASSWORD rotates.
  */
 export function syncEnvAdmin(db: AppDatabase): void {
   if (!isEnvAdminConfigured()) {
@@ -111,21 +120,28 @@ export function syncEnvAdmin(db: AppDatabase): void {
   }
   const username = process.env.ADMIN_USERNAME!.trim();
   const password = process.env.ADMIN_PASSWORD!;
-  const passwordHash = hashPassword(password);
 
   const tx = db.transaction(() => {
     const existing = db
-      .prepare('SELECT id FROM users WHERE username = ?')
-      .get(username) as { id: number } | undefined;
+      .prepare('SELECT id, password_hash FROM users WHERE username = ?')
+      .get(username) as { id: number; password_hash: string } | undefined;
 
     if (existing) {
-      db.prepare("UPDATE users SET role = 'admin', password_hash = ?, is_active = 1 WHERE id = ?").run(
-        passwordHash,
-        existing.id
-      );
+      const passwordChanged = !verifyPassword(password, existing.password_hash);
+      if (passwordChanged) {
+        const nextHash = hashPassword(password);
+        db.prepare("UPDATE users SET role = 'admin', password_hash = ?, is_active = 1 WHERE id = ?").run(
+          nextHash,
+          existing.id
+        );
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+      } else {
+        db.prepare("UPDATE users SET role = 'admin', is_active = 1 WHERE id = ?").run(existing.id);
+      }
       return existing.id;
     }
 
+    const passwordHash = hashPassword(password);
     const info = db
       .prepare(
         `INSERT INTO users (username, password_hash, role, coins_balance, is_active)
@@ -238,7 +254,13 @@ export function loginUser(
     .prepare('SELECT * FROM users WHERE username = ?')
     .get(cleanUsername) as UserRow | undefined;
 
-  if (!row || !verifyPassword(password, row.password_hash)) {
+  if (!row) {
+    // Perform dummy scrypt verification so response time matches existing accounts
+    verifyPassword(password, DUMMY_PASSWORD_HASH);
+    throw new AppError(401, 'Неверный логин или пароль.');
+  }
+
+  if (!verifyPassword(password, row.password_hash)) {
     throw new AppError(401, 'Неверный логин или пароль.');
   }
 

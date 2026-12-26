@@ -341,52 +341,70 @@ export const AuctionSnezhokDragTransition: React.FC<AuctionSnezhokDragTransition
       return () => window.clearTimeout(timer);
     }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const isDesktop = vw >= 768;
-    const sizePx = getNewsMascotDisplaySizePx(isDesktop);
-    const pxSize = isDesktop ? 2.5 : 2;
-    setSpriteSizePx(sizePx);
+    let vw = window.innerWidth;
+    let vh = window.innerHeight;
+    let isDesktop = vw >= 768;
+    let sizePx = getNewsMascotDisplaySizePx(isDesktop);
+    let pxSize = isDesktop ? 2.5 : 2;
+    let floorY = 0;
+    let ropeLen = 0;
+    let startSnezhokX = 0;
+    let stopSnezhokX = 0;
+    let lyingCenterX = 0;
+    let modalStopRightEdge = 0;
+    let remainingGapPx = 0;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const backCanvas = backCanvasRef.current;
     const frontCanvas = frontCanvasRef.current;
     const backCtx = backCanvas?.getContext('2d') ?? null;
     const frontCtx = frontCanvas?.getContext('2d') ?? null;
 
-    if (backCanvas && backCtx) {
-      backCanvas.width = Math.round(vw * dpr);
-      backCanvas.height = Math.round(vh * dpr);
-      backCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      backCtx.imageSmoothingEnabled = false;
-    }
-    if (frontCanvas && frontCtx) {
-      frontCanvas.width = Math.round(vw * dpr);
-      frontCanvas.height = Math.round(vh * dpr);
-      frontCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      frontCtx.imageSmoothingEnabled = false;
-    }
+    const recalcLayout = () => {
+      vw = window.innerWidth;
+      vh = window.innerHeight;
+      isDesktop = vw >= 768;
+      sizePx = getNewsMascotDisplaySizePx(isDesktop);
+      pxSize = isDesktop ? 2.5 : 2;
+      setSpriteSizePx(sizePx);
 
-    // Geometry
-    const floorY = Math.round(vh * (isDesktop ? 0.77 : 0.8));
-    // Taut horizontal rope distance from auction window right edge to Snezhok's shoulder
-    const ropeLen = isDesktop ? 124 : 74;
-    const startSnezhokX = -sizePx * 0.42;
-    // Snezhok stops when she reaches the right side of the screen (leaving the auction frame ~160–220px short so it stretches itself into place!)
-    const stopSnezhokX = vw - sizePx * (isDesktop ? 0.58 : 0.54);
-    // Horizontal resting center for snezhok_pant_lying so her full horizontal body stays 100% inside the right edge
-    const lyingCenterX = Math.min(stopSnezhokX - sizePx * 0.08, vw - sizePx * 0.54);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (backCanvas && backCtx) {
+        backCanvas.width = Math.round(vw * dpr);
+        backCanvas.height = Math.round(vh * dpr);
+        backCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        backCtx.imageSmoothingEnabled = false;
+      }
+      if (frontCanvas && frontCtx) {
+        frontCanvas.width = Math.round(vw * dpr);
+        frontCanvas.height = Math.round(vh * dpr);
+        frontCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        frontCtx.imageSmoothingEnabled = false;
+      }
 
-    // Exact modal right edge when Snezhok reaches the right edge and stops pulling (accounting for her 9deg lean)
-    const endLeanRad = (9 * Math.PI) / 180;
-    const endLx = (SHOULDER_ANCHOR_PULL_1.rx - 0.5) * sizePx;
-    const endLy = (SHOULDER_ANCHOR_PULL_1.ry - 1.0) * sizePx;
-    const endShoulderOffsetX = endLx * Math.cos(endLeanRad) - endLy * Math.sin(endLeanRad);
-    const modalStopRightEdge = Math.min(
-      vw - (isDesktop ? 90 : 54),
-      stopSnezhokX + endShoulderOffsetX - ropeLen
-    );
-    const remainingGapPx = Math.max(0, vw - modalStopRightEdge);
+      // Geometry
+      floorY = Math.round(vh * (isDesktop ? 0.77 : 0.8));
+      // Taut horizontal rope distance from auction window right edge to Snezhok's shoulder
+      ropeLen = isDesktop ? 124 : 74;
+      startSnezhokX = -sizePx * 0.42;
+      // Snezhok stops when she reaches the right side of the screen (leaving the auction frame ~160–220px short so it stretches itself into place!)
+      stopSnezhokX = vw - sizePx * (isDesktop ? 0.58 : 0.54);
+      // Horizontal resting center for snezhok_pant_lying so her full horizontal body stays 100% inside the right edge
+      lyingCenterX = Math.min(stopSnezhokX - sizePx * 0.08, vw - sizePx * 0.54);
+
+      // Exact modal right edge when Snezhok reaches the right edge and stops pulling (accounting for her 9deg lean)
+      const endLeanRad = (9 * Math.PI) / 180;
+      const endLx = (SHOULDER_ANCHOR_PULL_1.rx - 0.5) * sizePx;
+      const endLy = (SHOULDER_ANCHOR_PULL_1.ry - 1.0) * sizePx;
+      const endShoulderOffsetX = endLx * Math.cos(endLeanRad) - endLy * Math.sin(endLeanRad);
+      modalStopRightEdge = Math.min(
+        vw - (isDesktop ? 90 : 54),
+        stopSnezhokX + endShoulderOffsetX - ropeLen
+      );
+      remainingGapPx = Math.max(0, vw - modalStopRightEdge);
+    };
+
+    recalcLayout();
+    window.addEventListener('resize', recalcLayout, { passive: true });
 
     // Synchronized Web Audio creaks, stretch whoosh, flop, and panting
     const stopAudio = playSnezhokDragTransitionSound(readWheelSoundMuted());
@@ -902,6 +920,7 @@ export const AuctionSnezhokDragTransition: React.FC<AuctionSnezhokDragTransition
     rafId = window.requestAnimationFrame(tick);
 
     return () => {
+      window.removeEventListener('resize', recalcLayout);
       window.cancelAnimationFrame(rafId);
       stopAudio();
       const stage = modalStageRef.current;

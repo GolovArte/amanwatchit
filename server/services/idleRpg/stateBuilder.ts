@@ -392,6 +392,9 @@ export function createIdleRpgCharacter(
 export function tickIdleRpg(db: AppDatabase, userId: number, nowMs = Date.now()): IdleRpgStateDTO {
   const tx = db.transaction(() => {
     const hero = ensureHeroExists(db, userId, nowMs);
+    if (!hero.character_created) {
+      return buildStateDto(db, hero, nowMs, null);
+    }
     const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
     return buildStateDto(db, updated, nowMs, report);
   });

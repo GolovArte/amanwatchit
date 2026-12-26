@@ -2,6 +2,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
+import { resetMiniGameRateLimitsForDb } from '../server/services/minigameService.ts';
 import { SECTOR13_TOTEM_IDS, type Sector13BonusId } from '../src/types/minigames.ts';
 import { GEM_COLORS, SECTOR13_GATES, type GemColorId } from '../src/features/minigames/games/sector13/sector13Data.ts';
 import {
@@ -253,27 +254,71 @@ describe('Sector 13 Match-3 Server Persistence & Auth API', () => {
     expect(initRes.body.equipped_totems).toEqual(['po_kong']);
     expect(initRes.body.available_stars).toBe(0);
 
+    const makeVerifiedSession = async (
+      targetScore: number,
+      elapsedMs = 45_000
+    ): Promise<string> => {
+      resetMiniGameRateLimitsForDb(db);
+      const sRes = await agent.post('/api/v1/minigames/sector13_match3/sessions').send({});
+      expect(sRes.status).toBe(201);
+      const token = sRes.body.session_token as string;
+      const startedAt = Date.now() - elapsedMs;
+      db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
+        startedAt,
+        token
+      );
+      const row = db
+        .prepare('SELECT user_id FROM minigame_sessions WHERE token = ?')
+        .get(token) as { user_id: number };
+      const steps = [
+        [Math.floor(elapsedMs * 0.25), Math.floor(targetScore * 0.3)],
+        [Math.floor(elapsedMs * 0.55), Math.floor(targetScore * 0.62)],
+        [Math.floor(elapsedMs * 0.85), Math.floor(targetScore * 0.88)],
+      ] as const;
+      for (const [offsetMs, cpScore] of steps) {
+        db.prepare(
+          `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
+           VALUES (?, ?, 'sector13_match3', ?, ?, ?)`
+        ).run(token, row.user_id, cpScore, 10, startedAt + offsetMs);
+      }
+      return token;
+    };
+
     // 4. Attempting to submit victory for locked Gate 2 must fail (403)
+    const lockedToken = await makeVerifiedSession(18000, 45_000);
     const lockedRes = await agent.post('/api/v1/minigames/sector13/gate-result').send({
       gate_id: 2,
       victory: true,
       stars: 3,
       score: 18000,
+      session_token: lockedToken,
     });
     expect(lockedRes.status).toBe(403);
 
-    // 5. Completing Gate 1 with 3 stars unlocks Gate 2 + xiao_fung totem + grants 3 Spirit Stars
+    // 5. Completing Gate 1 with a verified session unlocks Gate 2 + xiao_fung totem + grants 3 Spirit Stars
+    const gate1Token = await makeVerifiedSession(14500, 45_000);
     const winGate1 = await agent.post('/api/v1/minigames/sector13/gate-result').send({
       gate_id: 1,
       victory: true,
       stars: 3,
       score: 14500,
+      session_token: gate1Token,
     });
     expect(winGate1.status).toBe(200);
     expect(winGate1.body.unlocked_gate).toBe(2);
     expect(winGate1.body.totem_levels.xiao_fung).toBe(1);
     expect(winGate1.body.available_stars).toBe(3);
     expect(winGate1.body.gates['1'].stars).toBe(3);
+
+    // Replaying the same session token must fail (409)
+    const replayGate1 = await agent.post('/api/v1/minigames/sector13/gate-result').send({
+      gate_id: 1,
+      victory: true,
+      stars: 3,
+      score: 14500,
+      session_token: gate1Token,
+    });
+    expect(replayGate1.status).toBe(409);
 
     // 6. Equip both unlocked totems (po_kong + xiao_fung)
     const equipRes = await agent.put('/api/v1/minigames/sector13/equip-totems').send({
@@ -304,40 +349,19 @@ describe('Sector 13 Match-3 Server Persistence & Auth API', () => {
     });
     expect(badUpg.status).toBe(400);
 
-    // 8. Record Endless Mode best wave & score
+    // 8. Record Endless Mode best wave & score with verified session
+    const endlessToken = await makeVerifiedSession(21500, 60_000);
     const endlessRes = await agent.post('/api/v1/minigames/sector13/endless-result').send({
       wave: 4,
       score: 21500,
+      session_token: endlessToken,
     });
     expect(endlessRes.status).toBe(200);
     expect(endlessRes.body.endless_best_wave).toBe(4);
     expect(endlessRes.body.endless_best_score).toBe(21500);
 
     // 9. Standard club mini-game session + е-баллы run reward for sector13_match3
-    const sessionRes = await agent.post('/api/v1/minigames/sector13_match3/sessions').send({});
-    expect(sessionRes.status).toBe(201);
-    expect(typeof sessionRes.body.session_token).toBe('string');
-
-    const s13Token = sessionRes.body.session_token as string;
-    const s13StartedAt = Date.now() - 45_000;
-    db.prepare('UPDATE minigame_sessions SET started_at_ms = ? WHERE token = ?').run(
-      s13StartedAt,
-      s13Token
-    );
-    const s13Session = db
-      .prepare('SELECT user_id FROM minigame_sessions WHERE token = ?')
-      .get(s13Token) as { user_id: number };
-    for (const [offsetMs, cpScore] of [
-      [12_000, 1800],
-      [24_000, 3600],
-      [36_000, 5100],
-    ] as const) {
-      db.prepare(
-        `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
-         VALUES (?, ?, 'sector13_match3', ?, ?, ?)`
-      ).run(s13Token, s13Session.user_id, cpScore, 10, s13StartedAt + offsetMs);
-    }
-
+    const s13Token = await makeVerifiedSession(6000, 45_000);
     const runRes = await agent.post('/api/v1/minigames/sector13_match3/runs').send({
       session_token: s13Token,
       score: 6000,
@@ -346,6 +370,46 @@ describe('Sector 13 Match-3 Server Persistence & Auth API', () => {
     expect(runRes.status).toBe(201);
     expect(runRes.body.coins_awarded).toBe(5);
     expect(runRes.body.best_score).toBe(6000);
+
+    // 10. Anti-cheat: mismatched score against already-submitted run is rejected (400)
+    const mismatchGate = await agent.post('/api/v1/minigames/sector13/gate-result').send({
+      gate_id: 2,
+      victory: true,
+      stars: 3,
+      score: 18000,
+      session_token: s13Token,
+    });
+    expect(mismatchGate.status).toBe(400);
+
+    // 11. Anti-cheat: server derives star count strictly from score, ignoring forged client stars
+    const lowScoreGate2 = await agent.post('/api/v1/minigames/sector13/gate-result').send({
+      gate_id: 2,
+      victory: true,
+      stars: 3, // client tries to forge 3 stars for a 6000 score (Gate 2 star2Score = 9500)
+      score: 6000,
+      session_token: s13Token,
+    });
+    expect(lowScoreGate2.status).toBe(200);
+    expect(lowScoreGate2.body.gates['2'].stars).toBe(1);
+
+    // 12. Anti-cheat: missing session_token and impossibly fast victories are rejected
+    const missingTokenRes = await agent.post('/api/v1/minigames/sector13/gate-result').send({
+      gate_id: 1,
+      victory: true,
+      stars: 3,
+      score: 15000,
+    });
+    expect(missingTokenRes.status).toBe(400);
+
+    const tooFastToken = await makeVerifiedSession(14000, 3_000);
+    const tooFastRes = await agent.post('/api/v1/minigames/sector13/gate-result').send({
+      gate_id: 1,
+      victory: true,
+      stars: 3,
+      score: 14000,
+      session_token: tooFastToken,
+    });
+    expect(tooFastRes.status).toBe(400);
   });
 
   it('requires one-time news post agreement acceptance and disables premium_active by default for new premium accounts', async () => {

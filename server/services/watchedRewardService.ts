@@ -17,6 +17,8 @@ export const DEFAULT_WATCHED_REVIEW_REWARD_SETTINGS = {
   milestone_bonus_coins: 5,
 } as const;
 
+export const MAX_DAILY_WATCHED_REWARDED_TITLES = 50;
+
 interface StoredRewardConfig {
   enabled: boolean;
   min_review_length: number;
@@ -465,6 +467,29 @@ export function evaluateWatchedReviewReward(
       return null;
     }
 
+    // Only titles backed by verified external metadata (TMDB/IGDB/MangaDex/ComicVine)
+    // or present in the club catalog are eligible for coin rewards — arbitrary manual
+    // title strings cannot be farmed for coins.
+    const eligibleTitle = db
+      .prepare(
+        `SELECT t.id
+         FROM titles t
+         WHERE t.id = ?
+           AND (
+             t.tmdb_id IS NOT NULL
+             OR t.igdb_id IS NOT NULL
+             OR t.mangadex_id IS NOT NULL
+             OR t.comicvine_id IS NOT NULL
+             OR EXISTS (SELECT 1 FROM catalog_items ci WHERE ci.title_id = t.id)
+           )
+         LIMIT 1`
+      )
+      .get(titleId) as { id: number } | undefined;
+
+    if (!eligibleTitle) {
+      return null;
+    }
+
     const existingReward = db
       .prepare(
         `SELECT id, counts_for_milestone
@@ -487,6 +512,18 @@ export function evaluateWatchedReviewReward(
          WHERE id = ?`
       ).run(watchedEntryId, existingReward.id);
     } else {
+      const todayRewardsRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM watched_review_rewards
+           WHERE user_id = ? AND date(created_at) = date('now')`
+        )
+        .get(userId) as { cnt: number };
+
+      if ((todayRewardsRow?.cnt ?? 0) >= MAX_DAILY_WATCHED_REWARDED_TITLES) {
+        return null;
+      }
+
       reviewCoins = settings.coins_per_review;
       try {
         db.prepare(

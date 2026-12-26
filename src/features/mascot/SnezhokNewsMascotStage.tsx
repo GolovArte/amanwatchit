@@ -49,9 +49,40 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   const dustSeqRef = useRef(0);
   const lastStrokeSpawnedRef = useRef(-1);
   const shockShownRef = useRef(false);
+  const timeoutIdsRef = useRef<Set<number>>(new Set());
 
   const [dustParticles, setDustParticles] = useState<BroomDustParticle[]>([]);
   const [shockGlintVisible, setShockGlintVisible] = useState(false);
+
+  const clearTrackedTimeouts = useCallback(() => {
+    for (const timerId of timeoutIdsRef.current) {
+      window.clearTimeout(timerId);
+    }
+    timeoutIdsRef.current.clear();
+  }, []);
+
+  const scheduleTimeout = useCallback((fn: () => void, delayMs: number) => {
+    const timerId = window.setTimeout(() => {
+      timeoutIdsRef.current.delete(timerId);
+      fn();
+    }, delayMs);
+    timeoutIdsRef.current.add(timerId);
+    return timerId;
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !active) {
+      clearTrackedTimeouts();
+      setDustParticles([]);
+      setShockGlintVisible(false);
+    }
+  }, [enabled, active, clearTrackedTimeouts]);
+
+  useEffect(() => {
+    return () => {
+      clearTrackedTimeouts();
+    };
+  }, [clearTrackedTimeouts]);
 
   const animFrameRef = useRef<MascotAnimFrame>({
     pose: 'broom_walk_1',
@@ -160,16 +191,17 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
 
     setDustParticles((prev) => [...prev.slice(-24), ...batch]);
     const batchIds = new Set(batch.map((p) => p.id));
-    window.setTimeout(() => {
+    scheduleTimeout(() => {
       setDustParticles((prev) => prev.filter((p) => !batchIds.has(p.id)));
     }, 950);
-  }, []);
+  }, [scheduleTimeout]);
 
   // Main strict 24 FPS choreography loop
   useEffect(() => {
     if (!enabled || !active) return;
 
     measureLayout();
+    clearTrackedTimeouts();
     lastStrokeSpawnedRef.current = -1;
     shockShownRef.current = false;
     setShockGlintVisible(false);
@@ -185,15 +217,31 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       node.style.transform = `translate3d(${(x + frame.bodyOffsetX).toFixed(1)}px, ${(y + frame.bodyOffsetY).toFixed(1)}px, 0) translate3d(-50%, -100%, 0) rotate(${frame.bodyRotateDeg.toFixed(2)}deg) scale(${frame.bodyScaleX.toFixed(3)}, ${frame.bodyScaleY.toFixed(3)})`;
     };
 
+    // Place initial frame immediately before first paint so she enters smoothly from off-screen right
+    const initial = sampleNewsMascotFrame(0, prefersReducedMotion);
+    animFrameRef.current = initial.frame;
+    const { startX: initStartX, stopX: initStopX, centerY: initCenterY } = layoutRef.current;
+    applyTransform(
+      initStartX + (initStopX - initStartX) * initial.walkProgress,
+      initCenterY,
+      initial.frame
+    );
+
+    if (prefersReducedMotion) {
+      return () => {
+        clearTrackedTimeouts();
+      };
+    }
+
     const tick = (nowMs: number) => {
       if (startTimeMs === null) {
         startTimeMs = nowMs;
       }
 
       const elapsedMs = nowMs - startTimeMs;
-      const sample = sampleNewsMascotFrame(elapsedMs, prefersReducedMotion);
+      const sample = sampleNewsMascotFrame(elapsedMs, false);
 
-      if (sample.frame.frameIndex !== lastDrawnFrameIndex || prefersReducedMotion) {
+      if (sample.frame.frameIndex !== lastDrawnFrameIndex) {
         lastDrawnFrameIndex = sample.frame.frameIndex;
         animFrameRef.current = sample.frame;
 
@@ -203,7 +251,6 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
 
         // Emit broom sweeping dust clouds right on each forward push stroke
         if (
-          !prefersReducedMotion &&
           sample.sweepStrokeIndex >= 0 &&
           sample.sweepStrokeIndex !== lastStrokeSpawnedRef.current
         ) {
@@ -212,10 +259,10 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
         }
 
         // Trigger crisp non-text wide-eyed surprise glint once as eyes widen
-        if (!prefersReducedMotion && sample.shockPopActive && !shockShownRef.current) {
+        if (sample.shockPopActive && !shockShownRef.current) {
           shockShownRef.current = true;
           setShockGlintVisible(true);
-          window.setTimeout(() => {
+          scheduleTimeout(() => {
             setShockGlintVisible(false);
           }, 680);
         }
@@ -224,17 +271,21 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       rafId = window.requestAnimationFrame(tick);
     };
 
-    // Place initial frame immediately before first paint so she enters smoothly from off-screen right
-    const initial = sampleNewsMascotFrame(0, prefersReducedMotion);
-    animFrameRef.current = initial.frame;
-    const { startX, stopX, centerY } = layoutRef.current;
-    applyTransform(startX + (stopX - startX) * initial.walkProgress, centerY, initial.frame);
-
     rafId = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(rafId);
+      clearTrackedTimeouts();
     };
-  }, [enabled, active, prefersReducedMotion, spriteSizePx, measureLayout, spawnSweepDustBurst]);
+  }, [
+    enabled,
+    active,
+    prefersReducedMotion,
+    spriteSizePx,
+    measureLayout,
+    spawnSweepDustBurst,
+    scheduleTimeout,
+    clearTrackedTimeouts,
+  ]);
 
   // Keep position snapped cleanly when window resizes or feed scale switches after she's already stopped
   useEffect(() => {

@@ -13,12 +13,14 @@ interface SseClient {
   id: number;
   res: Response;
   userId: number | null;
+  ip: string;
   connectedAtMs: number;
 }
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const VERSION_WATCH_INTERVAL_MS = 5_000;
 const MAX_CONNECTED_CLIENTS = 2000;
+const MAX_CONNECTIONS_PER_IP = 20;
 
 /**
  * Lightweight Server-Sent Events (SSE) hub broadcasting deploy version changes
@@ -89,11 +91,50 @@ export class RealtimeHub {
   }
 
   public attachClient(req: Request, res: Response, userId: number | null): void {
-    // Enforce safe upper bound on open streams
+    const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+
+    // Prune closed sockets and count open connections from this IP
+    let sameIpCount = 0;
+    for (const existing of this.clients.values()) {
+      if (existing.res.writableEnded || existing.res.destroyed) {
+        this.clients.delete(existing.id);
+        continue;
+      }
+      if (existing.ip === clientIp) {
+        sameIpCount += 1;
+      }
+    }
+
+    if (sameIpCount >= MAX_CONNECTIONS_PER_IP) {
+      res.status(429).json({
+        detail: 'Превышен лимит одновременных подключений уведомлений с одного адреса.',
+      });
+      return;
+    }
+
+    // Enforce safe upper bound on open streams: always evict guests before authenticated users
     if (this.clients.size >= MAX_CONNECTED_CLIENTS) {
-      const oldestId = this.clients.keys().next().value;
-      if (oldestId !== undefined) {
-        this.disconnectClient(oldestId);
+      let guestToEvictId: number | undefined;
+      for (const existing of this.clients.values()) {
+        if (existing.userId === null) {
+          guestToEvictId = existing.id;
+          break;
+        }
+      }
+
+      if (guestToEvictId !== undefined) {
+        this.disconnectClient(guestToEvictId);
+      } else if (userId === null) {
+        // Pool is full of authenticated users; never let a guest evict an authenticated user
+        res.status(503).json({
+          detail: 'Сервер live-уведомлений временно перегружен. Попробуйте позже.',
+        });
+        return;
+      } else {
+        const oldestId = this.clients.keys().next().value;
+        if (oldestId !== undefined) {
+          this.disconnectClient(oldestId);
+        }
       }
     }
 
@@ -105,15 +146,19 @@ export class RealtimeHub {
     res.flushHeaders?.();
 
     const id = this.nextClientId++;
-    const client: SseClient = { id, res, userId, connectedAtMs: Date.now() };
+    const client: SseClient = { id, res, userId, ip: clientIp, connectedAtMs: Date.now() };
     this.clients.set(id, client);
 
     // Suggest quick auto-reconnect after deploy restarts
     this.safeWrite(client, 'retry: 2500\n\n');
 
     const currentVersion = this.getVersion();
-    this.lastKnownVersion = currentVersion.version;
-    this.sendEventToClient(client, 'version', currentVersion);
+    if (this.lastKnownVersion !== null && this.lastKnownVersion !== currentVersion.version) {
+      this.broadcastVersion(currentVersion);
+    } else {
+      this.lastKnownVersion = currentVersion.version;
+      this.sendEventToClient(client, 'version', currentVersion);
+    }
 
     this.ensureTimersRunning();
 

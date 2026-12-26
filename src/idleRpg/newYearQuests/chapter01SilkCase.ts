@@ -696,7 +696,6 @@ export const CHAPTER_01_SILK_CASE: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Можешь выдохнуть, Aman: ты в самой почтенной компании. Обнесли и Брама, и Торина, и командира Роланда, и лавку Марты, и даже бельевую верёвку Храма Света.',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_01_silk_case/report_to_aman_and_iris_line_02_hero.wav',
         },
         {
           npcId: 'aman',
@@ -730,13 +729,11 @@ export const CHAPTER_01_SILK_CASE: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'А вот и главный козырь: часовые Роланда видели коротышек в красных колпачках, Марта вчера продала 40 таких колпачков мутному торговцу, а магия Элиары указала его имя.',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_01_silk_case/report_to_aman_and_iris_line_07_hero.wav',
         },
         {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Заказчик и связной — Странник Зарк с Ярмарки Перекрёстка!',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_01_silk_case/report_to_aman_and_iris_line_08_hero.wav',
         },
         {
           npcId: 'detective_iris',
@@ -777,7 +774,6 @@ export const CHAPTER_01_SILK_CASE: QuestDefinition = {
           speaker: 'Герой',
           speakerRole: 'hero',
           text: 'Детектив-разбойница в отряде — это лучший новогодний подарок! Добро пожаловать в команду, Айрис!',
-          audioUrl: '/assets/audio/quests/newyear_gnomes_01_silk_case/report_to_aman_and_iris_line_14_hero.wav',
         },
         {
           npcId: 'aman',

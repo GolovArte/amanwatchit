@@ -709,8 +709,8 @@ export function updateWatchRecommendation(
   payload: Partial<CreateWatchRecommendationPayload>
 ): WatchRecommendationDTO {
   const existing = db
-    .prepare('SELECT id, added_by_user_id FROM watch_recommendations WHERE id = ?')
-    .get(id) as { id: number; added_by_user_id: number } | undefined;
+    .prepare('SELECT id, added_by_user_id, url FROM watch_recommendations WHERE id = ?')
+    .get(id) as { id: number; added_by_user_id: number; url: string } | undefined;
 
   if (!existing) {
     throw new AppError(404, 'Рекомендация не найдена.');
@@ -729,10 +729,19 @@ export function updateWatchRecommendation(
   if (payload.url !== undefined) {
     const safeUrl = normalizeSafeHttpUrl(payload.url);
     const parsed = parseYouTubeTarget(safeUrl);
+    const nextUrl = parsed.isYouTube ? parsed.canonicalUrl : safeUrl;
     updates.push('url = ?');
-    params.push(parsed.isYouTube ? parsed.canonicalUrl : safeUrl);
+    params.push(nextUrl);
     updates.push('youtube_video_id = ?');
     params.push(parsed.videoId);
+    if (nextUrl !== existing.url) {
+      updates.push('duration_seconds = ?');
+      params.push(null);
+      updates.push('view_count = ?');
+      params.push(null);
+      updates.push('published_at = ?');
+      params.push(null);
+    }
   }
   if (payload.title !== undefined) {
     const title = normalizeOptionalText(payload.title, MAX_TITLE_LENGTH);

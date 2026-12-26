@@ -313,6 +313,12 @@ export function isHeroSleeping(hero: HeroRow, nowMs: number): boolean {
   return typeof hero.sleep_ends_at_ms === 'number' && hero.sleep_ends_at_ms > nowMs;
 }
 
+export function requireCharacterCreated(hero: HeroRow): void {
+  if (!hero.character_created) {
+    throw new AppError(400, 'Сначала создайте персонажа в «Эльдории».');
+  }
+}
+
 export function requireNotSleeping(hero: HeroRow, nowMs: number): void {
   if (isHeroSleeping(hero, nowMs)) {
     const remMs = (hero.sleep_ends_at_ms ?? nowMs) - nowMs;
@@ -333,7 +339,12 @@ export function requireNotExhausted(currentFatigue: number, maxFatigue: number):
 }
 
 export function addFatigue(currentFatigue: number, cost: number, maxFatigue: number): number {
-  return Math.min(maxFatigue, Math.max(0, currentFatigue) + Math.max(0, cost));
+  const safeCurrent = Math.max(0, currentFatigue);
+  const safeCost = Math.max(0, cost);
+  if (safeCurrent >= maxFatigue) {
+    return safeCurrent;
+  }
+  return Math.min(maxFatigue, safeCurrent + safeCost);
 }
 
 export function computeSleepSnapshot(
@@ -354,7 +365,7 @@ export function computeSleepSnapshot(
   const startMs = hero.sleep_started_at_ms ?? Math.min(nowMs, endMs - 1000);
   const totalMs = Math.max(1000, endMs - startMs);
   const progress = clampNumber((nowMs - startMs) / totalMs, 0, 1);
-  const startFatigue = clampNumber(hero.sleep_start_fatigue ?? hero.fatigue ?? 0, 0, maxFatigue);
+  const startFatigue = Math.max(0, Math.round(hero.sleep_start_fatigue ?? hero.fatigue ?? 0));
   const startHp = clampNumber(hero.sleep_start_hp ?? hero.hp, 0, maxHp);
   const fatigueShed = Math.round(startFatigue * progress);
   const liveFatigue = Math.max(0, startFatigue - fatigueShed);

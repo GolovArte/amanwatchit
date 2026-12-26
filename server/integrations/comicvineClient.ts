@@ -261,7 +261,6 @@ export class ComicVineClient {
           },
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
 
         if (response.status === 401 || response.status === 403) {
           throw new AppError(
@@ -313,7 +312,6 @@ export class ComicVineClient {
 
         return payload.results as T;
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
         if (err instanceof AppError) {
           if (err.statusCode === 502 && attempt < MAX_RETRIES - 1 && err === lastError) {
             continue;
@@ -330,6 +328,8 @@ export class ComicVineClient {
           504,
           'Не удалось связаться с Comic Vine по таймауту. Попробуйте позже или введите комикс вручную.'
         );
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 

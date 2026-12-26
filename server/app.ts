@@ -5,7 +5,9 @@ import { AppError, isAppError } from './core/errors.ts';
 import {
   SESSION_COOKIE_NAME,
   clearSessionCookie,
+  createLoginFailureGuard,
   createRateLimiter,
+  isAllowedOriginUrl,
   setSessionCookie,
   verifyCsrfProtection,
 } from './core/security.ts';
@@ -178,6 +180,7 @@ import {
   useInventoryItem,
 } from './services/shopService.ts';
 import {
+  detectRasterImageContentType,
   getCachedShopImage,
   resolveAndCacheShopImageUrl,
   saveUploadedShopImage,
@@ -277,6 +280,7 @@ export interface CreateAppOptions {
   mangadexClient?: MangaDexClient;
   comicvineClient?: ComicVineClient;
   shopImageFetcher?: ShopImageFetcher;
+  proxyFetchFn?: typeof fetch;
   realtimeHub?: RealtimeHub;
   getVersion?: () => AppVersionInfo;
 }
@@ -290,39 +294,153 @@ function parsePositiveIntParam(raw: string | string[] | undefined, label: string
   return num;
 }
 
+function resolveTrustProxySetting(): boolean | number | string {
+  const raw = process.env.TRUST_PROXY?.trim();
+  if (!raw) return 1;
+  const lower = raw.toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw;
+}
+
 const PROXY_MANGADEX_UUID_RE =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const PROXY_SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,140}$/;
 const PROXY_SAFE_COMICVINE_PATH_RE = /^[a-zA-Z0-9._/-]{1,256}$/;
 const PROXY_USER_AGENT = 'WatchlistWheelClub/1.0 (+https://watchlistwheel.local)';
 const MAX_PROXY_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_PROXY_REDIRECTS = 3;
+const MANGADEX_PROXY_ALLOWED_HOSTS = ['uploads.mangadex.org', 'mangadex.org'] as const;
+const COMICVINE_PROXY_ALLOWED_HOSTS = ['comicvine.gamespot.com', 'gamespot.com'] as const;
+const ALLOWED_PROXY_RASTER_MIMES = new Set<string>([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
 
-async function fetchProxiedImage(url: string): Promise<{ contentType: string; buffer: Buffer } | null> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
+function isAllowedProxyRedirectTarget(rawUrl: string, allowedHosts: readonly string[]): boolean {
   try {
-    const upstream = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Accept: 'image/*',
-        'User-Agent': PROXY_USER_AGENT,
-      },
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-    if (!upstream.ok) return null;
-    const contentType = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!contentType.startsWith('image/')) return null;
-    const contentLength = Number(upstream.headers.get('content-length') ?? '0');
-    if (Number.isFinite(contentLength) && contentLength > MAX_PROXY_IMAGE_BYTES) return null;
-    const arrayBuf = await upstream.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_PROXY_IMAGE_BYTES) return null;
-    return { contentType, buffer: Buffer.from(arrayBuf) };
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return allowedHosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
   } catch {
-    clearTimeout(timeoutId);
+    return false;
+  }
+}
+
+async function readProxyResponseBodyBounded(
+  response: globalThis.Response,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const declaredLen = Number(response.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     return null;
   }
+
+  if (!response.body) {
+    const arrayBuf = await response.arrayBuffer();
+    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > maxBytes) return null;
+    return Buffer.from(arrayBuf);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore cancel errors
+        }
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+
+  if (total === 0) return null;
+  return Buffer.concat(chunks, total);
+}
+
+async function fetchProxiedImage(
+  initialUrl: string,
+  allowedHosts: readonly string[],
+  fetchFn: typeof fetch = fetch
+): Promise<{ contentType: string; buffer: Buffer } | null> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop += 1) {
+    if (!isAllowedProxyRedirectTarget(currentUrl, allowedHosts)) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    try {
+      const upstream = await fetchFn(currentUrl, {
+        method: 'GET',
+        headers: {
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif',
+          'User-Agent': PROXY_USER_AGENT,
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const location = upstream.headers.get('location');
+        if (!location || hop === MAX_PROXY_REDIRECTS) {
+          return null;
+        }
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, currentUrl).toString();
+        } catch {
+          return null;
+        }
+        if (!isAllowedProxyRedirectTarget(nextUrl, allowedHosts)) {
+          return null;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      if (!upstream.ok) return null;
+
+      const rawContentType = (upstream.headers.get('content-type') ?? '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (rawContentType && !ALLOWED_PROXY_RASTER_MIMES.has(rawContentType)) {
+        return null;
+      }
+
+      const buffer = await readProxyResponseBodyBounded(upstream, MAX_PROXY_IMAGE_BYTES);
+      if (!buffer) return null;
+
+      const detectedType = detectRasterImageContentType(buffer);
+      if (!detectedType) return null;
+
+      return { contentType: detectedType, buffer };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -335,11 +453,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const igdbClient = options.igdbClient ?? new IgdbClient();
   const mangadexClient = options.mangadexClient ?? new MangaDexClient();
   const comicvineClient = options.comicvineClient ?? new ComicVineClient();
+  const proxyFetchFn = options.proxyFetchFn ?? fetch;
   const getVersion = options.getVersion ?? getCurrentAppVersion;
   const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', resolveTrustProxySetting());
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -348,10 +467,33 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  const authRateLimiter = createRateLimiter({
+  const loginRateLimiter = createRateLimiter({
     windowMs: 60 * 1000,
-    maxRequests: 30,
-    message: 'Слишком много попыток авторизации. Повторите через минуту.',
+    maxRequests: 10,
+    message: 'Слишком много попыток входа. Повторите через минуту.',
+  });
+
+  const registerRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 5,
+    message: 'Слишком много попыток регистрации. Повторите позже.',
+  });
+
+  const loginFailureGuard = createLoginFailureGuard({
+    windowMs: 10 * 60 * 1000,
+    maxFailures: 10,
+  });
+
+  const watchedCreateRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 20,
+    message: 'Слишком много добавлений в «Просмотренное». Подождите минуту.',
+  });
+
+  const imageProxyRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 120,
+    message: 'Превышен лимит загрузки обложек. Подождите немного.',
   });
 
   const metadataRateLimiter = createRateLimiter({
@@ -390,34 +532,33 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     message: 'Слишком много комментариев за минуту. Подождите немного.',
   });
 
+  const sector13ProgressRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много отправок прогресса Сектора 13. Подождите минуту.',
+  });
+
+  const rpgSkirmishRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много запросов к сюжетной стычке. Подождите минуту.',
+  });
+
+  const rpgCastleRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 90,
+    message: 'Слишком много запросов к играм Замка. Подождите немного.',
+  });
+
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
   app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
-    if (origin) {
-      const allowedOrigins = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
-      if (process.env.APP_URL) {
-        try {
-          allowedOrigins.add(new URL(process.env.APP_URL).origin);
-        } catch {
-          // ignore invalid APP_URL
-        }
-      }
-      const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
-      const host = forwardedHost || req.headers.host;
-      let isSameHost = false;
-      try {
-        isSameHost = Boolean(host && new URL(origin).host === host);
-      } catch {
-        isSameHost = false;
-      }
-
-      if (allowedOrigins.has(origin) || isSameHost) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-      }
+    if (origin && isAllowedOriginUrl(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
 
     if (req.method === 'OPTIONS') {
@@ -537,7 +678,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     });
   });
 
-  router.post('/auth/setup-admin', authRateLimiter, (req, res, next) => {
+  router.post('/auth/setup-admin', registerRateLimiter, (req, res, next) => {
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = bootstrapFirstAdmin(db, String(username ?? ''), String(password ?? ''));
@@ -550,7 +691,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // Authentication
-  router.post('/auth/register', authRateLimiter, (req, res, next) => {
+  router.post('/auth/register', registerRateLimiter, (req, res, next) => {
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = registerUser(db, String(username ?? ''), String(password ?? ''), 'user');
@@ -562,7 +703,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/auth/register-premium', authRateLimiter, (req, res, next) => {
+  router.post('/auth/register-premium', registerRateLimiter, (req, res, next) => {
     try {
       const { username, password } = req.body ?? {};
       const { user, token } = registerUser(
@@ -579,14 +720,27 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/auth/login', authRateLimiter, (req, res, next) => {
+  router.post('/auth/login', loginRateLimiter, (req, res, next) => {
+    const rawUsername = String(req.body?.username ?? '');
+    const lockState = loginFailureGuard.checkLocked(rawUsername);
+    if (lockState.locked) {
+      res.setHeader('Retry-After', String(lockState.retryAfterSec));
+      res.status(429).json({
+        detail: 'Слишком много неудачных попыток входа в этот аккаунт. Повторите позже.',
+      });
+      return;
+    }
     try {
-      const { username, password } = req.body ?? {};
-      const { user, token } = loginUser(db, String(username ?? ''), String(password ?? ''));
+      const { password } = req.body ?? {};
+      const { user, token } = loginUser(db, rawUsername, String(password ?? ''));
+      loginFailureGuard.reset(rawUsername);
       recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.json(user);
     } catch (err) {
+      if (isAppError(err) && err.statusCode === 401) {
+        loginFailureGuard.recordFailure(rawUsername);
+      }
       next(err);
     }
   });
@@ -653,7 +807,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // TMDB Metadata proxy (stateless server-side proxy keeping TMDB credentials strictly on server)
-  router.get('/metadata/search', metadataRateLimiter, async (req, res, next) => {
+  router.get('/metadata/search', requireAuth, metadataRateLimiter, async (req, res, next) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const results = await tmdbClient.searchMulti(q);
@@ -663,60 +817,68 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.get('/metadata/tmdb/:mediaType/:tmdbId', metadataRateLimiter, async (req, res, next) => {
-    try {
-      const mediaTypeRaw = String(req.params.mediaType ?? '');
-      if (mediaTypeRaw !== 'movie' && mediaTypeRaw !== 'tv') {
-        throw new AppError(400, 'Неверный media_type. Допустимы: movie или tv.');
+  router.get(
+    '/metadata/tmdb/:mediaType/:tmdbId',
+    requireAuth,
+    metadataRateLimiter,
+    async (req, res, next) => {
+      try {
+        const mediaTypeRaw = String(req.params.mediaType ?? '');
+        if (mediaTypeRaw !== 'movie' && mediaTypeRaw !== 'tv') {
+          throw new AppError(400, 'Неверный media_type. Допустимы: movie или tv.');
+        }
+        const tmdbId = parsePositiveIntParam(req.params.tmdbId, 'tmdb_id');
+        const details = await tmdbClient.fetchTitleDetails(tmdbId, mediaTypeRaw);
+        const rawSeasons = Array.isArray((details.raw_payload as { seasons?: unknown[] })?.seasons)
+          ? ((details.raw_payload as { seasons: Array<Record<string, unknown>> }).seasons)
+              .map((s) => {
+                const seasonNum = Number(s?.season_number);
+                const epCount = Number(s?.episode_count);
+                if (
+                  !Number.isInteger(seasonNum) ||
+                  seasonNum < 1 ||
+                  seasonNum > 200 ||
+                  !Number.isInteger(epCount) ||
+                  epCount < 1 ||
+                  epCount > 2000
+                ) {
+                  return null;
+                }
+                const rawName = typeof s?.name === 'string' && s.name.trim() ? s.name.trim() : '';
+                return {
+                  season_number: seasonNum,
+                  name: rawName || `Сезон ${seasonNum}`,
+                  episode_count: epCount,
+                };
+              })
+              .filter(
+                (s): s is { season_number: number; name: string; episode_count: number } =>
+                  s !== null
+              )
+              .sort((a, b) => a.season_number - b.season_number)
+          : [];
+        res.json({
+          tmdb_id: details.tmdb_id,
+          media_type: details.media_type,
+          name: details.name,
+          original_name: details.original_name,
+          overview: details.overview,
+          poster_url: details.poster_url,
+          backdrop_url: details.backdrop_url,
+          release_date: details.release_date,
+          tmdb_rating: details.tmdb_rating,
+          imdb_id: details.imdb_id,
+          genres: details.genres,
+          seasons: rawSeasons,
+        });
+      } catch (err) {
+        next(err);
       }
-      const tmdbId = parsePositiveIntParam(req.params.tmdbId, 'tmdb_id');
-      const details = await tmdbClient.fetchTitleDetails(tmdbId, mediaTypeRaw);
-      const rawSeasons = Array.isArray((details.raw_payload as { seasons?: unknown[] })?.seasons)
-        ? ((details.raw_payload as { seasons: Array<Record<string, unknown>> }).seasons)
-            .map((s) => {
-              const seasonNum = Number(s?.season_number);
-              const epCount = Number(s?.episode_count);
-              if (
-                !Number.isInteger(seasonNum) ||
-                seasonNum < 1 ||
-                seasonNum > 200 ||
-                !Number.isInteger(epCount) ||
-                epCount < 1 ||
-                epCount > 2000
-              ) {
-                return null;
-              }
-              const rawName = typeof s?.name === 'string' && s.name.trim() ? s.name.trim() : '';
-              return {
-                season_number: seasonNum,
-                name: rawName || `Сезон ${seasonNum}`,
-                episode_count: epCount,
-              };
-            })
-            .filter((s): s is { season_number: number; name: string; episode_count: number } => s !== null)
-            .sort((a, b) => a.season_number - b.season_number)
-        : [];
-      res.json({
-        tmdb_id: details.tmdb_id,
-        media_type: details.media_type,
-        name: details.name,
-        original_name: details.original_name,
-        overview: details.overview,
-        poster_url: details.poster_url,
-        backdrop_url: details.backdrop_url,
-        release_date: details.release_date,
-        tmdb_rating: details.tmdb_rating,
-        imdb_id: details.imdb_id,
-        genres: details.genres,
-        seasons: rawSeasons,
-      });
-    } catch (err) {
-      next(err);
     }
-  });
+  );
 
   // IGDB Metadata proxy (stateless server-side proxy keeping Twitch/IGDB credentials strictly on server)
-  router.get('/metadata/igdb/search', metadataRateLimiter, async (req, res, next) => {
+  router.get('/metadata/igdb/search', requireAuth, metadataRateLimiter, async (req, res, next) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const results = await igdbClient.searchGames(q);
@@ -726,7 +888,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.get('/metadata/igdb/:igdbId', metadataRateLimiter, async (req, res, next) => {
+  router.get('/metadata/igdb/:igdbId', requireAuth, metadataRateLimiter, async (req, res, next) => {
     try {
       const igdbId = parsePositiveIntParam(req.params.igdbId, 'igdb_id');
       const details = await igdbClient.fetchGameDetails(igdbId);
@@ -737,48 +899,68 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   // MangaDex Metadata proxy (server-side proxy with RU->EN fallback and cover art rewriting)
-  router.get('/metadata/mangadex/search', metadataRateLimiter, async (req, res, next) => {
-    try {
-      const q = typeof req.query.q === 'string' ? req.query.q : '';
-      const results = await mangadexClient.searchManga(q);
-      res.json({ results });
-    } catch (err) {
-      next(err);
+  router.get(
+    '/metadata/mangadex/search',
+    requireAuth,
+    metadataRateLimiter,
+    async (req, res, next) => {
+      try {
+        const q = typeof req.query.q === 'string' ? req.query.q : '';
+        const results = await mangadexClient.searchManga(q);
+        res.json({ results });
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
-  router.get('/metadata/mangadex/:mangadexId', metadataRateLimiter, async (req, res, next) => {
-    try {
-      const mangadexId = Array.isArray(req.params.mangadexId)
-        ? req.params.mangadexId[0]
-        : String(req.params.mangadexId ?? '');
-      const details = await mangadexClient.fetchMangaDetails(mangadexId);
-      res.json(details);
-    } catch (err) {
-      next(err);
+  router.get(
+    '/metadata/mangadex/:mangadexId',
+    requireAuth,
+    metadataRateLimiter,
+    async (req, res, next) => {
+      try {
+        const mangadexId = Array.isArray(req.params.mangadexId)
+          ? req.params.mangadexId[0]
+          : String(req.params.mangadexId ?? '');
+        const details = await mangadexClient.fetchMangaDetails(mangadexId);
+        res.json(details);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   // Comic Vine Metadata proxy (keeps COMICVINE_API_KEY strictly on server)
-  router.get('/metadata/comicvine/search', metadataRateLimiter, async (req, res, next) => {
-    try {
-      const q = typeof req.query.q === 'string' ? req.query.q : '';
-      const results = await comicvineClient.searchVolumes(q);
-      res.json({ results });
-    } catch (err) {
-      next(err);
+  router.get(
+    '/metadata/comicvine/search',
+    requireAuth,
+    metadataRateLimiter,
+    async (req, res, next) => {
+      try {
+        const q = typeof req.query.q === 'string' ? req.query.q : '';
+        const results = await comicvineClient.searchVolumes(q);
+        res.json({ results });
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
-  router.get('/metadata/comicvine/:comicvineId', metadataRateLimiter, async (req, res, next) => {
-    try {
-      const comicvineId = parsePositiveIntParam(req.params.comicvineId, 'comicvine_id');
-      const details = await comicvineClient.fetchVolumeDetails(comicvineId);
-      res.json(details);
-    } catch (err) {
-      next(err);
+  router.get(
+    '/metadata/comicvine/:comicvineId',
+    requireAuth,
+    metadataRateLimiter,
+    async (req, res, next) => {
+      try {
+        const comicvineId = parsePositiveIntParam(req.params.comicvineId, 'comicvine_id');
+        const details = await comicvineClient.fetchVolumeDetails(comicvineId);
+        res.json(details);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   router.get('/metadata/titles/:titleId', requireAuth, (req, res, next) => {
     try {
@@ -1189,22 +1371,27 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/watched', requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
-      const created = await createWatchedEntry(
-        db,
-        tmdbClient,
-        req.currentUser!.id,
-        req.body ?? {},
-        igdbClient,
-        mangadexClient,
-        comicvineClient
-      );
-      res.status(201).json(created);
-    } catch (err) {
-      next(err);
+  router.post(
+    '/watched',
+    requireAuth,
+    watchedCreateRateLimiter,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const created = await createWatchedEntry(
+          db,
+          tmdbClient,
+          req.currentUser!.id,
+          req.body ?? {},
+          igdbClient,
+          mangadexClient,
+          comicvineClient
+        );
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   router.patch('/watched/:entryId', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
@@ -1268,6 +1455,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/watch-recommendations',
     requireAuth,
+    metadataRateLimiter,
     async (req: AuthenticatedRequest, res, next) => {
       try {
         const created = await createWatchRecommendation(db, req.currentUser!.id, req.body ?? {});
@@ -1489,10 +1677,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   const getClientIp = (req: express.Request): string => {
-    const xf = req.headers['x-forwarded-for'];
-    if (typeof xf === 'string' && xf.trim()) {
-      return xf.split(',')[0].trim().slice(0, 64);
-    }
     return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
   };
 
@@ -1565,6 +1749,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/minigames/sector13/gate-result',
     requireAuth,
+    sector13ProgressRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(recordSector13GateResult(db, req.currentUser!.id, req.body ?? {}));
@@ -1577,6 +1762,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/minigames/sector13/endless-result',
     requireAuth,
+    sector13ProgressRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(recordSector13EndlessResult(db, req.currentUser!.id, req.body ?? {}));
@@ -2481,6 +2667,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/quests/skirmish-start',
     requireAuth,
+    rpgSkirmishRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(startQuestSkirmish(db, req.currentUser!.id, req.body?.quest_id));
@@ -2493,6 +2680,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/quests/skirmish-complete',
     requireAuth,
+    rpgSkirmishRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(
@@ -2500,7 +2688,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
             db,
             req.currentUser!.id,
             req.body?.quest_id,
-            req.body?.session_token
+            req.body?.session_token,
+            req.body?.summary
           )
         );
       } catch (err) {
@@ -2512,6 +2701,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.get(
     '/idle-rpg/castle/blackjack/state',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(getCastleBlackjackState(db, req.currentUser!.id));
@@ -2524,6 +2714,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/blackjack/deal',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(dealCastleBlackjackHand(db, req.currentUser!.id, req.body?.bet));
@@ -2536,6 +2727,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/blackjack/action',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(actCastleBlackjackHand(db, req.currentUser!.id, req.body?.action));
@@ -2548,6 +2740,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.get(
     '/idle-rpg/castle/slots/state',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(getCastleSlotsState(db, req.currentUser!.id));
@@ -2560,6 +2753,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/slots/spin',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(spinCastleSlots(db, req.currentUser!.id, req.body?.bet));
@@ -2572,6 +2766,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.get(
     '/idle-rpg/castle/dice-poker/state',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(getCastleDicePokerState(db, req.currentUser!.id));
@@ -2584,6 +2779,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/dice-poker/start',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(startCastleDicePokerRound(db, req.currentUser!.id, req.body?.bet));
@@ -2596,6 +2792,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/dice-poker/reroll',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(
@@ -2610,6 +2807,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/construction/start',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(startCastleRoomConstruction(db, req.currentUser!.id, req.body?.room_id));
@@ -2622,6 +2820,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/idle-rpg/castle/construction/sync',
     requireAuth,
+    rpgCastleRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(syncCastleConstruction(db, req.currentUser!.id));
@@ -2827,10 +3026,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     async (req: AuthenticatedRequest, res, next) => {
       try {
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const rawFilename =
-          typeof req.headers['x-audio-filename'] === 'string'
-            ? decodeURIComponent(req.headers['x-audio-filename'])
-            : '';
+        let rawFilename = '';
+        if (typeof req.headers['x-audio-filename'] === 'string') {
+          try {
+            rawFilename = decodeURIComponent(req.headers['x-audio-filename']);
+          } catch {
+            throw new AppError(400, 'Некорректное имя аудиофайла в заголовке.');
+          }
+        }
         const saved = await saveUploadedEldoriaAudio(
           db,
           { id: req.currentUser!.id, username: req.currentUser!.username },
@@ -2854,6 +3057,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Content-Type', audio.content_type);
       res.setHeader('Content-Length', String(audio.size_bytes));
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
       res.send(audio.data);
     } catch (err) {
@@ -3215,64 +3419,92 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   app.use('/api/v1', router);
 
-  // SSRF-hardened cover image proxies for MangaDex & Comic Vine (strict host + path allowlists)
-  app.get('/img/mangadex/:mangaId/:fileName', async (req: Request, res: Response) => {
-    const mangaId = Array.isArray(req.params.mangaId) ? req.params.mangaId[0] : req.params.mangaId;
-    const fileName = Array.isArray(req.params.fileName) ? req.params.fileName[0] : req.params.fileName;
-    if (
-      !mangaId ||
-      !fileName ||
-      !PROXY_MANGADEX_UUID_RE.test(mangaId) ||
-      !PROXY_SAFE_FILENAME_RE.test(fileName) ||
-      fileName.includes('..')
-    ) {
-      res.status(400).end();
-      return;
-    }
+  // SSRF-hardened cover image proxies for MangaDex & Comic Vine (strict host + path + magic-bytes allowlists)
+  app.get(
+    '/img/mangadex/:mangaId/:fileName',
+    imageProxyRateLimiter,
+    async (req: Request, res: Response) => {
+      try {
+        const mangaId = Array.isArray(req.params.mangaId)
+          ? req.params.mangaId[0]
+          : req.params.mangaId;
+        const fileName = Array.isArray(req.params.fileName)
+          ? req.params.fileName[0]
+          : req.params.fileName;
+        if (
+          !mangaId ||
+          !fileName ||
+          !PROXY_MANGADEX_UUID_RE.test(mangaId) ||
+          !PROXY_SAFE_FILENAME_RE.test(fileName) ||
+          fileName.includes('..')
+        ) {
+          res.status(400).end();
+          return;
+        }
 
-    let img = await fetchProxiedImage(`https://uploads.mangadex.org/covers/${mangaId}/${fileName}`);
-    if (!img && fileName.endsWith('.512.jpg')) {
-      const originalFileName = fileName.slice(0, -'.512.jpg'.length);
-      if (PROXY_SAFE_FILENAME_RE.test(originalFileName) && !originalFileName.includes('..')) {
-        img = await fetchProxiedImage(
-          `https://uploads.mangadex.org/covers/${mangaId}/${originalFileName}`
+        let img = await fetchProxiedImage(
+          `https://uploads.mangadex.org/covers/${mangaId}/${fileName}`,
+          MANGADEX_PROXY_ALLOWED_HOSTS,
+          proxyFetchFn
         );
+        if (!img && fileName.endsWith('.512.jpg')) {
+          const originalFileName = fileName.slice(0, -'.512.jpg'.length);
+          if (PROXY_SAFE_FILENAME_RE.test(originalFileName) && !originalFileName.includes('..')) {
+            img = await fetchProxiedImage(
+              `https://uploads.mangadex.org/covers/${mangaId}/${originalFileName}`,
+              MANGADEX_PROXY_ALLOWED_HOSTS,
+              proxyFetchFn
+            );
+          }
+        }
+        if (!img) {
+          res.status(404).end();
+          return;
+        }
+
+        res.setHeader('Content-Type', img.contentType);
+        res.setHeader('Content-Length', String(img.buffer.byteLength));
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.send(img.buffer);
+      } catch {
+        res.status(502).end();
       }
     }
-    if (!img) {
-      res.status(404).end();
-      return;
-    }
+  );
 
-    res.setHeader('Content-Type', img.contentType);
-    res.setHeader('Content-Length', String(img.buffer.byteLength));
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(img.buffer);
-  });
+  app.use('/img/comicvine', imageProxyRateLimiter, async (req: Request, res: Response) => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.status(405).end();
+        return;
+      }
+      const rawRel = req.path.replace(/^\/+/, '');
+      if (!rawRel || rawRel.includes('..') || !PROXY_SAFE_COMICVINE_PATH_RE.test(rawRel)) {
+        res.status(400).end();
+        return;
+      }
 
-  app.use('/img/comicvine', async (req: Request, res: Response) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.status(405).end();
-      return;
-    }
-    const rawRel = req.path.replace(/^\/+/, '');
-    if (!rawRel || rawRel.includes('..') || !PROXY_SAFE_COMICVINE_PATH_RE.test(rawRel)) {
-      res.status(400).end();
-      return;
-    }
+      const img = await fetchProxiedImage(
+        `https://comicvine.gamespot.com/a/uploads/${rawRel}`,
+        COMICVINE_PROXY_ALLOWED_HOSTS,
+        proxyFetchFn
+      );
+      if (!img) {
+        res.status(404).end();
+        return;
+      }
 
-    const img = await fetchProxiedImage(`https://comicvine.gamespot.com/a/uploads/${rawRel}`);
-    if (!img) {
-      res.status(404).end();
-      return;
+      res.setHeader('Content-Type', img.contentType);
+      res.setHeader('Content-Length', String(img.buffer.byteLength));
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.send(img.buffer);
+    } catch {
+      res.status(502).end();
     }
-
-    res.setHeader('Content-Type', img.contentType);
-    res.setHeader('Content-Length', String(img.buffer.byteLength));
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(img.buffer);
   });
 
   // Fallback for unknown API routes
@@ -3292,7 +3524,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       'type' in err &&
       (err as { type?: unknown }).type === 'entity.too.large'
     ) {
-      res.status(413).json({ detail: 'Файл слишком большой (максимум 5 МБ).' });
+      res.status(413).json({ detail: 'Размер запроса или файла превышает допустимый лимит.' });
       return;
     }
     console.error('[api-error]', err);

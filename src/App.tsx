@@ -6,13 +6,20 @@ import { AppLiveSync } from './components/AppLiveSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
+import { ApiError } from './api/client';
 import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
-      retry: 1,
+      retry: (failureCount, error) => {
+        if (failureCount >= 1) return false;
+        if (error instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(error.status)) {
+          return false;
+        }
+        return true;
+      },
     },
   },
 });
@@ -161,9 +168,9 @@ export default function App() {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <AuthProvider>
-            <SiteThemeProvider>
-              <ToastProvider>
+          <ToastProvider>
+            <AuthProvider>
+              <SiteThemeProvider>
                 <EldoriaPortalProvider>
                   <AppLiveSync />
                   <AuthConditionalOverlays />
@@ -293,9 +300,9 @@ export default function App() {
                     </Routes>
                   </Suspense>
                 </EldoriaPortalProvider>
-              </ToastProvider>
-            </SiteThemeProvider>
-          </AuthProvider>
+              </SiteThemeProvider>
+            </AuthProvider>
+          </ToastProvider>
         </BrowserRouter>
       </QueryClientProvider>
     </ErrorBoundary>
