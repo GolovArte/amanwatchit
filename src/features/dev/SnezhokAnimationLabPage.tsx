@@ -1,0 +1,1387 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Download,
+  FlipHorizontal2,
+  Loader2,
+  MessageSquare,
+  Music,
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
+import {
+  MASCOT_BUTTON_PRESS_VARIANTS,
+  MASCOT_SPRITE_URLS,
+  NEWS_MASCOT_TIMINGS_MS,
+  quantizeMsTo24Fps,
+  type MascotButtonPressVariant,
+  type MascotPhase,
+  type MascotSpritePose,
+  type MultiplierReactionKind,
+} from '../mascot/mascotTypes';
+import {
+  sampleMascotAnimFrame,
+  sampleNewsMascotFrame,
+  type MascotAnimFrame,
+} from '../mascot/mascotAnimator';
+import {
+  SnezhokMascotCanvas,
+  preloadMascotSprites,
+} from '../mascot/SnezhokMascotCanvas';
+import {
+  SNEZHOK_DEALER_FRAME_URLS,
+  SnezhokDealerPortrait,
+  type SnezhokDealerAnimState,
+} from '../idleRpg/SnezhokDealerPortrait';
+import {
+  SNEZHOK_DICE_FRAME_URLS,
+  SnezhokDicePortrait,
+  type SnezhokDiceAnimState,
+} from '../idleRpg/SnezhokDicePortrait';
+import {
+  SNEZHOK_FULL_FRAME_URLS,
+  SnezhokFullBodyPortrait,
+} from '../idleRpg/SnezhokFullBodyPortrait';
+import { SnezhokConcertShow } from '../../components/SnezhokConcertShow';
+import { SnezhokWheelRunner } from '../../components/SnezhokWheelRunner';
+import { AuctionSnezhokDragTransition } from '../../components/AuctionSnezhokDragTransition';
+import type { WheelSpinTelemetry } from '../../components/WheelCanvas';
+import {
+  downloadAssetsZip,
+  downloadSingleAsset,
+  extractAssetFilename,
+  type AssetDownloadEntry,
+} from './zipDownload';
+
+type LabTab =
+  | 'all'
+  | 'mascot'
+  | 'news'
+  | 'full'
+  | 'dealer'
+  | 'dice'
+  | 'maid'
+  | 'transitions';
+
+const TAB_ITEMS: readonly { id: LabTab; label: string }[] = [
+  { id: 'all', label: 'Все' },
+  { id: 'mascot', label: 'Маскот (28)' },
+  { id: 'news', label: 'Новости (метла)' },
+  { id: 'full', label: 'Слоты / Концерт (9)' },
+  { id: 'dealer', label: 'Блэкджек (9)' },
+  { id: 'dice', label: 'Кости (8)' },
+  { id: 'maid', label: 'Элдория (6)' },
+  { id: 'transitions', label: 'Переходы' },
+];
+
+const MASCOT_PHASES: readonly { id: MascotPhase; label: string }[] = [
+  { id: 'perched_card', label: 'Сидит на карточке' },
+  { id: 'rope_descend', label: 'Спуск по верёвке' },
+  { id: 'auction_rope_lean', label: 'Упор на кнопку аукциона' },
+  { id: 'modal_lean', label: 'Упор на модалку' },
+  { id: 'button_press', label: 'Нажатие кнопки' },
+  { id: 'lucky_ready', label: 'Готова к рулетке' },
+  { id: 'roulette_run', label: 'Бег в рулетке' },
+  { id: 'roulette_outcome', label: 'Реакция на множитель' },
+];
+
+const OUTCOME_KINDS: readonly { id: MultiplierReactionKind; label: string }[] = [
+  { id: 'pitfall_0', label: '×0 (провал)' },
+  { id: 'stumble_05', label: '×0.5 (споткнулась)' },
+  { id: 'slip_075', label: '×0.75 (поскользнулась)' },
+  { id: 'calm_1', label: '×1 (спокойно)' },
+  { id: 'hop_2', label: '×2 (прыжок)' },
+  { id: 'sign_3', label: '×3 (табличка)' },
+  { id: 'sign_4', label: '×4 (джекпот!)' },
+];
+
+const DEALER_STATES: readonly SnezhokDealerAnimState[] = [
+  'idle',
+  'dealing',
+  'player_turn',
+  'revealing',
+  'win',
+  'lose',
+  'push',
+  'bust',
+  'blackjack',
+  'dealer_bust',
+];
+
+const DICE_STATES: readonly SnezhokDiceAnimState[] = [
+  'idle',
+  'watching_shake',
+  'shaking',
+  'throwing',
+  'player_turn',
+  'win',
+  'big_win',
+  'lose',
+  'draw',
+];
+
+const MAID_WALK_URLS = [
+  '/assets/npcs/maid_snezhok_walk_1.png?v=2',
+  '/assets/npcs/maid_snezhok_walk_2.png?v=2',
+  '/assets/npcs/maid_snezhok_walk_3.png?v=2',
+  '/assets/npcs/maid_snezhok_walk_4.png?v=2',
+] as const;
+
+const NEWS_TOTAL_MS =
+  NEWS_MASCOT_TIMINGS_MS.walkInMs +
+  NEWS_MASCOT_TIMINGS_MS.sweepDurationMs +
+  NEWS_MASCOT_TIMINGS_MS.noticeTurnMs +
+  1200;
+
+const INITIAL_FRAME: MascotAnimFrame = {
+  pose: 'sit_a',
+  frameIndex: 0,
+  sitLegSwingDeg: 0,
+  sitUpperTiltDeg: 0,
+  seatAnchorRatio: 0.64,
+  bodyOffsetX: 0,
+  bodyOffsetY: 0,
+  bodyRotateDeg: 0,
+  bodyScaleX: 1,
+  bodyScaleY: 1,
+};
+
+const NEWS_POSES: readonly MascotSpritePose[] = [
+  'broom_walk_1',
+  'broom_walk_2',
+  'broom_walk_3',
+  'sweep_1',
+  'sweep_2',
+  'gaze_normal',
+  'gaze_shock',
+];
+
+const TRANSITION_POSES: readonly MascotSpritePose[] = [
+  'jump_air',
+  'crouch',
+  'run_1',
+  'run_2',
+  'run_3',
+  'run_4',
+  'stumble',
+  'fall_panic',
+  'pull_1',
+  'pull_2',
+  'pant_lying',
+];
+
+interface SectionDownloadConfig {
+  archiveName: string;
+  entries: readonly AssetDownloadEntry[];
+  manifest?: Record<string, unknown>;
+}
+
+function DownloadZipButton({ config }: { config: SectionDownloadConfig }) {
+  const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [progress, setProgress] = useState<{ loaded: number; total: number }>({
+    loaded: 0,
+    total: config.entries.length,
+  });
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleDownload = async () => {
+    if (status === 'loading') return;
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+    setErrorMsg(null);
+    setStatus('loading');
+    setProgress({ loaded: 0, total: config.entries.length });
+
+    try {
+      const result = await downloadAssetsZip({
+        archiveName: config.archiveName,
+        entries: config.entries,
+        manifest: config.manifest,
+        onProgress: (loaded, total) => setProgress({ loaded, total }),
+      });
+
+      if (result.failedLabels.length > 0) {
+        setErrorMsg(`Не загружено: ${result.failedLabels.join(', ')}`);
+      }
+      setStatus('done');
+      resetTimerRef.current = window.setTimeout(() => {
+        setStatus('idle');
+      }, 2400);
+    } catch (err) {
+      setStatus('error');
+      setErrorMsg(err instanceof Error ? err.message : 'Ошибка скачивания');
+      resetTimerRef.current = window.setTimeout(() => {
+        setStatus('idle');
+      }, 3200);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <button
+        type="button"
+        onClick={() => {
+          void handleDownload();
+        }}
+        disabled={status === 'loading'}
+        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
+          status === 'done'
+            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+            : status === 'error'
+              ? 'border-[#EF4444]/40 bg-[#EF4444]/15 text-[#FCA5A5]'
+              : 'border-[#D4A853]/35 bg-[#D4A853]/10 text-[#E5BC6B] hover:bg-[#D4A853]/20 hover:border-[#D4A853]/60'
+        }`}
+        title={`Скачать ${config.entries.length} исходников и manifest.json в архиве ${config.archiveName}`}
+      >
+        {status === 'loading' ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : status === 'done' ? (
+          <Check className="w-3.5 h-3.5" />
+        ) : (
+          <Download className="w-3.5 h-3.5" />
+        )}
+        {status === 'loading'
+          ? `Сборка ${progress.loaded}/${progress.total}...`
+          : status === 'done'
+            ? 'Архив скачан'
+            : status === 'error'
+              ? 'Ошибка'
+              : `Скачать исходники (${config.entries.length})`}
+      </button>
+      {errorMsg && <span className="text-[10px] text-[#FCA5A5] max-w-xs text-right">{errorMsg}</span>}
+    </div>
+  );
+}
+
+function SectionHeader({
+  title,
+  subtitle,
+  badge,
+  download,
+}: {
+  title: string;
+  subtitle: string;
+  badge: string;
+  download: SectionDownloadConfig;
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3">
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">{title}</h2>
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[#D4A853] border border-[#D4A853]/30 bg-[#D4A853]/10 px-2 py-0.5 rounded-full">
+            {badge}
+          </span>
+        </div>
+        <p className="text-xs text-[#9A968E] mt-1">{subtitle}</p>
+      </div>
+      <DownloadZipButton config={download} />
+    </div>
+  );
+}
+
+function SpriteThumbGrid({
+  entries,
+  checker = false,
+}: {
+  entries: AssetDownloadEntry[];
+  checker?: boolean;
+}) {
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+
+  const handleSingleDownload = async (item: AssetDownloadEntry) => {
+    setBusyLabel(item.label);
+    try {
+      await downloadSingleAsset(item);
+    } catch {
+      // Fall back to direct navigation/download attribute is avoided; silently clear spinner.
+    } finally {
+      setBusyLabel((prev) => (prev === item.label ? null : prev));
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2.5">
+      {entries.map((item) => {
+        const filename = item.filename ?? extractAssetFilename(item.url, item.label);
+        const isBusy = busyLabel === item.label;
+        return (
+          <div
+            key={item.label}
+            className="group relative rounded-lg border border-white/[0.08] bg-[#0D0D12] overflow-hidden flex flex-col"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                void handleSingleDownload(item);
+              }}
+              disabled={isBusy}
+              title={`Скачать ${filename}`}
+              aria-label={`Скачать ${filename}`}
+              className="absolute top-1 right-1 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md border border-white/15 bg-[#0B0B0F]/85 text-[#D4D0C8] hover:text-[#D4A853] hover:border-[#D4A853]/60 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+            >
+              {isBusy ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Download className="w-3 h-3" />
+              )}
+            </button>
+            <div
+              className={`aspect-square flex items-center justify-center p-1.5 ${
+                checker ? 'bg-[radial-gradient(#262632_1px,transparent_1px)] [background-size:10px_10px]' : ''
+              }`}
+            >
+              <img
+                src={item.url}
+                alt={item.label}
+                loading="lazy"
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <div className="px-1.5 py-1 border-t border-white/[0.06] bg-[#141419] text-[10px] font-mono text-[#9A968E] truncate text-center">
+              {item.label}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function MascotLabSection() {
+  const [phase, setPhase] = useState<MascotPhase>('perched_card');
+  const [pressVariant, setPressVariant] = useState<MascotButtonPressVariant>('double_hand');
+  const [outcomeKind, setOutcomeKind] = useState<MultiplierReactionKind>('sign_4');
+  const [rouletteSpeed, setRouletteSpeed] = useState(0.75);
+  const [facingLeft, setFacingLeft] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [restartSeq, setRestartSeq] = useState(0);
+  const [livePose, setLivePose] = useState<MascotSpritePose>('sit_a');
+
+  const frameRef = useRef<MascotAnimFrame>({ ...INITIAL_FRAME });
+  const stageTransformRef = useRef<HTMLDivElement | null>(null);
+  const strideRef = useRef(0);
+  const phaseStartRef = useRef(0);
+  const lastPoseRef = useRef<MascotSpritePose>('sit_a');
+
+  useEffect(() => {
+    preloadMascotSprites();
+  }, []);
+
+  useEffect(() => {
+    phaseStartRef.current = performance.now();
+  }, [phase, pressVariant, outcomeKind, restartSeq]);
+
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+
+      if (!paused) {
+        const steppedNow = quantizeMsTo24Fps(now);
+        const elapsedMs = Math.max(0, now - phaseStartRef.current);
+
+        if (phase === 'roulette_run') {
+          strideRef.current += dt * (4.5 + rouletteSpeed * 14.5) * 0.5;
+        }
+
+        const stompHoldProgress =
+          phase === 'button_press' ? (elapsedMs % 900) / 900 : -1;
+        const ropeDescentProgress =
+          phase === 'rope_descend' ? (elapsedMs % 1800) / 1800 : 0;
+        const ropeTiltDeg =
+          phase === 'rope_descend' ? Math.sin(ropeDescentProgress * Math.PI * 2) * 8 : 0;
+        const outcomeElapsedMs =
+          phase === 'roulette_outcome' ? elapsedMs % 4200 : 0;
+
+        const sampled = sampleMascotAnimFrame({
+          phase,
+          steppedNowMs: steppedNow,
+          isJumping: false,
+          jumpProgress: 0,
+          jumpTiltDeg: 0,
+          buttonPressVariant: pressVariant,
+          stompHoldProgress,
+          clickBounceProgress: -1,
+          luckyPerkProgress: -1,
+          stridePhase: strideRef.current,
+          rouletteSpeed,
+          outcomeKind: phase === 'roulette_outcome' ? outcomeKind : null,
+          outcomeElapsedMs,
+          ropeDescentProgress,
+          ropeTiltDeg,
+          reducedMotion: false,
+        });
+
+        frameRef.current = sampled;
+        if (sampled.pose !== lastPoseRef.current) {
+          lastPoseRef.current = sampled.pose;
+          setLivePose(sampled.pose);
+        }
+
+        if (stageTransformRef.current) {
+          stageTransformRef.current.style.transform = `translate3d(${sampled.bodyOffsetX.toFixed(1)}px, ${sampled.bodyOffsetY.toFixed(1)}px, 0) rotate(${sampled.bodyRotateDeg.toFixed(2)}deg) scale(${sampled.bodyScaleX.toFixed(3)}, ${sampled.bodyScaleY.toFixed(3)})`;
+        }
+      }
+
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    rafId = window.requestAnimationFrame(loop);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [phase, pressVariant, outcomeKind, rouletteSpeed, paused]);
+
+  const spriteEntries = (Object.entries(MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).map(
+    ([label, url]) => ({ label, url })
+  );
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="1. Маскот Снежок (24 FPS)"
+        subtitle="Интерактивный предпросмотр всех фаз и 28 исходных спрайтов."
+        badge="SnezhokMascotCanvas"
+        download={{
+          archiveName: 'snezhok-mascot-sprites.zip',
+          entries: spriteEntries,
+          manifest: {
+            section: 'mascot',
+            fps: 24,
+            phases: MASCOT_PHASES.map((p) => p.id),
+            button_press_variants: [...MASCOT_BUTTON_PRESS_VARIANTS],
+            outcome_kinds: OUTCOME_KINDS.map((o) => o.id),
+          },
+        }}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-5">
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex flex-col items-center justify-end pb-8 overflow-hidden">
+          <div className="absolute top-3 left-3 font-mono text-[11px] text-[#9A968E]">
+            pose: <span className="text-[#D4A853]">{livePose}</span>
+          </div>
+          <div className="w-40 h-2 rounded-full bg-white/10 absolute bottom-7" />
+          <div ref={stageTransformRef} className="will-change-transform origin-bottom">
+            <SnezhokMascotCanvas
+              frameRef={frameRef}
+              facingLeft={facingLeft}
+              sizePx={196}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div>
+            <div className="text-xs font-medium text-[#9A968E] mb-2">Фаза анимации</div>
+            <div className="flex flex-wrap gap-1.5">
+              {MASCOT_PHASES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPhase(item.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    phase === item.id
+                      ? 'bg-[#D4A853] text-[#0B0B0E] border-[#D4A853]'
+                      : 'bg-[#0D0D12] text-[#D4D0C8] border-white/10 hover:border-[#D4A853]/50'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {phase === 'button_press' && (
+            <div>
+              <div className="text-xs font-medium text-[#9A968E] mb-2">Вариант нажатия кнопки</div>
+              <div className="flex flex-wrap gap-1.5">
+                {MASCOT_BUTTON_PRESS_VARIANTS.map((variant) => (
+                  <button
+                    key={variant}
+                    type="button"
+                    onClick={() => setPressVariant(variant)}
+                    className={`px-3 py-1.5 rounded-lg font-mono text-xs border transition-colors cursor-pointer ${
+                      pressVariant === variant
+                        ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]'
+                        : 'bg-[#0D0D12] text-[#9A968E] border-white/10 hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    {variant}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {phase === 'roulette_outcome' && (
+            <div>
+              <div className="text-xs font-medium text-[#9A968E] mb-2">Реакция на множитель</div>
+              <div className="flex flex-wrap gap-1.5">
+                {OUTCOME_KINDS.map((kind) => (
+                  <button
+                    key={kind.id}
+                    type="button"
+                    onClick={() => setOutcomeKind(kind.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                      outcomeKind === kind.id
+                        ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]'
+                        : 'bg-[#0D0D12] text-[#9A968E] border-white/10 hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    {kind.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {phase === 'roulette_run' && (
+            <label className="block max-w-xs space-y-1.5">
+              <div className="flex justify-between text-xs text-[#9A968E]">
+                <span>Скорость рулетки</span>
+                <span className="font-mono text-[#D4A853]">{rouletteSpeed.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0.08}
+                max={1}
+                step={0.02}
+                value={rouletteSpeed}
+                onChange={(e) => setRouletteSpeed(Number(e.target.value))}
+                className="w-full accent-[#D4A853]"
+              />
+            </label>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setPaused((p) => !p)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] hover:border-[#D4A853]/60 cursor-pointer"
+            >
+              {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              {paused ? 'Продолжить' : 'Пауза'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFacingLeft((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                facingLeft
+                  ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
+                  : 'border-white/12 bg-[#0D0D12] text-[#F5F3EE]'
+              }`}
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+              Отразить ({facingLeft ? 'влево' : 'вправо'})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRestartSeq((s) => s + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] hover:border-[#D4A853]/60 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Сначала
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs font-medium text-[#9A968E]">
+          Все кадры маскота ({spriteEntries.length})
+        </div>
+        <SpriteThumbGrid entries={spriteEntries} checker />
+      </div>
+    </section>
+  );
+}
+
+function NewsMascotLabSection() {
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [meta, setMeta] = useState<{ phase: string; pose: string; progress: number }>({
+    phase: 'walk_in',
+    pose: 'broom_walk_1',
+    progress: 0,
+  });
+
+  const frameRef = useRef<MascotAnimFrame>({ ...INITIAL_FRAME, pose: 'broom_walk_1', seatAnchorRatio: 0.96 });
+  const actorRef = useRef<HTMLDivElement | null>(null);
+  const elapsedRef = useRef(0);
+  const lastMetaRef = useRef('');
+
+  useEffect(() => {
+    preloadMascotSprites();
+  }, []);
+
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const loop = (now: number) => {
+      const dtMs = Math.min(50, Math.max(4, now - lastTs));
+      lastTs = now;
+
+      if (playing) {
+        elapsedRef.current = (elapsedRef.current + dtMs) % NEWS_TOTAL_MS;
+        setElapsedMs(Math.round(elapsedRef.current));
+      }
+
+      const sample = sampleNewsMascotFrame(elapsedRef.current, false);
+      frameRef.current = sample.frame;
+
+      if (actorRef.current) {
+        const xOffset = (1 - sample.walkProgress) * 260;
+        actorRef.current.style.transform = `translate3d(${(xOffset + sample.frame.bodyOffsetX).toFixed(1)}px, ${sample.frame.bodyOffsetY.toFixed(1)}px, 0) rotate(${sample.frame.bodyRotateDeg.toFixed(2)}deg) scale(${sample.frame.bodyScaleX.toFixed(3)}, ${sample.frame.bodyScaleY.toFixed(3)})`;
+      }
+
+      const sig = `${sample.phase}:${sample.frame.pose}`;
+      if (sig !== lastMetaRef.current) {
+        lastMetaRef.current = sig;
+        setMeta({
+          phase: sample.phase,
+          pose: sample.frame.pose,
+          progress: sample.walkProgress,
+        });
+      }
+
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    rafId = window.requestAnimationFrame(loop);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing]);
+
+  const newsSpriteEntries: AssetDownloadEntry[] = NEWS_POSES.map((pose) => ({
+    label: pose,
+    url: MASCOT_SPRITE_URLS[pose],
+  }));
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-4">
+      <SectionHeader
+        title="2. Лента новостей (хореография с метлой)"
+        subtitle="Выход справа → подметание → поворот к посту → удивление."
+        badge="sampleNewsMascotFrame"
+        download={{
+          archiveName: 'snezhok-news-broom-sprites.zip',
+          entries: newsSpriteEntries,
+          manifest: {
+            section: 'news_broom',
+            fps: 24,
+            timings_ms: { ...NEWS_MASCOT_TIMINGS_MS },
+            poses: [...NEWS_POSES],
+          },
+        }}
+      />
+
+      <div className="relative h-64 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center pb-5">
+        <div className="absolute top-3 left-3 flex flex-wrap gap-3 font-mono text-[11px] text-[#9A968E]">
+          <span>
+            phase: <span className="text-[#D4A853]">{meta.phase}</span>
+          </span>
+          <span>
+            pose: <span className="text-[#F5F3EE]">{meta.pose}</span>
+          </span>
+          <span>
+            t: <span className="text-[#F5F3EE]">{(elapsedMs / 1000).toFixed(2)}s</span>
+          </span>
+        </div>
+        <div className="absolute left-6 bottom-6 top-12 w-36 rounded-lg border border-dashed border-white/15 bg-white/[0.02] flex items-center justify-center text-[11px] text-[#6E6A63]">
+          Пост новостей
+        </div>
+        <div ref={actorRef} className="will-change-transform origin-bottom">
+          <SnezhokMascotCanvas frameRef={frameRef} facingLeft={true} sizePx={184} />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setPlaying((p) => !p)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+        >
+          {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          {playing ? 'Пауза' : 'Играть'}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            elapsedRef.current = 0;
+            setElapsedMs(0);
+            setPlaying(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Перезапустить
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={NEWS_TOTAL_MS}
+          step={20}
+          value={elapsedMs}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            elapsedRef.current = next;
+            setElapsedMs(next);
+          }}
+          className="flex-1 min-w-[180px] accent-[#D4A853]"
+        />
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs font-medium text-[#9A968E]">
+          Кадры хореографии ({newsSpriteEntries.length})
+        </div>
+        <SpriteThumbGrid entries={newsSpriteEntries} checker />
+      </div>
+    </section>
+  );
+}
+
+function FullBodyLabSection() {
+  const [state, setState] = useState<SnezhokDealerAnimState>('idle');
+  const [dancing, setDancing] = useState(false);
+  const [danceRoutine, setDanceRoutine] = useState<'tavern' | 'concert50s'>('tavern');
+  const [concertOverlay, setConcertOverlay] = useState(false);
+  const [mirrored, setMirrored] = useState(false);
+  const [quipSeq, setQuipSeq] = useState(0);
+  const [actionSeq, setActionSeq] = useState(0);
+  const [danceSeq, setDanceSeq] = useState(0);
+
+  const entries = Object.entries(SNEZHOK_FULL_FRAME_URLS).map(([label, url]) => ({ label, url }));
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="3. Полноростовая Снежок — Слоты и Концерт"
+        subtitle="Все эмоции, тавернный танец, 50-секундная концертная хореография и прожекторы."
+        badge="SnezhokFullBodyPortrait"
+        download={{
+          archiveName: 'snezhok-fullbody-sprites.zip',
+          entries,
+          manifest: {
+            section: 'fullbody_slots_concert',
+            states: [...DEALER_STATES],
+            dance_routines: ['tavern', 'concert50s'],
+          },
+        }}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
+        <div className="relative h-[420px] rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center pb-2">
+          <SnezhokConcertShow active={concertOverlay} positioning="absolute" hideDancer />
+          <div className="relative z-10 w-[260px] h-[390px]">
+            <SnezhokFullBodyPortrait
+              state={state}
+              quipTrigger={`full-${quipSeq}`}
+              actionTrigger={actionSeq}
+              danceTrigger={danceSeq}
+              dancing={dancing}
+              danceRoutine={danceRoutine}
+              mirrored={mirrored}
+              className="w-full h-full"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div>
+            <div className="text-xs font-medium text-[#9A968E] mb-2">Состояние</div>
+            <div className="flex flex-wrap gap-1.5">
+              {DEALER_STATES.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setDancing(false);
+                    setState(s);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-mono text-xs border transition-colors cursor-pointer ${
+                    !dancing && state === s
+                      ? 'bg-[#D4A853] text-[#0B0B0E] border-[#D4A853]'
+                      : 'bg-[#0D0D12] text-[#D4D0C8] border-white/10 hover:border-[#D4A853]/50'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setQuipSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] hover:border-[#D4A853]/60 cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Реплика (lip-sync)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] hover:border-[#D4A853]/60 cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Экшен-импульс
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDanceRoutine('tavern');
+                setDancing(true);
+                setDanceSeq((n) => n + 1);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                dancing && danceRoutine === 'tavern'
+                  ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#D4A853]'
+                  : 'border-white/12 bg-[#0D0D12] text-[#F5F3EE]'
+              }`}
+            >
+              <Music className="w-3.5 h-3.5" />
+              Танец таверны
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDanceRoutine('concert50s');
+                setDancing(true);
+                setDanceSeq((n) => n + 1);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                dancing && danceRoutine === 'concert50s'
+                  ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#D4A853]'
+                  : 'border-white/12 bg-[#0D0D12] text-[#F5F3EE]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Концерт 50с
+            </button>
+            {dancing && (
+              <button
+                type="button"
+                onClick={() => setDancing(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 text-xs text-[#FCA5A5] cursor-pointer"
+              >
+                <Pause className="w-3.5 h-3.5" />
+                Стоп танец
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setConcertOverlay((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                concertOverlay
+                  ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#D4A853]'
+                  : 'border-white/12 bg-[#0D0D12] text-[#F5F3EE]'
+              }`}
+            >
+              Прожекторы: {concertOverlay ? 'вкл' : 'выкл'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMirrored((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+              Зеркало
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <SpriteThumbGrid entries={entries} checker />
+    </section>
+  );
+}
+
+function DealerLabSection() {
+  const [state, setState] = useState<SnezhokDealerAnimState>('idle');
+  const [mirrored, setMirrored] = useState(false);
+  const [quipSeq, setQuipSeq] = useState(0);
+  const [actionSeq, setActionSeq] = useState(0);
+
+  const entries = Object.entries(SNEZHOK_DEALER_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="4. Крупье Блэкджека"
+        subtitle="Все 10 состояний, lip-sync, моргание, подмигивания и WebGL-физика волос."
+        badge="SnezhokDealerPortrait"
+        download={{
+          archiveName: 'snezhok-blackjack-dealer-sprites.zip',
+          entries,
+          manifest: {
+            section: 'blackjack_dealer',
+            states: [...DEALER_STATES],
+          },
+        }}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5">
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center">
+          <div className="w-[290px] h-[290px]">
+            <SnezhokDealerPortrait
+              state={state}
+              quipTrigger={`dealer-${quipSeq}`}
+              actionTrigger={actionSeq}
+              mirrored={mirrored}
+              className="w-full h-full"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5">
+            {DEALER_STATES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setState(s)}
+                className={`px-3 py-1.5 rounded-lg font-mono text-xs border transition-colors cursor-pointer ${
+                  state === s
+                    ? 'bg-[#D4A853] text-[#0B0B0E] border-[#D4A853]'
+                    : 'bg-[#0D0D12] text-[#D4D0C8] border-white/10 hover:border-[#D4A853]/50'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setQuipSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Реплика
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Раздача / действие
+            </button>
+            <button
+              type="button"
+              onClick={() => setMirrored((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+              Зеркало
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <SpriteThumbGrid entries={entries} checker />
+    </section>
+  );
+}
+
+function DiceLabSection() {
+  const [state, setState] = useState<SnezhokDiceAnimState>('idle');
+  const [quipSeq, setQuipSeq] = useState(0);
+  const [actionSeq, setActionSeq] = useState(0);
+
+  const entries = Object.entries(SNEZHOK_DICE_FRAME_URLS).map(([label, url]) => ({
+    label,
+    url,
+  }));
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="5. Покер на костях"
+        subtitle="Все 9 состояний за 3D-столом: тряска кружки, бросок, эмоции победы/поражения."
+        badge="SnezhokDicePortrait"
+        download={{
+          archiveName: 'snezhok-dice-sprites.zip',
+          entries,
+          manifest: {
+            section: 'dice_poker',
+            states: [...DICE_STATES],
+          },
+        }}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-5">
+        <div className="relative h-80 rounded-xl border border-white/[0.08] bg-[#0B0B0F] overflow-hidden flex items-end justify-center">
+          <div className="w-[290px] h-[290px]">
+            <SnezhokDicePortrait
+              state={state}
+              quipTrigger={`dice-${quipSeq}`}
+              actionTrigger={actionSeq}
+              className="w-full h-full"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5">
+            {DICE_STATES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setState(s)}
+                className={`px-3 py-1.5 rounded-lg font-mono text-xs border transition-colors cursor-pointer ${
+                  state === s
+                    ? 'bg-[#D4A853] text-[#0B0B0E] border-[#D4A853]'
+                    : 'bg-[#0D0D12] text-[#D4D0C8] border-white/10 hover:border-[#D4A853]/50'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setQuipSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Реплика
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0D0D12] text-xs text-[#F5F3EE] cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Действие
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <SpriteThumbGrid entries={entries} checker />
+    </section>
+  );
+}
+
+function MaidNpcLabSection() {
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [fps, setFps] = useState(6);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setFrameIdx((idx) => (idx + 1) % MAID_WALK_URLS.length);
+    }, Math.round(1000 / fps));
+    return () => window.clearInterval(id);
+  }, [fps]);
+
+  const allEntries = [
+    { label: 'idle', url: '/assets/npcs/maid_snezhok.png' },
+    { label: 'sit', url: '/assets/npcs/maid_snezhok_sit.png' },
+    ...MAID_WALK_URLS.map((url, idx) => ({ label: `walk_${idx + 1}`, url })),
+  ];
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="6. Горничная Снежок (Элдория NPC)"
+        subtitle="Цикл ходьбы (4 кадра), поза покоя и сидячая поза."
+        badge="maid_snezhok"
+        download={{
+          archiveName: 'snezhok-maid-npc-sprites.zip',
+          entries: allEntries,
+          manifest: {
+            section: 'eldoria_maid_npc',
+            walk_frames: 4,
+            default_fps: 6,
+          },
+        }}
+      />
+
+      <div className="flex flex-wrap items-center gap-6">
+        <div className="w-40 h-40 rounded-xl border border-white/[0.08] bg-[#0B0B0F] flex items-center justify-center p-3">
+          <img
+            src={MAID_WALK_URLS[frameIdx]}
+            alt={`maid_snezhok_walk_${frameIdx + 1}`}
+            className="w-full h-full object-contain [image-rendering:pixelated]"
+          />
+        </div>
+        <label className="space-y-1.5 min-w-[200px]">
+          <div className="flex justify-between text-xs text-[#9A968E]">
+            <span>Частота кадров ходьбы</span>
+            <span className="font-mono text-[#D4A853]">{fps} FPS</span>
+          </div>
+          <input
+            type="range"
+            min={2}
+            max={16}
+            step={1}
+            value={fps}
+            onChange={(e) => setFps(Number(e.target.value))}
+            className="w-full accent-[#D4A853]"
+          />
+        </label>
+      </div>
+
+      <SpriteThumbGrid entries={allEntries} checker />
+    </section>
+  );
+}
+
+function TransitionsLabSection() {
+  const [wheelTrigger, setWheelTrigger] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
+  const [dragStatus, setDragStatus] = useState('Готово к запуску');
+  const wheelRingRef = useRef<HTMLDivElement | null>(null);
+  const dragStageRef = useRef<HTMLDivElement | null>(null);
+
+  const spinTelemetryRef = useRef<WheelSpinTelemetry>({
+    active: false,
+    phase: 'idle',
+    progress: 0,
+    isDecelerating: false,
+    speedRatio: 0,
+    angularSpeedDegPerMs: 0,
+    rotationDeg: 0,
+  });
+
+  useEffect(() => {
+    if (wheelTrigger <= 0) return;
+    let rafId = 0;
+    const startTs = performance.now();
+    const totalMs = 4600;
+    let rotation = 0;
+    let lastTs = startTs;
+
+    const tick = (now: number) => {
+      const dt = Math.min(50, Math.max(4, now - lastTs));
+      lastTs = now;
+      const p = Math.min(1, (now - startTs) / totalMs);
+      const speedRatio =
+        p < 0.25 ? p / 0.25 : p < 0.65 ? 1 : Math.max(0, 1 - (p - 0.65) / 0.35);
+      const degPerMs = speedRatio * 0.55;
+      rotation += degPerMs * dt;
+
+      spinTelemetryRef.current.active = p < 1;
+      spinTelemetryRef.current.phase = p < 1 ? 'phaseA' : 'idle';
+      spinTelemetryRef.current.progress = p;
+      spinTelemetryRef.current.isDecelerating = p >= 0.65;
+      spinTelemetryRef.current.speedRatio = speedRatio;
+      spinTelemetryRef.current.angularSpeedDegPerMs = degPerMs;
+      spinTelemetryRef.current.rotationDeg = rotation;
+
+      if (wheelRingRef.current) {
+        wheelRingRef.current.style.transform = `rotate(${rotation.toFixed(1)}deg)`;
+      }
+
+      if (p < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [wheelTrigger]);
+
+  const transitionEntries: AssetDownloadEntry[] = TRANSITION_POSES.map((pose) => ({
+    label: pose,
+    url: MASCOT_SPRITE_URLS[pose],
+  }));
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#141419] p-5 space-y-5">
+      <SectionHeader
+        title="7. Спецсцены переходов"
+        subtitle="Бег внутри колеса аукциона и перетаскивание окна по канату."
+        badge="WheelRunner & DragTransition"
+        download={{
+          archiveName: 'snezhok-transitions-sprites.zip',
+          entries: transitionEntries,
+          manifest: {
+            section: 'transitions',
+            scenes: {
+              wheel_runner: {
+                poses: ['jump_air', 'crouch', 'run_1', 'run_2', 'run_3', 'run_4', 'stumble', 'fall_panic'],
+                approx_duration_ms: 4600,
+              },
+              auction_drag: {
+                poses: ['pull_1', 'pull_2', 'fall_panic', 'pant_lying'],
+                total_duration_ms: 5900,
+              },
+            },
+          },
+        }}
+      />
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0F] p-4 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#F5F3EE]">Бег внутри колеса</h3>
+              <p className="text-[11px] text-[#9A968E]">
+                Прыжок → разгон → спотыкание → вылет (~4.6с).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWheelTrigger((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] cursor-pointer shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Запустить
+            </button>
+          </div>
+          <div className="relative mx-auto w-72 h-72 rounded-full border-4 border-[#D4A853]/40 bg-[#121218] overflow-hidden">
+            <div
+              ref={wheelRingRef}
+              className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,rgba(212,168,83,0.14)_0deg_45deg,transparent_45deg_90deg,rgba(212,168,83,0.14)_90deg_135deg,transparent_135deg_180deg,rgba(212,168,83,0.14)_180deg_225deg,transparent_225deg_270deg,rgba(212,168,83,0.14)_270deg_315deg,transparent_315deg_360deg)]"
+            />
+            <SnezhokWheelRunner
+              triggerCount={wheelTrigger}
+              spinTelemetryRef={spinTelemetryRef}
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0F] p-4 flex flex-col justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-[#F5F3EE]">
+              Перетаскивание модалки по канату
+            </h3>
+            <p className="text-[11px] text-[#9A968E]">
+              Полноэкранная сцена 5.9с: 5 рывков, растягивание окна, падение и одышка.
+            </p>
+            <p className="text-[11px] font-mono text-[#D4A853] pt-1">{dragStatus}</p>
+          </div>
+
+          <button
+            type="button"
+            disabled={dragActive}
+            onClick={() => {
+              setDragStatus('Идёт анимация...');
+              setDragActive(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            {dragActive ? 'Воспроизведение...' : 'Запустить сцену вытягивания'}
+          </button>
+        </div>
+      </div>
+
+      {dragActive && (
+        <div className="fixed inset-0 z-[120] bg-black/75 flex items-center justify-center p-6">
+          <div
+            ref={dragStageRef}
+            className="w-full max-w-2xl h-96 rounded-2xl border border-[#D4A853]/50 bg-[#141419] flex flex-col items-center justify-center gap-3 p-6 shadow-2xl"
+          >
+            <span className="font-mono text-xs uppercase tracking-wider text-[#D4A853]">
+              DEV Preview Stage
+            </span>
+            <p className="text-sm text-[#D4D0C8] text-center">
+              Тестовое окно для проверки AuctionSnezhokDragTransition
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setDragActive(false);
+                setDragStatus('Прервано вручную');
+              }}
+              className="mt-2 px-3 py-1.5 rounded-lg border border-white/15 text-xs text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+            >
+              Закрыть
+            </button>
+          </div>
+          <AuctionSnezhokDragTransition
+            active={dragActive}
+            modalStageRef={dragStageRef}
+            onComplete={() => {
+              setDragActive(false);
+              setDragStatus('Сцена завершена');
+            }}
+          />
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="text-xs font-medium text-[#9A968E]">
+          Спрайты переходов ({transitionEntries.length})
+        </div>
+        <SpriteThumbGrid entries={transitionEntries} checker />
+      </div>
+    </section>
+  );
+}
+
+export function SnezhokAnimationLabPage() {
+  const [tab, setTab] = useState<LabTab>('all');
+
+  const show = (id: Exclude<LabTab, 'all'>) => tab === 'all' || tab === id;
+
+  return (
+    <div className="min-h-screen bg-[#0B0B0E] text-[#F5F3EE] px-4 sm:px-6 lg:px-8 py-6 max-w-7xl mx-auto space-y-6">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
+        <div>
+          <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4A853] bg-[#D4A853]/10 border border-[#D4A853]/30 px-2.5 py-0.5 rounded-full mb-2">
+            Скрытая страница · без ссылки в меню
+          </div>
+          <h1 className="font-display text-3xl font-semibold text-[#F5F3EE]">
+            Лаборатория анимаций Снежка
+          </h1>
+          <p className="text-sm text-[#9A968E] mt-1">
+            Единый стенд для проверки всех спрайтов, циклов, мимики и переходов.
+          </p>
+        </div>
+
+        <nav className="flex flex-wrap gap-1.5" aria-label="Разделы анимаций">
+          {TAB_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                tab === item.id
+                  ? 'bg-[#D4A853] text-[#0B0B0E] border-[#D4A853]'
+                  : 'bg-[#141419] text-[#9A968E] border-white/10 hover:text-[#F5F3EE]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <div className="space-y-6">
+        {show('mascot') && <MascotLabSection />}
+        {show('news') && <NewsMascotLabSection />}
+        {show('full') && <FullBodyLabSection />}
+        {show('dealer') && <DealerLabSection />}
+        {show('dice') && <DiceLabSection />}
+        {show('maid') && <MaidNpcLabSection />}
+        {show('transitions') && <TransitionsLabSection />}
+      </div>
+    </div>
+  );
+}

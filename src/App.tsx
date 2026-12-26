@@ -108,6 +108,11 @@ const IdleRpgPage = lazyWithRetry(() =>
 const NewsPage = lazyWithRetry(() =>
   import('./features/news/NewsPage').then((m) => ({ default: m.NewsPage }))
 );
+const SnezhokAnimationLabPage = lazyWithRetry(() =>
+  import('./features/dev/SnezhokAnimationLabPage').then((m) => ({
+    default: m.SnezhokAnimationLabPage,
+  }))
+);
 
 function AuthConditionalOverlays() {
   const { user, isLoading } = useAuth();
@@ -176,6 +181,7 @@ export default function App() {
                   <AuthConditionalOverlays />
                   <Suspense fallback={<FullPageLoader />}>
                     <Routes>
+                      <Route path="/dev/snezhok" element={<SnezhokAnimationLabPage />} />
                       <Route element={<Layout />}>
                         <Route path="/" element={<RootRedirect />} />
                         <Route path="/login" element={<AuthPage mode="login" />} />
