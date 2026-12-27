@@ -1198,3 +1198,135 @@ export interface StartAudioOptimizationResponseDTO {
   status: AudioOptimizationJobStatusDTO;
 }
 
+// ---------------------------------------------------------------------------
+// Club Year in Review ("Итоги года")
+// ---------------------------------------------------------------------------
+
+export type YearRecapCategory = 'movie' | 'series' | 'cartoon' | 'game' | 'reading';
+
+export const YEAR_RECAP_CATEGORY_ORDER: YearRecapCategory[] = [
+  'movie',
+  'series',
+  'cartoon',
+  'game',
+  'reading',
+];
+
+export const YEAR_RECAP_CATEGORY_LABELS: Record<YearRecapCategory, string> = {
+  movie: 'Фильмы',
+  series: 'Сериалы',
+  cartoon: 'Мультфильмы / Аниме',
+  game: 'Игры',
+  reading: 'Манга / Комиксы',
+};
+
+export const YEAR_RECAP_CATEGORY_SHORT_LABELS: Record<YearRecapCategory, string> = {
+  movie: 'Фильмы',
+  series: 'Сериалы',
+  cartoon: 'Мульты / Аниме',
+  game: 'Игры',
+  reading: 'Манга / Комиксы',
+};
+
+export const YEAR_RECAP_MAX_RANK = 5;
+export const YEAR_RECAP_MAX_SLOTS = YEAR_RECAP_CATEGORY_ORDER.length * YEAR_RECAP_MAX_RANK;
+
+export type YearRecapRank = 1 | 2 | 3 | 4 | 5;
+
+export interface YearRecapYearDTO {
+  year: number;
+  is_revealed: boolean;
+  revealed_at: string | null;
+  revealed_by_username: string | null;
+  created_at: string;
+}
+
+export interface YearRecapEntryDTO {
+  id: number;
+  year: number;
+  user_id: number;
+  category: YearRecapCategory;
+  rank: YearRecapRank;
+  club_title_id: number | null;
+  title_name: string;
+  release_year: number | null;
+  cover_url: string | null;
+  note: string | null;
+  updated_at: string;
+  is_watched?: boolean;
+}
+
+export interface YearRecapMemberProgressDTO {
+  user_id: number;
+  username: string;
+  role: UserRole;
+  total_filled: number;
+  max_slots: number;
+  category_counts: Record<YearRecapCategory, number>;
+  last_updated_at: string | null;
+}
+
+export interface YearRecapClubSummaryPickDTO {
+  user_id: number;
+  username: string;
+  rank: YearRecapRank;
+  note: string | null;
+}
+
+export interface YearRecapClubSummaryItemDTO {
+  key: string;
+  category: YearRecapCategory;
+  club_title_id: number | null;
+  title_name: string;
+  release_year: number | null;
+  cover_url: string | null;
+  points: number;
+  mentions: number;
+  first_place_count: number;
+  picks: YearRecapClubSummaryPickDTO[];
+}
+
+export interface YearRecapClubSummaryDTO {
+  year: number;
+  participants_count: number;
+  total_entries_count: number;
+  unique_titles_count: number;
+  overall_top: YearRecapClubSummaryItemDTO[];
+  by_category: Record<YearRecapCategory, YearRecapClubSummaryItemDTO[]>;
+}
+
+export interface YearRecapOverviewDTO {
+  selected_year: YearRecapYearDTO;
+  available_years: YearRecapYearDTO[];
+  my_entries: YearRecapEntryDTO[];
+  members: YearRecapMemberProgressDTO[];
+  can_view_others: boolean;
+  member_entries: Record<number, YearRecapEntryDTO[]> | null;
+  club_summary: YearRecapClubSummaryDTO | null;
+}
+
+export interface YearRecapClubTitleSearchResultDTO {
+  club_title_id: number | null;
+  title_name: string;
+  original_name: string | null;
+  category: YearRecapCategory;
+  release_year: number | null;
+  cover_url: string | null;
+  source: 'watched' | 'catalog' | 'title' | 'tmdb' | 'igdb' | 'mangadex' | 'comicvine';
+  user_rating: number | null;
+  tmdb_id?: number | null;
+  tmdb_media_type?: 'movie' | 'tv' | null;
+  igdb_id?: number | null;
+  mangadex_id?: string | null;
+  comicvine_id?: number | null;
+  is_watched?: boolean;
+}
+
+export interface YearRecapImageUploadResponseDTO {
+  id: string;
+  url: string;
+  content_type: string;
+  size_bytes: number;
+}
+
+

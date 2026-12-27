@@ -107,6 +107,13 @@ import type {
   WatchRecommendationKind,
   WatchStatus,
   WinnerDTO,
+  YearRecapCategory,
+  YearRecapClubTitleSearchResultDTO,
+  YearRecapEntryDTO,
+  YearRecapImageUploadResponseDTO,
+  YearRecapOverviewDTO,
+  YearRecapRank,
+  YearRecapYearDTO,
   YouTubePreviewDTO,
 } from '../types';
 
@@ -2081,5 +2088,94 @@ export const api = {
     return requestJson<StartAudioOptimizationResponseDTO>('/admin/storage/audio/optimize', {
       method: 'POST',
     });
+  },
+
+  // Club Year in Review ("Итоги года")
+  getYearRecapOverview(year?: number): Promise<YearRecapOverviewDTO> {
+    const query = typeof year === 'number' ? `?year=${encodeURIComponent(String(year))}` : '';
+    return requestJson<YearRecapOverviewDTO>(`/year-recap${query}`);
+  },
+
+  searchYearRecapClubTitles(
+    category: YearRecapCategory,
+    q: string
+  ): Promise<YearRecapClubTitleSearchResultDTO[]> {
+    const params = new URLSearchParams({ category });
+    if (q.trim()) {
+      params.set('q', q.trim());
+    }
+    return requestJson<YearRecapClubTitleSearchResultDTO[]>(`/year-recap/search?${params.toString()}`);
+  },
+
+  upsertYearRecapEntry(payload: {
+    year: number;
+    category: YearRecapCategory;
+    rank: YearRecapRank;
+    club_title_id?: number | null;
+    tmdb_id?: number | null;
+    tmdb_media_type?: 'movie' | 'tv' | null;
+    igdb_id?: number | null;
+    mangadex_id?: string | null;
+    comicvine_id?: number | null;
+    title_name: string;
+    release_year?: number | null;
+    cover_url?: string | null;
+    note?: string | null;
+    add_to_watched?: boolean;
+    watched_rating?: number | null;
+  }): Promise<YearRecapEntryDTO & { added_to_watched?: boolean; already_in_watched?: boolean }> {
+    return requestJson<
+      YearRecapEntryDTO & { added_to_watched?: boolean; already_in_watched?: boolean }
+    >('/year-recap/entry', {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+
+  deleteYearRecapEntry(payload: {
+    year: number;
+    category: YearRecapCategory;
+    rank: YearRecapRank;
+  }): Promise<{ deleted: boolean }> {
+    return requestJson<{ deleted: boolean }>('/year-recap/entry', {
+      method: 'DELETE',
+      body: payload,
+    });
+  },
+
+  swapYearRecapRanks(payload: {
+    year: number;
+    category: YearRecapCategory;
+    from_rank: YearRecapRank;
+    to_rank: YearRecapRank;
+  }): Promise<YearRecapEntryDTO[]> {
+    return requestJson<YearRecapEntryDTO[]>('/year-recap/swap', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  uploadYearRecapCoverImage(file: File): Promise<YearRecapImageUploadResponseDTO> {
+    return uploadBinary<YearRecapImageUploadResponseDTO>('/year-recap/images', file, {
+      networkErrorMessage: 'Не удалось загрузить обложку. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки обложки',
+    });
+  },
+
+  createYearRecapYear(year: number): Promise<YearRecapYearDTO> {
+    return requestJson<YearRecapYearDTO>('/admin/year-recap/years', {
+      method: 'POST',
+      body: { year },
+    });
+  },
+
+  setYearRecapRevealed(year: number, isRevealed: boolean): Promise<YearRecapYearDTO> {
+    return requestJson<YearRecapYearDTO>(
+      `/admin/year-recap/years/${encodeURIComponent(String(year))}/reveal`,
+      {
+        method: 'PATCH',
+        body: { is_revealed: isRevealed },
+      }
+    );
   },
 };

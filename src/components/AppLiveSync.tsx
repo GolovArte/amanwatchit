@@ -9,11 +9,13 @@ interface VersionPayload {
 }
 
 interface NotificationEventPayload {
-  scope?: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'all';
+  scope?: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'year_recap' | 'all';
   action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
   announcement_id?: number;
   trade_id?: number;
   post_id?: number;
+  year?: number;
+  is_revealed?: boolean;
 }
 
 const CLIENT_BUILD_VERSION =
@@ -323,6 +325,20 @@ export function AppLiveSync() {
         void queryClient.invalidateQueries({ queryKey: ['shop-items'] });
         void queryClient.invalidateQueries({ queryKey: ['shop-user-inventory'] });
         void queryClient.invalidateQueries({ queryKey: ['den-state'] });
+      }
+      if (import.meta.env.DEV && (payload.scope === 'year_recap' || payload.scope === 'all')) {
+        void queryClient.invalidateQueries({ queryKey: ['year-recap'] });
+        if (typeof window !== 'undefined' && payload.scope === 'year_recap') {
+          window.dispatchEvent(
+            new CustomEvent('year-recap:status-changed', {
+              detail: {
+                year: payload.year,
+                is_revealed: payload.is_revealed,
+                action: payload.action,
+              },
+            })
+          );
+        }
       }
     };
 

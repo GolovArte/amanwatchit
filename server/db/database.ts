@@ -1820,6 +1820,44 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_inventory_trade_passive_cooldown_date
       ON inventory_trade_passive_cooldown(date_key);
+
+    CREATE TABLE IF NOT EXISTS year_recap_years (
+      year INTEGER PRIMARY KEY CHECK (year >= 2000 AND year <= 2100),
+      is_revealed INTEGER NOT NULL DEFAULT 0 CHECK (is_revealed IN (0, 1)),
+      revealed_at TEXT,
+      revealed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS year_recap_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      year INTEGER NOT NULL REFERENCES year_recap_years(year) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'game', 'reading')),
+      rank INTEGER NOT NULL CHECK (rank >= 1 AND rank <= 5),
+      club_title_id INTEGER REFERENCES titles(id) ON DELETE SET NULL,
+      title_name TEXT NOT NULL,
+      normalized_title TEXT NOT NULL,
+      release_year INTEGER CHECK (release_year IS NULL OR (release_year >= 1880 AND release_year <= 2100)),
+      cover_url TEXT,
+      note TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(year, user_id, category, rank)
+    );
+    CREATE INDEX IF NOT EXISTS idx_year_recap_entries_year_user
+      ON year_recap_entries(year, user_id);
+    CREATE INDEX IF NOT EXISTS idx_year_recap_entries_year_cat
+      ON year_recap_entries(year, category);
+
+    CREATE TABLE IF NOT EXISTS year_recap_images (
+      id TEXT PRIMARY KEY,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries

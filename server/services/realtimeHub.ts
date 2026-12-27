@@ -2,11 +2,13 @@ import type { Request, Response } from 'express';
 import { getCurrentAppVersion, type AppVersionInfo } from './versionService.ts';
 
 export interface NotificationPushPayload {
-  scope: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'all';
+  scope: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'year_recap' | 'all';
   action: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
   announcement_id?: number;
   trade_id?: number;
   post_id?: number;
+  year?: number;
+  is_revealed?: boolean;
 }
 
 interface SseClient {

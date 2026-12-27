@@ -155,6 +155,17 @@ import {
   updateWatchedReviewRewardSettings,
 } from './services/watchedRewardService.ts';
 import {
+  createYearRecapYear,
+  deleteYearRecapEntry,
+  getYearRecapCoverImageById,
+  getYearRecapOverview,
+  saveYearRecapCoverImage,
+  searchClubTitlesForYearRecap,
+  setYearRecapRevealed,
+  swapYearRecapRanks,
+  upsertYearRecapEntry,
+} from './services/yearRecapService.ts';
+import {
   acceptItemTrade,
   cancelItemTrade,
   claimInventoryPassiveBonus,
@@ -3436,6 +3447,200 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  // Club Year in Review ("Итоги года") — disabled in production while under development
+  const requireYearRecapEnabled: express.RequestHandler = (_req, res, next) => {
+    if (process.env.NODE_ENV === 'production') {
+      res.status(404).json({ detail: 'Раздел итогов года временно недоступен.' });
+      return;
+    }
+    next();
+  };
+
+  router.get('/year-recap', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getYearRecapOverview(db, req.currentUser!, req.query.year));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/year-recap/search', requireYearRecapEnabled, requireAuth, metadataRateLimiter, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const results = await searchClubTitlesForYearRecap(
+        db,
+        req.currentUser!,
+        req.query.category,
+        req.query.q,
+        {
+          tmdbClient,
+          igdbClient,
+          mangadexClient,
+          comicvineClient,
+        }
+      );
+      res.json(results);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/year-recap/entry', requireYearRecapEnabled, requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const saved = await upsertYearRecapEntry(
+        db,
+        req.currentUser!,
+        {
+          year: req.body?.year,
+          category: req.body?.category,
+          rank: req.body?.rank,
+          club_title_id: req.body?.club_title_id,
+          tmdb_id: req.body?.tmdb_id,
+          tmdb_media_type: req.body?.tmdb_media_type,
+          igdb_id: req.body?.igdb_id,
+          mangadex_id: req.body?.mangadex_id,
+          comicvine_id: req.body?.comicvine_id,
+          title_name: req.body?.title_name,
+          release_year: req.body?.release_year,
+          cover_url: req.body?.cover_url,
+          note: req.body?.note,
+          add_to_watched: req.body?.add_to_watched,
+          watched_rating: req.body?.watched_rating,
+        },
+        {
+          tmdbClient,
+          igdbClient,
+          mangadexClient,
+          comicvineClient,
+        }
+      );
+      res.json(saved);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/year-recap/entry', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const result = deleteYearRecapEntry(
+        db,
+        req.currentUser!,
+        req.body?.year ?? req.query.year,
+        req.body?.category ?? req.query.category,
+        req.body?.rank ?? req.query.rank
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/year-recap/swap', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const entries = swapYearRecapRanks(
+        db,
+        req.currentUser!,
+        req.body?.year,
+        req.body?.category,
+        req.body?.from_rank,
+        req.body?.to_rank
+      );
+      res.json(entries);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/year-recap/images',
+    requireYearRecapEnabled,
+    requireAuth,
+    newsUploadRateLimiter,
+    express.raw({
+      type: [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+        'application/octet-stream',
+      ],
+      limit: '6mb',
+    }),
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = await saveYearRecapCoverImage(db, req.currentUser!, buffer);
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/year-recap/images/:imageId', requireYearRecapEnabled, requireAuth, (req, res, next) => {
+    try {
+      const imageId = Array.isArray(req.params.imageId) ? req.params.imageId[0] : req.params.imageId;
+      const image = getYearRecapCoverImageById(db, imageId ?? '');
+      const etag = `"${image.id}-${image.size_bytes}"`;
+
+      res.setHeader('Content-Type', image.content_type);
+      res.setHeader('ETag', etag);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+
+      if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+
+      res.send(image.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/year-recap/years',
+    requireYearRecapEnabled,
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const created = createYearRecapYear(db, req.body?.year);
+        realtimeHub.notifyAllAuthenticated({
+          scope: 'year_recap',
+          action: 'created',
+          year: created.year,
+          is_revealed: created.is_revealed,
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/year-recap/years/:year/reveal',
+    requireYearRecapEnabled,
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const isRevealed = Boolean(req.body?.is_revealed);
+        const updated = setYearRecapRevealed(db, req.params.year, isRevealed, req.currentUser!);
+        realtimeHub.notifyAllAuthenticated({
+          scope: 'year_recap',
+          action: 'updated',
+          year: updated.year,
+          is_revealed: updated.is_revealed,
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   // Admin: DB image storage stats & WebP migration + SQLite VACUUM trigger
   router.get('/admin/storage/images', requireAdmin, (_req: AuthenticatedRequest, res, next) => {

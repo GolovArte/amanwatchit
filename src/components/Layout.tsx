@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Coins, LogOut, Menu, X } from 'lucide-react';
+import { Coins, LogOut, Menu, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useSiteTheme } from '../hooks/useSiteTheme';
@@ -157,11 +157,19 @@ export function Layout() {
   const unreadNewsCount = newsUnreadQuery.data?.unread_count ?? 0;
   const hasUnreadNews = Boolean(user && newsUnreadQuery.data?.has_unread);
 
-  const navItems = [
+  const navItems: Array<{
+    to: string;
+    label: string;
+    mobileLabel?: string;
+    isFestive?: boolean;
+  }> = [
     { to: '/catalog', label: 'Главное' },
     { to: '/news', label: 'Новости' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
+    ...(import.meta.env.DEV
+      ? [{ to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true }]
+      : []),
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
@@ -214,7 +222,7 @@ export function Layout() {
                     title={
                       showNewsAlert
                         ? `Непрочитанных новостей: ${unreadNewsCount}`
-                        : undefined
+                        : item.mobileLabel
                     }
                     className={({ isActive }) =>
                       showNewsAlert
@@ -223,13 +231,16 @@ export function Layout() {
                               ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5F3EE] shadow-[0_0_16px_rgba(212,168,83,0.5)]'
                               : 'border-[#D4A853]/85 bg-[#D4A853]/12 text-[#F5F3EE] shadow-[0_0_14px_rgba(212,168,83,0.42)] hover:border-[#E5BC6B] hover:bg-[#D4A853]/18'
                           }`
-                        : `py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                        : `inline-flex items-center gap-1 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                             isActive
                               ? 'text-[#F5F3EE] border-[#D4A853]'
-                              : 'text-[#9A968E] border-transparent hover:text-[#F5F3EE]'
+                              : item.isFestive
+                                ? 'text-[#E5C67E] border-transparent hover:text-[#F5F3EE]'
+                                : 'text-[#9A968E] border-transparent hover:text-[#F5F3EE]'
                           }`
                     }
                   >
+                    {item.isFestive && <Sparkles className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />}
                     <span>{item.label}</span>
                     {showNewsAlert && (
                       <span
@@ -318,7 +329,10 @@ export function Layout() {
                         }`
                   }
                 >
-                  <span>{item.label}</span>
+                  <span className="inline-flex items-center gap-2">
+                    {item.isFestive && <Sparkles className="w-4 h-4 text-[#D4A853] shrink-0" />}
+                    <span>{item.mobileLabel ?? item.label}</span>
+                  </span>
                   {showNewsAlert && (
                     <span className="inline-flex items-center gap-1.5">
                       <span className="font-mono tabular-nums text-xs text-[#D4A853]">

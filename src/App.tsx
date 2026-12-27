@@ -108,6 +108,11 @@ const IdleRpgPage = lazyWithRetry(() =>
 const NewsPage = lazyWithRetry(() =>
   import('./features/news/NewsPage').then((m) => ({ default: m.NewsPage }))
 );
+const YearRecapPage = import.meta.env.DEV
+  ? lazyWithRetry(() =>
+      import('./pages/YearRecapPage').then((m) => ({ default: m.YearRecapPage }))
+    )
+  : null;
 const SnezhokAnimationLabPage = lazyWithRetry(() =>
   import('./features/dev/SnezhokAnimationLabPage').then((m) => ({
     default: m.SnezhokAnimationLabPage,
@@ -253,6 +258,16 @@ export default function App() {
                             </RequireAuth>
                           }
                         />
+                        {import.meta.env.DEV && YearRecapPage && (
+                          <Route
+                            path="/year-recap"
+                            element={
+                              <RequireAuth>
+                                <YearRecapPage />
+                              </RequireAuth>
+                            }
+                          />
+                        )}
                         <Route
                           path="/earn"
                           element={
