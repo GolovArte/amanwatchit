@@ -23,22 +23,27 @@ import {
   UGOLYOK_DEALER_FRAME_URLS,
   UGOLYOK_DICE_FRAME_URLS,
   UGOLYOK_FULL_FRAME_URLS,
-  UGOLYOK_MASCOT_SPRITE_URLS,
+  UGOLYOK_V2_DEALER_FRAME_URLS,
+  UGOLYOK_V2_DICE_FRAME_URLS,
+  UGOLYOK_V2_FULL_FRAME_URLS,
+  getUgolyokAssets,
+  type UgolyokVersion,
 } from './ugolyokAssets';
 
 const CANVAS_RES = 320;
-const ugolyokImageCache = new Map<MascotSpritePose, HTMLImageElement>();
-let ugolyokPreloadStarted = false;
+const ugolyokImageCache = new Map<string, HTMLImageElement>();
+const preloadedVersions = new Set<UgolyokVersion>();
 
-export function preloadUgolyokMascotSprites(): void {
-  if (ugolyokPreloadStarted || typeof Image === 'undefined') return;
-  ugolyokPreloadStarted = true;
-  (Object.entries(UGOLYOK_MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).forEach(
+export function preloadUgolyokMascotSprites(version: UgolyokVersion = 'v2'): void {
+  if (preloadedVersions.has(version) || typeof Image === 'undefined') return;
+  preloadedVersions.add(version);
+  const spriteUrls = getUgolyokAssets(version).mascot;
+  (Object.entries(spriteUrls) as [MascotSpritePose, string][]).forEach(
     ([pose, url]) => {
       const img = new Image();
       img.decoding = 'async';
       img.src = url;
-      ugolyokImageCache.set(pose, img);
+      ugolyokImageCache.set(`${version}:${pose}`, img);
     }
   );
 }
@@ -95,9 +100,10 @@ export const UgolyokMascotCanvas: React.FC<{
   frameRef: React.RefObject<MascotAnimFrame>;
   facingLeft: boolean;
   sizePx: number;
+  version?: UgolyokVersion;
   staticPoseKey?: string | number;
   className?: string;
-}> = ({ frameRef, facingLeft, sizePx, staticPoseKey, className = '' }) => {
+}> = ({ frameRef, facingLeft, sizePx, version = 'v2', staticPoseKey, className = '' }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const facingLeftRef = useRef(facingLeft);
   facingLeftRef.current = facingLeft;
@@ -109,8 +115,8 @@ export const UgolyokMascotCanvas: React.FC<{
   );
 
   useEffect(() => {
-    preloadUgolyokMascotSprites();
-  }, []);
+    preloadUgolyokMascotSprites(version);
+  }, [version]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -152,10 +158,10 @@ export const UgolyokMascotCanvas: React.FC<{
       const frame = frameRef.current;
       if (!frame) return;
 
-      const primaryImg = ugolyokImageCache.get(frame.pose);
+      const primaryImg = ugolyokImageCache.get(`${version}:${frame.pose}`);
       const primaryLoaded =
         primaryImg && primaryImg.complete && primaryImg.naturalWidth > 0 ? 1 : 0;
-      const drawKey = `${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${primaryLoaded}`;
+      const drawKey = `${version}:${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${primaryLoaded}`;
 
       if (force || drawKey !== lastDrawnKey) {
         lastDrawnKey = drawKey;
@@ -220,7 +226,7 @@ export const UgolyokMascotCanvas: React.FC<{
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [frameRef, facingLeft, sizePx, staticPoseKey, prefersReducedMotion]);
+  }, [frameRef, facingLeft, sizePx, version, staticPoseKey, prefersReducedMotion]);
 
   return (
     <canvas
@@ -242,7 +248,30 @@ export const UgolyokMascotCanvas: React.FC<{
 // Full-body Slots & Concert Portrait (Ugolyok)
 // ---------------------------------------------------------------------------
 
-const ALL_UGOLYOK_FULL_URLS = Object.values(UGOLYOK_FULL_FRAME_URLS);
+const ALL_UGOLYOK_FULL_URLS: Record<UgolyokVersion, string[]> = {
+  v1: Object.values(UGOLYOK_FULL_FRAME_URLS),
+  v2: Object.values(UGOLYOK_V2_FULL_FRAME_URLS),
+};
+
+function getFullAuraClass(state: SnezhokDealerAnimState): string {
+  switch (state) {
+    case 'dealing':
+    case 'revealing':
+      return 'bg-[#F59E0B]/28';
+    case 'blackjack':
+      return 'bg-[#FBBF24]/36';
+    case 'win':
+      return 'bg-[#FBBF24]/30';
+    case 'dealer_bust':
+    case 'push':
+      return 'bg-[#34D399]/22';
+    case 'lose':
+    case 'bust':
+      return 'bg-[#EF4444]/24';
+    default:
+      return 'bg-[#D4A853]/22';
+  }
+}
 
 const FULL_TAVERN_DANCE: readonly {
   frame: SnezhokFullFrameId;
@@ -313,6 +342,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
   dancing = false,
   danceRoutine = 'tavern',
   mirrored = false,
+  version = 'v2',
   className = '',
 }: {
   state?: SnezhokDealerAnimState;
@@ -322,8 +352,11 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
   dancing?: boolean;
   danceRoutine?: 'tavern' | 'concert50s';
   mirrored?: boolean;
+  version?: UgolyokVersion;
   className?: string;
 }) {
+  const frameUrls = getUgolyokAssets(version).full;
+  const allUrls = ALL_UGOLYOK_FULL_URLS[version];
   const spriteRef = useRef<SnezhokLiveSpriteCanvasHandle | null>(null);
   const motionRef = useRef<HTMLDivElement | null>(null);
   const baseFrameRef = useRef<SnezhokFullFrameId>('idle');
@@ -334,7 +367,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
   const applyFrame = (frame: SnezhokFullFrameId, motionClass: string, energy: SnezhokLiveEnergyMode, flip = mirrored) => {
     baseFrameRef.current = frame;
     energyRef.current = energy;
-    spriteRef.current?.setFrameUrl(UGOLYOK_FULL_FRAME_URLS[frame]);
+    spriteRef.current?.setFrameUrl(frameUrls[frame]);
     spriteRef.current?.setEnergyMode(energy);
     spriteRef.current?.setMirrored(flip);
     const el = motionRef.current;
@@ -356,7 +389,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
         const shouldFlip = mirrored ? !sample.mirrored : sample.mirrored;
         if (sample.frame !== lastFrame) {
           lastFrame = sample.frame;
-          spriteRef.current?.setFrameUrl(UGOLYOK_FULL_FRAME_URLS[sample.frame]);
+          spriteRef.current?.setFrameUrl(frameUrls[sample.frame]);
           spriteRef.current?.setCrossFadeMs(120);
           spriteRef.current?.injectImpulse(sample.energyMode === 'burst' ? 1.0 : 0.65);
         }
@@ -422,7 +455,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
 
     applyFrame(cfg.baseFrame, cfg.motionClass, cfg.energyMode, mirrored);
     spriteRef.current?.injectImpulse(0.9);
-  }, [state, dancing, danceRoutine, danceTrigger, mirrored]);
+  }, [state, dancing, danceRoutine, danceTrigger, mirrored, version]);
 
   useEffect(() => {
     if (!quipTrigger || dancing) return;
@@ -443,7 +476,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
       timers.push(
         window.setTimeout(() => {
           if (cancelled) return;
-          spriteRef.current?.setFrameUrl(UGOLYOK_FULL_FRAME_URLS[s.frame]);
+          spriteRef.current?.setFrameUrl(frameUrls[s.frame]);
         }, elapsed)
       );
       elapsed += s.ms;
@@ -452,7 +485,7 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
       cancelled = true;
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [quipTrigger, state, dancing]);
+  }, [quipTrigger, state, dancing, version]);
 
   useEffect(() => {
     if (actionTrigger === lastActionRef.current) return;
@@ -461,18 +494,56 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
     spriteRef.current?.injectImpulse(1.2);
   }, [actionTrigger]);
 
+  const showMusicNotes = dancing || state === 'dealing';
+
   return (
-    <div className={`relative flex items-end justify-center select-none ${className}`}>
-      <div ref={motionRef} className="w-full h-full flex items-end justify-center will-change-transform origin-bottom">
+    <div className={`relative flex items-end justify-center select-none pointer-events-none ${className}`}>
+      {/* Grounded contact shadow directly beneath Ugolyok's boots */}
+      <div
+        aria-hidden="true"
+        className={`absolute bottom-[1.2%] left-1/2 -translate-x-1/2 h-[4.5%] rounded-full bg-black/68 blur-md transition-all duration-300 ${
+          showMusicNotes ? 'w-[68%] opacity-85' : 'w-[74%] opacity-70'
+        }`}
+      />
+      {/* Warm candlelit rim halo separating dark hair and crisp outlines from dark stage */}
+      <div
+        aria-hidden="true"
+        className={`absolute inset-x-[6%] top-[8%] bottom-[12%] rounded-full blur-2xl transition-colors duration-500 ${
+          showMusicNotes ? 'bg-[#FBBF24]/28' : getFullAuraClass(state)
+        }`}
+      />
+      {showMusicNotes && (
+        <div aria-hidden="true" className="absolute inset-0 pointer-events-none z-20 overflow-visible">
+          <span
+            className="snezhok-dance-note absolute top-[14%] right-[12%] text-xl font-bold text-[#FDE047] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
+            style={{ animationDelay: '0ms' }}
+          >
+            ♪
+          </span>
+          <span
+            className="snezhok-dance-note absolute top-[24%] left-[10%] text-lg font-bold text-[#F59E0B] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
+            style={{ animationDelay: '480ms' }}
+          >
+            ♫
+          </span>
+          <span
+            className="snezhok-dance-note absolute top-[8%] left-[38%] text-base font-bold text-[#FEF08A] drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
+            style={{ animationDelay: '900ms' }}
+          >
+            ♪
+          </span>
+        </div>
+      )}
+      <div ref={motionRef} className="relative z-10 w-full h-full flex items-end justify-center will-change-transform origin-bottom">
         <SnezhokLiveSpriteCanvas
           ref={spriteRef}
-          activeFrameUrl={UGOLYOK_FULL_FRAME_URLS.idle}
-          allFrameUrls={ALL_UGOLYOK_FULL_URLS}
+          activeFrameUrl={frameUrls.idle}
+          allFrameUrls={allUrls}
           energyMode="calm"
           impulseTrigger={impulseTrigger}
           mirrored={mirrored}
           framing="full_body"
-          alt="Уголёк"
+          alt={`Уголёк ${version}`}
           className="w-full h-full object-contain object-bottom"
         />
       </div>
@@ -484,7 +555,31 @@ export const UgolyokFullBodyPortrait = memo(function UgolyokFullBodyPortrait({
 // Blackjack Dealer Portrait (Ugolyok)
 // ---------------------------------------------------------------------------
 
-const ALL_UGOLYOK_DEALER_URLS = Object.values(UGOLYOK_DEALER_FRAME_URLS);
+const ALL_UGOLYOK_DEALER_URLS: Record<UgolyokVersion, string[]> = {
+  v1: Object.values(UGOLYOK_DEALER_FRAME_URLS),
+  v2: Object.values(UGOLYOK_V2_DEALER_FRAME_URLS),
+};
+
+function getDealerAuraClass(state: SnezhokDealerAnimState): string {
+  switch (state) {
+    case 'dealing':
+    case 'revealing':
+      return 'bg-[#F59E0B]/24';
+    case 'win':
+    case 'blackjack':
+      return 'bg-[#FBBF24]/30';
+    case 'lose':
+    case 'bust':
+      return 'bg-[#EF4444]/24';
+    case 'dealer_bust':
+    case 'push':
+      return 'bg-[#34D399]/22';
+    case 'player_turn':
+      return 'bg-[#D4A853]/22';
+    default:
+      return 'bg-[#D4A853]/20';
+  }
+}
 
 const DEALER_TIMELINES: Record<SnezhokDealerAnimState, {
   steps: { frame: SnezhokDealerFrameId; ms: number }[];
@@ -589,14 +684,18 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
   quipTrigger,
   actionTrigger = 0,
   mirrored = false,
+  version = 'v2',
   className = '',
 }: {
   state?: SnezhokDealerAnimState;
   quipTrigger?: string;
   actionTrigger?: number;
   mirrored?: boolean;
+  version?: UgolyokVersion;
   className?: string;
 }) {
+  const frameUrls = getUgolyokAssets(version).dealer;
+  const allUrls = ALL_UGOLYOK_DEALER_URLS[version];
   const spriteRef = useRef<SnezhokLiveSpriteCanvasHandle | null>(null);
   const lastActionRef = useRef(actionTrigger);
   const [impulseTrigger, setImpulseTrigger] = useState(0);
@@ -611,7 +710,7 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
     const run = () => {
       if (cancelled) return;
       const step = cfg.steps[idx % cfg.steps.length];
-      spriteRef.current?.setFrameUrl(UGOLYOK_DEALER_FRAME_URLS[step.frame]);
+      spriteRef.current?.setFrameUrl(frameUrls[step.frame]);
       idx += 1;
       timer = window.setTimeout(run, step.ms);
     };
@@ -621,7 +720,7 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [state, mirrored]);
+  }, [state, mirrored, version]);
 
   useEffect(() => {
     if (!quipTrigger) return;
@@ -642,7 +741,7 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
     for (const s of seq) {
       timers.push(
         window.setTimeout(() => {
-          if (!cancelled) spriteRef.current?.setFrameUrl(UGOLYOK_DEALER_FRAME_URLS[s.frame]);
+          if (!cancelled) spriteRef.current?.setFrameUrl(frameUrls[s.frame]);
         }, elapsed)
       );
       elapsed += s.ms;
@@ -651,28 +750,33 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
       cancelled = true;
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [quipTrigger, state]);
+  }, [quipTrigger, state, version]);
 
   useEffect(() => {
     if (actionTrigger === lastActionRef.current) return;
     lastActionRef.current = actionTrigger;
     setImpulseTrigger((n) => n + 1);
     spriteRef.current?.injectImpulse(1.2);
-    spriteRef.current?.setFrameUrl(UGOLYOK_DEALER_FRAME_URLS.deal);
-  }, [actionTrigger]);
+    spriteRef.current?.setFrameUrl(frameUrls.deal);
+  }, [actionTrigger, version]);
 
   return (
-    <div className={`relative flex items-end justify-center select-none ${className}`}>
+    <div className={`relative flex items-end justify-center select-none pointer-events-none ${className}`}>
+      {/* Warm atmospheric rim halo behind dealer */}
+      <div
+        aria-hidden="true"
+        className={`absolute -inset-x-6 -inset-y-4 rounded-full blur-2xl transition-all duration-500 snezhok-dealer-aura-pulse ${getDealerAuraClass(state)}`}
+      />
       <SnezhokLiveSpriteCanvas
         ref={spriteRef}
-        activeFrameUrl={UGOLYOK_DEALER_FRAME_URLS.neutral}
-        allFrameUrls={ALL_UGOLYOK_DEALER_URLS}
+        activeFrameUrl={frameUrls.neutral}
+        allFrameUrls={allUrls}
         energyMode="calm"
         impulseTrigger={impulseTrigger}
         mirrored={mirrored}
         framing="bust"
-        alt="Уголёк — крупье"
-        className="w-full h-full object-contain object-bottom"
+        alt={`Уголёк ${version} — крупье`}
+        className="relative z-10 w-full h-full object-contain object-bottom"
       />
     </div>
   );
@@ -682,7 +786,26 @@ export const UgolyokDealerPortrait = memo(function UgolyokDealerPortrait({
 // Dice Poker Portrait (Ugolyok)
 // ---------------------------------------------------------------------------
 
-const ALL_UGOLYOK_DICE_URLS = Object.values(UGOLYOK_DICE_FRAME_URLS);
+const ALL_UGOLYOK_DICE_URLS: Record<UgolyokVersion, string[]> = {
+  v1: Object.values(UGOLYOK_DICE_FRAME_URLS),
+  v2: Object.values(UGOLYOK_V2_DICE_FRAME_URLS),
+};
+
+function getDiceAuraClass(state: SnezhokDiceAnimState): string {
+  switch (state) {
+    case 'watching_shake':
+    case 'shaking':
+    case 'throwing':
+      return 'bg-[#F59E0B]/26';
+    case 'win':
+    case 'big_win':
+      return 'bg-[#FBBF24]/32';
+    case 'lose':
+      return 'bg-[#EF4444]/24';
+    default:
+      return 'bg-[#D4A853]/20';
+  }
+}
 
 const DICE_TIMELINES: Record<SnezhokDiceAnimState, {
   steps: { frame: SnezhokDiceFrameId; ms: number }[];
@@ -772,13 +895,17 @@ export const UgolyokDicePortrait = memo(function UgolyokDicePortrait({
   state = 'idle',
   quipTrigger,
   actionTrigger = 0,
+  version = 'v2',
   className = '',
 }: {
   state?: SnezhokDiceAnimState;
   quipTrigger?: string;
   actionTrigger?: number;
+  version?: UgolyokVersion;
   className?: string;
 }) {
+  const frameUrls = getUgolyokAssets(version).dice;
+  const allUrls = ALL_UGOLYOK_DICE_URLS[version];
   const spriteRef = useRef<SnezhokLiveSpriteCanvasHandle | null>(null);
   const lastActionRef = useRef(actionTrigger);
   const [impulseTrigger, setImpulseTrigger] = useState(0);
@@ -792,7 +919,7 @@ export const UgolyokDicePortrait = memo(function UgolyokDicePortrait({
     const run = () => {
       if (cancelled) return;
       const step = cfg.steps[idx % cfg.steps.length];
-      spriteRef.current?.setFrameUrl(UGOLYOK_DICE_FRAME_URLS[step.frame]);
+      spriteRef.current?.setFrameUrl(frameUrls[step.frame]);
       idx += 1;
       timer = window.setTimeout(run, step.ms);
     };
@@ -802,7 +929,7 @@ export const UgolyokDicePortrait = memo(function UgolyokDicePortrait({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [state]);
+  }, [state, version]);
 
   useEffect(() => {
     if (!quipTrigger) return;
@@ -823,7 +950,7 @@ export const UgolyokDicePortrait = memo(function UgolyokDicePortrait({
     for (const s of seq) {
       timers.push(
         window.setTimeout(() => {
-          if (!cancelled) spriteRef.current?.setFrameUrl(UGOLYOK_DICE_FRAME_URLS[s.frame]);
+          if (!cancelled) spriteRef.current?.setFrameUrl(frameUrls[s.frame]);
         }, elapsed)
       );
       elapsed += s.ms;
@@ -832,27 +959,32 @@ export const UgolyokDicePortrait = memo(function UgolyokDicePortrait({
       cancelled = true;
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [quipTrigger, state]);
+  }, [quipTrigger, state, version]);
 
   useEffect(() => {
     if (actionTrigger === lastActionRef.current) return;
     lastActionRef.current = actionTrigger;
     setImpulseTrigger((n) => n + 1);
     spriteRef.current?.injectImpulse(1.25);
-    spriteRef.current?.setFrameUrl(UGOLYOK_DICE_FRAME_URLS.throw);
-  }, [actionTrigger]);
+    spriteRef.current?.setFrameUrl(frameUrls.throw);
+  }, [actionTrigger, version]);
 
   return (
-    <div className={`relative flex items-end justify-center select-none ${className}`}>
+    <div className={`relative flex items-end justify-center select-none pointer-events-none ${className}`}>
+      {/* Warm atmospheric rim halo behind dice player */}
+      <div
+        aria-hidden="true"
+        className={`absolute -inset-x-6 -inset-y-4 rounded-full blur-2xl transition-all duration-500 snezhok-dealer-aura-pulse ${getDiceAuraClass(state)}`}
+      />
       <SnezhokLiveSpriteCanvas
         ref={spriteRef}
-        activeFrameUrl={UGOLYOK_DICE_FRAME_URLS.idle}
-        allFrameUrls={ALL_UGOLYOK_DICE_URLS}
+        activeFrameUrl={frameUrls.idle}
+        allFrameUrls={allUrls}
         energyMode="calm"
         impulseTrigger={impulseTrigger}
         framing="bust"
-        alt="Уголёк — покер на костях"
-        className="w-full h-full object-contain object-bottom"
+        alt={`Уголёк ${version} — покер на костях`}
+        className="relative z-10 w-full h-full object-contain object-bottom"
       />
     </div>
   );
@@ -874,7 +1006,8 @@ function easeOutCubic(t: number): number {
 export const UgolyokWheelRunner: React.FC<{
   triggerCount: number;
   spinTelemetryRef: RefObject<WheelSpinTelemetry>;
-}> = ({ triggerCount, spinTelemetryRef }) => {
+  version?: UgolyokVersion;
+}> = ({ triggerCount, spinTelemetryRef, version = 'v2' }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const actorWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -896,8 +1029,8 @@ export const UgolyokWheelRunner: React.FC<{
   });
 
   useEffect(() => {
-    preloadUgolyokMascotSprites();
-  }, []);
+    preloadUgolyokMascotSprites(version);
+  }, [version]);
 
   useEffect(() => {
     if (triggerCount <= 0) {
@@ -1100,7 +1233,7 @@ export const UgolyokWheelRunner: React.FC<{
         className="pointer-events-none absolute left-0 top-0 will-change-transform"
         style={{ width: `${spriteSizePx}px`, height: `${spriteSizePx}px` }}
       >
-        <UgolyokMascotCanvas frameRef={frameRef} facingLeft={false} sizePx={spriteSizePx} />
+        <UgolyokMascotCanvas frameRef={frameRef} facingLeft={false} sizePx={spriteSizePx} version={version} />
       </div>
     </div>
   );
@@ -1113,8 +1246,9 @@ export const UgolyokWheelRunner: React.FC<{
 export const UgolyokDragTransition: React.FC<{
   active: boolean;
   modalStageRef: React.RefObject<HTMLDivElement | null>;
+  version?: UgolyokVersion;
   onComplete: () => void;
-}> = ({ active, modalStageRef, onComplete }) => {
+}> = ({ active, modalStageRef, version = 'v2', onComplete }) => {
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const actorWrapperRef = useRef<HTMLDivElement | null>(null);
   const onCompleteRef = useRef(onComplete);
@@ -1135,8 +1269,8 @@ export const UgolyokDragTransition: React.FC<{
   });
 
   useEffect(() => {
-    preloadUgolyokMascotSprites();
-  }, []);
+    preloadUgolyokMascotSprites(version);
+  }, [version]);
 
   useEffect(() => {
     if (!active) return;
@@ -1274,7 +1408,7 @@ export const UgolyokDragTransition: React.FC<{
         className="absolute left-0 top-0 z-20 will-change-transform"
         style={{ width: `${sizePx}px`, height: `${sizePx}px`, transformOrigin: '50% 100%' }}
       >
-        <UgolyokMascotCanvas frameRef={frameRef} facingLeft={false} sizePx={sizePx} />
+        <UgolyokMascotCanvas frameRef={frameRef} facingLeft={false} sizePx={sizePx} version={version} />
       </div>
     </div>
   );
