@@ -190,6 +190,18 @@ export function WatchAlsoSection({
   useModalBackNavigation(Boolean(selectedItem), closeDetailModal);
   const detailBackdropProps = useBackdropClose(closeDetailModal);
 
+  useEffect(() => {
+    if (!selectedItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedItem(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedItem]);
+
   const resetForm = useCallback(() => {
     setEditingItem(null);
     setUrlInput('');
@@ -341,6 +353,9 @@ export function WatchAlsoSection({
         channel_name: channelNameInput.trim() || null,
         channel_url: channelUrlInput.trim() || null,
         thumbnail_url: thumbnailUrlInput.trim() || null,
+        duration_seconds: durationSecondsInput,
+        view_count: viewCountInput,
+        published_at: publishedAtInput,
       });
     },
     onSuccess: (updated) => {

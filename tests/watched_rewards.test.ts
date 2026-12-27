@@ -40,6 +40,7 @@ async function setupAdminAndUser(app: ReturnType<typeof createApiApp>) {
     .post('/api/v1/auth/register')
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'reviewer_user', password: 'Password123!' });
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
   expect(regRes.status).toBe(201);
 
   return { adminAgent, userAgent, user: regRes.body, admin: setupRes.body };

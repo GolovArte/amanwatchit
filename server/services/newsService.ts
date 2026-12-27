@@ -82,7 +82,7 @@ interface NewsPostCommentRow {
 
 export interface StoredNewsImageRow {
   id: string;
-  uploaded_by_user_id: number;
+  uploaded_by_user_id: number | null;
   content_type: AllowedRasterMimeType | 'video/mp4';
   data: Buffer;
   size_bytes: number;
@@ -598,6 +598,19 @@ export function listNewsPosts(
   return rows.map((row) => toNewsPostDTO(row, viewersByPost.get(row.id) ?? []));
 }
 
+export function getNewsPostById(
+  db: AppDatabase,
+  postId: number,
+  viewerUserId: number | null = null
+): NewsPostDTO {
+  const row = getNewsPostRowById(db, postId, viewerUserId);
+  if (!row) {
+    throw new AppError(404, 'Новость не найдена.');
+  }
+  const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+  return toNewsPostDTO(row, viewers);
+}
+
 export function createNewsPost(
   db: AppDatabase,
   actor: UserDTO,
@@ -997,6 +1010,30 @@ export function markNewsPostsViewed(
   });
 
   return tx.immediate();
+}
+
+export function markAllNewsPostsViewed(
+  db: AppDatabase,
+  actor: UserDTO
+): { marked_count: number; unread_count: number; has_unread: boolean } {
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO news_post_views (post_id, user_id)
+       SELECT p.id, ?
+       FROM news_posts p
+       WHERE p.author_id != ?
+         AND NOT EXISTS (
+           SELECT 1 FROM news_post_views v
+           WHERE v.post_id = p.id AND v.user_id = ?
+         )`
+    )
+    .run(actor.id, actor.id, actor.id);
+
+  return {
+    marked_count: info.changes,
+    unread_count: 0,
+    has_unread: false,
+  };
 }
 
 function toNewsPostCommentDTO(row: NewsPostCommentRow): NewsPostCommentDTO {

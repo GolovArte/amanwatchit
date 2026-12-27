@@ -417,10 +417,13 @@ export function DinoArkanoidGame({
   progress,
   cosmetics,
   onStartSession,
+  onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<ArkanoidAudio | null>(null);
+  const onReportProgressRef = useRef(onReportProgress);
+  onReportProgressRef.current = onReportProgress;
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [score, setScore] = useState(0);
@@ -710,6 +713,7 @@ export function DinoArkanoidGame({
       audioRef.current?.playPowerUp();
       s.score += 35;
       setScore(s.score);
+      onReportProgressRef.current?.(s.score);
       s.popups.push({
         x: drop.x,
         y: PADDLE_Y - 18,
@@ -768,6 +772,7 @@ export function DinoArkanoidGame({
       const bonus = 250 + s.stage * 50;
       s.score += bonus;
       setScore(s.score);
+      onReportProgressRef.current?.(s.score);
       s.stage += 1;
       const built = buildStageBricks(s.stage);
       s.bricks = built.bricks;
@@ -1308,6 +1313,7 @@ export function DinoArkanoidGame({
                   const gained = Math.round(meta.points * mult);
                   s.score += gained;
                   setScore(s.score);
+                  onReportProgressRef.current?.(s.score);
                   audioRef.current?.playBrick(s.combo, true);
                   spawnBrickParticles(b, isFireball ? '#F97316' : meta.fill, 10);
 

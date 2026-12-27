@@ -89,6 +89,20 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
     expect(regRes.status).toBe(201);
     expect(regRes.body.terms_accepted).toBe(false);
 
+    // Before accepting terms, business endpoints are blocked with 403 while /me and /site-settings remain accessible
+    const blockedCatalogGet = await userAgent.get('/api/v1/catalog');
+    expect(blockedCatalogGet.status).toBe(403);
+    const blockedCatalogPost = await userAgent
+      .post('/api/v1/catalog')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ igdb_id: 1942 });
+    expect(blockedCatalogPost.status).toBe(403);
+    const allowedMeBefore = await userAgent.get('/api/v1/me');
+    expect(allowedMeBefore.status).toBe(200);
+    expect(allowedMeBefore.body.terms_accepted).toBe(false);
+    const allowedSettingsBefore = await userAgent.get('/api/v1/settings/appearance');
+    expect(allowedSettingsBefore.status).toBe(200);
+
     const acceptRes = await userAgent
       .post('/api/v1/me/accept-terms')
       .set('X-Requested-With', 'XMLHttpRequest');
@@ -231,6 +245,7 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
       .post('/api/v1/auth/register')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'GamerOne', password: 'password123' });
+    await agent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(reg.status).toBe(201);
 
     const movieRes = await agent
@@ -276,12 +291,14 @@ describe('Локальный SQLite бэкенд — соглашение, иг�
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'LotOwner', password: 'password123' })
       .expect(201);
+    await ownerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     await otherAgent
       .post('/api/v1/auth/register')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'OtherMember', password: 'password123' })
       .expect(201);
+    await otherAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const created = await ownerAgent
       .post('/api/v1/catalog')

@@ -102,8 +102,29 @@ export const UgolyokMascotCanvas: React.FC<{
   const facingLeftRef = useRef(facingLeft);
   facingLeftRef.current = facingLeft;
 
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+
   useEffect(() => {
     preloadUgolyokMascotSprites();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (event: MediaQueryListEvent) => {
+      setPrefersReducedMotion(event.matches);
+    };
+    setPrefersReducedMotion(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
   }, []);
 
   useEffect(() => {
@@ -112,14 +133,19 @@ export const UgolyokMascotCanvas: React.FC<{
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
     let rafId = 0;
     let lastDrawnKey = '';
     let disposed = false;
+    let pendingLoadImg: HTMLImageElement | null = null;
+    let pendingLoadHandler: (() => void) | null = null;
+
+    const detachImageLoad = () => {
+      if (pendingLoadImg && pendingLoadHandler) {
+        pendingLoadImg.removeEventListener('load', pendingLoadHandler);
+      }
+      pendingLoadImg = null;
+      pendingLoadHandler = null;
+    };
 
     const drawCurrentFrame = (force = false) => {
       if (disposed) return;
@@ -145,12 +171,23 @@ export const UgolyokMascotCanvas: React.FC<{
         }
         ctx.restore();
       }
+
+      if (prefersReducedMotion && primaryImg && !primaryLoaded && pendingLoadImg !== primaryImg) {
+        detachImageLoad();
+        pendingLoadImg = primaryImg;
+        pendingLoadHandler = () => {
+          detachImageLoad();
+          drawCurrentFrame(true);
+        };
+        primaryImg.addEventListener('load', pendingLoadHandler, { once: true });
+      }
     };
 
     if (prefersReducedMotion) {
       drawCurrentFrame(true);
       return () => {
         disposed = true;
+        detachImageLoad();
       };
     }
 
@@ -179,10 +216,11 @@ export const UgolyokMascotCanvas: React.FC<{
 
     return () => {
       disposed = true;
+      detachImageLoad();
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [frameRef, facingLeft, sizePx, staticPoseKey]);
+  }, [frameRef, facingLeft, sizePx, staticPoseKey, prefersReducedMotion]);
 
   return (
     <canvas

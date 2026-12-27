@@ -263,13 +263,30 @@ export function getTitleById(db: AppDatabase, titleId: number): TitleDTO {
   return mapTitleRow(row);
 }
 
-interface SiteCatalogTitleRow extends TitleRow {
-  catalog_item_id: number | null;
-  catalog_category: TitleCategory | null;
-  catalog_status: CatalogStatus | null;
-  coins_total: number;
-  watched_category: TitleCategory | null;
-  win_count: number;
+export function getTitlesMapByIds(
+  db: AppDatabase,
+  titleIds: Iterable<number>
+): Map<number, TitleDTO> {
+  const uniqueIds = Array.from(
+    new Set(Array.from(titleIds).filter((id) => Number.isInteger(id) && id > 0))
+  );
+  const result = new Map<number, TitleDTO>();
+  if (uniqueIds.length === 0) {
+    return result;
+  }
+
+  const chunkSize = 450;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT * FROM titles WHERE id IN (${placeholders})`)
+      .all(...chunk) as TitleRow[];
+    for (const row of rows) {
+      result.set(row.id, mapTitleRow(row));
+    }
+  }
+  return result;
 }
 
 /**
@@ -281,52 +298,86 @@ export function listSiteCatalogTitles(
   db: AppDatabase,
   searchQuery?: string
 ): SiteCatalogTitleDTO[] {
-  const rows = db
-    .prepare(
-      `SELECT
-         t.*,
-         (SELECT ci.id FROM catalog_items ci WHERE ci.title_id = t.id
-          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_item_id,
-         (SELECT ci.category FROM catalog_items ci WHERE ci.title_id = t.id
-          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_category,
-         (SELECT ci.status FROM catalog_items ci WHERE ci.title_id = t.id
-          ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1) AS catalog_status,
-         COALESCE(
-           (SELECT ci.coins_total FROM catalog_items ci WHERE ci.title_id = t.id
-            ORDER BY CASE ci.status WHEN 'active' THEN 0 ELSE 1 END, ci.id DESC LIMIT 1),
-           0
-         ) AS coins_total,
-         (SELECT w.category FROM watched_entries w WHERE w.title_id = t.id
-          ORDER BY w.id DESC LIMIT 1) AS watched_category,
-         (SELECT COUNT(*)
-          FROM spins s
-          JOIN auction_lots al ON al.id = s.winner_lot_id
-          JOIN catalog_items ci2 ON ci2.id = al.catalog_item_id
-          WHERE ci2.title_id = t.id) AS win_count
-       FROM titles t
-       ORDER BY t.id DESC`
-    )
-    .all() as SiteCatalogTitleRow[];
+  const titleRows = db
+    .prepare('SELECT * FROM titles ORDER BY id DESC')
+    .all() as TitleRow[];
 
-  const mapped: SiteCatalogTitleDTO[] = rows.map((row) => {
+  if (titleRows.length === 0) {
+    return [];
+  }
+
+  const catalogByTitleId = new Map<
+    number,
+    { id: number; category: TitleCategory; status: CatalogStatus; coins_total: number }
+  >();
+  const catalogRows = db
+    .prepare(
+      `SELECT id, title_id, category, status, coins_total
+       FROM catalog_items
+       ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id DESC`
+    )
+    .all() as Array<{
+    id: number;
+    title_id: number;
+    category: TitleCategory;
+    status: CatalogStatus;
+    coins_total: number;
+  }>;
+  for (const row of catalogRows) {
+    if (!catalogByTitleId.has(row.title_id)) {
+      catalogByTitleId.set(row.title_id, row);
+    }
+  }
+
+  const watchedCategoryByTitleId = new Map<number, TitleCategory>();
+  const watchedRows = db
+    .prepare(
+      `SELECT title_id, category
+       FROM watched_entries
+       WHERE title_id IS NOT NULL
+       ORDER BY id DESC`
+    )
+    .all() as Array<{ title_id: number; category: TitleCategory }>;
+  for (const row of watchedRows) {
+    if (!watchedCategoryByTitleId.has(row.title_id)) {
+      watchedCategoryByTitleId.set(row.title_id, row.category);
+    }
+  }
+
+  const winCountByTitleId = new Map<number, number>();
+  const winRows = db
+    .prepare(
+      `SELECT ci.title_id, COUNT(*) AS win_count
+       FROM spins s
+       JOIN auction_lots al ON al.id = s.winner_lot_id
+       JOIN catalog_items ci ON ci.id = al.catalog_item_id
+       GROUP BY ci.title_id`
+    )
+    .all() as Array<{ title_id: number; win_count: number }>;
+  for (const row of winRows) {
+    winCountByTitleId.set(row.title_id, Number(row.win_count ?? 0));
+  }
+
+  const mapped: SiteCatalogTitleDTO[] = titleRows.map((row) => {
     const title = mapTitleRow(row);
-    const winCount = Number(row.win_count ?? 0);
-    const isActive = row.catalog_status === 'active';
+    const catalog = catalogByTitleId.get(title.id);
+    const winCount = winCountByTitleId.get(title.id) ?? 0;
+    const isActive = catalog?.status === 'active';
     const lotStatus: TitleLotStatus = isActive
       ? 'in_lots'
       : winCount > 0
         ? 'winner'
         : 'none';
     const category: TitleCategory =
-      row.catalog_category ?? row.watched_category ?? inferCategoryFromTitle(title);
+      catalog?.category ?? watchedCategoryByTitleId.get(title.id) ?? inferCategoryFromTitle(title);
 
     return {
       id: title.id,
       title,
       category,
       lot_status: lotStatus,
-      coins_total: isActive ? (row.coins_total ?? 0) : 0,
-      catalog_item_id: isActive ? (row.catalog_item_id ?? null) : null,
+      coins_total: isActive ? (catalog?.coins_total ?? 0) : 0,
+      catalog_item_id: isActive ? (catalog?.id ?? null) : null,
       win_count: winCount,
     };
   });
@@ -690,21 +741,15 @@ export function resolveOrCreateManualTitle(
  * resolving a TMDB ID (persisting full metadata in `titles`), or via manual entry.
  * Ensures a single `Title` entity without duplicates and blocks titles already in lots or won.
  */
-export async function createTitleRequest(
+async function resolveTitleIdForRequestPayload(
   db: AppDatabase,
   tmdbClient: TmdbClient,
-  userId: number,
   payload: CreateRequestPayload,
+  cleanWhyWatch: string | null,
   igdbClient?: IgdbClient,
   mangadexClient?: MangaDexClient,
   comicvineClient?: ComicVineClient
-): Promise<TitleRequestDTO> {
-  let titleId: number;
-  const cleanWhyWatch =
-    typeof payload.why_watch === 'string' && payload.why_watch.trim()
-      ? payload.why_watch.trim().slice(0, 1000)
-      : null;
-
+): Promise<number> {
   if (payload.title_id !== undefined && payload.title_id !== null) {
     const parsedTitleId = Number(payload.title_id);
     if (!Number.isInteger(parsedTitleId) || parsedTitleId <= 0) {
@@ -716,13 +761,15 @@ export async function createTitleRequest(
     if (!existingTitle) {
       throw new AppError(404, 'Тайтл не найден в каталоге сайта.');
     }
-    titleId = existingTitle.id;
-  } else if (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim()) {
+    return existingTitle.id;
+  }
+  if (typeof payload.mangadex_id === 'string' && payload.mangadex_id.trim()) {
     if (!mangadexClient) {
       throw new AppError(503, 'Клиент MangaDex не инициализирован на сервере.');
     }
-    titleId = await resolveOrCreateMangaDexTitle(db, mangadexClient, payload.mangadex_id, cleanWhyWatch);
-  } else if (
+    return resolveOrCreateMangaDexTitle(db, mangadexClient, payload.mangadex_id, cleanWhyWatch);
+  }
+  if (
     typeof payload.comicvine_id === 'number' &&
     Number.isInteger(payload.comicvine_id) &&
     payload.comicvine_id > 0
@@ -730,84 +777,111 @@ export async function createTitleRequest(
     if (!comicvineClient) {
       throw new AppError(503, 'Клиент Comic Vine не инициализирован на сервере.');
     }
-    titleId = await resolveOrCreateComicVineTitle(db, comicvineClient, payload.comicvine_id, cleanWhyWatch);
-  } else if (typeof payload.igdb_id === 'number' && Number.isInteger(payload.igdb_id) && payload.igdb_id > 0) {
+    return resolveOrCreateComicVineTitle(db, comicvineClient, payload.comicvine_id, cleanWhyWatch);
+  }
+  if (typeof payload.igdb_id === 'number' && Number.isInteger(payload.igdb_id) && payload.igdb_id > 0) {
     if (!igdbClient) {
       throw new AppError(503, 'Клиент IGDB не инициализирован на сервере.');
     }
-    titleId = await resolveOrCreateIgdbTitle(db, igdbClient, payload.igdb_id, cleanWhyWatch);
-  } else if (typeof payload.tmdb_id === 'number' && Number.isInteger(payload.tmdb_id) && payload.tmdb_id > 0) {
-    const mediaType: 'movie' | 'tv' = payload.media_type === 'tv' ? 'tv' : 'movie';
-    titleId = await resolveOrCreateTmdbTitle(db, tmdbClient, payload.tmdb_id, mediaType, cleanWhyWatch);
-  } else {
-    const cleanName = typeof payload.name === 'string' ? payload.name.trim() : '';
-    if (cleanName.length < 1 || cleanName.length > 200) {
-      throw new AppError(
-        400,
-        'Укажите название тайтла (от 1 до 200 символов) или выберите тайтл из каталога / TMDB / IGDB / MangaDex / Comic Vine.'
-      );
-    }
-    const cleanMediaType =
-      typeof payload.media_type === 'string' && payload.media_type.trim()
-        ? payload.media_type.trim().slice(0, 32)
-        : 'movie';
-    const posterUrl = sanitizeImageUrl(payload.poster_url);
-    const genres = Array.isArray(payload.genres)
-      ? payload.genres.map((g) => String(g).trim()).filter(Boolean).slice(0, 10)
-      : [];
-    const platforms = Array.isArray(payload.platforms)
-      ? payload.platforms.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
-      : [];
-    const publisher =
-      typeof payload.publisher === 'string' && payload.publisher.trim()
-        ? payload.publisher.trim().slice(0, 120)
-        : null;
-    const totalIssues =
-      typeof payload.total_issues === 'number' &&
-      Number.isInteger(payload.total_issues) &&
-      payload.total_issues >= 0
-        ? payload.total_issues
-        : null;
-    const normalizedName = cleanName.toLowerCase();
-
-    const manualTx = db.transaction(() => {
-      const manualRows = db
-        .prepare(
-          'SELECT id, name FROM titles WHERE tmdb_id IS NULL AND igdb_id IS NULL AND mangadex_id IS NULL AND comicvine_id IS NULL'
-        )
-        .all() as Array<{ id: number; name: string }>;
-      const existingByName = manualRows.find((r) => r.name.trim().toLowerCase() === normalizedName);
-
-      if (existingByName) {
-        return existingByName.id;
-      }
-
-      const info = db
-        .prepare(
-          `INSERT INTO titles (
-            tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type, name, original_name, overview, why_watch,
-            poster_url, backdrop_url, release_date, tmdb_rating,
-            imdb_id, igdb_url, steam_url, mangadex_url, comicvine_url, publisher, total_issues,
-            genres, platforms, raw_payload
-          ) VALUES (NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, '{}')`
-        )
-        .run(
-          cleanMediaType,
-          cleanName,
-          payload.original_name ? String(payload.original_name).trim().slice(0, 200) : null,
-          payload.overview ? String(payload.overview).trim().slice(0, 2000) : null,
-          cleanWhyWatch,
-          posterUrl,
-          payload.release_date ? String(payload.release_date).trim().slice(0, 20) : null,
-          publisher,
-          totalIssues,
-          JSON.stringify(genres),
-          JSON.stringify(platforms)
-        );
-      return Number(info.lastInsertRowid);
-    });
-    titleId = manualTx.immediate();
+    return resolveOrCreateIgdbTitle(db, igdbClient, payload.igdb_id, cleanWhyWatch);
   }
+  if (typeof payload.tmdb_id === 'number' && Number.isInteger(payload.tmdb_id) && payload.tmdb_id > 0) {
+    const mediaType: 'movie' | 'tv' = payload.media_type === 'tv' ? 'tv' : 'movie';
+    return resolveOrCreateTmdbTitle(db, tmdbClient, payload.tmdb_id, mediaType, cleanWhyWatch);
+  }
+
+  const cleanName = typeof payload.name === 'string' ? payload.name.trim() : '';
+  if (cleanName.length < 1 || cleanName.length > 200) {
+    throw new AppError(
+      400,
+      'Укажите название тайтла (от 1 до 200 символов) или выберите тайтл из каталога / TMDB / IGDB / MangaDex / Comic Vine.'
+    );
+  }
+  const cleanMediaType =
+    typeof payload.media_type === 'string' && payload.media_type.trim()
+      ? payload.media_type.trim().slice(0, 32)
+      : 'movie';
+  const posterUrl = sanitizeImageUrl(payload.poster_url);
+  const genres = Array.isArray(payload.genres)
+    ? payload.genres.map((g) => String(g).trim()).filter(Boolean).slice(0, 10)
+    : [];
+  const platforms = Array.isArray(payload.platforms)
+    ? payload.platforms.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
+    : [];
+  const publisher =
+    typeof payload.publisher === 'string' && payload.publisher.trim()
+      ? payload.publisher.trim().slice(0, 120)
+      : null;
+  const totalIssues =
+    typeof payload.total_issues === 'number' &&
+    Number.isInteger(payload.total_issues) &&
+    payload.total_issues >= 0
+      ? payload.total_issues
+      : null;
+  const normalizedName = cleanName.toLowerCase();
+
+  const manualTx = db.transaction(() => {
+    const manualRows = db
+      .prepare(
+        'SELECT id, name FROM titles WHERE tmdb_id IS NULL AND igdb_id IS NULL AND mangadex_id IS NULL AND comicvine_id IS NULL'
+      )
+      .all() as Array<{ id: number; name: string }>;
+    const existingByName = manualRows.find((r) => r.name.trim().toLowerCase() === normalizedName);
+
+    if (existingByName) {
+      return existingByName.id;
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO titles (
+          tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type, name, original_name, overview, why_watch,
+          poster_url, backdrop_url, release_date, tmdb_rating,
+          imdb_id, igdb_url, steam_url, mangadex_url, comicvine_url, publisher, total_issues,
+          genres, platforms, raw_payload
+        ) VALUES (NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, '{}')`
+      )
+      .run(
+        cleanMediaType,
+        cleanName,
+        payload.original_name ? String(payload.original_name).trim().slice(0, 200) : null,
+        payload.overview ? String(payload.overview).trim().slice(0, 2000) : null,
+        cleanWhyWatch,
+        posterUrl,
+        payload.release_date ? String(payload.release_date).trim().slice(0, 20) : null,
+        publisher,
+        totalIssues,
+        JSON.stringify(genres),
+        JSON.stringify(platforms)
+      );
+    return Number(info.lastInsertRowid);
+  });
+  return manualTx.immediate();
+}
+
+export async function createTitleRequest(
+  db: AppDatabase,
+  tmdbClient: TmdbClient,
+  userId: number,
+  payload: CreateRequestPayload,
+  igdbClient?: IgdbClient,
+  mangadexClient?: MangaDexClient,
+  comicvineClient?: ComicVineClient
+): Promise<TitleRequestDTO> {
+  const cleanWhyWatch =
+    typeof payload.why_watch === 'string' && payload.why_watch.trim()
+      ? payload.why_watch.trim().slice(0, 1000)
+      : null;
+
+  const titleId = await resolveTitleIdForRequestPayload(
+    db,
+    tmdbClient,
+    payload,
+    cleanWhyWatch,
+    igdbClient,
+    mangadexClient,
+    comicvineClient
+  );
 
   const reqTx = db.transaction(() => {
     const inCatalog = db
@@ -910,17 +984,111 @@ export async function addTitleDirectlyToCatalog(
   ) {
     assertValidCategory(payload.category);
   }
-  const createdReq = await createTitleRequest(
+
+  const cleanWhyWatch =
+    typeof payload.why_watch === 'string' && payload.why_watch.trim()
+      ? payload.why_watch.trim().slice(0, 1000)
+      : null;
+
+  const titleId = await resolveTitleIdForRequestPayload(
     db,
     tmdbClient,
-    userId,
     payload,
+    cleanWhyWatch,
     igdbClient,
     mangadexClient,
     comicvineClient
   );
-  const resolvedCategory = inferCategoryFromTitle(createdReq.title, payload.category);
-  return approveTitleRequest(db, createdReq.id, resolvedCategory);
+
+  // Atomically create the approved request and active catalog lot in a single immediate transaction
+  // so concurrent requests can never leave a dangling `pending` row on 409 conflict.
+  const tx = db.transaction(() => {
+    const inCatalog = db
+      .prepare("SELECT id FROM catalog_items WHERE title_id = ? AND status = 'active' LIMIT 1")
+      .get(titleId);
+    if (inCatalog) {
+      throw new AppError(409, 'Этот тайтл уже участвует в аукционе.');
+    }
+
+    const pendingReq = db
+      .prepare("SELECT id FROM title_requests WHERE title_id = ? AND status = 'pending' LIMIT 1")
+      .get(titleId);
+    if (pendingReq) {
+      throw new AppError(409, 'Заявка на этот тайтл уже ожидает рассмотрения.');
+    }
+
+    if (cleanWhyWatch !== null) {
+      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
+        cleanWhyWatch,
+        titleId
+      );
+    }
+    if (
+      !payload.title_id &&
+      !payload.tmdb_id &&
+      !payload.igdb_id &&
+      !payload.mangadex_id &&
+      !payload.comicvine_id &&
+      typeof payload.media_type === 'string' &&
+      payload.media_type.trim()
+    ) {
+      db.prepare(
+        "UPDATE titles SET media_type = ?, updated_at = datetime('now') WHERE id = ? AND tmdb_id IS NULL AND igdb_id IS NULL AND mangadex_id IS NULL AND comicvine_id IS NULL"
+      ).run(payload.media_type.trim().slice(0, 32), titleId);
+    }
+
+    const title = getTitleById(db, titleId);
+    const resolvedCategory = inferCategoryFromTitle(title, payload.category);
+
+    const reqInfo = db
+      .prepare(
+        `INSERT INTO title_requests (title_id, proposed_by_user_id, status)
+         VALUES (?, ?, 'approved')`
+      )
+      .run(titleId, userId);
+    const requestId = Number(reqInfo.lastInsertRowid);
+
+    const reusableArchived = db
+      .prepare(
+        `SELECT ci.id
+         FROM catalog_items ci
+         WHERE ci.title_id = ?
+           AND ci.status = 'archived'
+           AND ci.coins_total = 0
+           AND ci.id NOT IN (
+             SELECT al.catalog_item_id
+             FROM spins s
+             JOIN auction_lots al ON al.id = s.winner_lot_id
+           )
+         ORDER BY ci.id DESC
+         LIMIT 1`
+      )
+      .get(titleId) as { id: number } | undefined;
+
+    let catalogItemId: number;
+    if (reusableArchived) {
+      db.prepare(
+        "UPDATE catalog_items SET category = ?, status = 'active', added_by_user_id = ? WHERE id = ?"
+      ).run(resolvedCategory, userId, reusableArchived.id);
+      catalogItemId = reusableArchived.id;
+    } else {
+      const catInfo = db
+        .prepare(
+          `INSERT INTO catalog_items (title_id, category, coins_total, status, added_by_user_id)
+           VALUES (?, ?, 0, 'active', ?)`
+        )
+        .run(titleId, resolvedCategory, userId);
+      catalogItemId = Number(catInfo.lastInsertRowid);
+    }
+
+    return { requestId, catalogItemId };
+  });
+
+  const { requestId, catalogItemId } = tx.immediate();
+  return {
+    request: getRequestById(db, requestId),
+    catalog_item: getCatalogItemById(db, catalogItemId, null),
+  };
 }
 
 function getRequestById(db: AppDatabase, requestId: number): TitleRequestDTO {
@@ -992,9 +1160,18 @@ export function listTitleRequests(db: AppDatabase, status?: string): TitleReques
     proposed_by_username: string;
   }>;
 
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const titlesById = getTitlesMapByIds(
+    db,
+    rows.map((r) => r.title_id)
+  );
+
   return rows.map((row) => ({
     ...row,
-    title: getTitleById(db, row.title_id),
+    title: titlesById.get(row.title_id) ?? getTitleById(db, row.title_id),
   }));
 }
 
@@ -1176,14 +1353,115 @@ export function listCatalogItems(
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db
     .prepare(
-      `SELECT ci.id
+      `SELECT
+         ci.id, ci.title_id, ci.category, ci.coins_total, ci.status,
+         ci.added_by_user_id, ci.created_at,
+         u.username AS added_by_username
        FROM catalog_items ci
+       JOIN users u ON u.id = ci.added_by_user_id
        ${whereClause}
        ORDER BY ci.coins_total DESC, ci.id DESC`
     )
-    .all(...params) as Array<{ id: number }>;
+    .all(...params) as Array<{
+    id: number;
+    title_id: number;
+    category: TitleCategory;
+    coins_total: number;
+    status: CatalogStatus;
+    added_by_user_id: number;
+    created_at: string;
+    added_by_username: string;
+  }>;
 
-  return rows.map((r) => getCatalogItemById(db, r.id, currentUserId));
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const titlesById = getTitlesMapByIds(
+    db,
+    rows.map((r) => r.title_id)
+  );
+
+  const itemIds = rows.map((r) => r.id);
+  const uniqueTitleIds = Array.from(new Set(rows.map((r) => r.title_id)));
+
+  const myBetByItemId = new Map<number, number>();
+  const lockedAuctionByItemId = new Map<number, number>();
+  const wonItemIds = new Set<number>();
+  const winCountByTitleId = new Map<number, number>();
+
+  const chunkSize = 450;
+  for (let i = 0; i < itemIds.length; i += chunkSize) {
+    const chunk = itemIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+
+    if (currentUserId) {
+      const betRows = db
+        .prepare(
+          `SELECT catalog_item_id, COALESCE(SUM(amount), 0) AS total
+           FROM lot_bets
+           WHERE user_id = ? AND catalog_item_id IN (${placeholders})
+           GROUP BY catalog_item_id`
+        )
+        .all(currentUserId, ...chunk) as Array<{ catalog_item_id: number; total: number }>;
+      for (const b of betRows) {
+        myBetByItemId.set(b.catalog_item_id, Number(b.total ?? 0));
+      }
+    }
+
+    const activeAuctionRows = db
+      .prepare(
+        `SELECT al.catalog_item_id, a.id AS auction_id
+         FROM auction_lots al
+         JOIN auctions a ON a.id = al.auction_id
+         WHERE al.is_active = 1 AND a.status = 'active' AND al.catalog_item_id IN (${placeholders})`
+      )
+      .all(...chunk) as Array<{ catalog_item_id: number; auction_id: number }>;
+    for (const a of activeAuctionRows) {
+      if (!lockedAuctionByItemId.has(a.catalog_item_id)) {
+        lockedAuctionByItemId.set(a.catalog_item_id, a.auction_id);
+      }
+    }
+
+    const wonRows = db
+      .prepare(
+        `SELECT DISTINCT al.catalog_item_id
+         FROM spins s
+         JOIN auction_lots al ON al.id = s.winner_lot_id
+         WHERE al.catalog_item_id IN (${placeholders})`
+      )
+      .all(...chunk) as Array<{ catalog_item_id: number }>;
+    for (const w of wonRows) {
+      wonItemIds.add(w.catalog_item_id);
+    }
+  }
+
+  for (let i = 0; i < uniqueTitleIds.length; i += chunkSize) {
+    const chunk = uniqueTitleIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+    const winRows = db
+      .prepare(
+        `SELECT ci.title_id, COUNT(*) AS cnt
+         FROM spins s
+         JOIN auction_lots al ON al.id = s.winner_lot_id
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         WHERE ci.title_id IN (${placeholders})
+         GROUP BY ci.title_id`
+      )
+      .all(...chunk) as Array<{ title_id: number; cnt: number }>;
+    for (const w of winRows) {
+      winCountByTitleId.set(w.title_id, Number(w.cnt ?? 0));
+    }
+  }
+
+  return rows.map((row) => ({
+    ...row,
+    my_bet_total: myBetByItemId.get(row.id) ?? 0,
+    locked_in_auction_id: lockedAuctionByItemId.get(row.id) ?? null,
+    has_won: wonItemIds.has(row.id),
+    win_count: winCountByTitleId.get(row.title_id) ?? 0,
+    title: titlesById.get(row.title_id) ?? getTitleById(db, row.title_id),
+  }));
 }
 
 export interface CatalogUpdateActor {

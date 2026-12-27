@@ -32,6 +32,7 @@ import {
   assertValidCategory,
   getCatalogItemById,
   getTitleById,
+  getTitlesMapByIds,
   hasTitleWonAuction,
   resolveOrCreateComicVineTitle,
   resolveOrCreateIgdbTitle,
@@ -308,7 +309,8 @@ export function listWatchedUsers(db: AppDatabase): WatchedUserSummaryDTO[] {
 export function listWatchedEntries(
   db: AppDatabase,
   filterUserId?: number,
-  filterStatus?: WatchStatus
+  filterStatus?: WatchStatus,
+  filterTitleId?: number
 ): WatchedEntryDTO[] {
   const conditions: string[] = [];
   const params: unknown[] = [];
@@ -320,6 +322,10 @@ export function listWatchedEntries(
   if (filterStatus !== undefined) {
     conditions.push('w.watch_status = ?');
     params.push(assertValidWatchStatus(filterStatus));
+  }
+  if (filterTitleId !== undefined) {
+    conditions.push('w.title_id = ?');
+    params.push(filterTitleId);
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -716,121 +722,138 @@ export function updateWatchedEntry(
     notes?: unknown;
   }
 ): WatchedEntryDTO {
-  const existing = db
-    .prepare(
-      `SELECT id, added_by_user_id, category, watch_status, watched_season, watched_episode, watched_date, rating, notes
-       FROM watched_entries
-       WHERE id = ?`
-    )
-    .get(entryId) as
-    | {
-        id: number;
-        added_by_user_id: number;
-        category: TitleCategory;
-        watch_status: WatchStatus;
-        watched_season: number;
-        watched_episode: number;
-        watched_date: string;
-        rating: number | null;
-        notes: string | null;
-      }
-    | undefined;
-
-  if (!existing) {
-    throw new AppError(404, 'Запись в списке просмотра не найдена.');
-  }
-  if (actorRole !== 'admin' && existing.added_by_user_id !== actorUserId) {
-    throw new AppError(403, 'Изменять запись может только её автор или администратор.');
-  }
-
-  const nextStatus: WatchStatus =
-    payload.watch_status !== undefined
-      ? assertValidWatchStatus(payload.watch_status)
-      : existing.watch_status;
-
-  const nextCategory: TitleCategory =
-    payload.category !== undefined ? assertValidCategory(payload.category) : existing.category;
-
-  const progressUpdated =
-    payload.watched_season !== undefined || payload.watched_episode !== undefined;
-  const { watchedSeason: nextSeason, watchedEpisode: nextEpisode } = progressUpdated
-    ? parseEpisodeProgress(
-        payload.watched_season ?? existing.watched_season,
-        payload.watched_episode ?? existing.watched_episode,
-        getProgressModeForCategory(nextCategory)
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(
+        `SELECT id, title_id, added_by_user_id, category, watch_status, watched_season, watched_episode, watched_date, rating, notes
+         FROM watched_entries
+         WHERE id = ?`
       )
-    : {
-        watchedSeason: existing.watched_season,
-        watchedEpisode: existing.watched_episode,
-      };
+      .get(entryId) as
+      | {
+          id: number;
+          title_id: number | null;
+          added_by_user_id: number;
+          category: TitleCategory;
+          watch_status: WatchStatus;
+          watched_season: number;
+          watched_episode: number;
+          watched_date: string;
+          rating: number | null;
+          notes: string | null;
+        }
+      | undefined;
 
-  const nextDate: string =
-    payload.watched_date !== undefined
-      ? assertValidWatchedDate(
-          payload.watched_date,
-          nextCategory === 'game'
-            ? 'Дата прохождения'
-            : nextCategory === 'manga' || nextCategory === 'comic'
-              ? 'Дата прочтения'
-              : 'Дата просмотра'
-        )
-      : nextStatus === 'watched' && existing.watch_status !== 'watched'
-        ? new Date().toISOString().slice(0, 10)
-        : existing.watched_date;
-
-  const nextRating: number | null =
-    payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.rating;
-
-  if (nextStatus === 'watched' && nextRating === null) {
-    const isTransitioningToWatched = existing.watch_status !== 'watched';
-    const isClearingExistingRating = existing.rating !== null;
-    const isAuthorSubmittingEmptyRating =
-      existing.rating === null &&
-      payload.rating !== undefined &&
-      actorUserId === existing.added_by_user_id;
-
-    if (isTransitioningToWatched || isClearingExistingRating || isAuthorSubmittingEmptyRating) {
-      throw new AppError(
-        400,
-        nextCategory === 'game'
-          ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
-          : nextCategory === 'manga' || nextCategory === 'comic'
-            ? 'Укажите оценку для прочитанного тайтла (от 0.5 до 5 звёзд).'
-            : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
-      );
+    if (!existing) {
+      throw new AppError(404, 'Запись в списке просмотра не найдена.');
     }
-  }
+    if (actorRole !== 'admin' && existing.added_by_user_id !== actorUserId) {
+      throw new AppError(403, 'Изменять запись может только её автор или администратор.');
+    }
 
-  const nextNotes: string | null =
-    payload.notes !== undefined
-      ? typeof payload.notes === 'string' && payload.notes.trim()
-        ? payload.notes.trim().slice(0, 1000)
-        : null
-      : existing.notes;
+    const nextStatus: WatchStatus =
+      payload.watch_status !== undefined
+        ? assertValidWatchStatus(payload.watch_status)
+        : existing.watch_status;
 
-  db.prepare(
-    `UPDATE watched_entries
-     SET watch_status = ?, category = ?, watched_season = ?, watched_episode = ?,
-         watched_date = ?, rating = ?, notes = ?
-     WHERE id = ?`
-  ).run(nextStatus, nextCategory, nextSeason, nextEpisode, nextDate, nextRating, nextNotes, entryId);
+    const nextCategory: TitleCategory =
+      payload.category !== undefined ? assertValidCategory(payload.category) : existing.category;
 
-  if (nextStatus !== 'watched') {
-    db.prepare('DELETE FROM watched_collection_items WHERE watched_entry_id = ?').run(entryId);
-  }
-
-  const updated = getWatchedRowById(db, entryId)!;
-  const reward =
-    actorUserId === existing.added_by_user_id
-      ? evaluateWatchedReviewReward(
-          db,
-          existing.added_by_user_id,
-          updated.title_id,
-          updated.id,
-          updated.watch_status,
-          updated.notes
+    const progressUpdated =
+      payload.watched_season !== undefined || payload.watched_episode !== undefined;
+    const { watchedSeason: nextSeason, watchedEpisode: nextEpisode } = progressUpdated
+      ? parseEpisodeProgress(
+          payload.watched_season ?? existing.watched_season,
+          payload.watched_episode ?? existing.watched_episode,
+          getProgressModeForCategory(nextCategory)
         )
-      : null;
+      : {
+          watchedSeason: existing.watched_season,
+          watchedEpisode: existing.watched_episode,
+        };
+
+    const nextDate: string =
+      payload.watched_date !== undefined
+        ? assertValidWatchedDate(
+            payload.watched_date,
+            nextCategory === 'game'
+              ? 'Дата прохождения'
+              : nextCategory === 'manga' || nextCategory === 'comic'
+                ? 'Дата прочтения'
+                : 'Дата просмотра'
+          )
+        : nextStatus === 'watched' && existing.watch_status !== 'watched'
+          ? new Date().toISOString().slice(0, 10)
+          : existing.watched_date;
+
+    const nextRating: number | null =
+      payload.rating !== undefined ? parseOptionalRating(payload.rating) : existing.rating;
+
+    if (nextStatus === 'watched' && nextRating === null) {
+      const isTransitioningToWatched = existing.watch_status !== 'watched';
+      const isClearingExistingRating = existing.rating !== null;
+      const isAuthorSubmittingEmptyRating =
+        existing.rating === null &&
+        payload.rating !== undefined &&
+        actorUserId === existing.added_by_user_id;
+
+      if (isTransitioningToWatched || isClearingExistingRating || isAuthorSubmittingEmptyRating) {
+        throw new AppError(
+          400,
+          nextCategory === 'game'
+            ? 'Укажите оценку для пройденной игры (от 0.5 до 5 звёзд).'
+            : nextCategory === 'manga' || nextCategory === 'comic'
+              ? 'Укажите оценку для прочитанного тайтла (от 0.5 до 5 звёзд).'
+              : 'Укажите оценку для просмотренного тайтла (от 0.5 до 5 звёзд).'
+        );
+      }
+    }
+
+    const nextNotes: string | null =
+      payload.notes !== undefined
+        ? typeof payload.notes === 'string' && payload.notes.trim()
+          ? payload.notes.trim().slice(0, 1000)
+          : null
+        : existing.notes;
+
+    db.prepare(
+      `UPDATE watched_entries
+       SET watch_status = ?, category = ?, watched_season = ?, watched_episode = ?,
+           watched_date = ?, rating = ?, notes = ?
+       WHERE id = ?`
+    ).run(nextStatus, nextCategory, nextSeason, nextEpisode, nextDate, nextRating, nextNotes, entryId);
+
+    if (nextStatus !== 'watched') {
+      db.prepare('DELETE FROM watched_collection_items WHERE watched_entry_id = ?').run(entryId);
+    } else if (nextCategory !== existing.category) {
+      const linkedTitle = existing.title_id ? getTitleById(db, existing.title_id) : null;
+      const nextDomain = getMediaDomainForEntry(nextCategory, linkedTitle);
+      db.prepare(
+        `DELETE FROM watched_collection_items
+         WHERE watched_entry_id = ?
+           AND collection_id IN (
+             SELECT id FROM watched_collections WHERE media_domain != ?
+           )`
+      ).run(entryId, nextDomain);
+    }
+
+    const updated = getWatchedRowById(db, entryId)!;
+    const reward =
+      actorUserId === existing.added_by_user_id
+        ? evaluateWatchedReviewReward(
+            db,
+            existing.added_by_user_id,
+            updated.title_id,
+            updated.id,
+            updated.watch_status,
+            updated.notes
+          )
+        : null;
+
+    return { updated, reward };
+  });
+
+  const { updated, reward } = tx.immediate();
   return {
     ...hydrateWatchedRow(db, updated),
     reward,
@@ -918,10 +941,9 @@ export function promoteWatchedEntryToLot(
 
     let catalogItemId: number;
     if (reusableArchivedLot) {
-      db.prepare("UPDATE catalog_items SET category = ?, status = 'active' WHERE id = ?").run(
-        entry.category,
-        reusableArchivedLot.id
-      );
+      db.prepare(
+        "UPDATE catalog_items SET category = ?, status = 'active', added_by_user_id = ? WHERE id = ?"
+      ).run(entry.category, actorUserId, reusableArchivedLot.id);
       catalogItemId = reusableArchivedLot.id;
     } else {
       const info = db
@@ -1381,8 +1403,14 @@ interface CalendarRow {
   created_at: string;
 }
 
-function hydrateCalendarRow(db: AppDatabase, row: CalendarRow): CalendarEventDTO {
-  const linkedTitle = row.title_id ? getTitleById(db, row.title_id) : null;
+function hydrateCalendarRow(
+  db: AppDatabase,
+  row: CalendarRow,
+  titlesById?: Map<number, ReturnType<typeof getTitleById>>
+): CalendarEventDTO {
+  const linkedTitle = row.title_id
+    ? (titlesById?.get(row.title_id) ?? getTitleById(db, row.title_id))
+    : null;
   const calendarScope: CalendarScope = row.calendar_scope === 'auction' ? 'auction' : 'personal';
   const sourceKind: CalendarSourceKind | null =
     row.source_kind === 'winner' || row.source_kind === 'lot' || row.source_kind === 'personal'
@@ -1418,7 +1446,16 @@ export function listCalendarEvents(db: AppDatabase): CalendarEventDTO[] {
     )
     .all() as CalendarRow[];
 
-  return rows.map((row) => hydrateCalendarRow(db, row));
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const titlesById = getTitlesMapByIds(
+    db,
+    rows.map((r) => r.title_id).filter((id): id is number => id !== null)
+  );
+
+  return rows.map((row) => hydrateCalendarRow(db, row, titlesById));
 }
 
 export async function createCalendarEvent(

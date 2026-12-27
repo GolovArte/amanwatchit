@@ -119,7 +119,11 @@ import { EldoriaDialogueOverlay } from './EldoriaDialogueOverlay';
 import { HeroAndCompanionsPanel } from './HeroAndCompanionsPanel';
 import { WalkableBoundsControls, WalkableBoundsOverlay } from './WalkableBoundsEditor';
 import { useStageMovement } from './useStageMovement';
-import { SkirmishArenaOverlay } from './SkirmishArenaOverlay';
+import {
+  SkirmishArenaOverlay,
+  type SkirmishCompletionSummary,
+} from './SkirmishArenaOverlay';
+import { LiveCountdownText } from './LiveCountdownText';
 import { CastleBlackjackOverlay } from './CastleBlackjackOverlay';
 import {
   CastleGamesHubOverlay,
@@ -233,6 +237,17 @@ export function IdleRpgPage() {
   const [skirmishConfig, setSkirmishConfig] = useState<SkirmishConfig | null>(null);
   const lastWonSkirmishQuestIdRef = useRef<string | null>(null);
   const activeSkirmishSessionTokenRef = useRef<{ questId: string; token: string } | null>(null);
+  const pendingSkirmishCompleteRef = useRef<Promise<boolean> | null>(null);
+  const lastSkirmishVictoryRef = useRef<{
+    questId: string;
+    summary: SkirmishCompletionSummary;
+  } | null>(null);
+  const [skirmishCompleteStatus, setSkirmishCompleteStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const [skirmishCompleteError, setSkirmishCompleteError] = useState<string | null>(null);
+  const skirmishCompleteStatusRef = useRef(skirmishCompleteStatus);
+  skirmishCompleteStatusRef.current = skirmishCompleteStatus;
   const startQuestSkirmishRef = useRef<(questId: string, preIssuedToken?: string) => void>(
     () => {}
   );
@@ -576,7 +591,6 @@ export function IdleRpgPage() {
       return true;
     }
   });
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [battleVfxEvents, setBattleVfxEvents] = useState<BattleVfxEvent[]>([]);
   const [floatingCombatTexts, setFloatingCombatTexts] = useState<FloatingCombatText[]>([]);
   const [stageShake, setStageShake] = useState<{
@@ -1602,34 +1616,41 @@ export function IdleRpgPage() {
     },
   });
 
-  // 1-second live clock while hero is sleeping, has timed fatigue buffs, or castle construction is active
-  const hasTimedTimers = Boolean(
-    state?.hero.is_sleeping ||
-      (state?.hero.active_fatigue_buffs?.length ?? 0) > 0 ||
-      state?.castle?.active_build
-  );
-  useEffect(() => {
-    if (!hasTimedTimers) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [hasTimedTimers]);
+  const tickMutationRef = useRef(tickMutation);
+  tickMutationRef.current = tickMutation;
 
-  // Automatically wake hero when local real-time sleep countdown finishes
+  // Automatically wake hero when real-time sleep countdown finishes (no 1Hz root re-renders)
   useEffect(() => {
     const endsAt = state?.hero.sleep_ends_at_ms;
     if (!state?.hero.is_sleeping || !endsAt) {
       wakeTickTriggeredForRef.current = null;
       return;
     }
-    if (nowMs >= endsAt && wakeTickTriggeredForRef.current !== endsAt && !tickMutation.isPending) {
-      wakeTickTriggeredForRef.current = endsAt;
-      tickMutation.mutate();
-    }
-  }, [state?.hero.is_sleeping, state?.hero.sleep_ends_at_ms, nowMs, tickMutation]);
 
-  const tickMutationRef = useRef(tickMutation);
-  tickMutationRef.current = tickMutation;
+    const triggerWakeIfDue = () => {
+      if (
+        Date.now() >= endsAt &&
+        wakeTickTriggeredForRef.current !== endsAt &&
+        !tickMutationRef.current.isPending
+      ) {
+        wakeTickTriggeredForRef.current = endsAt;
+        tickMutationRef.current.mutate();
+      }
+    };
+
+    const delayMs = Math.max(0, endsAt - Date.now()) + 150;
+    const timeoutId = window.setTimeout(triggerWakeIfDue, delayMs);
+    const onVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        triggerWakeIfDue();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [state?.hero.is_sleeping, state?.hero.sleep_ends_at_ms]);
 
   // Live idle heartbeat: progress bar (DOM ref subscription, zero page re-renders) + automatic server tick every 6s while page is visible
   const tickIntervalMs = state?.tick_interval_ms ?? 6000;
@@ -2171,17 +2192,14 @@ export function IdleRpgPage() {
     }: {
       questId: string;
       sessionToken: string;
-      summary: {
-        rounds_cleared: number;
-        enemies_defeated: number;
-        total_damage_dealt: number;
-        turns_played: number;
-        typing_attempts: number;
-      };
+      summary: SkirmishCompletionSummary;
     }) => api.completeIdleRpgQuestSkirmish(questId, sessionToken, summary),
     onSuccess: (next, { questId }) => {
       activeSkirmishSessionTokenRef.current = null;
+      lastSkirmishVictoryRef.current = null;
       lastWonSkirmishQuestIdRef.current = questId;
+      setSkirmishCompleteStatus('saved');
+      setSkirmishCompleteError(null);
       syncState(next);
       const qDef = world.getQuestById(questId);
       const giverName = qDef ? (world.npcMap[qDef.npcId]?.name ?? 'NPC') : 'NPC';
@@ -2193,9 +2211,111 @@ export function IdleRpgPage() {
     },
     onError: (err) => {
       lastWonSkirmishQuestIdRef.current = null;
+      const errMsg =
+        err instanceof ApiError
+          ? err.message
+          : 'Не удалось отправить результат победы на сервер. Повторите попытку.';
+      setSkirmishCompleteStatus('error');
+      setSkirmishCompleteError(errMsg);
       handleError(err);
     },
   });
+
+  const completeQuestSkirmishMutateAsyncRef = useRef(completeQuestSkirmishMutation.mutateAsync);
+  completeQuestSkirmishMutateAsyncRef.current = completeQuestSkirmishMutation.mutateAsync;
+  const useConsumableMutateAsyncRef = useRef(useConsumableMutation.mutateAsync);
+  useConsumableMutateAsyncRef.current = useConsumableMutation.mutateAsync;
+  const skirmishConfigRef = useRef(skirmishConfig);
+  skirmishConfigRef.current = skirmishConfig;
+  const worldRef = useRef(world);
+  worldRef.current = world;
+
+  const submitQuestSkirmishVictory = useCallback(
+    async (questId: string, summary: SkirmishCompletionSummary): Promise<boolean> => {
+      const sessionToken =
+        activeSkirmishSessionTokenRef.current?.questId === questId
+          ? activeSkirmishSessionTokenRef.current.token
+          : '';
+      lastSkirmishVictoryRef.current = { questId, summary };
+      setSkirmishCompleteStatus('saving');
+      setSkirmishCompleteError(null);
+      const promise = completeQuestSkirmishMutateAsyncRef
+        .current({ questId, sessionToken, summary })
+        .then(() => true)
+        .catch(() => false)
+        .finally(() => {
+          if (pendingSkirmishCompleteRef.current === promise) {
+            pendingSkirmishCompleteRef.current = null;
+          }
+        });
+      pendingSkirmishCompleteRef.current = promise;
+      return promise;
+    },
+    []
+  );
+
+  const handleSkirmishConsumeItem = useCallback(
+    async (instanceId: string, targetNpcId?: string | null) => {
+      await useConsumableMutateAsyncRef.current({ instanceId, targetNpcId });
+    },
+    []
+  );
+
+  const handleSkirmishComplete = useCallback(
+    async (outcome: 'victory' | 'defeat', summary: SkirmishCompletionSummary) => {
+      const questId = skirmishConfigRef.current?.tutorialQuestId;
+      if (outcome === 'victory' && questId) {
+        await submitQuestSkirmishVictory(questId, summary);
+      }
+    },
+    [submitQuestSkirmishVictory]
+  );
+
+  const handleRetrySkirmishComplete = useCallback(async () => {
+    const saved = lastSkirmishVictoryRef.current;
+    if (!saved) return;
+    await submitQuestSkirmishVictory(saved.questId, saved.summary);
+  }, [submitQuestSkirmishVictory]);
+
+  const handleSkirmishExit = useCallback(async (options?: { force?: boolean }) => {
+    const force = Boolean(options?.force);
+    if (!force && pendingSkirmishCompleteRef.current) {
+      await pendingSkirmishCompleteRef.current;
+    }
+    if (
+      !force &&
+      skirmishCompleteStatusRef.current === 'error' &&
+      lastSkirmishVictoryRef.current &&
+      activeSkirmishSessionTokenRef.current
+    ) {
+      // Keep overlay open and preserve session token so player can retry without replaying
+      return;
+    }
+    const completedQuestId = lastWonSkirmishQuestIdRef.current;
+    lastWonSkirmishQuestIdRef.current = null;
+    lastSkirmishVictoryRef.current = null;
+    activeSkirmishSessionTokenRef.current = null;
+    setSkirmishCompleteStatus('idle');
+    setSkirmishCompleteError(null);
+    setSkirmishConfig(null);
+    if (completedQuestId) {
+      const qDef = worldRef.current.getQuestById(completedQuestId);
+      if (qDef) {
+        if (
+          qDef.id === 'newyear_gnomes_06_spooky_castle' ||
+          qDef.id === 'newyear_gnomes_07_observatory_finale'
+        ) {
+          setStageDialogueNpcId(null);
+        } else {
+          setSelectedNpcId(qDef.npcId);
+          setStageDialogueNpcId(qDef.npcId);
+        }
+        setStageQuestId(qDef.id);
+        setStageCompletion(null);
+        setLatestOutcome(null);
+      }
+    }
+  }, []);
 
   const currentLocation = useMemo(
     () => (state ? world.getLocationById(state.hero.location_id) : world.locations[0]),
@@ -3092,15 +3212,17 @@ export function IdleRpgPage() {
   );
 
   const castleActiveBuild = castleState.active_build;
-  const castleActiveBuildRemainingMs = castleActiveBuild
-    ? Math.max(0, castleActiveBuild.completes_at_ms - (nowMs + serverTimeOffsetMs))
-    : 0;
-
-  const castleActiveBuildSummary = useMemo(() => {
-    if (!castleActiveBuild) return null;
-    if (castleActiveBuildRemainingMs <= 0) return 'готово';
-    return formatCastleCountdown(castleActiveBuildRemainingMs);
-  }, [castleActiveBuild, castleActiveBuildRemainingMs]);
+  const formatCastleBuildCountdown = useCallback(
+    (ms: number) => (ms <= 0 ? 'готово' : formatCastleCountdown(ms)),
+    []
+  );
+  const castleActiveBuildSummaryNode = castleActiveBuild ? (
+    <LiveCountdownText
+      targetMs={castleActiveBuild.completes_at_ms}
+      offsetMs={serverTimeOffsetMs}
+      formatter={formatCastleBuildCountdown}
+    />
+  ) : null;
 
   // Auto-sync castle construction on the exact moment the server timer finishes
   const castleAutoSyncedEndRef = useRef<number | null>(null);
@@ -4330,6 +4452,10 @@ export function IdleRpgPage() {
     setBoundsEditActive(false);
 
     const waves = buildRandomSkirmishWaves(world.enemies, SKIRMISH_MAX_ROUNDS, 3);
+    pendingSkirmishCompleteRef.current = null;
+    lastSkirmishVictoryRef.current = null;
+    setSkirmishCompleteStatus('idle');
+    setSkirmishCompleteError(null);
     setSkirmishConfig({
       mode: 'sandbox',
       title: `Тестовая стычка · ${DEFAULT_SANDBOX_SKIRMISH_ARENA.name}`,
@@ -4354,6 +4480,10 @@ export function IdleRpgPage() {
 
       const openOverlayWithToken = (token: string) => {
         activeSkirmishSessionTokenRef.current = { questId: quest.id, token };
+        pendingSkirmishCompleteRef.current = null;
+        lastSkirmishVictoryRef.current = null;
+        setSkirmishCompleteStatus('idle');
+        setSkirmishCompleteError(null);
         const arena = getSkirmishArenaById(challenge.arenaId) ?? DEFAULT_SANDBOX_SKIRMISH_ARENA;
         lastWonSkirmishQuestIdRef.current = null;
         stopDialogueAudio();
@@ -4920,10 +5050,6 @@ export function IdleRpgPage() {
   );
   const fatigueSettings = state.fatigue_settings;
   const sleepDurationLabel = formatDurationMinutesShort(fatigueSettings.sleep_duration_minutes);
-  const liveSleepRemainingMs =
-    hero.is_sleeping && hero.sleep_ends_at_ms
-      ? Math.max(0, hero.sleep_ends_at_ms - nowMs)
-      : hero.sleep_remaining_ms;
   const needsRest = hero.fatigue > 0 || hero.hp < hero.max_hp;
   const actionsBlockedByFatigue = hero.is_sleeping || hero.is_exhausted;
 
@@ -5187,17 +5313,27 @@ export function IdleRpgPage() {
                         : 'text-[#FB923C]'
               }
             >
-              {skirmishConfig
-                ? 'Стычка · Пошаговый бой'
-                : hero.is_sleeping
-                  ? `Сон в городе (${formatCountdownRu(liveSleepRemainingMs)})`
-                  : hero.is_exhausted
-                    ? 'Усталость 100% · нужен отдых'
-                    : currentLocation.type === 'peaceful'
-                      ? 'Мирная зона'
-                      : inBattleArena
-                        ? 'Рейд · Автобой'
-                        : 'Опасная зона · Вне боя'}
+              {skirmishConfig ? (
+                'Стычка · Пошаговый бой'
+              ) : hero.is_sleeping ? (
+                <>
+                  Сон в городе (
+                  <LiveCountdownText
+                    targetMs={hero.sleep_ends_at_ms}
+                    fallbackMs={hero.sleep_remaining_ms}
+                    formatter={formatCountdownRu}
+                  />
+                  )
+                </>
+              ) : hero.is_exhausted ? (
+                'Усталость 100% · нужен отдых'
+              ) : currentLocation.type === 'peaceful' ? (
+                'Мирная зона'
+              ) : inBattleArena ? (
+                'Рейд · Автобой'
+              ) : (
+                'Опасная зона · Вне боя'
+              )}
             </span>
             <span aria-hidden="true" className="text-white/20">
               ·
@@ -5213,7 +5349,7 @@ export function IdleRpgPage() {
                 type="button"
                 onClick={() => {
                   if (skirmishConfig) {
-                    setSkirmishConfig(null);
+                    void handleSkirmishExit();
                   } else {
                     handleStartTestSkirmish();
                   }
@@ -5306,9 +5442,11 @@ export function IdleRpgPage() {
             <button
               type="button"
               disabled={isPortalTransitioning}
-              onClick={() => {
+              onClick={async () => {
                 stopDialogueAudio();
-                setSkirmishConfig(null);
+                if (skirmishConfig) {
+                  await handleSkirmishExit();
+                }
                 setCastleGameView(null);
                 startReturnToDenPortal();
               }}
@@ -5329,42 +5467,12 @@ export function IdleRpgPage() {
             inventory={state.inventory}
             allEnemies={world.enemies}
             isAdmin={isAdmin}
-            onConsumeItem={async (instanceId, targetNpcId) => {
-              await useConsumableMutation.mutateAsync({ instanceId, targetNpcId });
-            }}
-            onComplete={(outcome, summary) => {
-              if (outcome === 'victory' && skirmishConfig.tutorialQuestId) {
-                const questId = skirmishConfig.tutorialQuestId;
-                const sessionToken =
-                  activeSkirmishSessionTokenRef.current?.questId === questId
-                    ? activeSkirmishSessionTokenRef.current.token
-                    : '';
-                completeQuestSkirmishMutation.mutate({ questId, sessionToken, summary });
-              }
-            }}
-            onExit={() => {
-              const completedQuestId = lastWonSkirmishQuestIdRef.current;
-              lastWonSkirmishQuestIdRef.current = null;
-              activeSkirmishSessionTokenRef.current = null;
-              setSkirmishConfig(null);
-              if (completedQuestId) {
-                const qDef = world.getQuestById(completedQuestId);
-                if (qDef) {
-                  if (
-                    qDef.id === 'newyear_gnomes_06_spooky_castle' ||
-                    qDef.id === 'newyear_gnomes_07_observatory_finale'
-                  ) {
-                    setStageDialogueNpcId(null);
-                  } else {
-                    setSelectedNpcId(qDef.npcId);
-                    setStageDialogueNpcId(qDef.npcId);
-                  }
-                  setStageQuestId(qDef.id);
-                  setStageCompletion(null);
-                  setLatestOutcome(null);
-                }
-              }
-            }}
+            onConsumeItem={handleSkirmishConsumeItem}
+            onComplete={handleSkirmishComplete}
+            completionStatus={skirmishCompleteStatus}
+            completionError={skirmishCompleteError}
+            onRetryComplete={handleRetrySkirmishComplete}
+            onExit={handleSkirmishExit}
           />
         ) : castleGameView === 'hub' && isInPlayerCastle ? (
           <CastleGamesHubOverlay
@@ -5476,7 +5584,7 @@ export function IdleRpgPage() {
                   type="button"
                   title={
                     isCastleBuilding
-                      ? `Строится комната «${zone.name}» (${castleActiveBuildSummary ?? '…'})`
+                      ? `Строится комната «${zone.name}»`
                       : isCastleLocked
                         ? `Комната «${zone.name}» ещё не построена — откройте «Строительство» у Снежка`
                         : zoneCompanions.length > 0
@@ -5512,9 +5620,9 @@ export function IdleRpgPage() {
                     <MapPin className="w-3 h-3 opacity-80" />
                   )}
                   <span>{zone.name}</span>
-                  {isCastleBuilding && castleActiveBuildSummary && (
+                  {isCastleBuilding && castleActiveBuildSummaryNode && (
                     <span className="text-[10px] font-bold tabular-nums text-[#FBBF24]">
-                      {castleActiveBuildSummary}
+                      {castleActiveBuildSummaryNode}
                     </span>
                   )}
                   {zoneCompanions.length > 0 && (
@@ -5752,13 +5860,17 @@ export function IdleRpgPage() {
                             <Footprints className="w-3 h-3 text-[#FBBF24] animate-pulse shrink-0" />
                           ) : null}
                           <span>
-                            {isCastleBuilding
-                              ? `${zone.name} · ${castleActiveBuildSummary ?? 'Строится'}`
-                              : isCastleLocked
-                                ? `${zone.name} · Построить`
-                                : isApproaching
-                                  ? `${zone.name}…`
-                                  : zone.name}
+                            {isCastleBuilding ? (
+                              <>
+                                {zone.name} · {castleActiveBuildSummaryNode ?? 'Строится'}
+                              </>
+                            ) : isCastleLocked ? (
+                              `${zone.name} · Построить`
+                            ) : isApproaching ? (
+                              `${zone.name}…`
+                            ) : (
+                              zone.name
+                            )}
                           </span>
                           {!isCastleLocked &&
                             (zoneHasTurnIn ? (
@@ -6307,7 +6419,7 @@ export function IdleRpgPage() {
                 isInPlayerCastle ? handleOpenCastleConstruction : undefined
               }
               onOpenCastleInventory={isInPlayerCastle ? handleOpenCastleInventory : undefined}
-              castleActiveBuildSummary={isInPlayerCastle ? castleActiveBuildSummary : null}
+              castleActiveBuildSummary={isInPlayerCastle ? castleActiveBuildSummaryNode : null}
               hiddenForCutscene={
                 Boolean(npcEntrance) || observatoryFlybyOpen || whiteoutAwakeningOpen
               }
@@ -6347,7 +6459,12 @@ export function IdleRpgPage() {
                 <div className="pointer-events-auto px-3.5 py-1 rounded-lg bg-[#0B0B0E]/88 border border-[#818CF8]/45 text-xs text-[#C7D2FE] flex items-center gap-2.5">
                   <Moon className="w-3.5 h-3.5 text-[#818CF8]" />
                   <span className="font-mono tabular-nums">
-                    Спит · усталость {hero.fatigue}/{hero.max_fatigue} · {formatCountdownRu(liveSleepRemainingMs)}
+                    Спит · усталость {hero.fatigue}/{hero.max_fatigue} ·{' '}
+                    <LiveCountdownText
+                      targetMs={hero.sleep_ends_at_ms}
+                      fallbackMs={hero.sleep_remaining_ms}
+                      formatter={formatCountdownRu}
+                    />
                   </span>
                   <button
                     type="button"
@@ -6747,7 +6864,7 @@ export function IdleRpgPage() {
                           : isFoyerDialoguePending
                             ? 'Сначала осмотритесь в прихожей с отрядом'
                             : isCastleBuilding
-                              ? `Строится: ${child.name} (${castleActiveBuildSummary ?? '…'})`
+                              ? `Строится: ${child.name}`
                               : isCastleLocked
                                 ? `Комната «${child.name}» ещё не построена — откройте «Строительство» у Снежка`
                                 : childCompanions.length > 0
@@ -6774,15 +6891,19 @@ export function IdleRpgPage() {
                         <ArrowRight className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
                       )}
                       <span>
-                        {isSewerKeyholeDoorLocked
-                          ? 'Отпереть дверь ключом Вальмонта'
-                          : child.id === 'spooky_castle_observatory'
-                            ? 'Тайный проход · Большая обсерватория'
-                            : isCastleBuilding
-                              ? `${child.name} · ${castleActiveBuildSummary ?? 'Строится'}`
-                              : isCastleLocked
-                                ? `${child.name} · Построить`
-                                : child.name}
+                        {isSewerKeyholeDoorLocked ? (
+                          'Отпереть дверь ключом Вальмонта'
+                        ) : child.id === 'spooky_castle_observatory' ? (
+                          'Тайный проход · Большая обсерватория'
+                        ) : isCastleBuilding ? (
+                          <>
+                            {child.name} · {castleActiveBuildSummaryNode ?? 'Строится'}
+                          </>
+                        ) : isCastleLocked ? (
+                          `${child.name} · Построить`
+                        ) : (
+                          child.name
+                        )}
                       </span>
                       {hasChapter6StoryPulse && (
                         <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#FBBF24] text-[#0B0B0E] text-[10px] font-bold animate-pulse">
@@ -7845,7 +7966,6 @@ export function IdleRpgPage() {
               currentLocationId={currentLocation.id}
               isBusy={isBusy}
               actionsBlockedByFatigue={actionsBlockedByFatigue}
-              nowMs={nowMs}
               onClose={() => closeOverlay('party')}
               onEquipHero={(instanceId) => equipMutation.mutate(instanceId)}
               onUnequipHero={(slot) => unequipMutation.mutate(slot)}
@@ -7903,7 +8023,6 @@ export function IdleRpgPage() {
             liveNpcRuntime={liveNpcRuntime}
             npcTransitShiftMs={npcTransitShiftMs}
             activeTransitPause={activeTransitPause}
-            nowMs={nowMs}
             serverTimeOffsetMs={serverTimeOffsetMs}
             isInPlayerCastle={isInPlayerCastle}
             castleRoomKey={castleRoomKey}

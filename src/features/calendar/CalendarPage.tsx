@@ -484,7 +484,7 @@ export function CalendarPage() {
   });
 
   const siteTitlesQuery = useQuery({
-    queryKey: ['site-titles', 'all'],
+    queryKey: ['site-titles'],
     queryFn: () => api.listSiteTitles(),
   });
 
@@ -1368,9 +1368,9 @@ export function CalendarPage() {
       {/* Main 12-column Calendar + Selected Day Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Month Grid */}
-        <section className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-2xl font-semibold text-[#F5F3EE]">
+        <section className="lg:col-span-7 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-2.5 sm:p-5 space-y-3 sm:space-y-4">
+          <div className="flex items-center justify-between gap-2 px-1 sm:px-0">
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE]">
               {MONTHS_RU[viewMonth]} <span className="font-mono tabular-nums">{viewYear}</span>
             </h2>
             <span className="text-xs text-[#9A968E] font-mono tabular-nums">
@@ -1378,15 +1378,15 @@ export function CalendarPage() {
             </span>
           </div>
 
-          <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-[#9A968E] pb-1 border-b border-white/[0.08]">
+          <div className="grid grid-cols-7 gap-1 text-center text-[11px] sm:text-xs font-medium text-[#9A968E] pb-1 border-b border-white/[0.08]">
             {WEEKDAYS.map((day) => (
-              <div key={day} className="py-1.5">
+              <div key={day} className="py-1 sm:py-1.5">
                 {day}
               </div>
             ))}
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5">
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {cells.map((cell) => {
               const dayItems = eventsByDate.get(cell.iso) ?? [];
               const isToday = cell.iso === todayIso;
@@ -1413,7 +1413,7 @@ export function CalendarPage() {
                   key={cell.iso}
                   type="button"
                   onClick={() => setSelectedDate(cell.iso)}
-                  className={`group relative overflow-hidden min-w-0 min-h-[96px] sm:min-h-[120px] p-1.5 sm:p-2 rounded-lg border text-left flex flex-col justify-between transition-all cursor-pointer ${
+                  className={`group relative overflow-hidden min-w-0 min-h-[58px] sm:min-h-[120px] p-1 sm:p-2 rounded-lg border text-left flex flex-col justify-between transition-all cursor-pointer ${
                     isSelected
                       ? 'border-[#D4A853] ring-1 ring-[#D4A853]/70 bg-[#D4A853]/12'
                       : isToday
@@ -1494,7 +1494,34 @@ export function CalendarPage() {
                     ) : null}
                   </div>
 
-                  {/* Bottom bar: scheduled title names */}
+                  {/* Mobile compact event indicator strip (< 640px) */}
+                  {dayItems.length > 0 && (
+                    <div className="relative z-10 flex sm:hidden items-center gap-1 pt-1 w-full">
+                      {dayItems.slice(0, 3).map((item) => {
+                        const isAutoAuction = item.kind === 'auto_auction';
+                        const isAuctionScheduled =
+                          item.kind === 'manual' && item.event.calendar_scope === 'auction';
+                        const dotColor = isAutoAuction
+                          ? 'bg-[#D4A853]'
+                          : isAuctionScheduled
+                            ? 'bg-[#38BDF8]'
+                            : 'bg-[#F5F3EE]';
+                        return (
+                          <span
+                            key={`dot-${item.key}`}
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 shadow ${dotColor}`}
+                          />
+                        );
+                      })}
+                      {dayItems.length > 3 && (
+                        <span className="text-[9px] font-mono font-semibold text-[#D4A853] leading-none">
+                          +
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bottom bar: scheduled title names (sm+ viewports) */}
                   {singleItem ? (
                     (() => {
                       const isAutoAuction = singleItem.kind === 'auto_auction';
@@ -1511,10 +1538,10 @@ export function CalendarPage() {
                             : 'border-l-2 border-[#D4A853]/70 bg-[#D4A853]/18 text-[#F5F3EE]';
 
                       return (
-                        <div className="relative z-10 w-full min-w-0">
+                        <div className="relative z-10 hidden sm:block w-full min-w-0">
                           <div
                             title={displayTitle}
-                            className={`text-[10px] sm:text-[11px] font-medium leading-[1.2] px-1.5 py-1 rounded-r rounded-l-[2px] backdrop-blur-[2px] line-clamp-2 break-words ${accentClass}`}
+                            className={`text-[11px] font-medium leading-[1.2] px-1.5 py-1 rounded-r rounded-l-[2px] backdrop-blur-[2px] line-clamp-2 break-words ${accentClass}`}
                           >
                             {displayTitle}
                           </div>
@@ -1522,7 +1549,7 @@ export function CalendarPage() {
                       );
                     })()
                   ) : dayItems.length > 1 ? (
-                    <div className="relative z-10 space-y-0.5 w-full min-w-0">
+                    <div className="relative z-10 hidden sm:block space-y-0.5 w-full min-w-0">
                       {dayItems.slice(0, 2).map((item) => {
                         const isAutoAuction = item.kind === 'auto_auction';
                         const isAuctionScheduled =

@@ -224,6 +224,9 @@ export function WorldMapPanel({
     const signals: Record<string, { availableToAccept: number; activeObjective: number }> = {};
     const activeIds = new Set(state.active_quests.map((q) => q.quest_id));
     const doneIds = new Set([...state.completed_quest_ids, ...state.daily_completed_quest_ids]);
+    const npcRuntime = state.npc_runtime;
+    const resolveNpcLocId = (npcId: string): string | null =>
+      npcRuntime?.[npcId]?.location_id ?? world.npcMap[npcId]?.locationId ?? null;
 
     for (const loc of visibleLocations) {
       signals[loc.id] = { availableToAccept: 0, activeObjective: 0 };
@@ -237,8 +240,9 @@ export function WorldMapPanel({
         prereqMet &&
         hero.level >= quest.minLevel
       ) {
-        if (signals[quest.locationId]) {
-          signals[quest.locationId].availableToAccept += 1;
+        const giverLocId = (quest.npcId ? resolveNpcLocId(quest.npcId) : null) ?? quest.locationId;
+        if (signals[giverLocId]) {
+          signals[giverLocId].availableToAccept += 1;
         }
       }
     }
@@ -264,9 +268,9 @@ export function WorldMapPanel({
         def.requiredTalkNpcId &&
         !(active.talked_npc_ids ?? []).includes(def.requiredTalkNpcId)
       ) {
-        const talkNpc = world.npcMap[def.requiredTalkNpcId];
-        if (talkNpc && signals[talkNpc.locationId]) {
-          signals[talkNpc.locationId].activeObjective += 1;
+        const talkLocId = resolveNpcLocId(def.requiredTalkNpcId);
+        if (talkLocId && signals[talkLocId]) {
+          signals[talkLocId].activeObjective += 1;
         }
       }
       const stage = def.stages[active.stage_id];
@@ -274,9 +278,9 @@ export function WorldMapPanel({
         signals[stage.requiredLocationId].activeObjective += 1;
       }
       if (stage?.requiredNpcId) {
-        const stageNpc = world.npcMap[stage.requiredNpcId];
-        if (stageNpc && signals[stageNpc.locationId]) {
-          signals[stageNpc.locationId].activeObjective += 1;
+        const stageLocId = resolveNpcLocId(stage.requiredNpcId);
+        if (stageLocId && signals[stageLocId]) {
+          signals[stageLocId].activeObjective += 1;
         }
       }
     }
@@ -286,6 +290,7 @@ export function WorldMapPanel({
     state.active_quests,
     state.completed_quest_ids,
     state.daily_completed_quest_ids,
+    state.npc_runtime,
     visibleLocations,
     world.npcMap,
     world.questMap,
@@ -300,6 +305,19 @@ export function WorldMapPanel({
     return counts;
   }, [visibleLocations]);
 
+  const npcsByLocationId = useMemo(() => {
+    const byLoc: Record<string, typeof world.npcs> = {};
+    const npcRuntime = state.npc_runtime;
+    for (const npc of world.npcs) {
+      const resolvedLocId = npcRuntime?.[npc.id]?.location_id ?? npc.locationId;
+      if (!byLoc[resolvedLocId]) {
+        byLoc[resolvedLocId] = [];
+      }
+      byLoc[resolvedLocId].push(npc);
+    }
+    return byLoc;
+  }, [state.npc_runtime, world.npcs]);
+
   const isSelectedHere = inspectedLoc ? inspectedLoc.id === hero.location_id : false;
   const isSelectedLocked = inspectedLoc ? hero.level < inspectedLoc.minLevel : false;
   const selectedKindMeta = inspectedLoc ? RPG_LOCATION_KIND_META[inspectedLoc.locationKind] : null;
@@ -308,11 +326,7 @@ export function WorldMapPanel({
         .map((id) => world.enemyMap[id])
         .filter((e): e is NonNullable<typeof e> => Boolean(e))
     : [];
-  const selectedNpcs = inspectedLoc
-    ? inspectedLoc.npcIds
-        .map((id) => world.npcMap[id])
-        .filter((n): n is NonNullable<typeof n> => Boolean(n))
-    : [];
+  const selectedNpcs = inspectedLoc ? (npcsByLocationId[inspectedLoc.id] ?? []) : [];
   const selectedQuestSignal = inspectedLoc ? questSignalsByLoc[inspectedLoc.id] : undefined;
   const dockCardOnLeft = (inspectedLoc?.mapPosition.x ?? 0) >= 52;
 

@@ -40,6 +40,7 @@ async function setupUserAndAdmin(app: ReturnType<typeof createApiApp>) {
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'den_owner', password: 'OwnerPassword123!' })
     .expect(201);
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const userId = (userReg.body.id ?? userReg.body.user?.id) as number;
   expect(typeof userId).toBe('number');
@@ -269,6 +270,7 @@ describe('Берлога (Den) и настройка коллекционных 
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'den_visitor', password: 'VisitorPassword123!' })
       .expect(201);
+    await visitorAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     await adminAgent
       .post('/api/v1/admin/grant-coins')
@@ -345,6 +347,7 @@ describe('Берлога (Den) и настройка коллекционных 
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'den_class_visitor', password: 'VisitorPassword123!' })
       .expect(201);
+    await visitorAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     await userAgent
       .post('/api/v1/idle-rpg/character')

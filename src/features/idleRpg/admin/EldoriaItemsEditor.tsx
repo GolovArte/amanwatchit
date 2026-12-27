@@ -9,6 +9,7 @@ import {
   type EquipmentSlot,
   type EquipmentTemplate,
   type IdleRpgEntityType,
+  type IdleRpgWorldRegistryDTO,
   type RpgConsumableTemplate,
   type RpgRarity,
   type RpgStatKey,
@@ -30,8 +31,14 @@ import {
 interface EldoriaItemsEditorProps {
   world: EldoriaWorldView;
   isSaving: boolean;
-  onSaveEntity: (type: IdleRpgEntityType, payload: unknown) => Promise<void>;
-  onDeleteOrResetEntity: (type: IdleRpgEntityType, entityId: string) => Promise<void>;
+  onSaveEntity: (
+    type: IdleRpgEntityType,
+    payload: unknown
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
+  onDeleteOrResetEntity: (
+    type: IdleRpgEntityType,
+    entityId: string
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
 }
 
 const STAT_KEYS: readonly RpgStatKey[] = [
@@ -185,33 +192,43 @@ export function EldoriaItemsEditor({
 
   const handleSaveEquip = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveEntity('equipment', equipDraft);
+    const updatedWorld = await onSaveEntity('equipment', equipDraft);
+    if (!updatedWorld) return;
     setSelectedEquipId(equipDraft.id);
     setIsNewEquip(false);
   };
 
   const handleDeleteEquip = async () => {
-    await onDeleteOrResetEntity('equipment', equipDraft.id);
+    const updatedWorld = await onDeleteOrResetEntity('equipment', equipDraft.id);
+    if (!updatedWorld) return;
     if (equipOrigin === 'custom') {
-      const next = world.equipment.find((x) => x.id !== equipDraft.id);
+      const next = updatedWorld.equipment.find((x) => x.id !== equipDraft.id);
       if (next) selectEquip(next);
       else startNewEquip();
+    } else {
+      const resetEquip = updatedWorld.equipment.find((x) => x.id === equipDraft.id);
+      if (resetEquip) selectEquip(resetEquip);
     }
   };
 
   const handleSaveCons = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveEntity('consumable', consDraft);
+    const updatedWorld = await onSaveEntity('consumable', consDraft);
+    if (!updatedWorld) return;
     setSelectedConsId(consDraft.id);
     setIsNewCons(false);
   };
 
   const handleDeleteCons = async () => {
-    await onDeleteOrResetEntity('consumable', consDraft.id);
+    const updatedWorld = await onDeleteOrResetEntity('consumable', consDraft.id);
+    if (!updatedWorld) return;
     if (consOrigin === 'custom') {
-      const next = world.consumables.find((x) => x.id !== consDraft.id);
+      const next = updatedWorld.consumables.find((x) => x.id !== consDraft.id);
       if (next) selectCons(next);
       else startNewCons();
+    } else {
+      const resetCons = updatedWorld.consumables.find((x) => x.id === consDraft.id);
+      if (resetCons) selectCons(resetCons);
     }
   };
 

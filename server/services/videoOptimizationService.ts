@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import sharp from 'sharp';
+import sharp, { type Metadata } from 'sharp';
 import { AppError } from '../core/errors.ts';
 import {
   MAX_ANIMATED_IMAGE_FRAMES,
@@ -16,9 +16,14 @@ export const NEWS_GIF_MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MiB max uploaded
 export const NEWS_MP4_MAX_OUTPUT_BYTES = 5 * 1024 * 1024; // 5 MiB max stored MP4 size
 export const NEWS_MP4_MAX_DIMENSION = 1280;
 export const NEWS_MP4_MAX_DURATION_SEC = 30;
+export const NEWS_MP4_MAX_INPUT_DURATION_SEC = 180; // Reject excessively long clips before decoding
+export const NEWS_MP4_MAX_INPUT_STREAMS = 10;
+export const NEWS_MP4_MAX_INPUT_FRAMES = 6000;
+export const NEWS_MP4_MAX_FPS = 30;
 export const NEWS_MP4_FFMPEG_TIMEOUT_MS = 30_000;
+export const NEWS_MP4_FFPROBE_TIMEOUT_MS = 5_000;
 export const NEWS_MP4_CONTENT_TYPE = 'video/mp4';
-export const MAX_VIDEO_QUEUE_DEPTH = 10;
+export const MAX_VIDEO_QUEUE_DEPTH = 5;
 
 export type NewsAnimatedSourceType = 'image/gif' | 'image/webp' | 'video/mp4';
 
@@ -121,6 +126,71 @@ export function isGifBuffer(buffer: Buffer): boolean {
   );
 }
 
+interface AnimatedImageProbeResult {
+  pages: number;
+  frameWidth: number;
+  frameHeight: number;
+  needsFpsCap: boolean;
+}
+
+async function probeAnimatedImageMetadata(
+  buffer: Buffer,
+  label: string
+): Promise<AnimatedImageProbeResult> {
+  let meta: Metadata;
+  try {
+    meta = await sharp(buffer, {
+      animated: true,
+      limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
+      failOn: 'none',
+    }).metadata();
+  } catch {
+    throw new AppError(
+      400,
+      `Не удалось прочитать ${label}. Возможно, файл повреждён или превышает допустимое разрешение.`
+    );
+  }
+
+  const pages = meta.pages ?? 1;
+  if (pages > MAX_ANIMATED_IMAGE_FRAMES) {
+    throw new AppError(
+      400,
+      `Анимация содержит слишком много кадров (максимум ${MAX_ANIMATED_IMAGE_FRAMES}).`
+    );
+  }
+
+  const frameWidth = meta.width ?? 0;
+  const frameHeight =
+    pages > 1
+      ? (meta.pageHeight ?? (meta.height && pages > 0 ? Math.round(meta.height / pages) : 0))
+      : (meta.height ?? 0);
+
+  if (frameWidth <= 0 || frameHeight <= 0 || frameWidth * frameHeight > MAX_IMAGE_INPUT_PIXELS) {
+    throw new AppError(
+      400,
+      `${label} имеет недопустимое разрешение (превышен лимит пикселей).`
+    );
+  }
+
+  // GIF/WebP delays are in milliseconds. Any frame faster than ~33ms (>30fps) needs FPS capping
+  // so Safari/iOS H.264 Level 4.0 never rejects 60–100fps loops.
+  const delays = Array.isArray(meta.delay) ? meta.delay : [];
+  const validDelays = delays.filter((d) => Number.isFinite(d) && d > 0);
+  const minDelayMs = validDelays.length > 0 ? Math.min(...validDelays) : 0;
+  const needsFpsCap = minDelayMs > 0 && minDelayMs < Math.floor(1000 / NEWS_MP4_MAX_FPS);
+
+  return { pages, frameWidth, frameHeight, needsFpsCap };
+}
+
+/**
+ * Checks whether a GIF buffer has more than 1 frame (static 1-frame GIFs stay on the WebP image pipeline).
+ */
+export async function isAnimatedGifBuffer(buffer: Buffer): Promise<boolean> {
+  if (!isGifBuffer(buffer)) return false;
+  const probe = await probeAnimatedImageMetadata(buffer, 'GIF');
+  return probe.pages > 1;
+}
+
 /**
  * Checks whether a WebP buffer is multi-frame animated (so animated WebP GIFs can also be converted to MP4).
  */
@@ -147,7 +217,8 @@ export async function isAnimatedWebpBuffer(buffer: Buffer): Promise<boolean> {
 
 /**
  * Detects whether an uploaded buffer should be routed through the silent looping MP4 pipeline
- * (GIF animations or direct MP4 clips).
+ * (multi-frame GIF animations, animated WebP, or direct MP4 clips).
+ * Single-frame static GIFs return null so they go through WebP optimization preserving transparency.
  */
 export async function detectNewsAnimatedSourceType(
   buffer: Buffer
@@ -156,12 +227,119 @@ export async function detectNewsAnimatedSourceType(
     return 'video/mp4';
   }
   if (isGifBuffer(buffer)) {
-    return 'image/gif';
+    return (await isAnimatedGifBuffer(buffer)) ? 'image/gif' : null;
   }
   if (await isAnimatedWebpBuffer(buffer)) {
     return 'image/webp';
   }
   return null;
+}
+
+function parseFrameRate(raw: unknown): number | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (trimmed.includes('/')) {
+    const [numStr, denStr] = trimmed.split('/');
+    const num = Number(numStr);
+    const den = Number(denStr);
+    if (!Number.isFinite(num) || !Number.isFinite(den) || den <= 0 || num <= 0) return null;
+    return num / den;
+  }
+  const val = Number(trimmed);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+interface Mp4ProbeResult {
+  needsFpsCap: boolean;
+}
+
+async function probeMp4InputFile(inputPath: string): Promise<Mp4ProbeResult> {
+  let stdout: string;
+  try {
+    const res = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_format',
+        '-show_streams',
+        '-of',
+        'json',
+        inputPath,
+      ],
+      {
+        timeout: NEWS_MP4_FFPROBE_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+      }
+    );
+    stdout = res.stdout;
+  } catch {
+    throw new AppError(400, 'Не удалось проверить метаданные MP4. Файл повреждён или некорректен.');
+  }
+
+  let parsed: {
+    streams?: Array<{
+      codec_type?: string;
+      width?: number;
+      height?: number;
+      nb_frames?: string;
+      duration?: string;
+      avg_frame_rate?: string;
+      r_frame_rate?: string;
+    }>;
+    format?: {
+      duration?: string;
+      nb_streams?: number;
+    };
+  };
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new AppError(400, 'Не удалось разобрать метаданные MP4-файла.');
+  }
+
+  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+  if (streams.length === 0 || streams.length > NEWS_MP4_MAX_INPUT_STREAMS) {
+    throw new AppError(400, 'MP4 содержит недопустимое количество потоков.');
+  }
+
+  const videoStream = streams.find((s) => s.codec_type === 'video');
+  if (!videoStream) {
+    throw new AppError(400, 'MP4 не содержит видеопотока.');
+  }
+
+  const width = Number(videoStream.width ?? 0);
+  const height = Number(videoStream.height ?? 0);
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    width * height > MAX_IMAGE_INPUT_PIXELS
+  ) {
+    throw new AppError(400, 'Разрешение MP4 превышает допустимый предел.');
+  }
+
+  const durationRaw = videoStream.duration ?? parsed.format?.duration;
+  const durationSec = durationRaw !== undefined ? Number(durationRaw) : NaN;
+  if (Number.isFinite(durationSec) && durationSec > NEWS_MP4_MAX_INPUT_DURATION_SEC) {
+    throw new AppError(
+      400,
+      `Видео слишком длинное (максимум ${NEWS_MP4_MAX_INPUT_DURATION_SEC} сек. для загрузки).`
+    );
+  }
+
+  const nbFrames = videoStream.nb_frames !== undefined ? Number(videoStream.nb_frames) : NaN;
+  if (Number.isFinite(nbFrames) && nbFrames > NEWS_MP4_MAX_INPUT_FRAMES) {
+    throw new AppError(400, 'Видео содержит слишком много кадров.');
+  }
+
+  const avgFps = parseFrameRate(videoStream.avg_frame_rate);
+  const rFps = parseFrameRate(videoStream.r_frame_rate);
+  const detectedFps = avgFps ?? rFps;
+  const needsFpsCap = detectedFps === null || detectedFps > NEWS_MP4_MAX_FPS;
+
+  return { needsFpsCap };
 }
 
 async function runFfmpegCommand(args: string[]): Promise<void> {
@@ -194,9 +372,24 @@ function buildMp4TranscodeArgs(
   inputPath: string,
   outputPath: string,
   maxDim: number,
-  crf: number
+  crf: number,
+  options?: { capFps?: boolean; compositeDarkBg?: boolean }
 ): string[] {
-  const vf = `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease:flags=lanczos,scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)'`;
+  const filters: string[] = [];
+  if (options?.capFps) {
+    filters.push(`fps=${NEWS_MP4_MAX_FPS}`);
+  }
+  filters.push(
+    `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease:flags=lanczos`
+  );
+  filters.push(`scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)'`);
+
+  let vf = filters.join(',');
+  if (options?.compositeDarkBg) {
+    // Composite transparent GIF/WebP frames over the dark card surface (#141418) before yuv420p encoding
+    vf = `${vf},format=rgba,split[fg][bg];[bg]drawbox=color=#141418:t=fill,format=rgb24[bg2];[bg2][fg]overlay=shortest=1:format=auto`;
+  }
+
   return [
     '-hide_banner',
     '-loglevel',
@@ -257,21 +450,14 @@ export async function optimizeNewsAnimationToMp4(
     const outputPath = path.join(tmpDir, 'out.mp4');
 
     try {
-      // Animated WebP is converted to a temporary GIF via sharp first because older ffmpeg builds
-      // have incomplete animated WebP demuxing support.
+      let transcodeSourcePath = inputPath;
+      let capFps = false;
+      const compositeDarkBg = sourceType === 'image/gif' || sourceType === 'image/webp';
+
+      // Validate dimensions, frames, duration & FPS BEFORE invoking ffmpeg decoding
       if (sourceType === 'image/webp') {
-        const meta = await sharp(rawBuffer, {
-          animated: true,
-          limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
-          failOn: 'none',
-        }).metadata();
-        const pages = meta.pages ?? 1;
-        if (pages > MAX_ANIMATED_IMAGE_FRAMES) {
-          throw new AppError(
-            400,
-            `Анимация содержит слишком много кадров (максимум ${MAX_ANIMATED_IMAGE_FRAMES}).`
-          );
-        }
+        const probe = await probeAnimatedImageMetadata(rawBuffer, 'анимированный WebP');
+        capFps = probe.needsFpsCap;
         const gifInputPath = path.join(tmpDir, 'in.gif');
         const gifBuf = await sharp(rawBuffer, {
           animated: true,
@@ -281,15 +467,23 @@ export async function optimizeNewsAnimationToMp4(
           .gif()
           .toBuffer();
         fs.writeFileSync(gifInputPath, gifBuf);
-        await runFfmpegCommand(
-          buildMp4TranscodeArgs(gifInputPath, outputPath, NEWS_MP4_MAX_DIMENSION, 24)
-        );
+        transcodeSourcePath = gifInputPath;
+      } else if (sourceType === 'image/gif') {
+        const probe = await probeAnimatedImageMetadata(rawBuffer, 'GIF');
+        capFps = probe.needsFpsCap;
+        fs.writeFileSync(inputPath, rawBuffer);
       } else {
         fs.writeFileSync(inputPath, rawBuffer);
-        await runFfmpegCommand(
-          buildMp4TranscodeArgs(inputPath, outputPath, NEWS_MP4_MAX_DIMENSION, 24)
-        );
+        const mp4Probe = await probeMp4InputFile(inputPath);
+        capFps = mp4Probe.needsFpsCap;
       }
+
+      await runFfmpegCommand(
+        buildMp4TranscodeArgs(transcodeSourcePath, outputPath, NEWS_MP4_MAX_DIMENSION, 24, {
+          capFps,
+          compositeDarkBg,
+        })
+      );
 
       if (!fs.existsSync(outputPath)) {
         throw new AppError(400, 'Не удалось сконвертировать GIF в MP4.');
@@ -299,8 +493,12 @@ export async function optimizeNewsAnimationToMp4(
 
       // If output exceeds 5 MiB, re-encode once with tighter CRF & max 960px to fit storage budget
       if (outBuf.length > NEWS_MP4_MAX_OUTPUT_BYTES) {
-        const compactSource = sourceType === 'image/webp' ? path.join(tmpDir, 'in.gif') : inputPath;
-        await runFfmpegCommand(buildMp4TranscodeArgs(compactSource, outputPath, 960, 29));
+        await runFfmpegCommand(
+          buildMp4TranscodeArgs(transcodeSourcePath, outputPath, 960, 29, {
+            capFps,
+            compositeDarkBg,
+          })
+        );
         outBuf = fs.readFileSync(outputPath);
       }
 

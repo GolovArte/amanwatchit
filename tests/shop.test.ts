@@ -43,6 +43,7 @@ async function setupUserAndAdmin(app: ReturnType<typeof createApiApp>) {
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'shop_buyer', password: 'BuyerPassword123!' })
     .expect(201);
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const userId = (userReg.body.id ?? userReg.body.user?.id) as number;
   expect(typeof userId).toBe('number');
@@ -599,6 +600,7 @@ describe('Магазин и инвентарь пользователей', () =
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'passive_bob', password: 'BobPassword123!' })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
 
     const adminMe = await adminAgent.get('/api/v1/me').expect(200);
@@ -738,6 +740,7 @@ describe('Магазин и инвентарь пользователей', () =
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'shop_bob', password: 'BobPassword123!' })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
 
     // Add a second tradable item directly so Alice and Bob can do a real mutual swap
@@ -1104,6 +1107,7 @@ describe('Магазин и инвентарь пользователей', () =
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'stock_bob', password: 'BobPassword123!' })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
 
     const charlieAgent = request.agent(app);
@@ -1112,6 +1116,7 @@ describe('Магазин и инвентарь пользователей', () =
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'stock_charlie', password: 'CharliePassword123!' })
       .expect(201);
+    await charlieAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const charlieId = (charlieReg.body.id ?? charlieReg.body.user?.id) as number;
 
     for (const uid of [aliceId, bobId, charlieId]) {
@@ -1244,6 +1249,7 @@ describe('Магазин и инвентарь пользователей', () =
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'craft_bob', password: 'BobPassword123!' })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
 
     await adminAgent
@@ -1456,4 +1462,232 @@ describe('Магазин и инвентарь пользователей', () =
       .expect(200);
     expect(adminRecipesAfterDelete.body).toHaveLength(0);
   });
+
+  it('сохраняет картины на стене Берлоги при обмене и крафте с тем же item_id (#24)', async () => {
+    db = createDatabase(':memory:');
+    runMigrations(db);
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'den_trade_bob', password: 'BobPassword123!' })
+      .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: aliceId, amount: 500 })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: bobId, amount: 500 })
+      .expect(201);
+
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        id: 'wall_frame_same_item',
+        name: 'Рамка-перевёртыш',
+        category: 'collectible',
+        price: 10,
+        tradable: true,
+        wall_mountable: true,
+      })
+      .expect(201);
+
+    // Alice buys 2 copies, Bob buys 1 copy
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'wall_frame_same_item', quantity: 2 })
+      .expect(201);
+    await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'wall_frame_same_item', quantity: 1 })
+      .expect(201);
+
+    // Alice hangs 1 copy with custom coordinates and frame
+    const hung = await aliceAgent
+      .post('/api/v1/den/wall')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        item_id: 'wall_frame_same_item',
+        x_percent: 33.5,
+        y_percent: 42.25,
+        width_percent: 29,
+        frame_style: 'wood',
+      })
+      .expect(201);
+    const placementId = hung.body.placements[0].id as number;
+
+    // Trade: Alice gives 2 copies of wall_frame_same_item, Bob gives 1 copy of wall_frame_same_item back
+    const tradeRes = await aliceAgent
+      .post('/api/v1/shop/trades')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        recipient_user_id: bobId,
+        offered_item_id: 'wall_frame_same_item',
+        offered_quantity: 2,
+        requested_item_id: 'wall_frame_same_item',
+        requested_quantity: 1,
+      })
+      .expect(201);
+
+    await bobAgent
+      .post(`/api/v1/shop/trades/${tradeRes.body.id}/accept`)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(200);
+
+    // Alice still owns 1 copy -> her mounted painting must remain intact with same id/frame/coords!
+    const denAfterTrade = await aliceAgent.get('/api/v1/den').expect(200);
+    expect(denAfterTrade.body.placements).toHaveLength(1);
+    expect(denAfterTrade.body.placements[0]).toMatchObject({
+      id: placementId,
+      item_id: 'wall_frame_same_item',
+      x_percent: 33.5,
+      y_percent: 42.25,
+      width_percent: 29,
+      frame_style: 'wood',
+    });
+
+    // Now test self-referential craft: 2 copies -> 1 copy of the same wall_frame_same_item
+    await aliceAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'wall_frame_same_item', quantity: 1 })
+      .expect(201);
+
+    const recipeRes = await adminAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: 'wall_frame_same_item',
+        result_quantity: 1,
+        ingredients: [{ item_id: 'wall_frame_same_item', quantity: 2 }],
+      })
+      .expect(201);
+
+    await aliceAgent
+      .post('/api/v1/shop/craft')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ recipe_id: recipeRes.body.id })
+      .expect(200);
+
+    // Alice still owns 1 copy after crafting 2 -> 1, so her painting must STILL remain intact
+    const denAfterCraft = await aliceAgent.get('/api/v1/den').expect(200);
+    expect(denAfterCraft.body.placements).toHaveLength(1);
+    expect(denAfterCraft.body.placements[0]).toMatchObject({
+      id: placementId,
+      frame_style: 'wood',
+      x_percent: 33.5,
+      y_percent: 42.25,
+    });
+  });
+
+  it('учитывает lockedOutgoingCoins в списке товаров магазина (#27) и защищает рецепты при смене категории (#28)', async () => {
+    db = createDatabase(':memory:');
+    runMigrations(db);
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent: aliceAgent, userId: aliceId } = await setupUserAndAdmin(app);
+    const bobAgent = request.agent(app);
+    const bobReg = await bobAgent
+      .post('/api/v1/auth/register')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ username: 'lock_bob', password: 'BobPassword123!' })
+      .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
+    const bobId = (bobReg.body.id ?? bobReg.body.user?.id) as number;
+
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: aliceId, amount: 25 })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/admin/grant-coins')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ user_id: bobId, amount: 20 })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        id: 'trade_target_token',
+        name: 'Жетон обмена',
+        category: 'collectible',
+        price: 5,
+        tradable: true,
+      })
+      .expect(201);
+    await bobAgent
+      .post('/api/v1/shop/purchase')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ item_id: 'trade_target_token', quantity: 1 })
+      .expect(201);
+
+    // Read Alice's actual balance (welcome bonus + grant) and lock all but 5 coins
+    const aliceBalanceRow = db
+      .prepare('SELECT coins_balance FROM users WHERE id = ?')
+      .get(aliceId) as { coins_balance: number };
+    const coinsToLock = aliceBalanceRow.coins_balance - 5;
+
+    await aliceAgent
+      .post('/api/v1/shop/trades')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        recipient_user_id: bobId,
+        offered_coins: coinsToLock,
+        requested_item_id: 'trade_target_token',
+        requested_quantity: 1,
+      })
+      .expect(201);
+
+    // Pepega costs 10 coins -> with only 5 free coins, can_purchase must be false
+    const itemsRes = await aliceAgent.get('/api/v1/shop/items').expect(200);
+    const pepega = (itemsRes.body as Array<{ id: string; can_purchase: boolean }>).find(
+      (i) => i.id === 'pepega'
+    );
+    expect(pepega?.can_purchase).toBe(false);
+
+    // #28: create collectible used in active craft recipe -> changing category must be blocked with 409
+    await adminAgent
+      .post('/api/v1/admin/shop/items')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        id: 'craft_ing_guard',
+        name: 'Кристалл для крафта',
+        category: 'collectible',
+        price: 5,
+      })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/admin/shop/craft-recipes')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({
+        result_item_id: 'pepega',
+        result_quantity: 1,
+        ingredients: [{ item_id: 'craft_ing_guard', quantity: 2 }],
+      })
+      .expect(201);
+
+    await adminAgent
+      .patch('/api/v1/admin/shop/items/craft_ing_guard')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ category: 'boost' })
+      .expect(409);
+  });
 });
+

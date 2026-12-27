@@ -4,6 +4,7 @@ import { Gamepad2, RefreshCw, Save, ShieldAlert, Trash2, Trophy, UserX } from 'l
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import type { MiniGameConfigDTO } from '../../types';
+import { formatUtcDateTime } from '../../utils/dateFormat';
 
 interface MiniGameDraft {
   enabled: boolean;
@@ -241,7 +242,7 @@ function MiniGameRewardCard({
         {config.updated_by_username && config.updated_at && (
           <p>
             Изм.: {config.updated_by_username} ·{' '}
-            {new Date(`${config.updated_at}Z`).toLocaleString('ru-RU')}
+            {formatUtcDateTime(config.updated_at)}
           </p>
         )}
       </div>
@@ -554,7 +555,7 @@ export function AdminMiniGamesPanel() {
                               +{run.coins_awarded} Е
                             </td>
                             <td className="px-3 py-1.5 text-[#9A968E] whitespace-nowrap">
-                              {new Date(`${run.created_at}Z`).toLocaleString('ru-RU')}
+                              {formatUtcDateTime(run.created_at)}
                             </td>
                             <td className="px-3 py-1.5 text-right whitespace-nowrap">
                               {pendingDeleteRunId === run.id ? (
@@ -668,7 +669,7 @@ export function AdminMiniGamesPanel() {
                   {securityEvents.map((ev) => (
                     <tr key={ev.id} className="hover:bg-white/[0.02]">
                       <td className="px-3 py-1.5 text-[#9A968E] whitespace-nowrap">
-                        {new Date(`${ev.created_at}Z`).toLocaleString('ru-RU')}
+                        {formatUtcDateTime(ev.created_at)}
                       </td>
                       <td className="px-3 py-1.5 text-[#F5F3EE] font-medium whitespace-nowrap">
                         {ev.username}{' '}

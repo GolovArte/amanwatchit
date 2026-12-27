@@ -9,6 +9,7 @@ import {
   findMatchingMarbleRun,
   pushMarblesAfterInsertion,
   shouldPauseChainAfterPop,
+  spawnNextEntranceMarble,
   type ChainMarble,
 } from '../src/features/minigames/games/ZumaGame.tsx';
 
@@ -130,5 +131,37 @@ describe('Zuma chain physics & match detection', () => {
     // Clearing the entire chain or popping during intro rush must not pause
     expect(shouldPauseChainAfterPop(0, 0, true)).toBe(false);
     expect(shouldPauseChainAfterPop(0, 4, false)).toBe(false);
+  });
+
+  it('spawns strictly one marble at s=0 after tail-pop pause instead of a batch mid-spiral', () => {
+    // Remaining front chain sits far down the spiral at s=320 after tail segment was popped
+    const marbles = [makeMarble(10, 0, 320), makeMarble(11, 1, 320 + MARBLE_DIAMETER)];
+    let nextUid = 12;
+
+    // While chainPauseTimer > 0, nothing spawns
+    const spawnedPaused = spawnNextEntranceMarble(marbles, 15, 0.5, (s) => makeMarble(nextUid++, 2, s));
+    expect(spawnedPaused).toBe(false);
+    expect(marbles).toHaveLength(2);
+
+    // Once chainPauseTimer reaches 0, strictly ONE marble spawns at entrance s=0 (preserving gap)
+    const spawnedAfterPause = spawnNextEntranceMarble(marbles, 15, 0, (s) => makeMarble(nextUid++, 2, s));
+    expect(spawnedAfterPause).toBe(true);
+    expect(marbles).toHaveLength(3);
+    expect(marbles[0].s).toBe(0);
+    expect(marbles[1].s).toBe(320);
+
+    // Calling again on the next frame before rear marble clears MARBLE_DIAMETER does not spawn
+    marbles[0].s = 12;
+    const spawnedTooEarly = spawnNextEntranceMarble(marbles, 14, 0, (s) => makeMarble(nextUid++, 3, s));
+    expect(spawnedTooEarly).toBe(false);
+    expect(marbles).toHaveLength(3);
+
+    // Once rear marble advances slightly past MARBLE_DIAMETER, next marble spawns seamlessly behind it
+    marbles[0].s = MARBLE_DIAMETER + 2;
+    const spawnedContiguous = spawnNextEntranceMarble(marbles, 14, 0, (s) => makeMarble(nextUid++, 3, s));
+    expect(spawnedContiguous).toBe(true);
+    expect(marbles).toHaveLength(4);
+    expect(marbles[0].s).toBe(2);
+    expect(marbles[1].s - marbles[0].s).toBe(MARBLE_DIAMETER);
   });
 });

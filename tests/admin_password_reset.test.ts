@@ -31,6 +31,7 @@ describe('Сброс пароля пользователя администра�
         .post('/api/v1/auth/register')
         .send({ username: 'pw_alice', password: 'oldPassword123', accepted_terms: true })
         .expect(201);
+      await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
       const aliceId = userRes.body.id as number;
 
       // Auth protection

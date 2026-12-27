@@ -6,6 +6,7 @@ import { createApiApp } from '../server/app.ts';
 import { createDatabase, type AppDatabase } from '../server/db/database.ts';
 import { optimizeRasterImageToWebp } from '../server/services/imageOptimizationService.ts';
 import {
+  cleanupOrphanMediaBlobs,
   getImageStorageStats,
   startImageOptimizationJob,
   waitForImageOptimizationJob,
@@ -90,6 +91,7 @@ async function setupAdminAndUser(app: ReturnType<typeof createApiApp>) {
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'img_user', password: 'UserPassword123!' })
     .expect(201);
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const adminId = (adminReg.body.id ?? adminReg.body.user?.id) as number;
   const userId = (userReg.body.id ?? userReg.body.user?.id) as number;
@@ -214,9 +216,10 @@ describe('Автоконвертация изображений в WebP и ми�
     expect(beforeRes.body.pending_images).toBe(3);
     expect(beforeRes.body.optimized_images).toBe(0);
 
-    // Запускаем оптимизацию через сервис (без задержки в тесте)
+    // Запускаем оптимизацию через сервис с явным forceVacuum (без задержки в тесте)
     const started = startImageOptimizationJob(db, {
       trigger: 'manual',
+      forceVacuum: true,
       delayMsBetweenImages: 0,
     });
     expect(started.started).toBe(true);
@@ -253,5 +256,79 @@ describe('Автоконвертация изображений в WebP и ми�
     const secondRun = await waitForImageOptimizationJob(db);
     expect(secondRun.total_candidates).toBe(0);
     expect(secondRun.converted_count).toBe(0);
+  }, 15_000);
+
+  it('удаляет EXIF/ориентацию из уже-WebP (#36), не запускает VACUUM на старте (#37), чистит осиротевшие BLOB (#40) и сохраняет медиа при удалении автора (#42)', async () => {
+    // #36: small WebP with EXIF must be re-encoded and stripped even if re-encoded size >= raw size
+    const webpWithExif = await sharp({
+      create: { width: 64, height: 64, channels: 3, background: { r: 100, g: 120, b: 140 } },
+    })
+      .webp({ quality: 20 })
+      .withExif({ IFD0: { Make: 'SecretCamera', Model: 'GPS-Tracker' } })
+      .toBuffer();
+
+    const beforeMeta = await sharp(webpWithExif).metadata();
+    expect(beforeMeta.exif).toBeDefined();
+
+    const cleaned = await optimizeRasterImageToWebp(webpWithExif);
+    expect(cleaned.converted).toBe(true);
+    const afterMeta = await sharp(cleaned.data).metadata();
+    expect(afterMeta.exif).toBeUndefined();
+
+    // #37 + #40 + #42
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { userId } = await setupAdminAndUser(app);
+
+    const samplePng = await makeLargeNoisyPng(400, 300);
+    const oldOrphanId = crypto.randomBytes(16).toString('hex');
+    const referencedId = crypto.randomBytes(16).toString('hex');
+
+    db.prepare(
+      `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at)
+       VALUES (?, ?, 'image/png', ?, ?, 0, datetime('now', '-48 hours'))`
+    ).run(oldOrphanId, userId, samplePng, samplePng.length);
+
+    db.prepare(
+      `INSERT INTO news_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at)
+       VALUES (?, ?, 'image/png', ?, ?, 0, datetime('now', '-48 hours'))`
+    ).run(referencedId, userId, samplePng, samplePng.length);
+
+    db.prepare(
+      `INSERT INTO news_posts (author_id, title, body, image_urls_json)
+       VALUES (?, 'Keep media', 'Body', ?)`
+    ).run(userId, JSON.stringify([`/api/v1/news/images/${referencedId}`]));
+
+    // #37: startup trigger must NOT run synchronous VACUUM
+    startImageOptimizationJob(db, {
+      trigger: 'startup',
+      delayMsBetweenImages: 0,
+    });
+    const startupResult = await waitForImageOptimizationJob(db);
+    expect(startupResult.vacuum_ran).toBe(false);
+
+    // #40: orphan older than 24h was cleaned up, while referenced blob stayed
+    expect(
+      db.prepare('SELECT id FROM news_images WHERE id = ?').get(oldOrphanId)
+    ).toBeUndefined();
+    expect(
+      db.prepare('SELECT id FROM news_images WHERE id = ?').get(referencedId)
+    ).toBeDefined();
+
+    // Manual call to cleanupOrphanMediaBlobs is idempotent and keeps referenced blobs
+    const secondGc = cleanupOrphanMediaBlobs(db, { gracePeriodHours: 24 });
+    expect(secondGc.news_deleted).toBe(0);
+
+    // #42: deleting uploader user sets uploaded_by_user_id = NULL without deleting shared image
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    const survivingImage = db
+      .prepare('SELECT id, uploaded_by_user_id FROM news_images WHERE id = ?')
+      .get(referencedId) as { id: string; uploaded_by_user_id: number | null } | undefined;
+    expect(survivingImage).toBeDefined();
+    expect(survivingImage?.uploaded_by_user_id).toBeNull();
   });
 });
+

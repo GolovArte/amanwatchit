@@ -118,6 +118,10 @@ interface DragState {
   offsetYPercent: number;
   xPercent: number;
   yPercent: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
   hasMoved: boolean;
 }
 
@@ -204,6 +208,7 @@ export function DenPage() {
   const [selectedPlacementId, setSelectedPlacementId] = useState<number | null>(null);
   const [previewPlacement, setPreviewPlacement] = useState<DenWallPlacementDTO | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [draftPosById, setDraftPosById] = useState<Record<number, { x: number; y: number }>>({});
   const [draftWidthById, setDraftWidthById] = useState<Record<number, number>>({});
   const [addingItemId, setAddingItemId] = useState<string | null>(null);
   const [wallSize, setWallSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -352,6 +357,8 @@ export function DenPage() {
     setIsEditingWall(false);
     setSelectedPlacementId(null);
     setDragState(null);
+    setDraftPosById({});
+    setDraftWidthById({});
     setPreviewPlacement(null);
   };
 
@@ -437,12 +444,6 @@ export function DenPage() {
     }) => api.updateDenWallPlacement(placementId, updates),
     onSuccess: (nextState, variables) => {
       queryClient.setQueryData(['den-state'], nextState);
-      setDraftWidthById((prev) => {
-        if (!(variables.placementId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[variables.placementId];
-        return copy;
-      });
       setPreviewPlacement((prev) => {
         if (!prev || prev.id !== variables.placementId) return prev;
         return nextState.placements.find((p) => p.id === variables.placementId) ?? prev;
@@ -459,6 +460,24 @@ export function DenPage() {
     onError: (err) => {
       queryClient.invalidateQueries({ queryKey: ['den-state'] });
       notify(err instanceof ApiError ? err.detail : 'Не удалось обновить картину.', 'error');
+    },
+    onSettled: (_data, _err, variables) => {
+      if (variables.updates.width_percent !== undefined) {
+        setDraftWidthById((prev) => {
+          if (!(variables.placementId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[variables.placementId];
+          return copy;
+        });
+      }
+      if (variables.updates.x_percent !== undefined || variables.updates.y_percent !== undefined) {
+        setDraftPosById((prev) => {
+          if (!(variables.placementId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[variables.placementId];
+          return copy;
+        });
+      }
     },
   });
 
@@ -649,7 +668,10 @@ export function DenPage() {
 
   const handlePlacementPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
-    placement: DenWallPlacementDTO
+    placement: DenWallPlacementDTO,
+    renderedX: number,
+    renderedY: number,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number }
   ) => {
     if (!isEditingWall) {
       return;
@@ -669,16 +691,30 @@ export function DenPage() {
     const pointerXPercent = ((e.clientX - rect.left) / rect.width) * 100;
     const pointerYPercent = ((e.clientY - rect.top) / rect.height) * 100;
 
+    const clampedMinX = Math.max(MIN_X_PERCENT, bounds.minX);
+    const clampedMaxX = Math.min(MAX_X_PERCENT, bounds.maxX);
+    const effectiveMinX = Math.min(clampedMinX, clampedMaxX);
+    const effectiveMaxX = Math.max(clampedMinX, clampedMaxX);
+
+    const clampedMinY = Math.max(minYPercent, bounds.minY);
+    const clampedMaxY = Math.min(maxYPercent, bounds.maxY);
+    const effectiveMinY = Math.min(clampedMinY, clampedMaxY);
+    const effectiveMaxY = Math.max(clampedMinY, clampedMaxY);
+
     setSelectedPlacementId(placement.id);
     e.currentTarget.setPointerCapture(e.pointerId);
 
     setDragState({
       placementId: placement.id,
       pointerId: e.pointerId,
-      offsetXPercent: placement.x_percent - pointerXPercent,
-      offsetYPercent: placement.y_percent - pointerYPercent,
-      xPercent: placement.x_percent,
-      yPercent: placement.y_percent,
+      offsetXPercent: renderedX - pointerXPercent,
+      offsetYPercent: renderedY - pointerYPercent,
+      xPercent: renderedX,
+      yPercent: renderedY,
+      minX: effectiveMinX,
+      maxX: effectiveMaxX,
+      minY: effectiveMinY,
+      maxY: effectiveMaxY,
       hasMoved: false,
     });
   };
@@ -694,8 +730,8 @@ export function DenPage() {
     const pointerXPercent = ((e.clientX - rect.left) / rect.width) * 100;
     const pointerYPercent = ((e.clientY - rect.top) / rect.height) * 100;
 
-    const nextX = roundTwo(clamp(pointerXPercent + dragState.offsetXPercent, MIN_X_PERCENT, MAX_X_PERCENT));
-    const nextY = roundTwo(clamp(pointerYPercent + dragState.offsetYPercent, minYPercent, maxYPercent));
+    const nextX = roundTwo(clamp(pointerXPercent + dragState.offsetXPercent, dragState.minX, dragState.maxX));
+    const nextY = roundTwo(clamp(pointerYPercent + dragState.offsetYPercent, dragState.minY, dragState.maxY));
 
     const moved =
       dragState.hasMoved ||
@@ -725,6 +761,10 @@ export function DenPage() {
     setDragState(null);
 
     if (finished.hasMoved) {
+      setDraftPosById((prev) => ({
+        ...prev,
+        [finished.placementId]: { x: finished.xPercent, y: finished.yPercent },
+      }));
       updateMutation.mutate({
         placementId: finished.placementId,
         updates: {
@@ -742,6 +782,20 @@ export function DenPage() {
       placementId,
       updates: { width_percent: clamped },
     });
+  };
+
+  const commitDraftWidthIfDirty = (placement: DenWallPlacementDTO, rawValue: number) => {
+    if (!(placement.id in draftWidthById)) return;
+    const clamped = roundTwo(clamp(rawValue, MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT));
+    if (Math.abs(clamped - placement.width_percent) < 0.01) {
+      setDraftWidthById((prev) => {
+        const copy = { ...prev };
+        delete copy[placement.id];
+        return copy;
+      });
+      return;
+    }
+    commitWidth(placement.id, clamped);
   };
 
   const selectedWidth = selectedPlacement
@@ -1004,8 +1058,9 @@ export function DenPage() {
             {placements.map((placement) => {
               const isDraggingThis = dragState?.placementId === placement.id;
               const isSelected = isEditingWall && selectedPlacementId === placement.id;
-              const posX = isDraggingThis ? dragState.xPercent : placement.x_percent;
-              const posY = isDraggingThis ? dragState.yPercent : placement.y_percent;
+              const draftPos = draftPosById[placement.id];
+              const posX = isDraggingThis ? dragState.xPercent : (draftPos?.x ?? placement.x_percent);
+              const posY = isDraggingThis ? dragState.yPercent : (draftPos?.y ?? placement.y_percent);
               const widthPct = draftWidthById[placement.id] ?? placement.width_percent;
 
               const effectiveIconUrl = placement.custom_image_url ?? placement.icon_url;
@@ -1019,6 +1074,12 @@ export function DenPage() {
               let fittedWidthCss: string = `${widthPct}%`;
               let renderedX = posX;
               let renderedY = posY;
+              let dragBounds = {
+                minX: MIN_X_PERCENT,
+                maxX: MAX_X_PERCENT,
+                minY: minYPercent,
+                maxY: maxYPercent,
+              };
 
               if (wallSize.width > 0 && wallSize.height > 0 && ratio && ratio > 0) {
                 const DEFAULT_WIDTH_PCT = 22;
@@ -1093,6 +1154,7 @@ export function DenPage() {
                 }
                 renderedX = clamp(posX, minX, maxX);
                 renderedY = clamp(posY, minY, maxY);
+                dragBounds = { minX, maxX, minY, maxY };
               }
 
               return (
@@ -1101,7 +1163,9 @@ export function DenPage() {
                   role="button"
                   tabIndex={0}
                   aria-label={`${placement.item_name}${isEditingWall ? ' — перетащите для перемещения' : ' — открыть просмотр'}`}
-                  onPointerDown={(e) => handlePlacementPointerDown(e, placement)}
+                  onPointerDown={(e) =>
+                    handlePlacementPointerDown(e, placement, renderedX, renderedY, dragBounds)
+                  }
                   onPointerMove={handlePlacementPointerMove}
                   onPointerUp={handlePlacementPointerUp}
                   onPointerCancel={handlePlacementPointerUp}
@@ -1338,6 +1402,12 @@ export function DenPage() {
                         }}
                         onPointerUp={(e) => {
                           commitWidth(selectedPlacement.id, Number(e.currentTarget.value));
+                        }}
+                        onPointerCancel={(e) => {
+                          commitDraftWidthIfDirty(selectedPlacement, Number(e.currentTarget.value));
+                        }}
+                        onBlur={(e) => {
+                          commitDraftWidthIfDirty(selectedPlacement, Number(e.currentTarget.value));
                         }}
                         onKeyUp={(e) => {
                           commitWidth(selectedPlacement.id, Number(e.currentTarget.value));

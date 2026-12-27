@@ -123,6 +123,12 @@ export function CatalogPage() {
     queryFn: api.getLuckyBetStats,
   });
 
+  const selectedDetailItem = useMemo(
+    () => (catalogQuery.data ?? []).find((item) => item.id === selectedDetailItemId) ?? null,
+    [catalogQuery.data, selectedDetailItemId]
+  );
+  const selectedDetailTitleId = selectedDetailItem?.title.id ?? null;
+
   const myWatchedQuery = useQuery({
     queryKey: ['watched', user?.id, 'watched'],
     queryFn: () => api.listWatched(user!.id, 'watched'),
@@ -130,9 +136,9 @@ export function CatalogPage() {
   });
 
   const allWatchedReviewsQuery = useQuery({
-    queryKey: ['watched', 'all', 'watched'],
-    queryFn: () => api.listWatched(undefined, 'watched'),
-    enabled: Boolean(user && selectedDetailItemId !== null),
+    queryKey: ['watched', 'title', selectedDetailTitleId, 'watched'],
+    queryFn: () => api.listWatched(undefined, 'watched', selectedDetailTitleId!),
+    enabled: Boolean(user && selectedDetailTitleId !== null),
   });
 
   const itemBetsQuery = useQuery({
@@ -298,11 +304,6 @@ export function CatalogPage() {
 
     return { grouped, totalFiltered: filtered.length, totalAll: raw.length };
   }, [catalogQuery.data, searchText, sortBy]);
-
-  const selectedDetailItem = useMemo(
-    () => (catalogQuery.data ?? []).find((item) => item.id === selectedDetailItemId) ?? null,
-    [catalogQuery.data, selectedDetailItemId]
-  );
 
   const existingWatchedEntryForDetail = useMemo(() => {
     if (!selectedDetailItem) return null;
@@ -1089,9 +1090,39 @@ export function CatalogPage() {
                                 ? String(scoreOutOfFive)
                                 : scoreOutOfFive.toFixed(1)
                               : null;
-                          const dateStr = review.watched_date
-                            ? new Date(review.watched_date).toLocaleDateString('ru-RU')
-                            : null;
+                          const dateStr = (() => {
+                            const raw = review.watched_date?.trim();
+                            if (!raw) return null;
+                            if (/^\d{4}-\d{2}$/.test(raw)) {
+                              const [yearStr, monthStr] = raw.split('-');
+                              const monthIdx = Number(monthStr) - 1;
+                              const monthsRu = [
+                                'январь',
+                                'февраль',
+                                'март',
+                                'апрель',
+                                'май',
+                                'июнь',
+                                'июль',
+                                'август',
+                                'сентябрь',
+                                'октябрь',
+                                'ноябрь',
+                                'декабрь',
+                              ];
+                              return monthIdx >= 0 && monthIdx < 12
+                                ? `${monthsRu[monthIdx]} ${yearStr}`
+                                : `${monthStr}.${yearStr}`;
+                            }
+                            if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+                              const [yearStr, monthStr, dayStr] = raw.split('-');
+                              return `${dayStr}.${monthStr}.${yearStr}`;
+                            }
+                            const parsed = new Date(raw);
+                            return Number.isNaN(parsed.getTime())
+                              ? raw
+                              : parsed.toLocaleDateString('ru-RU');
+                          })();
                           return (
                             <div
                               key={review.id}

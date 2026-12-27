@@ -138,11 +138,19 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
 
+function assertImageContentType(response: Response): void {
+  const ct = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!ct.startsWith('image/')) {
+    throw new Error(`Ожидалось изображение, получен тип: ${ct || 'unknown'}`);
+  }
+}
+
 export async function downloadSingleAsset(entry: AssetDownloadEntry): Promise<void> {
   const response = await fetch(entry.url);
   if (!response.ok) {
     throw new Error(`Не удалось загрузить файл (${response.status})`);
   }
+  assertImageContentType(response);
   const blob = await response.blob();
   const filename = entry.filename ?? extractAssetFilename(entry.url, entry.label);
   triggerBlobDownload(blob, filename);
@@ -184,6 +192,7 @@ export async function downloadAssetsZip(options: {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
+      assertImageContentType(response);
       const buffer = await response.arrayBuffer();
       files.push({ name: item.filename, data: new Uint8Array(buffer) });
       manifestFiles.push({ label: item.label, filename: item.filename, url: item.url, status: 'ok' });

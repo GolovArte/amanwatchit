@@ -22,12 +22,14 @@ async function setupUsersAndShopItem() {
     .post('/api/v1/auth/register')
     .send({ username: 'alice_n', password: 'password123', accepted_terms: true })
     .expect(201);
+  await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const bobAgent = request.agent(app);
   await bobAgent
     .post('/api/v1/auth/register')
     .send({ username: 'bob_n', password: 'password123', accepted_terms: true })
     .expect(201);
+  await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const aliceRow = db
     .prepare('SELECT id FROM users WHERE username = ?')
@@ -224,6 +226,7 @@ describe('Система уведомлений сайта (обмены и но
         .post('/api/v1/auth/register')
         .send({ username: 'sse_bob', password: 'password123', accepted_terms: true })
         .expect(201);
+      await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
       const rawSetCookie = bobReg.headers['set-cookie'] as string | string[] | undefined;
       const firstCookie = Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie;
       const bobCookie = firstCookie?.split(';')[0] ?? '';

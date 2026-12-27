@@ -28,6 +28,7 @@ import {
 import {
   assertValidCategory,
   getTitleById,
+  getTitlesMapByIds,
   hasCatalogItemWonAuction,
 } from './titleCatalogService.ts';
 import { getLockedOutgoingCoins } from './shopService.ts';
@@ -190,42 +191,32 @@ interface AuctionInitialStatsAndHistory {
   eliminationHistory: EliminationHistoryEntryDTO[];
 }
 
-/**
- * Computes start-of-auction aggregate stats (sum of initial effective weights and participant count)
- * plus ordered round-by-round elimination history for any auction — works retroactively for
- * already-completed auctions in SQLite as well as newly finished ones.
- */
-function getAuctionInitialStatsAndHistory(
-  db: AppDatabase,
-  auctionId: number,
-  auctionType: AuctionType
-): AuctionInitialStatsAndHistory {
-  const lotRows = db
-    .prepare(
-      `SELECT
-         al.id AS lot_id,
-         al.coins_total,
-         al.admin_bonus_weight,
-         al.elimination_order,
-         al.eliminated_at,
-         ci.category,
-         t.name AS title_name
-       FROM auction_lots al
-       JOIN catalog_items ci ON ci.id = al.catalog_item_id
-       JOIN titles t ON t.id = ci.title_id
-       WHERE al.auction_id = ? AND al.is_active = 1
-       ORDER BY al.id ASC`
-    )
-    .all(auctionId) as Array<{
-    lot_id: number;
-    coins_total: number;
-    admin_bonus_weight: number;
-    elimination_order: number | null;
-    eliminated_at: string | null;
-    category: TitleCategory;
-    title_name: string;
-  }>;
+interface BatchAuctionLotStatRow {
+  auction_id: number;
+  lot_id: number;
+  coins_total: number;
+  admin_bonus_weight: number;
+  elimination_order: number | null;
+  eliminated_at: string | null;
+  category: TitleCategory;
+  title_name: string;
+}
 
+interface BatchAuctionRoundStatRow {
+  auction_id: number;
+  id: number;
+  round_number: number;
+  eliminated_lot_id: number | null;
+  remaining_lots_count: number;
+  result_payload: string;
+  created_at: string;
+}
+
+function buildAuctionInitialStatsAndHistoryFromRows(
+  auctionType: AuctionType,
+  lotRows: BatchAuctionLotStatRow[],
+  roundRows: BatchAuctionRoundStatRow[]
+): AuctionInitialStatsAndHistory {
   const initialTotalWeight = lotRows.reduce(
     (sum, lot) => sum + computeLotEffectiveWeight(lot.coins_total, lot.admin_bonus_weight),
     0
@@ -254,23 +245,6 @@ function getAuctionInitialStatsAndHistory(
       eliminationHistory: [],
     };
   }
-
-  const roundRows = db
-    .prepare(
-      `SELECT
-         id, round_number, eliminated_lot_id, remaining_lots_count, result_payload, created_at
-       FROM auction_spin_rounds
-       WHERE auction_id = ?
-       ORDER BY round_number ASC`
-    )
-    .all(auctionId) as Array<{
-    id: number;
-    round_number: number;
-    eliminated_lot_id: number | null;
-    remaining_lots_count: number;
-    result_payload: string;
-    created_at: string;
-  }>;
 
   const eliminationHistory: EliminationHistoryEntryDTO[] = [];
 
@@ -340,13 +314,124 @@ function getAuctionInitialStatsAndHistory(
   };
 }
 
-function mapSpinRow(db: AppDatabase, row: SpinRow): SpinResultDTO {
+function getAuctionInitialStatsAndHistoryBatch(
+  db: AppDatabase,
+  auctions: Array<{ id: number; auctionType: AuctionType }>
+): Map<number, AuctionInitialStatsAndHistory> {
+  const result = new Map<number, AuctionInitialStatsAndHistory>();
+  if (auctions.length === 0) {
+    return result;
+  }
+
+  const typeByAuctionId = new Map<number, AuctionType>();
+  for (const a of auctions) {
+    typeByAuctionId.set(a.id, a.auctionType);
+  }
+  const uniqueIds = Array.from(typeByAuctionId.keys());
+  const eliminationIds = uniqueIds.filter((id) => typeByAuctionId.get(id) === 'elimination');
+
+  const lotRowsByAuctionId = new Map<number, BatchAuctionLotStatRow[]>();
+  const roundRowsByAuctionId = new Map<number, BatchAuctionRoundStatRow[]>();
+
+  const chunkSize = 450;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT
+           al.auction_id,
+           al.id AS lot_id,
+           al.coins_total,
+           al.admin_bonus_weight,
+           al.elimination_order,
+           al.eliminated_at,
+           ci.category,
+           t.name AS title_name
+         FROM auction_lots al
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         JOIN titles t ON t.id = ci.title_id
+         WHERE al.auction_id IN (${placeholders}) AND al.is_active = 1
+         ORDER BY al.auction_id ASC, al.id ASC`
+      )
+      .all(...chunk) as BatchAuctionLotStatRow[];
+    for (const row of rows) {
+      let list = lotRowsByAuctionId.get(row.auction_id);
+      if (!list) {
+        list = [];
+        lotRowsByAuctionId.set(row.auction_id, list);
+      }
+      list.push(row);
+    }
+  }
+
+  for (let i = 0; i < eliminationIds.length; i += chunkSize) {
+    const chunk = eliminationIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT
+           auction_id, id, round_number, eliminated_lot_id, remaining_lots_count, result_payload, created_at
+         FROM auction_spin_rounds
+         WHERE auction_id IN (${placeholders})
+         ORDER BY auction_id ASC, round_number ASC`
+      )
+      .all(...chunk) as BatchAuctionRoundStatRow[];
+    for (const row of rows) {
+      let list = roundRowsByAuctionId.get(row.auction_id);
+      if (!list) {
+        list = [];
+        roundRowsByAuctionId.set(row.auction_id, list);
+      }
+      list.push(row);
+    }
+  }
+
+  for (const id of uniqueIds) {
+    result.set(
+      id,
+      buildAuctionInitialStatsAndHistoryFromRows(
+        typeByAuctionId.get(id) ?? 'classic',
+        lotRowsByAuctionId.get(id) ?? [],
+        roundRowsByAuctionId.get(id) ?? []
+      )
+    );
+  }
+
+  return result;
+}
+
+/**
+ * Computes start-of-auction aggregate stats (sum of initial effective weights and participant count)
+ * plus ordered round-by-round elimination history for any auction — works retroactively for
+ * already-completed auctions in SQLite as well as newly finished ones.
+ */
+function getAuctionInitialStatsAndHistory(
+  db: AppDatabase,
+  auctionId: number,
+  auctionType: AuctionType
+): AuctionInitialStatsAndHistory {
+  return (
+    getAuctionInitialStatsAndHistoryBatch(db, [{ id: auctionId, auctionType }]).get(auctionId) ?? {
+      initialTotalWeight: 0,
+      initialLotsCount: 0,
+      roundsCount: 1,
+      eliminationHistory: [],
+    }
+  );
+}
+
+function mapSpinRow(
+  db: AppDatabase,
+  row: SpinRow,
+  precomputedStats?: AuctionInitialStatsAndHistory
+): SpinResultDTO {
   const payload = JSON.parse(row.result_payload) as SpinResultDTO['result_payload'];
   const auctionType: AuctionType = normalizeAuctionType(
     row.auction_type ?? payload.auction_type,
     'classic'
   );
-  const stats = getAuctionInitialStatsAndHistory(db, row.auction_id, auctionType);
+  const stats = precomputedStats ?? getAuctionInitialStatsAndHistory(db, row.auction_id, auctionType);
   const initialTotalWeight =
     stats.initialTotalWeight > 0
       ? stats.initialTotalWeight
@@ -476,7 +561,70 @@ export function listAuctions(db: AppDatabase): AuctionDTO[] {
     )
     .all() as AuctionRow[];
 
-  return rows.map((row) => hydrateAuction(db, row, false));
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const auctionIds = rows.map((r) => r.id);
+  const lotRowsByAuctionId = new Map<number, AuctionLotRow[]>();
+  const spinRowByAuctionId = new Map<number, SpinRow>();
+
+  const chunkSize = 450;
+  for (let i = 0; i < auctionIds.length; i += chunkSize) {
+    const chunk = auctionIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+
+    const batchLots = db
+      .prepare(
+        `SELECT
+           al.id, al.auction_id, al.catalog_item_id, al.coins_total AS lot_coins_total,
+           al.admin_bonus_weight, al.elimination_order, al.eliminated_at, al.is_active, al.created_at,
+           ci.title_id, ci.category, ci.coins_total AS catalog_coins_total
+         FROM auction_lots al
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         WHERE al.auction_id IN (${placeholders}) AND al.is_active = 1
+         ORDER BY al.auction_id ASC, al.id ASC`
+      )
+      .all(...chunk) as AuctionLotRow[];
+    for (const lot of batchLots) {
+      let list = lotRowsByAuctionId.get(lot.auction_id);
+      if (!list) {
+        list = [];
+        lotRowsByAuctionId.set(lot.auction_id, list);
+      }
+      list.push(lot);
+    }
+
+    const batchSpins = db
+      .prepare(
+        `SELECT
+           s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
+         FROM spins s
+         JOIN auctions a ON a.id = s.auction_id
+         JOIN users u ON u.id = s.created_by_admin_id
+         WHERE s.auction_id IN (${placeholders})`
+      )
+      .all(...chunk) as SpinRow[];
+    for (const spin of batchSpins) {
+      spinRowByAuctionId.set(spin.auction_id, spin);
+    }
+  }
+
+  const spinStatsMap = getAuctionInitialStatsAndHistoryBatch(
+    db,
+    Array.from(spinRowByAuctionId.values()).map((s) => ({
+      id: s.auction_id,
+      auctionType: normalizeAuctionType(s.auction_type, 'classic'),
+    }))
+  );
+
+  return rows.map((row) =>
+    hydrateAuction(db, row, false, {
+      lotRows: lotRowsByAuctionId.get(row.id) ?? [],
+      spinRow: spinRowByAuctionId.get(row.id) ?? null,
+      spinStats: spinStatsMap.get(row.id),
+    })
+  );
 }
 
 export function getAuctionById(db: AppDatabase, auctionId: number): AuctionDTO {
@@ -499,23 +647,34 @@ export function getAuctionById(db: AppDatabase, auctionId: number): AuctionDTO {
   return hydrateAuction(db, row, true);
 }
 
-function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean): AuctionDTO {
+function hydrateAuction(
+  db: AppDatabase,
+  row: AuctionRow,
+  includeLots: boolean,
+  preloaded?: {
+    lotRows?: AuctionLotRow[];
+    spinRow?: SpinRow | null;
+    spinStats?: AuctionInitialStatsAndHistory;
+  }
+): AuctionDTO {
   const auctionType = normalizeAuctionType(row.auction_type);
   const engine = getAuctionModeEngine(auctionType);
   const explicitCategories = parseCategories(row.categories);
 
-  const lotRows = db
-    .prepare(
-      `SELECT
-         al.id, al.auction_id, al.catalog_item_id, al.coins_total AS lot_coins_total,
-         al.admin_bonus_weight, al.elimination_order, al.eliminated_at, al.is_active, al.created_at,
-         ci.title_id, ci.category, ci.coins_total AS catalog_coins_total
-       FROM auction_lots al
-       JOIN catalog_items ci ON ci.id = al.catalog_item_id
-       WHERE al.auction_id = ? AND al.is_active = 1
-       ORDER BY al.id ASC`
-    )
-    .all(row.id) as AuctionLotRow[];
+  const lotRows =
+    preloaded?.lotRows ??
+    (db
+      .prepare(
+        `SELECT
+           al.id, al.auction_id, al.catalog_item_id, al.coins_total AS lot_coins_total,
+           al.admin_bonus_weight, al.elimination_order, al.eliminated_at, al.is_active, al.created_at,
+           ci.title_id, ci.category, ci.coins_total AS catalog_coins_total
+         FROM auction_lots al
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         WHERE al.auction_id = ? AND al.is_active = 1
+         ORDER BY al.id ASC`
+      )
+      .all(row.id) as AuctionLotRow[]);
 
   const categories: TitleCategory[] =
     explicitCategories.length > 0
@@ -525,7 +684,14 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
         : [...ALL_AUCTION_CATEGORIES];
 
   const includedCatalogIds = new Set(lotRows.map((l) => l.catalog_item_id));
-  const mandatoryInfo = getMandatoryMinimumAnalysis(db, explicitCategories, includedCatalogIds);
+  const mandatoryInfo =
+    row.status === 'completed'
+      ? {
+          minCoinsThreshold: 0,
+          mandatoryCatalogItemIds: [] as number[],
+          missingMandatoryIds: [] as number[],
+        }
+      : getMandatoryMinimumAnalysis(db, explicitCategories, includedCatalogIds);
   const mandatorySet = new Set(mandatoryInfo.mandatoryCatalogItemIds);
 
   // For draft auctions, reflect live catalog coins_total; for active/completed, use frozen snapshot
@@ -562,16 +728,19 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
     0
   );
 
-  const spinRow = db
-    .prepare(
-      `SELECT
-         s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
-       FROM spins s
-       JOIN auctions a ON a.id = s.auction_id
-       JOIN users u ON u.id = s.created_by_admin_id
-       WHERE s.auction_id = ?`
-    )
-    .get(row.id) as SpinRow | undefined;
+  const spinRow =
+    preloaded && 'spinRow' in preloaded
+      ? (preloaded.spinRow ?? undefined)
+      : (db
+          .prepare(
+            `SELECT
+               s.*, a.name AS auction_name, a.auction_type AS auction_type, u.username AS created_by_admin_username
+             FROM spins s
+             JOIN auctions a ON a.id = s.auction_id
+             JOIN users u ON u.id = s.created_by_admin_id
+             WHERE s.auction_id = ?`
+          )
+          .get(row.id) as SpinRow | undefined);
 
   const roundRows = includeLots
     ? (db
@@ -586,6 +755,13 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
         )
         .all(row.id) as SpinRoundRow[])
     : [];
+
+  const titlesById = includeLots
+    ? getTitlesMapByIds(
+        db,
+        resolvedWeights.map((w) => w.row.title_id)
+      )
+    : null;
 
   const lots: AuctionLotDTO[] | undefined = includeLots
     ? resolvedWeights.map(({ row: l, coins, effectiveWeight, isEliminated }) => {
@@ -615,7 +791,7 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
           is_active: Boolean(l.is_active),
           is_mandatory_min: mandatorySet.has(l.catalog_item_id),
           created_at: l.created_at,
-          title: getTitleById(db, l.title_id),
+          title: titlesById?.get(l.title_id) ?? getTitleById(db, l.title_id),
         };
       })
     : undefined;
@@ -638,7 +814,7 @@ function hydrateAuction(db: AppDatabase, row: AuctionRow, includeLots: boolean):
     rounds: includeLots ? roundRows.map(mapSpinRoundRow) : undefined,
     mandatory_missing_catalog_item_ids: mandatoryInfo.missingMandatoryIds,
     min_coins_threshold: mandatoryInfo.minCoinsThreshold,
-    spin: spinRow ? mapSpinRow(db, spinRow) : null,
+    spin: spinRow ? mapSpinRow(db, spinRow, preloaded?.spinStats) : null,
   };
 }
 
@@ -691,12 +867,13 @@ export function addAuctionLot(
 
     const explicitCategories = parseCategories(auction.categories);
     if (!isCategoryAllowedInAuction(item.category, explicitCategories)) {
-      throw new AppError(
-        400,
+      const errorMessage =
         item.category === 'game'
           ? 'Участие игр отключено в этом аукционе. Включите чекбокс «Игры», чтобы добавить этот лот.'
-          : 'Участие видео отключено в этом аукционе. Включите чекбокс «Видео», чтобы добавить этот лот.'
-      );
+          : item.category === 'manga' || item.category === 'comic'
+            ? 'Участие манги и комиксов отключено в этом аукционе. Включите чекбокс «Манга и комиксы», чтобы добавить этот лот.'
+            : 'Участие видео отключено в этом аукционе. Включите чекбокс «Видео», чтобы добавить этот лот.';
+      throw new AppError(400, errorMessage);
     }
 
     const existing = db
@@ -722,14 +899,64 @@ export function addAuctionLot(
 }
 
 export function addAllMandatoryLots(db: AppDatabase, auctionId: number): AuctionDTO {
-  const auction = getAuctionById(db, auctionId);
-  if (auction.status !== 'draft') {
-    throw new AppError(409, 'Добавлять лоты можно только в черновик аукциона.');
-  }
-  const missing = auction.mandatory_missing_catalog_item_ids ?? [];
-  for (const itemId of missing) {
-    addAuctionLot(db, auctionId, itemId, 0);
-  }
+  const tx = db.transaction(() => {
+    const auction = db
+      .prepare('SELECT id, status, categories FROM auctions WHERE id = ?')
+      .get(auctionId) as { id: number; status: AuctionStatus; categories: string } | undefined;
+
+    if (!auction) {
+      throw new AppError(404, 'Аукцион не найден.');
+    }
+    if (auction.status !== 'draft') {
+      throw new AppError(409, 'Добавлять лоты можно только в черновик аукциона.');
+    }
+
+    const explicitCategories = parseCategories(auction.categories);
+    const includedRows = db
+      .prepare('SELECT catalog_item_id FROM auction_lots WHERE auction_id = ? AND is_active = 1')
+      .all(auctionId) as Array<{ catalog_item_id: number }>;
+    const includedSet = new Set(includedRows.map((r) => r.catalog_item_id));
+    const mandatoryInfo = getMandatoryMinimumAnalysis(db, explicitCategories, includedSet);
+    const missing = mandatoryInfo.missingMandatoryIds;
+
+    if (missing.length === 0) {
+      return;
+    }
+
+    const selectItemStmt = db.prepare(
+      'SELECT id, status, coins_total, category FROM catalog_items WHERE id = ?'
+    );
+    const selectExistingLotStmt = db.prepare(
+      'SELECT id FROM auction_lots WHERE auction_id = ? AND catalog_item_id = ?'
+    );
+    const updateLotStmt = db.prepare(
+      `UPDATE auction_lots
+       SET coins_total = ?, admin_bonus_weight = 0, is_active = 1
+       WHERE id = ?`
+    );
+    const insertLotStmt = db.prepare(
+      `INSERT INTO auction_lots (auction_id, catalog_item_id, coins_total, admin_bonus_weight, is_active)
+       VALUES (?, ?, ?, 0, 1)`
+    );
+
+    for (const itemId of missing) {
+      const item = selectItemStmt.get(itemId) as
+        | { id: number; status: string; coins_total: number; category: TitleCategory }
+        | undefined;
+      if (!item || item.status !== 'active') continue;
+      if (hasCatalogItemWonAuction(db, itemId)) continue;
+      if (!isCategoryAllowedInAuction(item.category, explicitCategories)) continue;
+
+      const existing = selectExistingLotStmt.get(auctionId, itemId) as { id: number } | undefined;
+      if (existing) {
+        updateLotStmt.run(item.coins_total, existing.id);
+      } else {
+        insertLotStmt.run(auctionId, itemId, item.coins_total);
+      }
+    }
+  });
+
+  tx.immediate();
   return getAuctionById(db, auctionId);
 }
 
@@ -1455,7 +1682,19 @@ export function listSpins(db: AppDatabase, limit = 50): SpinResultDTO[] {
     )
     .all(limit) as SpinRow[];
 
-  return rows.map((row) => mapSpinRow(db, row));
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const statsMap = getAuctionInitialStatsAndHistoryBatch(
+    db,
+    rows.map((r) => ({
+      id: r.auction_id,
+      auctionType: normalizeAuctionType(r.auction_type, 'classic'),
+    }))
+  );
+
+  return rows.map((row) => mapSpinRow(db, row, statsMap.get(row.auction_id)));
 }
 
 export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
@@ -1499,6 +1738,10 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
     created_by_admin_username: string;
   }>;
 
+  if (rows.length === 0) {
+    return [];
+  }
+
   const activeLotByTitle = new Map<number, number>();
   const activeRows = db
     .prepare("SELECT id, title_id FROM catalog_items WHERE status = 'active' ORDER BY id DESC")
@@ -1523,11 +1766,28 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
     winCountByTitle.set(r.title_id, Number(r.cnt));
   }
 
+  const statsMap = getAuctionInitialStatsAndHistoryBatch(
+    db,
+    rows.map((r) => ({
+      id: r.auction_id,
+      auctionType: normalizeAuctionType(r.auction_type, 'classic'),
+    }))
+  );
+  const titlesById = getTitlesMapByIds(
+    db,
+    rows.map((r) => r.title_id)
+  );
+
   return rows.map((row) => {
     const auctionType = normalizeAuctionType(row.auction_type, 'classic');
     const effectiveWeight = computeLotEffectiveWeight(row.coins_total, row.admin_bonus_weight);
     const activeCatalogItemId = activeLotByTitle.get(row.title_id) ?? null;
-    const stats = getAuctionInitialStatsAndHistory(db, row.auction_id, auctionType);
+    const stats = statsMap.get(row.auction_id) ?? {
+      initialTotalWeight: 0,
+      initialLotsCount: 0,
+      roundsCount: 1,
+      eliminationHistory: [],
+    };
     const displayTotalWeight =
       auctionType === 'elimination' && stats.initialTotalWeight > 0
         ? stats.initialTotalWeight
@@ -1556,7 +1816,7 @@ export function listWinners(db: AppDatabase, limit = 200): WinnerDTO[] {
       is_currently_in_lots: activeCatalogItemId !== null,
       active_catalog_item_id: activeCatalogItemId,
       title_win_count: winCountByTitle.get(row.title_id) ?? 1,
-      title: getTitleById(db, row.title_id),
+      title: titlesById.get(row.title_id) ?? getTitleById(db, row.title_id),
     };
   });
 }
@@ -1575,7 +1835,7 @@ export function getOrCreateCurrentTemplateAuction(
       .prepare(
         `SELECT id FROM auctions
          WHERE status IN ('draft', 'active')
-         ORDER BY id DESC
+         ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, id DESC
          LIMIT 1`
       )
       .get() as { id: number } | undefined;
@@ -1665,7 +1925,10 @@ export function updateAuctionMeta(
         new Set(updates.categories.map((c) => assertValidCategory(c)))
       );
       if (uniqueCategories.length === 0) {
-        throw new AppError(400, 'Выберите хотя бы один тип контента: «Видео» или «Игры».');
+        throw new AppError(
+          400,
+          'Выберите хотя бы один тип контента: «Видео», «Игры» или «Манга и комиксы».'
+        );
       }
       parsedNextCategories = uniqueCategories;
       nextCategoriesJson = JSON.stringify(uniqueCategories);

@@ -45,6 +45,7 @@ describe('Типы аукциона и базовое колесо на выбы
       .post('/api/v1/auth/register-premium')
       .send({ username: 'mode_prem', password: 'password123' })
       .expect(201);
+    await premiumAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(premReg.body.premium_active).toBe(false);
     await adminAgent
       .patch(`/api/v1/admin/users/${premReg.body.id}`)
@@ -54,6 +55,7 @@ describe('Типы аукциона и базовое колесо на выбы
       .post('/api/v1/auth/register')
       .send({ username: 'mode_user', password: 'password123' })
       .expect(201);
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Current draft template defaults to elimination
     const current = (await userAgent.get('/api/v1/auctions/current').expect(200)).body;
@@ -122,6 +124,7 @@ describe('Типы аукциона и базовое колесо на выбы
         .send({ username: 'elim_user', password: 'password123' })
         .expect(201)
     ).body;
+      await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     await adminAgent
       .post('/api/v1/admin/grant-coins')
       .send({ user_id: regUser.id, amount: 200 })

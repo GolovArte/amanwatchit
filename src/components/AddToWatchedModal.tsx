@@ -4,6 +4,8 @@ import { Bookmark, Check, CheckCircle2, Play, Star, X } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useBackdropClose } from '../hooks/useBackdropClose';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { useModalBackNavigation } from '../hooks/useModalBackNavigation';
 import { useToast } from './Layout';
 import { PosterImage } from './PosterImage';
 import {
@@ -196,10 +198,20 @@ export function AddToWatchedModal({
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
+  useBodyScrollLock(true);
+  useModalBackNavigation(true, onClose);
+
   const rewardStatusQuery = useQuery({
     queryKey: ['watched-reward-status'],
     queryFn: api.getWatchedRewardStatus,
   });
+
+  useEffect(() => {
+    const data = rewardStatusQuery.data;
+    if (data && data.newly_awarded_coins && data.newly_awarded_coins > 0 && typeof data.coins_balance === 'number') {
+      updateBalanceLocal(data.coins_balance);
+    }
+  }, [rewardStatusQuery.data?.newly_awarded_coins, rewardStatusQuery.data?.coins_balance, updateBalanceLocal]);
 
   const displayName = title?.name ?? customName ?? existingEntry?.name ?? '';
   const mediaDomain = getMediaDomainForEntry(category, title);

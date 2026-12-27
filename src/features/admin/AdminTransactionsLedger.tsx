@@ -7,6 +7,7 @@ import {
   type CoinTransactionDTO,
   type TransactionReason,
 } from '../../types';
+import { formatUtcDateTime } from '../../utils/dateFormat';
 
 type TransactionCategoryTab =
   | 'all'
@@ -334,7 +335,7 @@ export function AdminTransactionsLedger() {
                     {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                    {new Date(`${tx.created_at}Z`).toLocaleString('ru-RU')}
+                    {formatUtcDateTime(tx.created_at)}
                   </td>
                 </tr>
               ))}

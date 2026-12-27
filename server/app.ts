@@ -7,6 +7,7 @@ import {
   clearSessionCookie,
   createLoginFailureGuard,
   createRateLimiter,
+  hashSessionToken,
   isAllowedOriginUrl,
   setSessionCookie,
   verifyCsrfProtection,
@@ -39,7 +40,7 @@ import {
   acknowledgeUserRelease,
   bootstrapFirstAdmin,
   deleteSession,
-  getUserBySessionToken,
+  getSessionContextByToken,
   hasAnyAdmin,
   isEnvAdminConfigured,
   listUsersForAdmin,
@@ -65,7 +66,9 @@ import {
   getUnreadNewsStatus,
   listNewsPostComments,
   countNewsPosts,
+  getNewsPostById,
   listNewsPosts,
+  markAllNewsPostsViewed,
   markNewsPostsViewed,
   saveRemoteNewsImage,
   saveUploadedNewsImage,
@@ -190,6 +193,7 @@ import {
   getImageStorageStats,
   startImageOptimizationJob,
 } from './services/imageStorageMigrationService.ts';
+import { checkFfmpegOpusAvailable } from './services/audioOptimizationService.ts';
 import {
   getAudioStorageStats,
   startAudioOptimizationJob,
@@ -272,6 +276,8 @@ import { getCurrentAppVersion, type AppVersionInfo } from './services/versionSer
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
+  sessionTokenHash?: string;
+  sessionExpiresAtMs?: number;
 }
 
 export interface CreateAppOptions {
@@ -557,7 +563,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, X-Audio-Filename');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
 
@@ -578,9 +584,41 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   // Attach authenticated user from HttpOnly session cookie
   const attachUser = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    req.currentUser = getUserBySessionToken(db, token) ?? undefined;
+    const sessionCtx = getSessionContextByToken(db, token);
+    req.currentUser = sessionCtx?.user;
+    req.sessionTokenHash = sessionCtx?.tokenHash;
+    req.sessionExpiresAtMs = sessionCtx?.expiresAtMs;
     if (req.currentUser) {
       recordUserActivity(db, req.currentUser.id);
+    }
+    next();
+  };
+
+  const isTermsExemptRequest = (req: Request): boolean => {
+    const p = req.path;
+    if (p === '/health' || p === '/version' || p === '/events') return true;
+    if (p.startsWith('/auth/')) return true;
+    if (p === '/site-settings' || p === '/settings/appearance') return true;
+    if (req.method === 'GET' && p === '/me') return true;
+    if (req.method === 'POST' && (p === '/me/accept-terms' || p === '/users/me/accept-terms')) {
+      return true;
+    }
+    return false;
+  };
+
+  const requireTermsAccepted = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.currentUser) {
+      next();
+      return;
+    }
+    if (req.currentUser.terms_accepted === false && !isTermsExemptRequest(req)) {
+      next(
+        new AppError(
+          403,
+          'Необходимо принять правила клуба, чтобы пользоваться сайтом.'
+        )
+      );
+      return;
     }
     next();
   };
@@ -637,6 +675,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   const router = express.Router();
   router.use(attachUser);
+  router.use(requireTermsAccepted);
 
   // Healthcheck
   router.get('/health', (_req, res) => {
@@ -662,7 +701,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     if (req.currentUser) {
       recordUserActivity(db, req.currentUser.id, Date.now(), true);
     }
-    realtimeHub.attachClient(req, res, req.currentUser?.id ?? null);
+    realtimeHub.attachClient(req, res, req.currentUser?.id ?? null, {
+      tokenHash: req.sessionTokenHash ?? null,
+      expiresAtMs: req.sessionExpiresAtMs ?? null,
+    });
   });
 
   // Setup status for first-run admin bootstrap
@@ -749,6 +791,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     if (token) {
       deleteSession(db, token);
+      realtimeHub.disconnectSession(hashSessionToken(token));
     }
     clearSessionCookie(res, req);
     res.json({ ok: true });
@@ -1356,7 +1399,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const filterUserId = rawUserId ? parsePositiveIntParam(rawUserId, 'user_id') : undefined;
       const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
       const filterStatus = rawStatus ? assertValidWatchStatus(rawStatus) : undefined;
-      res.json(listWatchedEntries(db, filterUserId, filterStatus));
+      const rawTitleId = typeof req.query.title_id === 'string' ? req.query.title_id.trim() : '';
+      const filterTitleId = rawTitleId ? parsePositiveIntParam(rawTitleId, 'title_id') : undefined;
+      res.json(listWatchedEntries(db, filterUserId, filterStatus, filterTitleId));
     } catch (err) {
       next(err);
     }
@@ -1637,6 +1682,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         can_post_news: req.body?.can_post_news,
         passive_bonus_require_prev_day_visit: req.body?.passive_bonus_require_prev_day_visit,
       });
+      if (!updated.is_active) {
+        realtimeHub.disconnectUser(userId);
+      }
       res.json(updated);
     } catch (err) {
       next(err);
@@ -1647,6 +1695,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const userId = parsePositiveIntParam(req.params.userId, 'user_id');
       const result = resetUserPasswordForAdmin(db, userId, req.body?.new_password);
+      realtimeHub.disconnectUser(userId);
       res.setHeader('Cache-Control', 'no-store');
       res.json(result);
     } catch (err) {
@@ -3116,6 +3165,19 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
+  router.post(
+    '/news/views/all',
+    requireAuth,
+    newsViewsRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        res.json(markAllNewsPostsViewed(db, req.currentUser!));
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/news', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
@@ -3147,6 +3209,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       }
     }
   );
+
+  router.get('/news/:postId', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const postId = parsePositiveIntParam(req.params.postId, 'post_id');
+      res.json(getNewsPostById(db, postId, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.patch('/news/:postId', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
@@ -3381,7 +3452,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         const vacuumOnly = req.body?.vacuum_only === true;
-        const forceVacuum = req.body?.force_vacuum === true;
+        const forceVacuum = req.body?.force_vacuum === true || req.body?.vacuum === true;
         const result = startImageOptimizationJob(db, {
           trigger: 'manual',
           vacuumOnly,
@@ -3395,9 +3466,11 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   );
 
   // Admin: Audio storage stats & single-worker Opus migration trigger
-  router.get('/admin/storage/audio', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+  router.get('/admin/storage/audio', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
     try {
-      res.json(getAudioStorageStats(db));
+      await checkFfmpegOpusAvailable();
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      res.json(getAudioStorageStats(db, { forceRefresh }));
     } catch (err) {
       next(err);
     }
@@ -3516,7 +3589,9 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   // Unified error handler returning { detail: string }
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (isAppError(err)) {
-      res.status(err.statusCode).json({ detail: err.detail });
+      res.status(err.statusCode).json(
+        err.softReject ? { detail: err.detail, soft_reject: true } : { detail: err.detail }
+      );
       return;
     }
     if (

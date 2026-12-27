@@ -11,6 +11,7 @@ import {
 import {
   RPG_LOCATION_KIND_META,
   type IdleRpgEntityType,
+  type IdleRpgWorldRegistryDTO,
   type LocationDefinition,
   type LocationZoneDefinition,
   type RpgLocationKind,
@@ -33,8 +34,14 @@ import {
 interface EldoriaLocationsEditorProps {
   world: EldoriaWorldView;
   isSaving: boolean;
-  onSaveEntity: (type: IdleRpgEntityType, payload: unknown) => Promise<void>;
-  onDeleteOrResetEntity: (type: IdleRpgEntityType, entityId: string) => Promise<void>;
+  onSaveEntity: (
+    type: IdleRpgEntityType,
+    payload: unknown
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
+  onDeleteOrResetEntity: (
+    type: IdleRpgEntityType,
+    entityId: string
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
 }
 
 function StageBackdropPreview({
@@ -298,17 +305,22 @@ export function EldoriaLocationsEditor({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveEntity('location', draft);
+    const updatedWorld = await onSaveEntity('location', draft);
+    if (!updatedWorld) return;
     setSelectedLocId(draft.id);
     setIsNew(false);
   };
 
   const handleDeleteOrReset = async () => {
-    await onDeleteOrResetEntity('location', draft.id);
+    const updatedWorld = await onDeleteOrResetEntity('location', draft.id);
+    if (!updatedWorld) return;
     if (origin === 'custom') {
-      const next = world.locations.find((l) => l.id !== draft.id);
+      const next = updatedWorld.locations.find((l) => l.id !== draft.id);
       if (next) selectLoc(next);
       else startNewLoc();
+    } else {
+      const resetLoc = updatedWorld.locations.find((l) => l.id === draft.id);
+      if (resetLoc) selectLoc(resetLoc);
     }
   };
 

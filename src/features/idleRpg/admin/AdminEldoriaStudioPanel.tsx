@@ -10,7 +10,10 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../../../api/client';
 import { useToast } from '../../../components/Layout';
-import type { IdleRpgEntityType } from '../../../types/idleRpg';
+import type {
+  IdleRpgEntityType,
+  IdleRpgWorldRegistryDTO,
+} from '../../../types/idleRpg';
 import { AdminEldoriaFatiguePanel } from '../../admin/AdminEldoriaFatiguePanel';
 import { AdminEldoriaQuestsPanel } from '../../admin/AdminEldoriaQuestsPanel';
 import type { EldoriaWorldView } from '../useEldoriaWorld';
@@ -71,12 +74,28 @@ export function AdminEldoriaStudioPanel({ world }: AdminEldoriaStudioPanelProps)
 
   const isSaving = saveMutation.isPending || deleteMutation.isPending;
 
-  const handleSaveEntity = async (entityType: IdleRpgEntityType, payload: unknown) => {
-    await saveMutation.mutateAsync({ entityType, payload });
+  const handleSaveEntity = async (
+    entityType: IdleRpgEntityType,
+    payload: unknown
+  ): Promise<IdleRpgWorldRegistryDTO | null> => {
+    try {
+      const res = await saveMutation.mutateAsync({ entityType, payload });
+      return res.world;
+    } catch {
+      return null;
+    }
   };
 
-  const handleDeleteOrResetEntity = async (entityType: IdleRpgEntityType, entityId: string) => {
-    await deleteMutation.mutateAsync({ entityType, entityId });
+  const handleDeleteOrResetEntity = async (
+    entityType: IdleRpgEntityType,
+    entityId: string
+  ): Promise<IdleRpgWorldRegistryDTO | null> => {
+    try {
+      const res = await deleteMutation.mutateAsync({ entityType, entityId });
+      return res.world;
+    } catch {
+      return null;
+    }
   };
 
   const tabs: Array<{ id: StudioTab; label: string; count?: number; icon: React.ReactNode }> = [

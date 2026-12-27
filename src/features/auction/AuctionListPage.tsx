@@ -112,11 +112,13 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const auctionsQuery = useQuery({
     queryKey: ['auctions'],
     queryFn: api.listAuctions,
+    enabled: showCompletedAuctions,
   });
 
   const spinsQuery = useQuery({
     queryKey: ['spins'],
     queryFn: api.listSpins,
+    enabled: showSpinHistory,
   });
 
   const template = currentQuery.data ?? null;

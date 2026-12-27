@@ -22,6 +22,7 @@ describe('Оформление магазина: скин Нянкэт и пер
       .post('/api/v1/auth/register')
       .send({ username: 'dino_fan', password: 'password123', accepted_terms: true })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const playerRow = db
       .prepare('SELECT id FROM users WHERE username = ?')

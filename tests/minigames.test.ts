@@ -153,6 +153,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'DinoRunner', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -356,6 +357,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'StackMaster', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -475,6 +477,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'ZumaPro', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -570,6 +573,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'TetrisAce', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -667,6 +671,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'SubwayRunner', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -764,6 +769,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'DoomSlayer', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 
@@ -861,6 +867,7 @@ describe('Мини-игры и заработок е-баллов', () => {
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'DinoAce', password: 'password123' })
       .expect(201);
+    await playerAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialBalance: number = playerReg.body.coins_balance;
 

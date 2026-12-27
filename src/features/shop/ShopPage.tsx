@@ -276,15 +276,27 @@ function ShopCatalogCard({
   );
 }
 
+function parseSqliteUtcDate(raw: string): Date {
+  const trimmed = raw.trim();
+  const normalized = trimmed.includes('T')
+    ? trimmed.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(trimmed)
+      ? trimmed
+      : `${trimmed}Z`
+    : `${trimmed.replace(' ', 'T')}Z`;
+  return new Date(normalized);
+}
+
 function PurchaseConfirmModal({
   item,
   userBalance,
+  lockedOutgoingCoins = 0,
   isPending,
   onCancel,
   onConfirm,
 }: {
   item: ShopItemDTO;
   userBalance: number;
+  lockedOutgoingCoins?: number;
   isPending: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -385,11 +397,21 @@ function PurchaseConfirmModal({
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#9A968E]">Текущий баланс</span>
+              <span className="text-[#9A968E]">
+                {lockedOutgoingCoins > 0 ? 'Доступно к оплате' : 'Текущий баланс'}
+              </span>
               <span className="font-mono tabular-nums text-[#F5F3EE]">
                 {userBalance.toLocaleString('ru-RU')} Е
               </span>
             </div>
+            {lockedOutgoingCoins > 0 && (
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#9A968E]">Зарезервировано в обменах</span>
+                <span className="font-mono tabular-nums text-[#D4A853]">
+                  {lockedOutgoingCoins.toLocaleString('ru-RU')} Е
+                </span>
+              </div>
+            )}
             <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between">
               <span className="text-[#9A968E]">Останется после покупки</span>
               <span
@@ -1059,7 +1081,7 @@ function InventorySlotGrid({
                   </span>
                   {' · '}
                   <span className="font-mono tabular-nums normal-case tracking-normal">
-                    {new Date(`${selectedEntry.acquired_at}Z`).toLocaleDateString('ru-RU')}
+                    {parseSqliteUtcDate(selectedEntry.acquired_at).toLocaleDateString('ru-RU')}
                   </span>
                 </p>
 
@@ -1765,6 +1787,8 @@ export function ShopPage() {
     [trades, currentUserId]
   );
 
+  const availableBalance = Math.max(0, userBalance - lockedOutgoingCoins);
+
   const canCreateTrade = useMemo(
     () =>
       inventoryItems.some(
@@ -2007,7 +2031,7 @@ export function ShopPage() {
                         <ShopCatalogCard
                           key={item.id}
                           item={item}
-                          userBalance={userBalance}
+                          userBalance={availableBalance}
                           isPurchasing={purchasingItemId === item.id}
                           onRequestPurchase={(target) => setConfirmItem(target)}
                         />
@@ -2145,8 +2169,11 @@ export function ShopPage() {
               recipes={craftRecipes}
               inventoryItems={inventoryItems}
               isLoading={craftRecipesQuery.isLoading || inventoryQuery.isLoading}
-              isError={craftRecipesQuery.isError}
-              onRetry={() => craftRecipesQuery.refetch()}
+              isError={craftRecipesQuery.isError || inventoryQuery.isError}
+              onRetry={() => {
+                craftRecipesQuery.refetch();
+                inventoryQuery.refetch();
+              }}
               onCraftSuccess={() => {
                 invalidateShopState();
               }}
@@ -2178,7 +2205,8 @@ export function ShopPage() {
         {confirmItem && (
           <PurchaseConfirmModal
             item={confirmItem}
-            userBalance={userBalance}
+            userBalance={availableBalance}
+            lockedOutgoingCoins={lockedOutgoingCoins}
             isPending={purchaseMutation.isPending}
             onCancel={() => setConfirmItem(null)}
             onConfirm={() => purchaseMutation.mutate(confirmItem)}

@@ -526,9 +526,22 @@ export function WatchedCollectionCard({
 
       {/* Expanded Member Cards */}
       <div className="p-4 sm:p-5 bg-[#0F0F14]/70">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {entries.map((entry) => renderEntryCard(entry))}
-        </div>
+        {entries.length === 0 ? (
+          <div className="p-6 rounded-xl border border-dashed border-white/12 bg-[#141419]/60 text-center space-y-2">
+            <p className="text-sm text-[#9A968E]">
+              В этой коллекции пока нет тайтлов.
+            </p>
+            {canManage && (
+              <p className="text-xs text-[#68655F]">
+                Нажмите «Изменить», чтобы добавить тайтлы, переименовать или удалить коллекцию.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {entries.map((entry) => renderEntryCard(entry))}
+          </div>
+        )}
       </div>
     </section>
   );

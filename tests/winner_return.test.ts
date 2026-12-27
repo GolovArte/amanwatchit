@@ -22,6 +22,7 @@ describe('Повторное участие победителей аукцио�
       .post('/api/v1/auth/register')
       .send({ username: 'wr_user', password: 'password123' })
       .expect(201);
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // 1. Add a series and a game, invest coins in the series, and let it win Auction #1
     const addSeries = await userAgent.post('/api/v1/catalog').send({

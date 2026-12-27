@@ -531,10 +531,9 @@ interface ServerSlotsSession {
   updatedAtMs: number;
 }
 
-const CASTLE_SLOTS_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
-const CASTLE_SLOTS_CACHE_MAX_ENTRIES = 500;
-const castleSlotsSessions = new Map<number, ServerSlotsSession>();
-
+const RUNIC_SLOT_VALID_SYMBOLS = new Set<RunicSlotSymbolId>(
+  RUNIC_SLOT_SYMBOLS.map((s) => s.id)
+);
 const RUNIC_SLOT_TOTAL_WEIGHT = RUNIC_SLOT_SYMBOLS.reduce((sum, s) => sum + s.weight, 0);
 
 function createDefaultSlotsSession(nowMs: number): ServerSlotsSession {
@@ -555,28 +554,71 @@ function createDefaultSlotsSession(nowMs: number): ServerSlotsSession {
   };
 }
 
-function pruneSlotsSessionCache(nowMs: number): void {
-  for (const [uid, entry] of castleSlotsSessions.entries()) {
-    if (nowMs - entry.updatedAtMs > CASTLE_SLOTS_CACHE_TTL_MS) {
-      castleSlotsSessions.delete(uid);
+function loadSlotsSessionInTx(
+  db: AppDatabase,
+  userId: number,
+  nowMs: number
+): ServerSlotsSession {
+  const row = db
+    .prepare(
+      `SELECT state_json FROM idle_rpg_castle_sessions WHERE user_id = ? AND game_type = 'slots'`
+    )
+    .get(userId) as { state_json: string } | undefined;
+
+  if (row?.state_json) {
+    try {
+      const parsed = JSON.parse(row.state_json) as Partial<ServerSlotsSession>;
+      if (parsed && typeof parsed === 'object') {
+        const reels: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId] =
+          Array.isArray(parsed.reels) &&
+          parsed.reels.length === 3 &&
+          parsed.reels.every((sym) => RUNIC_SLOT_VALID_SYMBOLS.has(sym as RunicSlotSymbolId))
+            ? (parsed.reels as [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId])
+            : ['sword', 'chest', 'potion'];
+        return {
+          spinId: typeof parsed.spinId === 'string' ? parsed.spinId : null,
+          reels,
+          bet: Number.isFinite(parsed.bet) ? Math.max(0, Math.floor(parsed.bet!)) : 0,
+          outcome: parsed.outcome ?? null,
+          comboLabel: typeof parsed.comboLabel === 'string' ? parsed.comboLabel : null,
+          multiplier: Number.isFinite(parsed.multiplier) ? Number(parsed.multiplier) : 0,
+          payout: Number.isFinite(parsed.payout) ? Math.max(0, Math.floor(parsed.payout!)) : 0,
+          netDelta: Number.isFinite(parsed.netDelta) ? Math.floor(parsed.netDelta!) : 0,
+          spinsPlayed: Number.isFinite(parsed.spinsPlayed)
+            ? Math.max(0, Math.floor(parsed.spinsPlayed!))
+            : 0,
+          spinsWon: Number.isFinite(parsed.spinsWon)
+            ? Math.max(0, Math.floor(parsed.spinsWon!))
+            : 0,
+          biggestWin: Number.isFinite(parsed.biggestWin)
+            ? Math.max(0, Math.floor(parsed.biggestWin!))
+            : 0,
+          netSessionGold: Number.isFinite(parsed.netSessionGold)
+            ? Math.floor(parsed.netSessionGold!)
+            : 0,
+          updatedAtMs: Number.isFinite(parsed.updatedAtMs) ? Math.floor(parsed.updatedAtMs!) : nowMs,
+        };
+      }
+    } catch {
+      // Fallback to default session
     }
   }
-  while (castleSlotsSessions.size > CASTLE_SLOTS_CACHE_MAX_ENTRIES) {
-    const oldestKey = castleSlotsSessions.keys().next().value;
-    if (oldestKey === undefined) break;
-    castleSlotsSessions.delete(oldestKey);
-  }
+  return createDefaultSlotsSession(nowMs);
 }
 
-function getSlotsSessionSnapshot(userId: number, nowMs: number): ServerSlotsSession {
-  const existing = castleSlotsSessions.get(userId);
-  if (existing && nowMs - existing.updatedAtMs <= CASTLE_SLOTS_CACHE_TTL_MS) {
-    return {
-      ...existing,
-      reels: [...existing.reels] as [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId],
-    };
-  }
-  return createDefaultSlotsSession(nowMs);
+function saveSlotsSessionInTx(
+  db: AppDatabase,
+  userId: number,
+  session: ServerSlotsSession,
+  nowMs: number
+): void {
+  db.prepare(
+    `INSERT INTO idle_rpg_castle_sessions (user_id, game_type, state_json, updated_at)
+     VALUES (?, 'slots', ?, ?)
+     ON CONFLICT(user_id, game_type) DO UPDATE SET
+       state_json = excluded.state_json,
+       updated_at = excluded.updated_at`
+  ).run(userId, JSON.stringify(session), Math.floor(nowMs));
 }
 
 function rollRunicSlotSymbol(): RunicSlotSymbolId {
@@ -676,11 +718,10 @@ export function getCastleSlotsState(
   userId: number,
   nowMs = Date.now()
 ): CastleSlotsResponseDTO {
-  pruneSlotsSessionCache(nowMs);
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
-    const session = getSlotsSessionSnapshot(userId, nowMs);
+    const session = loadSlotsSessionInTx(db, userId, nowMs);
     return {
       spin: toSlotsSpinDto(session),
       state: buildStateDto(db, hero, nowMs, null),
@@ -707,8 +748,6 @@ export function spinCastleSlots(
     );
   }
 
-  let committedSession: ServerSlotsSession | null = null;
-
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     const { hero } = settleIdleTicksInTx(db, initial, nowMs);
@@ -718,12 +757,14 @@ export function spinCastleSlots(
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Крутить Рунический автомат со Снежком можно только в вашем замке.');
     }
+    if (hero.active_combat_json) {
+      throw new AppError(400, 'Нельзя играть в Рунический автомат во время активного боя.');
+    }
     if (hero.gold < parsedBet) {
       throw new AppError(400, 'Недостаточно золота для этой ставки.');
     }
 
-    // Clone snapshot so RAM cache is never mutated if SQLite transaction rolls back
-    const nextSession = getSlotsSessionSnapshot(userId, nowMs);
+    const nextSession = loadSlotsSessionInTx(db, userId, nowMs);
     const reels: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId] = [
       rollRunicSlotSymbol(),
       rollRunicSlotSymbol(),
@@ -782,20 +823,15 @@ export function spinCastleSlots(
       updated_at: new Date(nowMs).toISOString(),
     };
 
-    committedSession = nextSession;
+    saveSlotsSessionInTx(db, userId, nextSession, nowMs);
+
     return {
       spin: toSlotsSpinDto(nextSession),
       state: buildStateDto(db, updatedHero, nowMs, null),
     };
   });
 
-  const result = tx.immediate();
-  if (committedSession) {
-    castleSlotsSessions.delete(userId);
-    castleSlotsSessions.set(userId, committedSession);
-    pruneSlotsSessionCache(nowMs);
-  }
-  return result;
+  return tx.immediate();
 }
 
 // ============================================================================
@@ -987,6 +1023,9 @@ export function startCastleDicePokerRound(
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Сыграть в Покер на костях со Снежком можно только в вашем замке.');
     }
+    if (hero.active_combat_json) {
+      throw new AppError(400, 'Нельзя играть в Покер на костях во время активного боя.');
+    }
 
     const session = loadDicePokerSessionInTx(db, userId);
     if (session.phase === 'player_reroll') {
@@ -1057,6 +1096,9 @@ export function rerollCastleDicePokerRound(
 
     if (hero.location_id !== 'player_castle') {
       throw new AppError(400, 'Стол для Покера на костях доступен только в вашем замке.');
+    }
+    if (hero.active_combat_json) {
+      throw new AppError(400, 'Нельзя играть в Покер на костях во время активного боя.');
     }
 
     const session = loadDicePokerSessionInTx(db, userId);

@@ -721,6 +721,7 @@ export function updateWatchRecommendation(
 
   const updates: string[] = [];
   const params: unknown[] = [];
+  let urlChanged = false;
 
   if (payload.kind !== undefined) {
     updates.push('kind = ?');
@@ -730,18 +731,32 @@ export function updateWatchRecommendation(
     const safeUrl = normalizeSafeHttpUrl(payload.url);
     const parsed = parseYouTubeTarget(safeUrl);
     const nextUrl = parsed.isYouTube ? parsed.canonicalUrl : safeUrl;
+    urlChanged = nextUrl !== existing.url;
     updates.push('url = ?');
     params.push(nextUrl);
     updates.push('youtube_video_id = ?');
     params.push(parsed.videoId);
-    if (nextUrl !== existing.url) {
-      updates.push('duration_seconds = ?');
-      params.push(null);
-      updates.push('view_count = ?');
-      params.push(null);
-      updates.push('published_at = ?');
-      params.push(null);
-    }
+  }
+  if (payload.duration_seconds !== undefined) {
+    updates.push('duration_seconds = ?');
+    params.push(normalizeOptionalNonNegativeInt(payload.duration_seconds, 86400 * 7));
+  } else if (urlChanged) {
+    updates.push('duration_seconds = ?');
+    params.push(null);
+  }
+  if (payload.view_count !== undefined) {
+    updates.push('view_count = ?');
+    params.push(normalizeOptionalNonNegativeInt(payload.view_count));
+  } else if (urlChanged) {
+    updates.push('view_count = ?');
+    params.push(null);
+  }
+  if (payload.published_at !== undefined) {
+    updates.push('published_at = ?');
+    params.push(normalizeOptionalText(payload.published_at, 32));
+  } else if (urlChanged) {
+    updates.push('published_at = ?');
+    params.push(null);
   }
   if (payload.title !== undefined) {
     const title = normalizeOptionalText(payload.title, MAX_TITLE_LENGTH);

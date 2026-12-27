@@ -49,6 +49,7 @@ import {
 } from './ClassIcon';
 import { EquipmentStatComparison } from './EquipmentStatComparison';
 import { PixelEquipIcon, PixelHeroSprite, PixelNpcSprite } from './PixelSprites';
+import { useVisibleNowMs } from './LiveCountdownText';
 import type { EldoriaWorldView } from './useEldoriaWorld';
 
 interface HeroAndCompanionsPanelProps {
@@ -123,8 +124,11 @@ export function HeroAndCompanionsPanel({
   onOpenChronicle,
   nowMs,
 }: HeroAndCompanionsPanelProps) {
-  const currentMs = nowMs ?? Date.now();
   const { hero, companions, max_companions: maxCompanions, inventory } = state;
+  const localNowMs = useVisibleNowMs(
+    nowMs === undefined && (hero.active_fatigue_buffs?.length ?? 0) > 0
+  );
+  const currentMs = nowMs ?? localNowMs;
   const [selectedTab, setSelectedTab] = useState<SelectedTab>('hero');
   const [bagFilter, setBagFilter] = useState<BagFilter>('all');
   const [bagClassFilter, setBagClassFilter] = useState<InventoryClassFilter>('all');
@@ -438,8 +442,7 @@ export function HeroAndCompanionsPanel({
                   : null;
                 const levelReq = item.template?.levelReq ?? item.consumable?.levelReq ?? 1;
                 const levelOk = hero.level >= levelReq;
-                const equipDisabled =
-                  target.kind === 'hero' ? actionsBlockedByFatigue : hero.is_sleeping;
+                const equipDisabled = actionsBlockedByFatigue;
 
                 return (
                   <div
@@ -1569,7 +1572,7 @@ export function HeroAndCompanionsPanel({
                         {slotInfo && !slotInfo.is_default && (
                           <button
                             type="button"
-                            disabled={isBusy || hero.is_sleeping}
+                            disabled={isBusy || actionsBlockedByFatigue}
                             onClick={() => onUnequipCompanion(activeCompanion.npc_id, slot)}
                             className="px-2 py-1 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] text-[10px] text-[#D8D3C8] cursor-pointer disabled:opacity-45 shrink-0"
                           >

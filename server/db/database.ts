@@ -285,6 +285,7 @@ export function runMigrations(db: AppDatabase): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_watched_entries_date ON watched_entries(watched_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_watched_entries_title_id ON watched_entries(title_id);
 
     CREATE TABLE IF NOT EXISTS watched_collections (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -595,7 +596,7 @@ export function runMigrations(db: AppDatabase): void {
 
     CREATE TABLE IF NOT EXISTS den_custom_images (
       id TEXT PRIMARY KEY,
-      uploaded_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
@@ -802,7 +803,7 @@ export function runMigrations(db: AppDatabase): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS news_images (
       id TEXT PRIMARY KEY,
-      uploaded_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
@@ -1614,13 +1615,44 @@ export function runMigrations(db: AppDatabase): void {
 
     CREATE TABLE IF NOT EXISTS idle_rpg_castle_sessions (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      game_type TEXT NOT NULL CHECK (game_type IN ('blackjack', 'dice_poker')),
+      game_type TEXT NOT NULL CHECK (game_type IN ('blackjack', 'dice_poker', 'slots')),
       state_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, game_type)
     );
     CREATE INDEX IF NOT EXISTS idx_idle_rpg_castle_sessions_updated ON idle_rpg_castle_sessions(updated_at);
   `);
+
+  // Idempotent migration adding 'slots' to idle_rpg_castle_sessions.game_type CHECK
+  const castleSessionsSqlRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'idle_rpg_castle_sessions'")
+    .get() as { sql?: string } | undefined;
+  if (castleSessionsSqlRow?.sql && !castleSessionsSqlRow.sql.includes("'slots'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateCastleSessionsTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE idle_rpg_castle_sessions_new (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            game_type TEXT NOT NULL CHECK (game_type IN ('blackjack', 'dice_poker', 'slots')),
+            state_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, game_type)
+          );
+          INSERT INTO idle_rpg_castle_sessions_new (user_id, game_type, state_json, updated_at)
+          SELECT user_id, game_type, state_json, updated_at
+          FROM idle_rpg_castle_sessions;
+          DROP TABLE idle_rpg_castle_sessions;
+          ALTER TABLE idle_rpg_castle_sessions_new RENAME TO idle_rpg_castle_sessions;
+          CREATE INDEX IF NOT EXISTS idx_idle_rpg_castle_sessions_updated
+            ON idle_rpg_castle_sessions(updated_at);
+        `);
+      });
+      migrateCastleSessionsTx.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   // Idempotent column migrations for existing idle_rpg_heroes tables created before character creation
   const rpgHeroCols = db
@@ -1804,6 +1836,8 @@ export function runMigrations(db: AppDatabase): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_watched_entries_user_title_unique
       ON watched_entries(added_by_user_id, title_id)
       WHERE title_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_watched_entries_title_id
+      ON watched_entries(title_id);
   `);
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
@@ -2510,4 +2544,60 @@ export function ensureTestlohHeroAndNewYearCh12(db: AppDatabase): void {
   });
 
   tx.immediate();
+
+  // Safely migrate legacy news_images & den_custom_images from ON DELETE CASCADE to ON DELETE SET NULL
+  // so deleting an uploader never wipes SHA-256 deduplicated media referenced by other users.
+  const migrateImageUploaderFkToSetNull = (
+    tableName: 'news_images' | 'den_custom_images',
+    recreateIndexSql?: string
+  ) => {
+    const fks = db.pragma(`foreign_key_list(${tableName})`) as Array<{
+      table: string;
+      from: string;
+      on_delete: string;
+    }>;
+    const hasCascadeOnUploader = fks.some(
+      (fk) =>
+        fk.table === 'users' &&
+        fk.from === 'uploaded_by_user_id' &&
+        fk.on_delete.toUpperCase() === 'CASCADE'
+    );
+    if (!hasCascadeOnUploader) return;
+
+    const tempTable = `${tableName}_fk_mig`;
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE ${tempTable} (
+            id TEXT PRIMARY KEY,
+            uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            content_type TEXT NOT NULL,
+            data BLOB NOT NULL,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+            is_optimized INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO ${tempTable} (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at)
+          SELECT id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at
+          FROM ${tableName};
+          DROP TABLE ${tableName};
+          ALTER TABLE ${tempTable} RENAME TO ${tableName};
+        `);
+        if (recreateIndexSql) {
+          db.exec(recreateIndexSql);
+        }
+      });
+      migrateTx.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  };
+
+  migrateImageUploaderFkToSetNull('news_images');
+  migrateImageUploaderFkToSetNull(
+    'den_custom_images',
+    'CREATE INDEX IF NOT EXISTS idx_den_custom_images_uploader ON den_custom_images(uploaded_by_user_id);'
+  );
 }
+

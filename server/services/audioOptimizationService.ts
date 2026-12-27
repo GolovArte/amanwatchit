@@ -70,7 +70,11 @@ export async function checkFfmpegOpusAvailable(): Promise<boolean> {
 }
 
 export function getCachedFfmpegOpusAvailable(): boolean {
-  return cachedFfmpegOpusAvailable ?? true;
+  return cachedFfmpegOpusAvailable === true;
+}
+
+export function resetFfmpegOpusAvailabilityCacheForTest(): void {
+  cachedFfmpegOpusAvailable = null;
 }
 
 /**
@@ -395,11 +399,20 @@ export async function optimizeAudioBufferToOpus(
   });
 }
 
+export type DiskAudioSkipReason =
+  | 'already_opus'
+  | 'uncompressible'
+  | 'target_exists'
+  | 'ffmpeg_unavailable'
+  | 'invalid_size'
+  | 'invalid_output';
+
 export interface DiskAudioConversionResult {
   sourcePath: string;
   targetPath: string;
   converted: boolean;
   skipped: boolean;
+  reason?: DiskAudioSkipReason;
   bytesBefore: number;
   bytesAfter: number;
   profile: AudioEncodingProfile;
@@ -435,6 +448,7 @@ export async function optimizeDiskAudioFileToOpus(
       targetPath: resolvedInput,
       converted: false,
       skipped: true,
+      reason: 'invalid_size',
       bytesBefore: stat.size,
       bytesAfter: stat.size,
       profile: 'voice',
@@ -453,6 +467,27 @@ export async function optimizeDiskAudioFileToOpus(
       targetPath: resolvedInput,
       converted: false,
       skipped: true,
+      reason: 'already_opus',
+      bytesBefore: stat.size,
+      bytesAfter: stat.size,
+      profile,
+      bitrateKbps,
+    };
+  }
+
+  const targetOggPath =
+    ext === '.ogg'
+      ? resolvedInput
+      : `${resolvedInput.slice(0, resolvedInput.length - ext.length)}.ogg`;
+
+  // Never overwrite an existing distinct sibling .ogg file or delete the source on name collision
+  if (targetOggPath !== resolvedInput && fs.existsSync(targetOggPath)) {
+    return {
+      sourcePath: resolvedInput,
+      targetPath: resolvedInput,
+      converted: false,
+      skipped: true,
+      reason: 'target_exists',
       bytesBefore: stat.size,
       bytesAfter: stat.size,
       profile,
@@ -467,6 +502,7 @@ export async function optimizeDiskAudioFileToOpus(
       targetPath: resolvedInput,
       converted: false,
       skipped: true,
+      reason: 'ffmpeg_unavailable',
       bytesBefore: stat.size,
       bytesAfter: stat.size,
       profile,
@@ -474,12 +510,21 @@ export async function optimizeDiskAudioFileToOpus(
     };
   }
 
-  const targetOggPath =
-    ext === '.ogg'
-      ? resolvedInput
-      : `${resolvedInput.slice(0, resolvedInput.length - ext.length)}.ogg`;
-
   return enqueueAudioConversion(async () => {
+    if (targetOggPath !== resolvedInput && fs.existsSync(targetOggPath)) {
+      return {
+        sourcePath: resolvedInput,
+        targetPath: resolvedInput,
+        converted: false,
+        skipped: true,
+        reason: 'target_exists',
+        bytesBefore: stat.size,
+        bytesAfter: stat.size,
+        profile,
+        bitrateKbps,
+      };
+    }
+
     const tmpOut = `${targetOggPath}.opus.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
       await runFfmpegOpusEncode(resolvedInput, tmpOut, bitrateKbps);
@@ -495,6 +540,7 @@ export async function optimizeDiskAudioFileToOpus(
           targetPath: resolvedInput,
           converted: false,
           skipped: true,
+          reason: 'invalid_output',
           bytesBefore: stat.size,
           bytesAfter: stat.size,
           profile,
@@ -514,6 +560,27 @@ export async function optimizeDiskAudioFileToOpus(
           targetPath: resolvedInput,
           converted: false,
           skipped: true,
+          reason: 'uncompressible',
+          bytesBefore: stat.size,
+          bytesAfter: stat.size,
+          profile,
+          bitrateKbps,
+        };
+      }
+
+      // Re-check collision immediately before rename to avoid clobbering a newly created sibling .ogg
+      if (targetOggPath !== resolvedInput && fs.existsSync(targetOggPath)) {
+        try {
+          fs.unlinkSync(tmpOut);
+        } catch {
+          // ignore
+        }
+        return {
+          sourcePath: resolvedInput,
+          targetPath: resolvedInput,
+          converted: false,
+          skipped: true,
+          reason: 'target_exists',
           bytesBefore: stat.size,
           bytesAfter: stat.size,
           profile,

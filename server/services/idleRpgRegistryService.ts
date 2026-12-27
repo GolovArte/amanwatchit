@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
 import { optimizeAudioBufferToOpus } from './audioOptimizationService.ts';
+import { invalidateAudioStorageStatsCache } from './audioStorageMigrationService.ts';
 import {
   RPG_CONSUMABLE_LIST,
   RPG_EQUIPMENT_LIST,
@@ -1335,6 +1336,12 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
 
       const npcMovesOnSuccess = sanitizeQuestNpcMoves(ch.npcMovesOnSuccess, 16);
       const npcMovesOnFailure = sanitizeQuestNpcMoves(ch.npcMovesOnFailure, 16);
+      const teleportHeroLocationIdOnSuccess =
+        typeof ch.teleportHeroLocationIdOnSuccess === 'string' &&
+        ch.teleportHeroLocationIdOnSuccess.trim()
+          ? assertEntityId(ch.teleportHeroLocationIdOnSuccess, 'teleportHeroLocationIdOnSuccess')
+          : undefined;
+      const triggersSkirmishOnSuccess = ch.triggersSkirmishOnSuccess === true ? true : undefined;
 
       choices.push({
         id: choiceId,
@@ -1345,6 +1352,8 @@ function validateQuestPayload(raw: unknown): QuestDefinition {
         successNarrative,
         ...(successRewardMultiplier !== undefined ? { successRewardMultiplier } : {}),
         ...(npcMovesOnSuccess.length > 0 ? { npcMovesOnSuccess } : {}),
+        ...(teleportHeroLocationIdOnSuccess ? { teleportHeroLocationIdOnSuccess } : {}),
+        ...(triggersSkirmishOnSuccess ? { triggersSkirmishOnSuccess } : {}),
         ...(failureNextStageId !== undefined ? { failureNextStageId } : {}),
         ...(failureNarrative ? { failureNarrative } : {}),
         ...(failureHpDamage !== undefined ? { failureHpDamage } : {}),
@@ -1475,7 +1484,44 @@ function mergeListWithOverrides<T extends { id: string }>(
   return { list, origins };
 }
 
+interface CachedWorldRegistryEntry {
+  versionKey: string;
+  registry: EldoriaWorldRegistry;
+}
+
+const worldRegistryCache = new WeakMap<AppDatabase, CachedWorldRegistryEntry>();
+
+export function invalidateEldoriaWorldRegistryCache(db: AppDatabase): void {
+  worldRegistryCache.delete(db);
+}
+
+function getCustomEntitiesVersionKey(db: AppDatabase): string {
+  const meta = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(MAX(rowid), 0) AS max_rowid,
+              COALESCE(MAX(updated_at), '') AS max_updated,
+              COALESCE(SUM(LENGTH(payload_json)), 0) AS total_len,
+              COALESCE(SUM(is_deleted), 0) AS deleted_sum
+       FROM idle_rpg_custom_entities`
+    )
+    .get() as {
+    cnt: number;
+    max_rowid: number;
+    max_updated: string;
+    total_len: number;
+    deleted_sum: number;
+  };
+  return `${meta.cnt}|${meta.max_rowid}|${meta.max_updated}|${meta.total_len}|${meta.deleted_sum}`;
+}
+
 export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
+  const versionKey = getCustomEntitiesVersionKey(db);
+  const cached = worldRegistryCache.get(db);
+  if (cached && cached.versionKey === versionKey) {
+    return cached.registry;
+  }
+
   const rows = db
     .prepare(
       `SELECT entity_type, entity_id, payload_json, is_deleted
@@ -1608,7 +1654,7 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
 
   const fallbackLocation = locations[0] ?? RPG_LOCATION_LIST[0];
 
-  return {
+  const registry: EldoriaWorldRegistry = {
     locations,
     npcs: npcMerged.list,
     enemies: enemyMerged.list,
@@ -1639,6 +1685,9 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
       entity_origins: entityOrigins,
     }),
   };
+
+  worldRegistryCache.set(db, { versionKey, registry });
+  return registry;
 }
 
 export function upsertEldoriaEntity(
@@ -1701,6 +1750,8 @@ export function upsertEldoriaEntity(
        updated_by_username = excluded.updated_by_username,
        updated_at = datetime('now')`
   ).run(entityType, validated.id, JSON.stringify(validated), actor.id, actor.username);
+
+  invalidateEldoriaWorldRegistryCache(db);
 
   return {
     entity_id: validated.id,
@@ -1775,6 +1826,7 @@ export function deleteOrResetEldoriaEntity(
     db.prepare(
       'DELETE FROM idle_rpg_custom_entities WHERE entity_type = ? AND entity_id = ?'
     ).run(entityType, entityId);
+    invalidateEldoriaWorldRegistryCache(db);
     return {
       action: 'reset',
       world: getEldoriaWorldRegistry(db).toDto(),
@@ -1803,6 +1855,7 @@ export function deleteOrResetEldoriaEntity(
   db.prepare(
     'DELETE FROM idle_rpg_custom_entities WHERE entity_type = ? AND entity_id = ?'
   ).run(entityType, entityId);
+  invalidateEldoriaWorldRegistryCache(db);
 
   return {
     action: 'deleted',
@@ -1845,6 +1898,8 @@ export async function saveUploadedEldoriaAudio(
     optimized.data,
     optimized.sizeBytes
   );
+
+  invalidateAudioStorageStatsCache(db);
 
   return {
     id: audioId,

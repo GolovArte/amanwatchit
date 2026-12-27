@@ -6,6 +6,8 @@ import {
   Play,
   RotateCcw,
   Trophy,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   calculateMiniGameReward,
@@ -282,6 +284,32 @@ export function shouldPauseChainAfterPop(
 }
 
 /**
+ * Spawns at most ONE marble per frame at the tunnel entrance so clearing a tail segment
+ * (or expiring `chainPauseTimer`) never teleports a batch of marbles mid-spiral.
+ */
+export function spawnNextEntranceMarble(
+  marbles: ChainMarble[],
+  spawnRemaining: number,
+  chainPauseTimer: number,
+  createMarble: (s: number) => ChainMarble
+): boolean {
+  if (spawnRemaining <= 0) return false;
+  if (marbles.length === 0) {
+    marbles.unshift(createMarble(0));
+    return true;
+  }
+  if (chainPauseTimer > 0) return false;
+
+  const rearS = marbles[0].s;
+  if (rearS < MARBLE_DIAMETER) return false;
+
+  // Keep seamless contact during continuous entrance feeding; after a tail gap, always enter at s = 0
+  const newS = rearS < MARBLE_DIAMETER * 1.5 ? rearS - MARBLE_DIAMETER : 0;
+  marbles.unshift(createMarble(newS));
+  return true;
+}
+
+/**
  * Returns a smooth speed multiplier in `[END_SLOWDOWN_MIN_FACTOR, 1]` as the leading marble
  * approaches the portal at `trackLength - 4`.
  */
@@ -554,13 +582,13 @@ export function ZumaGame({
     };
   }, []);
 
-  const toggleMute = () => {
+  const toggleMute = useCallback(() => {
     setMuted((prev) => {
       const next = !prev;
       mutedRef.current = next;
       return next;
     });
-  };
+  }, []);
 
   const pickColorForShooter = (marbles: ChainMarble[], colorCount: number): number => {
     if (marbles.length > 0) {
@@ -781,11 +809,14 @@ export function ZumaGame({
           e.preventDefault();
           swapMarbles();
         }
+      } else if (e.code === 'KeyM' && !e.repeat) {
+        e.preventDefault();
+        toggleMute();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [fireMarble, swapMarbles, startNewRun]);
+  }, [fireMarble, swapMarbles, startNewRun, toggleMute]);
 
   // Main requestAnimationFrame simulation & rendering loop
   useEffect(() => {
@@ -914,21 +945,20 @@ export function ZumaGame({
             sim.chainPauseTimer = Math.max(0, sim.chainPauseTimer - dtSec);
           }
 
-          // 1. Spawn marbles onto entrance of track (pause spawning behind existing chain during tail-pop freeze)
-          while (
-            sim.spawnRemaining > 0 &&
-            (sim.marbles.length === 0 ||
-              (sim.chainPauseTimer <= 0 && sim.marbles[0].s >= MARBLE_DIAMETER))
-          ) {
-            const newS =
-              sim.marbles.length > 0 ? sim.marbles[0].s - MARBLE_DIAMETER : 0;
-            sim.marbles.unshift({
+          // 1. Spawn strictly at most one marble per frame at the entrance (preserving gaps after tail pops)
+          const spawned = spawnNextEntranceMarble(
+            sim.marbles,
+            sim.spawnRemaining,
+            sim.chainPauseTimer,
+            (s) => ({
               uid: sim.uidCounter++,
               color: nextSpawnMarbleColor(),
-              s: newS,
+              s,
               ox: 0,
               oy: 0,
-            });
+            })
+          );
+          if (spawned) {
             sim.spawnRemaining -= 1;
           }
 
@@ -1442,6 +1472,15 @@ export function ZumaGame({
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={toggleMute}
+            title={muted ? 'Включить звук (M)' : 'Выключить звук (M)'}
+            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-[#C8C4BC] hover:text-[#F5F3EE] hover:border-[#D4A853]/50 transition-colors cursor-pointer"
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
         </div>
       </div>
 

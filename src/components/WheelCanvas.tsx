@@ -356,6 +356,13 @@ export function WheelCanvas({
   const pointerTitleElRef = useRef<HTMLParagraphElement | null>(null);
   const activePointerTitleRef = useRef<string>('');
   const isSpinningRef = useRef<boolean>(false);
+  const landedRotationBySpinKeyRef = useRef<Map<string, number>>(new Map());
+  const offscreenWheelRef = useRef<{
+    canvas: HTMLCanvasElement;
+    key: string;
+    cssSize: number;
+    dpr: number;
+  } | null>(null);
   const [isSoundMuted, setIsSoundMuted] = useState<boolean>(() => readWheelSoundMuted());
   const isSoundMutedRef = useRef<boolean>(isSoundMuted);
 
@@ -390,10 +397,16 @@ export function WheelCanvas({
     !isRequestingSpin &&
     ((!autoSpinResult && !activeLocalSpin) || completedSpinKey === effectiveSpinKey);
 
-  // Sync resting angle if spinResult already exists on mount/refresh (when not auto-spinning)
+  // Sync resting angle if spinResult already exists on mount/refresh (when not auto-spinning),
+  // preserving the actual landed fake-out angle if this spin already completed in the current session.
   useEffect(() => {
     if (spinResult && !autoSpinResult && !activeLocalSpin && !isAnimating) {
-      rotationRef.current = computeTargetRotation(spinResult.result_payload.target_angle, 0, 0);
+      const key = getSpinResultKey(spinResult);
+      const rememberedAngle = key ? landedRotationBySpinKeyRef.current.get(key) : undefined;
+      rotationRef.current =
+        rememberedAngle !== undefined
+          ? rememberedAngle
+          : computeTargetRotation(spinResult.result_payload.target_angle, 0, 0);
     }
     if (normalizedSectors.length === 0) {
       activePointerTitleRef.current = '';
@@ -426,16 +439,16 @@ export function WheelCanvas({
       const cy = cssSize / 2;
       const radius = cssSize / 2 - 18;
 
-      // Outer cinema brass rim
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius + 7, 0, Math.PI * 2);
-      ctx.fillStyle = '#141419';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
-      ctx.stroke();
-
       if (normalizedSectors.length === 0) {
+        // Outer cinema brass rim
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius + 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#141419';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
+        ctx.stroke();
+
         ctx.beginPath();
         ctx.arc(cx, cy, radius, 0, Math.PI * 2);
         ctx.fillStyle = '#141419';
@@ -453,88 +466,127 @@ export function WheelCanvas({
         return;
       }
 
-      const rotRad = (rotationDeg * Math.PI) / 180;
+      const winnerLotId =
+        isOutcomeRevealed && effectiveSpin !== null && isFinalSpinResult(effectiveSpin)
+          ? effectiveSpin.winner_lot_id
+          : null;
+      const eliminatedLotId =
+        isOutcomeRevealed && effectiveSpin !== null ? effectiveSpin.eliminated_lot_id : null;
 
-      // Draw each proportional sector
-      normalizedSectors.forEach((sector, index) => {
-        const startRad = (sector.start_angle * Math.PI) / 180 + rotRad;
-        const endRad = (sector.end_angle * Math.PI) / 180 + rotRad;
-        const midRad = (startRad + endRad) / 2;
-        const spanDeg = sector.end_angle - sector.start_angle;
+      const cacheKey = `${cssSize}|${dpr}|${winnerLotId ?? ''}|${eliminatedLotId ?? ''}|${normalizedSectors
+        .map(
+          (s) =>
+            `${s.lot_id}:${s.start_angle.toFixed(3)}:${s.end_angle.toFixed(3)}:${s.probability.toFixed(4)}:${s.title_name}`
+        )
+        .join(';')}`;
 
-        const isWinner =
-          isOutcomeRevealed &&
-          effectiveSpin !== null &&
-          isFinalSpinResult(effectiveSpin) &&
-          effectiveSpin.winner_lot_id === sector.lot_id;
-
-        const isEliminated =
-          isOutcomeRevealed &&
-          effectiveSpin !== null &&
-          effectiveSpin.eliminated_lot_id === sector.lot_id;
-
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.arc(cx, cy, radius, startRad, endRad);
-        ctx.closePath();
-
-        ctx.fillStyle = isWinner
-          ? '#63491E'
-          : isEliminated
-          ? '#4A1C22'
-          : SECTOR_PALETTE[index % SECTOR_PALETTE.length];
-        ctx.fill();
-
-        ctx.lineWidth = isWinner || isEliminated ? 2 : 1;
-        ctx.strokeStyle = isWinner
-          ? '#E5BC6B'
-          : isEliminated
-          ? '#EF4444'
-          : 'rgba(212, 168, 83, 0.25)';
-        ctx.stroke();
-
-        // Sector text (only if sector wide enough to remain legible)
-        if (spanDeg >= 8) {
-          ctx.save();
-          ctx.translate(cx, cy);
-          ctx.rotate(midRad);
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-
-          const maxTextWidth = radius * 0.62;
-          const pctLabel = `${(sector.probability * 100).toFixed(1)}%`;
-          let title = sector.title_name;
-          ctx.font = `600 ${spanDeg < 18 ? 11 : 13}px Manrope, sans-serif`;
-
-          while (title.length > 4 && ctx.measureText(`${title}…`).width > maxTextWidth - 44) {
-            title = title.slice(0, -1);
-          }
-          if (title !== sector.title_name) {
-            title = `${title}…`;
-          }
-
-          ctx.fillStyle = isWinner ? '#FFFDF7' : isEliminated ? '#FCA5A5' : '#F5F3EE';
-          ctx.fillText(title, radius - 16, spanDeg >= 16 ? -7 : 0);
-
-          if (spanDeg >= 16) {
-            ctx.font = '500 11px "JetBrains Mono", monospace';
-            ctx.fillStyle = isEliminated ? '#F87171' : '#D4A853';
-            ctx.fillText(pctLabel, radius - 16, 9);
-          }
-          ctx.restore();
+      let cached = offscreenWheelRef.current;
+      if (!cached || cached.key !== cacheKey) {
+        const offscreen =
+          cached && cached.canvas ? cached.canvas : document.createElement('canvas');
+        const pixelSize = Math.round(cssSize * dpr);
+        if (offscreen.width !== pixelSize || offscreen.height !== pixelSize) {
+          offscreen.width = pixelSize;
+          offscreen.height = pixelSize;
         }
-      });
+        const octx = offscreen.getContext('2d');
+        if (octx) {
+          octx.save();
+          octx.scale(dpr, dpr);
+          octx.clearRect(0, 0, cssSize, cssSize);
 
-      // Rim tick pegs at sector boundaries
-      normalizedSectors.forEach((sector) => {
-        const angleRad = (sector.start_angle * Math.PI) / 180 + rotRad;
-        const px = cx + Math.cos(angleRad) * (radius + 1);
-        const py = cy + Math.sin(angleRad) * (radius + 1);
-        ctx.beginPath();
-        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#D4A853';
-        ctx.fill();
-      });
+          // Outer cinema brass rim
+          octx.beginPath();
+          octx.arc(cx, cy, radius + 7, 0, Math.PI * 2);
+          octx.fillStyle = '#141419';
+          octx.fill();
+          octx.lineWidth = 2;
+          octx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
+          octx.stroke();
+
+          // Draw each proportional sector at base 0-deg rotation
+          normalizedSectors.forEach((sector, index) => {
+            const startRad = (sector.start_angle * Math.PI) / 180;
+            const endRad = (sector.end_angle * Math.PI) / 180;
+            const midRad = (startRad + endRad) / 2;
+            const spanDeg = sector.end_angle - sector.start_angle;
+
+            const isWinner = winnerLotId !== null && winnerLotId === sector.lot_id;
+            const isEliminated = eliminatedLotId !== null && eliminatedLotId === sector.lot_id;
+
+            octx.beginPath();
+            octx.moveTo(cx, cy);
+            octx.arc(cx, cy, radius, startRad, endRad);
+            octx.closePath();
+
+            octx.fillStyle = isWinner
+              ? '#63491E'
+              : isEliminated
+              ? '#4A1C22'
+              : SECTOR_PALETTE[index % SECTOR_PALETTE.length];
+            octx.fill();
+
+            octx.lineWidth = isWinner || isEliminated ? 2 : 1;
+            octx.strokeStyle = isWinner
+              ? '#E5BC6B'
+              : isEliminated
+              ? '#EF4444'
+              : 'rgba(212, 168, 83, 0.25)';
+            octx.stroke();
+
+            // Sector text (only if sector wide enough to remain legible)
+            if (spanDeg >= 8) {
+              octx.save();
+              octx.translate(cx, cy);
+              octx.rotate(midRad);
+              octx.textAlign = 'right';
+              octx.textBaseline = 'middle';
+
+              const maxTextWidth = radius * 0.62;
+              const pctLabel = `${(sector.probability * 100).toFixed(1)}%`;
+              let title = sector.title_name;
+              octx.font = `600 ${spanDeg < 18 ? 11 : 13}px Manrope, sans-serif`;
+
+              while (title.length > 4 && octx.measureText(`${title}…`).width > maxTextWidth - 44) {
+                title = title.slice(0, -1);
+              }
+              if (title !== sector.title_name) {
+                title = `${title}…`;
+              }
+
+              octx.fillStyle = isWinner ? '#FFFDF7' : isEliminated ? '#FCA5A5' : '#F5F3EE';
+              octx.fillText(title, radius - 16, spanDeg >= 16 ? -7 : 0);
+
+              if (spanDeg >= 16) {
+                octx.font = '500 11px "JetBrains Mono", monospace';
+                octx.fillStyle = isEliminated ? '#F87171' : '#D4A853';
+                octx.fillText(pctLabel, radius - 16, 9);
+              }
+              octx.restore();
+            }
+          });
+
+          // Rim tick pegs at sector boundaries
+          normalizedSectors.forEach((sector) => {
+            const angleRad = (sector.start_angle * Math.PI) / 180;
+            const px = cx + Math.cos(angleRad) * (radius + 1);
+            const py = cy + Math.sin(angleRad) * (radius + 1);
+            octx.beginPath();
+            octx.arc(px, py, 2.5, 0, Math.PI * 2);
+            octx.fillStyle = '#D4A853';
+            octx.fill();
+          });
+
+          octx.restore();
+        }
+        cached = { canvas: offscreen, key: cacheKey, cssSize, dpr };
+        offscreenWheelRef.current = cached;
+      }
+
+      const rotRad = (rotationDeg * Math.PI) / 180;
+      ctx.translate(cx, cy);
+      ctx.rotate(rotRad);
+      ctx.drawImage(cached.canvas, -cx, -cy, cssSize, cssSize);
 
       ctx.restore();
 
@@ -594,6 +646,9 @@ export function WheelCanvas({
 
       if (reducedMotion) {
         rotationRef.current = targetRotation;
+        if (resultKey) {
+          landedRotationBySpinKeyRef.current.set(resultKey, targetRotation);
+        }
         if (spinTelemetryRef?.current) {
           spinTelemetryRef.current.active = false;
           spinTelemetryRef.current.phase = 'idle';
@@ -646,6 +701,9 @@ export function WheelCanvas({
         isSpinningRef.current = false;
         setPointerDeflection(0);
         rotationRef.current = finalLandRotation;
+        if (resultKey) {
+          landedRotationBySpinKeyRef.current.set(resultKey, finalLandRotation);
+        }
         if (spinTelemetryRef?.current) {
           spinTelemetryRef.current.active = false;
           spinTelemetryRef.current.phase = 'idle';
@@ -876,9 +934,16 @@ export function WheelCanvas({
   const handleSpinClick = async () => {
     if (!canSpin || !onSpin || isAnimating || isRequestingSpin) return;
     unlockWheelAudio();
-    const result = await onSpin();
-    setActiveLocalSpin(result);
-    runSpinAnimation(result, !suppressOutcomeModal);
+    try {
+      const result = await onSpin();
+      setActiveLocalSpin(result);
+      runSpinAnimation(result, !suppressOutcomeModal);
+    } catch {
+      isSpinningRef.current = false;
+      setIsAnimating(false);
+      setActiveLocalSpin(null);
+      onAnimationStateChange?.(false);
+    }
   };
 
   const handleReplayClick = () => {

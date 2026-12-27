@@ -29,6 +29,7 @@ import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { PosterImage } from '../../components/PosterImage';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
+import { formatUtcDate } from '../../utils/dateFormat';
 import { AdminDenSettingsCard } from './AdminDenSettingsCard';
 import { AdminImageStorageCard } from './AdminImageStorageCard';
 import { AdminAudioStorageCard } from './AdminAudioStorageCard';
@@ -169,16 +170,19 @@ export function AdminPage() {
   const requestsQuery = useQuery({
     queryKey: ['admin-requests'],
     queryFn: () => api.listRequests('pending'),
+    enabled: activeTab === 'requests',
   });
 
   const catalogQuery = useQuery({
     queryKey: ['admin-catalog'],
     queryFn: () => api.listCatalog('all', true),
+    enabled: activeTab === 'catalog' || activeTab === 'auctions',
   });
 
   const auctionsQuery = useQuery({
     queryKey: ['auctions'],
     queryFn: api.listAuctions,
+    enabled: activeTab === 'auctions',
   });
 
   const effectiveAuctionId =
@@ -190,12 +194,13 @@ export function AdminPage() {
   const auctionDetailQuery = useQuery({
     queryKey: ['auction', effectiveAuctionId],
     queryFn: () => api.getAuction(effectiveAuctionId!),
-    enabled: Boolean(effectiveAuctionId),
+    enabled: activeTab === 'auctions' && Boolean(effectiveAuctionId),
   });
 
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
     queryFn: api.listAdminUsers,
+    enabled: activeTab === 'users',
   });
 
   const invalidateAll = () => {
@@ -448,11 +453,14 @@ export function AdminPage() {
           {(
             [
               ['audit', 'Аудит и е-баллы'],
-              ['users', `Пользователи (${(usersQuery.data ?? []).length})`],
+              [
+                'users',
+                usersQuery.data ? `Пользователи (${usersQuery.data.length})` : 'Пользователи',
+              ],
               ['minigames', 'Мини-игры'],
               ['auctions', 'Аукционы'],
-              ['catalog', `Лоты (${(catalogQuery.data ?? []).length})`],
-              ['requests', `Заявки (${(requestsQuery.data ?? []).length})`],
+              ['catalog', catalogQuery.data ? `Лоты (${catalogQuery.data.length})` : 'Лоты'],
+              ['requests', requestsQuery.data ? `Заявки (${requestsQuery.data.length})` : 'Заявки'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1629,7 +1637,7 @@ export function AdminPage() {
                             )}
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                            {new Date(`${u.created_at}Z`).toLocaleDateString('ru-RU')}
+                            {formatUtcDate(u.created_at)}
                           </td>
                         </tr>
                       );

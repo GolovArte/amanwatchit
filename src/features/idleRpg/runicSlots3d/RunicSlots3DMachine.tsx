@@ -9,6 +9,7 @@ import React, {
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { RunicSlotOutcome, RunicSlotSymbolId } from '../../../types';
+import { RUNIC_SLOT_SYMBOL_MAP } from '../../../idleRpg/castleSlots';
 import {
   createDisposablePool,
   createDwarvenSlotMachineRig,
@@ -36,6 +37,7 @@ export interface RunicSlots3DMachineHandle {
 export interface RunicSlots3DMachineProps {
   canSpin: boolean;
   isSpinning: boolean;
+  displayReels?: readonly [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId];
   highlightedReelIndices: ReadonlySet<number>;
   outcome: RunicSlotOutcome;
   showOutcome: boolean;
@@ -107,6 +109,15 @@ export const RunicSlots3DMachine = memo(
     function RunicSlots3DMachine(props, ref) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglLost, setWebglLost] = useState(false);
+  const webglLostRef = useRef(false);
+  const fallbackTimersRef = useRef<number[]>([]);
+
+  const clearFallbackTimers = () => {
+    for (const id of fallbackTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    fallbackTimersRef.current = [];
+  };
 
   const propsRef = useRef(props);
   useEffect(() => {
@@ -123,12 +134,32 @@ export const RunicSlots3DMachine = memo(
         apiRef.current?.syncReelsInstant(reels);
       },
       startSpin(fromLeverDrag) {
+        clearFallbackTimers();
         apiRef.current?.startSpin(fromLeverDrag);
       },
       resolveSpin(payload) {
-        apiRef.current?.resolveSpin(payload);
+        clearFallbackTimers();
+        if (apiRef.current && !webglLostRef.current) {
+          apiRef.current.resolveSpin(payload);
+          return;
+        }
+        // Fallback settle when WebGL failed to initialize or context is lost
+        const stepMs = payload.reducedMotion ? 50 : 130;
+        payload.reels.forEach((sym, idx) => {
+          const id = window.setTimeout(() => {
+            payload.onReelStopped(idx as 0 | 1 | 2, sym);
+            if (idx === 2) {
+              const settleId = window.setTimeout(() => {
+                payload.onAllSettled();
+              }, 80);
+              fallbackTimersRef.current.push(settleId);
+            }
+          }, stepMs * (idx + 1));
+          fallbackTimersRef.current.push(id);
+        });
       },
       abortSpin() {
+        clearFallbackTimers();
         apiRef.current?.abortSpin();
       },
     }),
@@ -140,16 +171,35 @@ export const RunicSlots3DMachine = memo(
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    const isMobileOrCoarse =
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 768 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches));
+    const useShadows = !isSoftwareGl && !isMobileOrCoarse;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl && !isMobileOrCoarse,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      webglLostRef.current = true;
+      setWebglLost(true);
+      return () => {
+        clearFallbackTimers();
+      };
+    }
+
+    webglLostRef.current = false;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.16;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
+    );
+    renderer.shadowMap.enabled = useShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setClearColor(0x000000, 0);
 
@@ -158,6 +208,7 @@ export const RunicSlots3DMachine = memo(
     canvas.style.height = '100%';
     canvas.style.display = 'block';
     canvas.style.touchAction = 'none';
+    container.innerHTML = '';
     container.appendChild(canvas);
 
     const scene = new THREE.Scene();
@@ -182,8 +233,8 @@ export const RunicSlots3DMachine = memo(
 
     const keyLight = new THREE.DirectionalLight(0xffe6ba, 2.35);
     keyLight.position.set(-2.8, 7.6, 5.4);
-    keyLight.castShadow = !isSoftwareGl;
-    if (!isSoftwareGl) {
+    keyLight.castShadow = useShadows;
+    if (useShadows) {
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 1;
       keyLight.shadow.camera.far = 18;
@@ -211,7 +262,7 @@ export const RunicSlots3DMachine = memo(
     const rig: SlotMachineRig = createDwarvenSlotMachineRig(
       pool,
       maxAniso,
-      isSoftwareGl,
+      !useShadows,
       () => {
         needsRenderHint = true;
       }
@@ -600,9 +651,29 @@ export const RunicSlots3DMachine = memo(
 
     const onContextLost = (ev: Event) => {
       ev.preventDefault();
+      webglLostRef.current = true;
       setWebglLost(true);
+      if (waitingAllSettled) {
+        clearScheduledTimers();
+        waitingAllSettled = false;
+        anticipatingReel3 = false;
+        for (let i = 0; i < 3; i += 1) {
+          const r = reels[i];
+          r.phase = 'idle';
+          r.velocity = 0;
+          r.springVel = 0;
+          if (!r.stopCallbackFired) {
+            r.stopCallbackFired = true;
+            activeOnReelStopped?.(i as 0 | 1 | 2, r.targetSymbol);
+          }
+        }
+        const settleCb = activeOnAllSettled;
+        activeOnAllSettled = null;
+        settleCb?.();
+      }
     };
     const onContextRestored = () => {
+      webglLostRef.current = false;
       setWebglLost(false);
     };
     canvas.addEventListener('webglcontextlost', onContextLost);
@@ -1009,7 +1080,9 @@ export const RunicSlots3DMachine = memo(
       }
 
       if (needsRenderHint) needsRenderHint = false;
-      renderer.render(scene, camera);
+      if (!webglLostRef.current) {
+        renderer.render(scene, camera);
+      }
 
       if (isSoftwareGl) {
         afterDraw(tick);
@@ -1029,6 +1102,7 @@ export const RunicSlots3DMachine = memo(
       disposed = true;
       apiRef.current = null;
       clearScheduledTimers();
+      clearFallbackTimers();
       cancelAnimationFrame(frameId);
       if (resizeRafId) cancelAnimationFrame(resizeRafId);
       window.clearTimeout(frameId);
@@ -1053,12 +1127,50 @@ export const RunicSlots3DMachine = memo(
   // Keep REEL_SLOT_ANGLE imported/referenced cleanly if ever needed
   void REEL_SLOT_ANGLE;
 
+  const fallbackReels = props.displayReels ?? (['sword', 'chest', 'potion'] as const);
+
   return (
     <div className="relative w-full h-full">
       <div ref={mountRef} className="w-full h-full" />
       {webglLost && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0B090E]/90 text-xs text-[#FDE68A] px-4 text-center">
-          Контекст 3D-рендера временно потерян. Обновите сцену или переоткройте автомат.
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#110D14]/94 px-4 text-center">
+          <div className="rounded-2xl border border-[#D4A853]/50 bg-[#1B1410] px-5 py-5 shadow-[0_18px_48px_rgba(0,0,0,0.85)]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#E5BC6B] mb-3">
+              2D-режим Рунического автомата
+            </div>
+            <div className="flex items-center justify-center gap-3">
+              {fallbackReels.map((symId, idx) => {
+                const sym = RUNIC_SLOT_SYMBOL_MAP[symId];
+                const highlighted =
+                  props.showOutcome && props.highlightedReelIndices.has(idx);
+                return (
+                  <div
+                    key={idx}
+                    className={`w-20 h-24 sm:w-24 sm:h-28 rounded-xl border-2 bg-[#0D0A0F] flex flex-col items-center justify-center gap-1.5 px-2 transition-all ${
+                      props.isSpinning
+                        ? 'border-[#D4A853]/45 animate-pulse'
+                        : highlighted
+                          ? 'border-[#FBBF24] shadow-[0_0_22px_rgba(251,191,36,0.35)]'
+                          : 'border-white/15'
+                    }`}
+                  >
+                    <img
+                      src={sym.imageUrl}
+                      alt={sym.name}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover border border-[#D4A853]/45"
+                    />
+                    <span className="text-[10px] text-[#E8DFCE] truncate max-w-full">
+                      {sym.name}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <p className="text-xs text-[#C8BEAA] max-w-sm">
+            3D-ускорение недоступно — автомат переключён в облегчённый 2D-режим. Вы можете крутить барабаны кнопкой внизу.
+          </p>
         </div>
       )}
     </div>

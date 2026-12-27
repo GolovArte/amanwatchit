@@ -46,16 +46,7 @@ export function hashSessionToken(token: string): string {
 
 function isRequestHttps(req?: Request): boolean {
   if (!req) return true;
-  if (req.secure) return true;
-  const xfProto = req.headers['x-forwarded-proto'];
-  if (typeof xfProto === 'string' && xfProto.split(',')[0].trim().toLowerCase() === 'https') {
-    return true;
-  }
-  const origin = req.headers.origin;
-  if (typeof origin === 'string' && origin.startsWith('https://')) {
-    return true;
-  }
-  return false;
+  return Boolean(req.secure || req.protocol === 'https');
 }
 
 function isTestEnvironment(): boolean {

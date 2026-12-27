@@ -51,6 +51,7 @@ async function setupAdminAndUser(app: ReturnType<typeof createApiApp>) {
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'news_reader', password: 'ReaderPassword123!' })
     .expect(201);
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   const adminId = (adminReg.body.id ?? adminReg.body.user?.id) as number;
   const userId = (userReg.body.id ?? userReg.body.user?.id) as number;

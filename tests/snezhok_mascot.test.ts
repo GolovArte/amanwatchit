@@ -260,6 +260,7 @@ describe('Маскот Снежок: 24 FPS покадровая анимаци�
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'mascot_user', password: 'ReaderPassword123!' })
       .expect(201);
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const initialRes = await userAgent.get('/api/v1/settings/appearance').expect(200);
     expect(initialRes.body.mascot_desktop_enabled).toBe(true);

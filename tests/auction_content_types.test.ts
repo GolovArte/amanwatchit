@@ -57,6 +57,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
       .post('/api/v1/auth/register-premium')
       .send({ username: 'prem_auc', password: 'password123' })
       .expect(201);
+    await premiumAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(premReg.body.premium_active).toBe(false);
     await adminAgent
       .patch(`/api/v1/admin/users/${premReg.body.id}`)
@@ -68,6 +69,7 @@ describe('Аукцион: чекбоксы «Видео» и «Игры» и п�
       .post('/api/v1/auth/register')
       .send({ username: 'user_auc', password: 'password123' })
       .expect(201);
+    await regularAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Create 2 video lots (1 invested, 1 with 0 coins) and 2 game lots (1 invested, 1 with 0 coins)
     const movieInvested = (

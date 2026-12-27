@@ -375,6 +375,7 @@ export function StackTowerGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -642,11 +643,19 @@ export function StackTowerGame({
         if (!sim.runSubmitted) {
           sim.runSubmitted = true;
           const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-          void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
-            dropTimestampsMs: [...sim.dropTimestampsMs],
-            perfectDrops: sim.perfectDrops,
-            maxCombo: sim.maxCombo,
-          });
+          if (durationMs < 2000 && sim.score <= 5) {
+            sim.sessionPromise = null;
+            onCancelSession?.();
+            setLastResult(null);
+            setSubmitError(null);
+            setSubmittingRun(false);
+          } else {
+            void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
+              dropTimestampsMs: [...sim.dropTimestampsMs],
+              perfectDrops: sim.perfectDrops,
+              maxCombo: sim.maxCombo,
+            });
+          }
         }
         return;
       }
@@ -698,7 +707,7 @@ export function StackTowerGame({
       sim.targetCameraY = Math.max(0, (sim.score - 2) * SLAB_H);
       sim.active = spawnActiveSlab(placedSlab);
     }
-  }, [startNewRun, finalizeRun, onReportProgress]);
+  }, [startNewRun, finalizeRun, onCancelSession, onReportProgress]);
 
   // Keyboard controls
   useEffect(() => {

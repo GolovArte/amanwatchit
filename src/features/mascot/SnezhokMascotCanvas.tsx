@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MASCOT_SPRITE_URLS,
   type MascotSpritePose,
@@ -116,8 +116,29 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
   const facingLeftRef = useRef<boolean>(facingLeft);
   facingLeftRef.current = facingLeft;
 
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+
   useEffect(() => {
     preloadMascotSprites();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (event: MediaQueryListEvent) => {
+      setPrefersReducedMotion(event.matches);
+    };
+    setPrefersReducedMotion(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
   }, []);
 
   useEffect(() => {
@@ -125,11 +146,6 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     let rafId = 0;
     let lastDrawnKey = '';
@@ -236,7 +252,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [frameRef, facingLeft, sizePx, staticPoseKey]);
+  }, [frameRef, facingLeft, sizePx, staticPoseKey, prefersReducedMotion]);
 
   return (
     <canvas

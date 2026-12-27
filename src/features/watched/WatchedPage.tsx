@@ -63,6 +63,7 @@ import {
   type WatchedCollectionSortOrder,
   type WatchedEntryDTO,
   type WatchedMediaDomain,
+  type WatchedReviewRewardProgressDTO,
   type WatchedUserSummaryDTO,
   type WatchStatus,
 } from '../../types';
@@ -456,8 +457,12 @@ function QuickAddToListMenu({
   return (
     <div
       ref={containerRef}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setOpen(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') setOpen(false);
+      }}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
       className={`relative ${fullWidth || compactFullWidth ? 'w-full' : 'inline-block'}`}
@@ -469,7 +474,9 @@ function QuickAddToListMenu({
         aria-expanded={open}
         aria-label={showMoveLabel ? `Перенести «${titleName}»` : `Добавить «${titleName}»`}
         onClick={() => {
-          if (onPrimaryClick) {
+          const supportsHover =
+            typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches;
+          if (onPrimaryClick && (!canPromoteLot || supportsHover)) {
             setOpen(false);
             onPrimaryClick();
           } else {
@@ -1007,23 +1014,31 @@ export function WatchedPage() {
     queryFn: api.getWatchedRewardStatus,
   });
 
+  const lastBackfillToastKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     const data = rewardStatusQuery.data;
-    if (data && data.newly_awarded_coins && data.newly_awarded_coins > 0) {
-      if (typeof data.coins_balance === 'number') {
-        updateBalanceLocal(data.coins_balance);
-      }
-      queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
-      notify(
-        `За ранее написанные отзывы (${data.newly_awarded_reviews ?? 1}) начислено +${data.newly_awarded_coins} Е!`,
-        'success'
-      );
+    if (!data || !data.newly_awarded_coins || data.newly_awarded_coins <= 0) return;
+
+    const toastKey = `${data.newly_awarded_coins}:${data.newly_awarded_reviews ?? 0}:${data.total_coins_earned}:${data.coins_balance ?? ''}`;
+    if (lastBackfillToastKeyRef.current === toastKey) return;
+    lastBackfillToastKeyRef.current = toastKey;
+
+    if (typeof data.coins_balance === 'number') {
+      updateBalanceLocal(data.coins_balance);
     }
+    queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+    notify(
+      `За ранее написанные отзывы (${data.newly_awarded_reviews ?? 1}) начислено +${data.newly_awarded_coins} Е!`,
+      'success'
+    );
+    queryClient.setQueryData<WatchedReviewRewardProgressDTO>(
+      ['watched-reward-status'],
+      (prev) => (prev ? { ...prev, newly_awarded_coins: 0, newly_awarded_reviews: 0 } : prev)
+    );
   }, [
-    rewardStatusQuery.data?.newly_awarded_coins,
-    rewardStatusQuery.data?.newly_awarded_reviews,
-    rewardStatusQuery.data?.coins_balance,
+    rewardStatusQuery.data,
     updateBalanceLocal,
     queryClient,
     notify,
@@ -1082,9 +1097,9 @@ export function WatchedPage() {
     setEditRatingDraft(null);
   }, [selectedEntry?.id]);
 
-  // Close expanded card modal on Escape
+  // Close expanded card modal on Escape (only when no nested modal is stacked above it)
   useEffect(() => {
-    if (!selectedEntry) return;
+    if (!selectedEntry || quickAddModalState || collectionModalState.open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSelectedEntry(null);
@@ -1092,7 +1107,7 @@ export function WatchedPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedEntry]);
+  }, [selectedEntry, quickAddModalState, collectionModalState.open]);
 
   const domainWatchedData = useMemo(
     () => (watchedQuery.data ?? []).filter((e) => getMediaDomainForEntry(e.category, e.title) === mediaDomain),
@@ -1612,10 +1627,11 @@ export function WatchedPage() {
       return { listKey, previousList, previousSelected };
     },
     onSuccess: (updated) => {
-      const listKey = ['watched', 'all-statuses', selectedUserFilter] as const;
-      queryClient.setQueryData<WatchedEntryDTO[]>(listKey, (old) =>
-        old?.map((item) => (item.id === updated.id ? updated : item))
+      queryClient.setQueriesData<WatchedEntryDTO[]>(
+        { queryKey: ['watched'] },
+        (old) => (Array.isArray(old) ? old.map((item) => (item.id === updated.id ? updated : item)) : old)
       );
+      queryClient.invalidateQueries({ queryKey: ['watched'] });
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
     },
     onError: (err, _vars, context) => {
@@ -2217,7 +2233,7 @@ export function WatchedPage() {
   );
 
   const buildDisplayUnits = useCallback(
-    (items: WatchedEntryDTO[], collections: WatchedCollectionDTO[]) => {
+    (items: WatchedEntryDTO[], collections: WatchedCollectionDTO[], queryText = '') => {
       const colByEntry = new Map<number, WatchedCollectionDTO>();
       for (const col of collections) {
         for (const eid of col.entry_ids) {
@@ -2231,6 +2247,7 @@ export function WatchedPage() {
       }
 
       const consumed = new Set<number>();
+      const emittedCollectionIds = new Set<number>();
       const units: Array<
         | { kind: 'entry'; entry: WatchedEntryDTO }
         | { kind: 'collection'; collection: WatchedCollectionDTO; entries: WatchedEntryDTO[] }
@@ -2263,12 +2280,28 @@ export function WatchedPage() {
               }
               return 0;
             });
+            emittedCollectionIds.add(col.id);
             units.push({ kind: 'collection', collection: col, entries: orderedEntries });
             continue;
           }
         }
         consumed.add(item.id);
         units.push({ kind: 'entry', entry: item });
+      }
+
+      // Surface empty collections (0 entries) so owners/admins can rename, populate, or delete them
+      const q = queryText.trim().toLowerCase();
+      for (const col of collections) {
+        if (emittedCollectionIds.has(col.id) || col.entry_ids.length > 0) continue;
+        if (
+          q &&
+          !col.name.toLowerCase().includes(q) &&
+          !(col.notes ?? '').toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        emittedCollectionIds.add(col.id);
+        units.push({ kind: 'collection', collection: col, entries: [] });
       }
 
       return units;
@@ -4695,216 +4728,277 @@ export function WatchedPage() {
 
                 {/* Active List Content */}
                 <div className={bgUrl ? 'pt-24 sm:pt-28 md:pt-0' : ''}>
-                {watchedQuery.isLoading ? (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {[1, 2, 3, 4].map((n) => (
-                      <div
-                        key={n}
-                        className="h-40 rounded-xl bg-[#16161D]/80 animate-pulse border border-white/[0.06]"
-                      />
-                    ))}
-                  </div>
-                ) : watchedQuery.isError ? (
-                  <div className="p-6 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5]">
-                    Не удалось загрузить список тайтлов. Обновите страницу.
-                  </div>
-                ) : entries.length === 0 ? (
-                  <div className="p-10 sm:p-12 rounded-xl border border-white/[0.06] bg-[#16161D]/70 backdrop-blur-[2px] text-center space-y-3">
-                    <ActiveIcon className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
-                    <p className="font-display text-xl text-[#F5F3EE]">
-                      {isViewingAll
-                        ? isGamesDomain
-                          ? activeStatus === 'watched'
-                            ? 'Список пройденных игр пока пуст'
-                            : activeStatus === 'watching'
-                              ? 'В разделе «Играю» пока нет игр'
-                              : 'В разделе «Запланировано» пока нет игр'
-                          : isReadingDomain
+                {(() => {
+                  const relevantCollections =
+                    activeStatus === 'watched'
+                      ? isViewingAll
+                        ? domainCollections
+                        : domainCollections.filter((col) => col.user_id === selectedUserFilter)
+                      : [];
+                  const emptyCollections = relevantCollections.filter(
+                    (col) => col.entry_ids.length === 0
+                  );
+                  const singleUserUnits = !isViewingAll
+                    ? buildDisplayUnits(filteredEntries, relevantCollections, searchText)
+                    : [];
+
+                  // Include users who only have empty collections when viewing all on 'watched' tab
+                  const allUserSectionsWithEmptyCollections = isViewingAll
+                    ? (() => {
+                        const sections = [...groupedUserSections];
+                        const existingUserIds = new Set(sections.map((s) => s.userId));
+                        const q = searchText.trim().toLowerCase();
+                        for (const col of emptyCollections) {
+                          if (existingUserIds.has(col.user_id)) continue;
+                          if (
+                            q &&
+                            !col.name.toLowerCase().includes(q) &&
+                            !(col.notes ?? '').toLowerCase().includes(q)
+                          ) {
+                            continue;
+                          }
+                          existingUserIds.add(col.user_id);
+                          sections.push({
+                            userId: col.user_id,
+                            username: col.username,
+                            items: [],
+                          });
+                        }
+                        return sections;
+                      })()
+                    : [];
+
+                  if (watchedQuery.isLoading) {
+                    return (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        {[1, 2, 3, 4].map((n) => (
+                          <div
+                            key={n}
+                            className="h-40 rounded-xl bg-[#16161D]/80 animate-pulse border border-white/[0.06]"
+                          />
+                        ))}
+                      </div>
+                    );
+                  }
+                  if (watchedQuery.isError) {
+                    return (
+                      <div className="p-6 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-sm text-[#FCA5A5]">
+                        Не удалось загрузить список тайтлов. Обновите страницу.
+                      </div>
+                    );
+                  }
+                  if (entries.length === 0 && emptyCollections.length === 0) {
+                    return (
+                      <div className="p-10 sm:p-12 rounded-xl border border-white/[0.06] bg-[#16161D]/70 backdrop-blur-[2px] text-center space-y-3">
+                        <ActiveIcon className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
+                        <p className="font-display text-xl text-[#F5F3EE]">
+                          {isViewingAll
+                            ? isGamesDomain
+                              ? activeStatus === 'watched'
+                                ? 'Список пройденных игр пока пуст'
+                                : activeStatus === 'watching'
+                                  ? 'В разделе «Играю» пока нет игр'
+                                  : 'В разделе «Запланировано» пока нет игр'
+                              : isReadingDomain
+                                ? activeStatus === 'watched'
+                                  ? 'Список прочитанного пока пуст'
+                                  : activeStatus === 'watching'
+                                    ? 'В разделе «Читаю» пока нет манги и комиксов'
+                                    : 'В разделе «Запланировано» пока нет манги и комиксов'
+                                : activeStatus === 'watched'
+                                  ? 'Список просмотренного пока пуст'
+                                  : activeStatus === 'watching'
+                                    ? 'В разделе «Смотрю» пока нет тайтлов'
+                                    : 'В разделе «Запланировано» пока нет тайтлов'
+                            : isViewingOwnList
+                              ? isGamesDomain
+                                ? activeStatus === 'watched'
+                                  ? 'Ваш список пройденных игр пока пуст'
+                                  : activeStatus === 'watching'
+                                    ? 'Вы пока не отметили игры в «Играю»'
+                                    : 'В вашем разделе «Запланировано» пока нет игр'
+                                : isReadingDomain
+                                  ? activeStatus === 'watched'
+                                    ? 'Ваш список прочитанного пока пуст'
+                                    : activeStatus === 'watching'
+                                      ? 'Вы пока не отметили тайтлы в «Читаю»'
+                                      : 'В вашем разделе «Запланировано» пока нет манги и комиксов'
+                                  : activeStatus === 'watched'
+                                    ? 'Ваш список просмотренного пока пуст'
+                                    : activeStatus === 'watching'
+                                      ? 'Вы пока не отметили тайтлы в «Смотрю»'
+                                      : 'В вашем разделе «Запланировано» пока пусто'
+                              : `У пользователя ${selectedUser?.username ?? ''} в разделе «${activeStatusLabel}» пока пусто`}
+                        </p>
+                        <p className="text-sm text-[#9A968E] max-w-md mx-auto">
+                          {isGamesDomain
                             ? activeStatus === 'watched'
-                              ? 'Список прочитанного пока пуст'
+                              ? isViewingAll || isViewingOwnList
+                                ? 'Отмечайте пройденные игры из каталога сайта или IGDB, выставляйте оценки и оставляйте отзывы.'
+                                : 'Выберите другого участника из списка выше или добавьте пройденную игру в свой профиль.'
                               : activeStatus === 'watching'
-                                ? 'В разделе «Читаю» пока нет манги и комиксов'
-                                : 'В разделе «Запланировано» пока нет манги и комиксов'
-                            : activeStatus === 'watched'
-                              ? 'Список просмотренного пока пуст'
-                              : activeStatus === 'watching'
-                                ? 'В разделе «Смотрю» пока нет тайтлов'
-                                : 'В разделе «Запланировано» пока нет тайтлов'
-                        : isViewingOwnList
-                          ? isGamesDomain
-                            ? activeStatus === 'watched'
-                              ? 'Ваш список пройденных игр пока пуст'
-                              : activeStatus === 'watching'
-                                ? 'Вы пока не отметили игры в «Играю»'
-                                : 'В вашем разделе «Запланировано» пока нет игр'
+                                ? 'Добавляйте сюда игры, которые проходите сейчас, или переносите их из «Запланировано».'
+                                : 'Сохраняйте интересные игры на будущее и в один клик переносите их в «Играю» или «Пройдено».'
                             : isReadingDomain
                               ? activeStatus === 'watched'
-                                ? 'Ваш список прочитанного пока пуст'
+                                ? isViewingAll || isViewingOwnList
+                                  ? 'Отмечайте прочитанную мангу и комиксы из MangaDex и Comic Vine, выставляйте оценки и оставляйте отзывы.'
+                                  : 'Выберите другого участника из списка выше или добавьте прочитанный тайтл в свой профиль.'
                                 : activeStatus === 'watching'
-                                  ? 'Вы пока не отметили тайтлы в «Читаю»'
-                                  : 'В вашем разделе «Запланировано» пока нет манги и комиксов'
+                                  ? 'Добавляйте сюда мангу и комиксы, которые читаете сейчас, и отмечайте том, главу или выпуск.'
+                                  : 'Сохраняйте интересную мангу и комиксы на будущее и в один клик переносите их в «Читаю» или «Прочитано».'
                               : activeStatus === 'watched'
-                                ? 'Ваш список просмотренного пока пуст'
+                                ? isViewingAll || isViewingOwnList
+                                  ? 'Отмечайте фильмы, сериалы и аниме после просмотра, выставляйте оценки и оставляйте отзывы.'
+                                  : 'Выберите другого участника из списка выше или добавьте просмотренный тайтл в свой профиль.'
                                 : activeStatus === 'watching'
-                                  ? 'Вы пока не отметили тайтлы в «Смотрю»'
-                                  : 'В вашем разделе «Запланировано» пока пусто'
-                          : `У пользователя ${selectedUser?.username ?? ''} в разделе «${activeStatusLabel}» пока пусто`}
-                    </p>
-                    <p className="text-sm text-[#9A968E] max-w-md mx-auto">
-                      {isGamesDomain
-                        ? activeStatus === 'watched'
-                          ? isViewingAll || isViewingOwnList
-                            ? 'Отмечайте пройденные игры из каталога сайта или IGDB, выставляйте оценки и оставляйте отзывы.'
-                            : 'Выберите другого участника из списка выше или добавьте пройденную игру в свой профиль.'
-                          : activeStatus === 'watching'
-                            ? 'Добавляйте сюда игры, которые проходите сейчас, или переносите их из «Запланировано».'
-                            : 'Сохраняйте интересные игры на будущее и в один клик переносите их в «Играю» или «Пройдено».'
-                        : isReadingDomain
-                          ? activeStatus === 'watched'
-                            ? isViewingAll || isViewingOwnList
-                              ? 'Отмечайте прочитанную мангу и комиксы из MangaDex и Comic Vine, выставляйте оценки и оставляйте отзывы.'
-                              : 'Выберите другого участника из списка выше или добавьте прочитанный тайтл в свой профиль.'
-                            : activeStatus === 'watching'
-                              ? 'Добавляйте сюда мангу и комиксы, которые читаете сейчас, и отмечайте том, главу или выпуск.'
-                              : 'Сохраняйте интересную мангу и комиксы на будущее и в один клик переносите их в «Читаю» или «Прочитано».'
-                          : activeStatus === 'watched'
-                            ? isViewingAll || isViewingOwnList
-                              ? 'Отмечайте фильмы, сериалы и аниме после просмотра, выставляйте оценки и оставляйте отзывы.'
-                              : 'Выберите другого участника из списка выше или добавьте просмотренный тайтл в свой профиль.'
-                            : activeStatus === 'watching'
-                              ? 'Добавляйте сюда то, что смотрите сейчас, или переносите тайтлы из «Запланировано».'
-                              : 'Сохраняйте интересные тайтлы на будущее и в один клик переносите их в «Смотрю» или «Просмотрено».'}
-                    </p>
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAddFormForStatus(activeStatus)}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>
-                          {isViewingAll || isViewingOwnList
-                            ? activeStatus === 'watched'
-                              ? isGamesDomain
-                                ? 'Добавить первую игру'
-                                : 'Добавить первый тайтл'
-                              : `Добавить в «${activeStatusLabel}»`
-                            : 'Добавить в свой список'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                ) : filteredEntries.length === 0 ? (
-                  <div className="p-10 rounded-xl border border-white/[0.06] bg-[#16161D]/70 text-center text-sm text-[#9A968E]">
-                    По заданному фильтру ничего не найдено.
-                  </div>
-                ) : isViewingAll ? (
-                  <div className="space-y-8">
-                    {groupedUserSections.map((section, idx) => {
-                      const userCollections =
-                        activeStatus === 'watched'
-                          ? domainCollections.filter((col) => col.user_id === section.userId)
-                          : [];
-                      const sectionUnits = buildDisplayUnits(section.items, userCollections);
-                      return (
-                        <React.Fragment key={section.userId}>
-                          {idx > 0 && (
-                            <div className="py-1" role="separator" aria-orientation="horizontal">
-                              <hr className="border-0 h-px bg-white/15" />
-                            </div>
-                          )}
-                          <section
-                            aria-label={`Список пользователя ${section.username}`}
-                            className="space-y-4"
+                                  ? 'Добавляйте сюда то, что смотрите сейчас, или переносите тайтлы из «Запланировано».'
+                                  : 'Сохраняйте интересные тайтлы на будущее и в один клик переносите их в «Смотрю» или «Просмотрено».'}
+                        </p>
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAddFormForStatus(activeStatus)}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
                           >
-                            <div className="flex items-baseline justify-between gap-3 px-1.5 sm:px-0">
-                              <div className="flex items-baseline gap-2.5 min-w-0">
-                                <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
-                                  {section.username}
-                                </h3>
-                                {section.userId === user?.id && (
-                                  <span className="text-xs font-medium text-[#D4A853] shrink-0">
-                                    (Мой список)
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-xs font-mono tabular-nums text-[#9A968E] shrink-0">
-                                {isGamesDomain ? 'Игр' : 'Тайтлов'}: {section.items.length}
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
-                              {sectionUnits.map((unit) =>
-                                unit.kind === 'collection' ? (
-                                  <WatchedCollectionCard
-                                    key={`col-${unit.collection.id}`}
-                                    collection={unit.collection}
-                                    entries={unit.entries}
-                                    totalEntriesCount={unit.collection.entry_ids.length}
-                                    isGamesDomain={isGamesDomain}
-                                    isExpanded={expandedCollectionIds.has(unit.collection.id)}
-                                    canManage={Boolean(
-                                      user?.role === 'admin' ||
-                                        (user && user.id === unit.collection.user_id)
-                                    )}
-                                    isSavingReview={updateCollectionMutation.isPending}
-                                    onToggleExpand={toggleCollectionExpanded}
-                                    onOpenEditModal={(col) =>
-                                      setCollectionModalState({
-                                        open: true,
-                                        mode: 'edit',
-                                        collection: col,
-                                      })
-                                    }
-                                    onQuickSaveReview={handleQuickSaveCollectionReview}
-                                    renderEntryCard={renderEntryCard}
-                                  />
-                                ) : (
-                                  renderEntryCard(unit.entry)
-                                )
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {isViewingAll || isViewingOwnList
+                                ? activeStatus === 'watched'
+                                  ? isGamesDomain
+                                    ? 'Добавить первую игру'
+                                    : 'Добавить первый тайтл'
+                                  : `Добавить в «${activeStatusLabel}»`
+                                : 'Добавить в свой список'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (
+                    isViewingAll
+                      ? allUserSectionsWithEmptyCollections.length === 0
+                      : singleUserUnits.length === 0
+                  ) {
+                    return (
+                      <div className="p-10 rounded-xl border border-white/[0.06] bg-[#16161D]/70 text-center text-sm text-[#9A968E]">
+                        По заданному фильтру ничего не найдено.
+                      </div>
+                    );
+                  }
+                  if (isViewingAll) {
+                    return (
+                      <div className="space-y-8">
+                        {allUserSectionsWithEmptyCollections.map((section, idx) => {
+                          const userCollections =
+                            activeStatus === 'watched'
+                              ? domainCollections.filter((col) => col.user_id === section.userId)
+                              : [];
+                          const sectionUnits = buildDisplayUnits(
+                            section.items,
+                            userCollections,
+                            searchText
+                          );
+                          return (
+                            <React.Fragment key={section.userId}>
+                              {idx > 0 && (
+                                <div className="py-1" role="separator" aria-orientation="horizontal">
+                                  <hr className="border-0 h-px bg-white/15" />
+                                </div>
                               )}
-                            </div>
-                          </section>
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
-                    {buildDisplayUnits(
-                      filteredEntries,
-                      activeStatus === 'watched' ? domainCollections : []
-                    ).map((unit) =>
-                      unit.kind === 'collection' ? (
-                        <WatchedCollectionCard
-                          key={`col-${unit.collection.id}`}
-                          collection={unit.collection}
-                          entries={unit.entries}
-                          totalEntriesCount={unit.collection.entry_ids.length}
-                          isGamesDomain={isGamesDomain}
-                          isExpanded={expandedCollectionIds.has(unit.collection.id)}
-                          canManage={Boolean(
-                            user?.role === 'admin' ||
-                              (user && user.id === unit.collection.user_id)
-                          )}
-                          isSavingReview={updateCollectionMutation.isPending}
-                          onToggleExpand={toggleCollectionExpanded}
-                          onOpenEditModal={(col) =>
-                            setCollectionModalState({
-                              open: true,
-                              mode: 'edit',
-                              collection: col,
-                            })
-                          }
-                          onQuickSaveReview={handleQuickSaveCollectionReview}
-                          renderEntryCard={renderEntryCard}
-                        />
-                      ) : (
-                        renderEntryCard(unit.entry)
-                      )
-                    )}
-                  </div>
-                )}
+                              <section
+                                aria-label={`Список пользователя ${section.username}`}
+                                className="space-y-4"
+                              >
+                                <div className="flex items-baseline justify-between gap-3 px-1.5 sm:px-0">
+                                  <div className="flex items-baseline gap-2.5 min-w-0">
+                                    <h3 className="font-display text-2xl font-semibold text-[#F5F3EE] truncate">
+                                      {section.username}
+                                    </h3>
+                                    {section.userId === user?.id && (
+                                      <span className="text-xs font-medium text-[#D4A853] shrink-0">
+                                        (Мой список)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-xs font-mono tabular-nums text-[#9A968E] shrink-0">
+                                    {isGamesDomain ? 'Игр' : 'Тайтлов'}: {section.items.length}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
+                                  {sectionUnits.map((unit) =>
+                                    unit.kind === 'collection' ? (
+                                      <WatchedCollectionCard
+                                        key={`col-${unit.collection.id}`}
+                                        collection={unit.collection}
+                                        entries={unit.entries}
+                                        totalEntriesCount={unit.collection.entry_ids.length}
+                                        isGamesDomain={isGamesDomain}
+                                        isExpanded={expandedCollectionIds.has(unit.collection.id)}
+                                        canManage={Boolean(
+                                          user?.role === 'admin' ||
+                                            (user && user.id === unit.collection.user_id)
+                                        )}
+                                        isSavingReview={updateCollectionMutation.isPending}
+                                        onToggleExpand={toggleCollectionExpanded}
+                                        onOpenEditModal={(col) =>
+                                          setCollectionModalState({
+                                            open: true,
+                                            mode: 'edit',
+                                            collection: col,
+                                          })
+                                        }
+                                        onQuickSaveReview={handleQuickSaveCollectionReview}
+                                        renderEntryCard={renderEntryCard}
+                                      />
+                                    ) : (
+                                      renderEntryCard(unit.entry)
+                                    )
+                                  )}
+                                </div>
+                              </section>
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">
+                      {singleUserUnits.map((unit) =>
+                        unit.kind === 'collection' ? (
+                          <WatchedCollectionCard
+                            key={`col-${unit.collection.id}`}
+                            collection={unit.collection}
+                            entries={unit.entries}
+                            totalEntriesCount={unit.collection.entry_ids.length}
+                            isGamesDomain={isGamesDomain}
+                            isExpanded={expandedCollectionIds.has(unit.collection.id)}
+                            canManage={Boolean(
+                              user?.role === 'admin' ||
+                                (user && user.id === unit.collection.user_id)
+                            )}
+                            isSavingReview={updateCollectionMutation.isPending}
+                            onToggleExpand={toggleCollectionExpanded}
+                            onOpenEditModal={(col) =>
+                              setCollectionModalState({
+                                open: true,
+                                mode: 'edit',
+                                collection: col,
+                              })
+                            }
+                            onQuickSaveReview={handleQuickSaveCollectionReview}
+                            renderEntryCard={renderEntryCard}
+                          />
+                        ) : (
+                          renderEntryCard(unit.entry)
+                        )
+                      )}
+                    </div>
+                  );
+                })()}
                 </div>
               </div>
             </div>
@@ -5039,22 +5133,34 @@ export function WatchedPage() {
                       </div>
                     )}
 
-                    {user && selectedEntry.added_by_user_id !== user.id && (
+                    {user && (selectedEntry.added_by_user_id !== user.id || selectedEntry.lot_status !== 'in_lots') && (
                       <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
                         <span className="block text-[11px] font-medium text-[#9A968E]">
-                          В свой список
+                          {selectedEntry.added_by_user_id !== user.id
+                            ? 'В свой список и лоты'
+                            : 'Аукцион'}
                         </span>
                         <QuickAddToListMenu
                           titleName={selectedEntry.name}
                           currentOwnStatus={getMyStatusForEntry(selectedEntry)}
                           mediaDomain={selectedDomain}
+                          showListOptions={selectedEntry.added_by_user_id !== user.id}
+                          lotStatus={selectedEntry.lot_status}
+                          isPromotingLot={
+                            promoteLotMutation.isPending &&
+                            promoteLotMutation.variables === selectedEntry.id
+                          }
+                          onPromoteLot={() => promoteLotMutation.mutate(selectedEntry.id)}
                           isPending={false}
                           pendingStatus={null}
-                          onPrimaryClick={() =>
-                            setQuickAddModalState({
-                              entry: selectedEntry,
-                              initialStatus: selectedEntry.watch_status,
-                            })
+                          onPrimaryClick={
+                            selectedEntry.added_by_user_id !== user.id
+                              ? () =>
+                                  setQuickAddModalState({
+                                    entry: selectedEntry,
+                                    initialStatus: selectedEntry.watch_status,
+                                  })
+                              : undefined
                           }
                           onSelectStatus={(watch_status) =>
                             setQuickAddModalState({

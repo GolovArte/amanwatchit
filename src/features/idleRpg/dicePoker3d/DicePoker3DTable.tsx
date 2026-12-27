@@ -182,6 +182,15 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
   function DicePoker3DTable(props, ref) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const [webglLost, setWebglLost] = useState(false);
+    const webglLostRef = useRef(false);
+    const fallbackSettleTimerRef = useRef<number | null>(null);
+
+    const clearFallbackSettleTimer = () => {
+      if (fallbackSettleTimerRef.current !== null) {
+        window.clearTimeout(fallbackSettleTimerRef.current);
+        fallbackSettleTimerRef.current = null;
+      }
+    };
 
     // Keep latest props accessible inside Three.js animation & event closures without remounting
     const propsRef = useRef(props);
@@ -203,12 +212,22 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       ref,
       () => ({
         triggerRoll: (payload) => {
-          controllerRef.current?.triggerRoll(payload);
+          clearFallbackSettleTimer();
+          if (controllerRef.current && !webglLostRef.current) {
+            controllerRef.current.triggerRoll(payload);
+            return;
+          }
+          // Fallback settle when WebGL failed to initialize or context is lost
+          fallbackSettleTimerRef.current = window.setTimeout(() => {
+            fallbackSettleTimerRef.current = null;
+            propsRef.current.onRollSettled();
+          }, 400);
         },
         syncBoardInstant: (pDice, sDice) => {
           controllerRef.current?.syncBoardInstant(pDice, sDice);
         },
         cancelPendingPour: () => {
+          clearFallbackSettleTimer();
           controllerRef.current?.cancelPendingPour();
         },
       }),
@@ -256,9 +275,14 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           powerPreference: 'high-performance',
         });
       } catch {
+        webglLostRef.current = true;
         setWebglLost(true);
-        return;
+        pool.dispose();
+        return () => {
+          clearFallbackSettleTimer();
+        };
       }
+      webglLostRef.current = false;
 
       renderer.setClearColor(0x000000, 0);
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -842,7 +866,15 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           payload.snezhokRollIndices.length === 0
         ) {
           rollSequenceActive = false;
-          window.setTimeout(() => propsRef.current.onRollSettled(), 260);
+          if (reducedMotionTimerId !== null) {
+            window.clearTimeout(reducedMotionTimerId);
+          }
+          reducedMotionTimerId = window.setTimeout(() => {
+            reducedMotionTimerId = null;
+            if (!disposed) {
+              propsRef.current.onRollSettled();
+            }
+          }, 260);
         }
       };
 
@@ -1202,9 +1234,18 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
 
       const onContextLost = (e: Event) => {
         e.preventDefault();
+        webglLostRef.current = true;
         setWebglLost(true);
+        if (rollSequenceActive) {
+          rollSequenceActive = false;
+          pendingSnezhokRoll = null;
+          snezhokCupDelayRemaining = 0;
+          notifySnezhokCupPhase('idle');
+          propsRef.current.onRollSettled();
+        }
       };
       const onContextRestored = () => {
+        webglLostRef.current = false;
         setWebglLost(false);
       };
 
@@ -1724,7 +1765,9 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
           }
         }
 
-        renderer.render(scene, camera);
+        if (!webglLostRef.current) {
+          renderer.render(scene, camera);
+        }
 
         if (isSoftwareGl) {
           afterDraw(tick);
@@ -1742,6 +1785,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       return () => {
         disposed = true;
         controllerRef.current = null;
+        clearFallbackSettleTimer();
         if (reducedMotionTimerId !== null) {
           window.clearTimeout(reducedMotionTimerId);
           reducedMotionTimerId = null;

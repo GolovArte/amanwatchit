@@ -860,6 +860,9 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           startRopeDescentToAuctions(quantizeMsTo24Fps(performance.now()));
         }
       }
+      if (reducedMotionRef.current) {
+        reducedMotionKickRef.current?.();
+      }
     };
 
     const raf = window.requestAnimationFrame(tryAttach);
@@ -1526,13 +1529,20 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             // Trigger rope descent early while the very last catalog title card is STILL visible!
             let startedRopeDescent = false;
             let ranAuctionRopeCheck = false;
-            if (now - lastOffscreenCheckMs > 100) {
+            const elapsedSinceOffscreenCheck = now - lastOffscreenCheckMs;
+            if (elapsedSinceOffscreenCheck > 100) {
               ranAuctionRopeCheck = true;
               lastOffscreenCheckMs = now;
               const auctionInfo = queryAuctionRopeGeometry(cardSpriteSizeRef.current);
               if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
                 startedRopeDescent = startRopeDescentToAuctions(steppedNow);
               }
+            } else if (reducedMotionRef.current && offscreenRetryTimer === null) {
+              offscreenRetryTimer = window.setTimeout(() => {
+                offscreenRetryTimer = null;
+                layoutDirtyRef.current = true;
+                scheduleSingleFrame();
+              }, Math.max(20, 110 - elapsedSinceOffscreenCheck));
             }
 
             if (!startedRopeDescent) {
@@ -1564,9 +1574,18 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
                         shouldShow = false;
                         layoutDirtyRef.current = false;
                       }
-                    } else if (rect.bottom < 64 || rect.top > vh - 40) {
-                      // Never freeze sitting in mid-air over the Auctions header when the card is already off-screen
-                      shouldShow = false;
+                    } else {
+                      if (reducedMotionRef.current && offscreenRetryTimer === null) {
+                        offscreenRetryTimer = window.setTimeout(() => {
+                          offscreenRetryTimer = null;
+                          layoutDirtyRef.current = true;
+                          scheduleSingleFrame();
+                        }, Math.max(20, 250 - (now - lastOffscreenCheckMs)));
+                      }
+                      if (rect.bottom < 64 || rect.top > vh - 40) {
+                        // Never freeze sitting in mid-air over the Auctions header when the card is already off-screen
+                        shouldShow = false;
+                      }
                     }
                   }
                 } else {
@@ -1807,7 +1826,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       }
 
       if (reducedMotionRef.current) {
-        const poseSig = `${sampled.pose}:${sampled.frameIndex}:${shouldShow ? 1 : 0}`;
+        const poseSig = `${sampled.pose}:${shouldShow ? 1 : 0}`;
         if (poseSig !== lastReducedPoseRef.current) {
           lastReducedPoseRef.current = poseSig;
           setReducedMotionPoseKey((k) => k + 1);
@@ -1819,6 +1838,14 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       rafId = window.requestAnimationFrame(tick);
     };
 
+    let offscreenRetryTimer: number | null = null;
+    const clearOffscreenRetryTimer = () => {
+      if (offscreenRetryTimer !== null) {
+        window.clearTimeout(offscreenRetryTimer);
+        offscreenRetryTimer = null;
+      }
+    };
+
     const scheduleSingleFrame = () => {
       if (disposed || rafId !== 0) return;
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -1827,6 +1854,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
     };
 
     const stopLoop = () => {
+      clearOffscreenRetryTimer();
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;

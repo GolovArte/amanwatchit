@@ -10,7 +10,10 @@ import {
   RPG_BACKSTORY_MAP,
   RPG_STARTER_CLASS_MAP,
 } from '../../../src/idleRpg/characterCreation.ts';
-import { getEldoriaWorldRegistry } from '../idleRpgRegistryService.ts';
+import {
+  getEldoriaWorldRegistry,
+  type EldoriaWorldRegistry,
+} from '../idleRpgRegistryService.ts';
 import { MAX_PARTY_COMPANIONS } from '../../../src/idleRpg/stageSpec.ts';
 import { computeNpcRuntimeMap } from '../../../src/idleRpg/npcMobility.ts';
 import type {
@@ -62,9 +65,10 @@ export function buildStateDto(
   db: AppDatabase,
   hero: HeroRow,
   nowMs: number,
-  idleReport: IdleSummaryReportDTO | null
+  idleReport: IdleSummaryReportDTO | null,
+  existingWorld?: EldoriaWorldRegistry
 ): IdleRpgStateDTO {
-  const world = getEldoriaWorldRegistry(db);
+  const world = existingWorld ?? getEldoriaWorldRegistry(db);
   const settings = getIdleRpgFatigueSettings(db);
   const inventory = listRawInventory(db, hero.user_id, world);
   const npcPlacements = getUserNpcPlacements(db, hero.user_id);
@@ -228,11 +232,11 @@ export function buildStateDto(
 export function getIdleRpgState(db: AppDatabase, userId: number, nowMs = Date.now()): IdleRpgStateDTO {
   const tx = db.transaction(() => {
     const hero = ensureHeroExists(db, userId, nowMs);
-    if (!hero.character_created) {
-      return buildStateDto(db, hero, nowMs, null);
-    }
-    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
     const world = getEldoriaWorldRegistry(db);
+    if (!hero.character_created) {
+      return buildStateDto(db, hero, nowMs, null, world);
+    }
+    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs, world);
     const syncedAuto = syncAutoAcceptedQuestsInTx(
       db,
       userId,
@@ -255,7 +259,13 @@ export function getIdleRpgState(db: AppDatabase, userId: number, nowMs = Date.no
       const fatState = resolveHeroFatigueState(finalHero, inventory, settings, nowMs);
       syncFatigueZeroQuestProgressInTx(db, userId, world, fatState.currentFatigue);
     }
-    return buildStateDto(db, finalHero, nowMs, report && report.ticks_processed >= 2 ? report : null);
+    return buildStateDto(
+      db,
+      finalHero,
+      nowMs,
+      report && report.ticks_processed >= 2 ? report : null,
+      world
+    );
   });
   return tx.immediate();
 }
@@ -340,7 +350,7 @@ export function createIdleRpgCharacter(
     }
 
     const settings = getIdleRpgFatigueSettings(db);
-    const inventory = listRawInventory(db, userId);
+    const inventory = listRawInventory(db, userId, world);
     const { classInfo, stats } = computeHeroStats(
       hero.level,
       getEquippedTemplates(inventory),
@@ -383,7 +393,7 @@ export function createIdleRpgCharacter(
     const updated = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
       .get(userId) as HeroRow;
-    return buildStateDto(db, updated, nowMs, null);
+    return buildStateDto(db, updated, nowMs, null, world);
   });
 
   return tx.immediate();
@@ -392,11 +402,12 @@ export function createIdleRpgCharacter(
 export function tickIdleRpg(db: AppDatabase, userId: number, nowMs = Date.now()): IdleRpgStateDTO {
   const tx = db.transaction(() => {
     const hero = ensureHeroExists(db, userId, nowMs);
+    const world = getEldoriaWorldRegistry(db);
     if (!hero.character_created) {
-      return buildStateDto(db, hero, nowMs, null);
+      return buildStateDto(db, hero, nowMs, null, world);
     }
-    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs);
-    return buildStateDto(db, updated, nowMs, report);
+    const { hero: updated, report } = settleIdleTicksInTx(db, hero, nowMs, world);
+    return buildStateDto(db, updated, nowMs, report, world);
   });
   return tx.immediate();
 }

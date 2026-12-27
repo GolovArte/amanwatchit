@@ -129,6 +129,7 @@ async function setupAdminAndUser(app: ReturnType<typeof createApiApp>) {
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'gif_reader', password: 'ReaderPassword123!' })
     .expect(201);
+  await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
   return { adminAgent, userAgent };
 }
@@ -312,4 +313,62 @@ describe('Новости: загрузка GIF в зацикленный MP4 б�
     expect(outputStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'h264')).toBe(true);
     expect(outputStreams.some((s) => s.codec_type === 'audio')).toBe(false);
   }, 30_000);
+
+  it('отправляет статичный 1-кадровый GIF в WebP (#39) и поддерживает GET /news/:postId + POST /news/views/all (#41)', async () => {
+    db = createDatabase(':memory:');
+    const app = createApiApp(db, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { adminAgent, userAgent } = await setupAdminAndUser(app);
+
+    // 1-frame static GIF with alpha must be routed to WebP (no .mp4 suffix)
+    const staticGif = await sharp({
+      create: { width: 48, height: 48, channels: 4, background: { r: 200, g: 120, b: 40, alpha: 0.5 } },
+    })
+      .gif()
+      .toBuffer();
+
+    const gifUpload = await adminAgent
+      .post('/api/v1/news/images')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .set('Content-Type', 'image/gif')
+      .send(staticGif)
+      .expect(201);
+
+    expect(gifUpload.body.content_type).toBe('image/webp');
+    expect(gifUpload.body.url).not.toMatch(/\.mp4$/);
+
+    // Create 2 posts as admin so userAgent has unread posts
+    const p1 = await adminAgent
+      .post('/api/v1/news')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title: 'Старый пост', body: 'Текст 1' })
+      .expect(201);
+    await adminAgent
+      .post('/api/v1/news')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ title: 'Новый пост', body: 'Текст 2' })
+      .expect(201);
+
+    // Deep-link single post fetch works
+    const singlePost = await userAgent.get(`/api/v1/news/${p1.body.id}`).expect(200);
+    expect(singlePost.body.id).toBe(p1.body.id);
+    expect(singlePost.body.title).toBe('Старый пост');
+
+    // Unread count starts at 2, POST /news/views/all clears it to 0 in one call
+    const unreadBefore = await userAgent.get('/api/v1/news/unread').expect(200);
+    expect(unreadBefore.body.unread_count).toBe(2);
+
+    const markAll = await userAgent
+      .post('/api/v1/news/views/all')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .expect(200);
+    expect(markAll.body.unread_count).toBe(0);
+    expect(markAll.body.has_unread).toBe(false);
+
+    const unreadAfter = await userAgent.get('/api/v1/news/unread').expect(200);
+    expect(unreadAfter.body.unread_count).toBe(0);
+  });
 });
+

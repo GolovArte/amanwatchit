@@ -431,9 +431,14 @@ function MascotLabSection({ charMode }: { charMode: CharacterMode }) {
 
   useEffect(() => {
     let rafId = 0;
+    let disposed = false;
     let lastTs = performance.now();
 
     const loop = (now: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
       lastTs = now;
 
@@ -484,8 +489,31 @@ function MascotLabSection({ charMode }: { charMode: CharacterMode }) {
       rafId = window.requestAnimationFrame(loop);
     };
 
-    rafId = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(rafId);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    startLoop();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      disposed = true;
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [phase, pressVariant, outcomeKind, rouletteSpeed, paused]);
 
   const snezhokEntries = (Object.entries(MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).map(
@@ -733,15 +761,24 @@ function NewsMascotLabSection({ charMode }: { charMode: CharacterMode }) {
 
   useEffect(() => {
     let rafId = 0;
+    let disposed = false;
     let lastTs = performance.now();
+    let lastUiElapsedUpdateMs = 0;
 
     const loop = (now: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
       const dtMs = Math.min(50, Math.max(4, now - lastTs));
       lastTs = now;
 
       if (playing) {
         elapsedRef.current = (elapsedRef.current + dtMs) % NEWS_TOTAL_MS;
-        setElapsedMs(Math.round(elapsedRef.current));
+        if (now - lastUiElapsedUpdateMs >= 100) {
+          lastUiElapsedUpdateMs = now;
+          setElapsedMs(Math.round(elapsedRef.current));
+        }
       }
 
       const sample = sampleNewsMascotFrame(elapsedRef.current, false);
@@ -765,8 +802,31 @@ function NewsMascotLabSection({ charMode }: { charMode: CharacterMode }) {
       rafId = window.requestAnimationFrame(loop);
     };
 
-    rafId = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(rafId);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    startLoop();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      disposed = true;
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [playing]);
 
   const showSnezhok = charMode !== 'ugolyok';
@@ -983,7 +1043,7 @@ function FullBodyLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative z-10 h-[390px] ${charMode === 'both' ? 'w-[245px]' : 'w-[260px]'}`}>
               <SnezhokFullBodyPortrait
                 state={state}
-                quipTrigger={`full-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `full-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 danceTrigger={danceSeq}
                 dancing={dancing}
@@ -1002,7 +1062,7 @@ function FullBodyLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative z-10 h-[390px] ${charMode === 'both' ? 'w-[245px]' : 'w-[260px]'}`}>
               <UgolyokFullBodyPortrait
                 state={state}
-                quipTrigger={`full-u-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `full-u-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 danceTrigger={danceSeq}
                 dancing={dancing}
@@ -1185,7 +1245,7 @@ function DealerLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
               <SnezhokDealerPortrait
                 state={state}
-                quipTrigger={`dealer-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `dealer-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 mirrored={mirrored}
                 className="w-full h-full"
@@ -1201,7 +1261,7 @@ function DealerLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
               <UgolyokDealerPortrait
                 state={state}
-                quipTrigger={`dealer-u-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `dealer-u-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 mirrored={mirrored}
                 className="w-full h-full"
@@ -1320,7 +1380,7 @@ function DiceLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
               <SnezhokDicePortrait
                 state={state}
-                quipTrigger={`dice-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `dice-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 className="w-full h-full"
               />
@@ -1335,7 +1395,7 @@ function DiceLabSection({ charMode }: { charMode: CharacterMode }) {
             <div className={`relative ${charMode === 'both' ? 'w-[255px] h-[285px]' : 'w-[290px] h-[290px]'}`}>
               <UgolyokDicePortrait
                 state={state}
-                quipTrigger={`dice-u-${quipSeq}`}
+                quipTrigger={quipSeq > 0 ? `dice-u-${quipSeq}` : undefined}
                 actionTrigger={actionSeq}
                 className="w-full h-full"
               />
@@ -1401,10 +1461,32 @@ function MaidNpcLabSection({ charMode }: { charMode: CharacterMode }) {
   const [fps, setFps] = useState(6);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setFrameIdx((idx) => (idx + 1) % 4);
-    }, Math.round(1000 / fps));
-    return () => window.clearInterval(id);
+    let id: number | null = null;
+    const startInterval = () => {
+      if (id !== null || (typeof document !== 'undefined' && document.hidden)) return;
+      id = window.setInterval(() => {
+        setFrameIdx((idx) => (idx + 1) % 4);
+      }, Math.round(1000 / fps));
+    };
+    const stopInterval = () => {
+      if (id !== null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopInterval();
+      } else {
+        startInterval();
+      }
+    };
+    startInterval();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopInterval();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fps]);
 
   const showSnezhok = charMode !== 'ugolyok';

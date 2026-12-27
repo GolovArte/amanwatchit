@@ -7,7 +7,17 @@ import type { TmdbClient } from '../server/integrations/tmdbClient.ts';
 import {
   IDLE_RPG_SITE_COINS_DAILY_LIMIT,
   IDLE_RPG_TICK_INTERVAL_MS,
+  getCastleSlotsState,
+  resolveQuestChoice,
+  spinCastleSlots,
+  startCastleDicePokerRound,
+  unequipCompanionSlot,
 } from '../server/services/idleRpgService.ts';
+import {
+  deleteOrResetEldoriaEntity,
+  getEldoriaWorldRegistry,
+  upsertEldoriaEntity,
+} from '../server/services/idleRpgRegistryService.ts';
 import { computeHeroStats, resolveCharacterClass } from '../src/idleRpg/classes.ts';
 import { getBackstoriesForClass } from '../src/idleRpg/characterCreation.ts';
 import { getEquipmentById } from '../src/idleRpg/equipment.ts';
@@ -55,6 +65,7 @@ async function createAuthedUser(
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username, password })
     .expect(201);
+  await agent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
   const userId = (res.body.id ?? res.body.user?.id) as number;
   return { agent, userId };
 }
@@ -1151,6 +1162,181 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .expect(200);
     expect(resetRes.body.is_customized).toBe(false);
     expect(resetRes.body.site_coins).toBe(resetRes.body.default_site_coins);
+  });
+
+  it('кэширует getEldoriaWorldRegistry и сбрасывает кэш при изменении/сбросе сущностей (#51)', async () => {
+    const testDb = createDatabase(':memory:');
+    db = testDb;
+    const app = createApiApp(testDb, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { userId } = await createAuthedUser(app, 'cache_admin_user');
+    const first = getEldoriaWorldRegistry(testDb);
+    const second = getEldoriaWorldRegistry(testDb);
+    expect(second).toBe(first);
+
+    upsertEldoriaEntity(
+      testDb,
+      'npc',
+      {
+        id: 'cache_test_npc',
+        name: 'Тестовый Страж Кэша',
+        roleTitle: 'Хранитель',
+        locationId: 'crossroads_sanctuary',
+        greeting: 'Привет!',
+      },
+      { id: userId, username: 'cache_admin_user' }
+    );
+    const afterUpsert = getEldoriaWorldRegistry(testDb);
+    expect(afterUpsert).not.toBe(first);
+    expect(afterUpsert.npcMap['cache_test_npc']?.name).toBe('Тестовый Страж Кэша');
+
+    deleteOrResetEldoriaEntity(testDb, 'npc', 'cache_test_npc');
+    const afterDelete = getEldoriaWorldRegistry(testDb);
+    expect(afterDelete).not.toBe(afterUpsert);
+    expect(afterDelete.npcMap['cache_test_npc']).toBeUndefined();
+  });
+
+  it('блокирует снятие вещи компаньона при истощении, блокирует замковые игры в бою и хранит слоты в SQLite (#54)', async () => {
+    const testDb = createDatabase(':memory:');
+    db = testDb;
+    const app = createApiApp(testDb, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { agent, userId } = await createAuthedUser(app, 'castle_guards_hero');
+    await createHeroCharacter(agent, 'Гвардеец');
+
+    // Equip companion item and exhaust hero (100% fatigue) -> unequipCompanionSlot must throw 400
+    testDb
+      .prepare(
+        `INSERT INTO idle_rpg_companions (user_id, npc_id, slot_index, hp)
+         VALUES (?, 'manya', 0, 100)`
+      )
+      .run(userId);
+    testDb
+      .prepare(
+        `INSERT INTO idle_rpg_inventory (user_id, template_id, equipped_slot, companion_npc_id)
+         VALUES (?, 'iron_shortsword', 'weapon', 'manya')`
+      )
+      .run(userId);
+    testDb.prepare(`UPDATE idle_rpg_heroes SET fatigue = 1000 WHERE user_id = ?`).run(userId);
+
+    expect(() => unequipCompanionSlot(testDb, userId, 'manya', 'weapon')).toThrow(/устал/i);
+
+    // Move hero into unlocked player_castle with gold and active combat
+    testDb
+      .prepare(
+        `UPDATE idle_rpg_heroes
+         SET fatigue = 0,
+             gold = 500,
+             location_id = 'player_castle',
+             castle_visited = 1,
+             active_combat_json = '{"enemy_id":"slime","enemy_hp":10}'
+         WHERE user_id = ?`
+      )
+      .run(userId);
+
+    expect(() => spinCastleSlots(testDb, userId, 10)).toThrow(/боя/i);
+    expect(() => startCastleDicePokerRound(testDb, userId, 10)).toThrow(/боя/i);
+
+    // Clear combat -> spin Runic Slots and verify persistence in idle_rpg_castle_sessions
+    testDb.prepare(`UPDATE idle_rpg_heroes SET active_combat_json = NULL WHERE user_id = ?`).run(
+      userId
+    );
+    const spinResult = spinCastleSlots(testDb, userId, 10);
+    expect(spinResult.spin.spins_played).toBe(1);
+
+    const dbSession = testDb
+      .prepare(
+        `SELECT state_json FROM idle_rpg_castle_sessions
+         WHERE user_id = ? AND game_type = 'slots'`
+      )
+      .get(userId) as { state_json: string } | undefined;
+    expect(dbSession).toBeDefined();
+
+    const restored = getCastleSlotsState(testDb, userId);
+    expect(restored.spin.spins_played).toBe(1);
+    expect(restored.spin.bet).toBe(10);
+  });
+
+  it('синхронизирует castle_visited = 1 при телепорте героя в player_castle через выбор квеста (#56)', async () => {
+    const testDb = createDatabase(':memory:');
+    db = testDb;
+    const app = createApiApp(testDb, {
+      tmdbClient: createStubTmdbClient(),
+      igdbClient: createStubIgdbClient(),
+    });
+    const { agent, userId } = await createAuthedUser(app, 'castle_teleport_hero');
+    await createHeroCharacter(agent, 'Телепортер');
+
+    upsertEldoriaEntity(
+      testDb,
+      'quest',
+      {
+        id: 'test_castle_tp_quest',
+        title: 'Путь в Замок',
+        summary: 'Тестовый телепорт в замок игрока.',
+        npcId: 'elder_eldrin',
+        locationId: 'crossroads_sanctuary',
+        minLevel: 1,
+        requiredKills: 0,
+        initialStageId: 'start',
+        stages: {
+          start: {
+            id: 'start',
+            title: 'Портал',
+            narrative: 'Отправиться в замок?',
+            choices: [
+              {
+                id: 'go_castle',
+                label: 'В замок',
+                description: 'Шагнуть в портал замка',
+                successNarrative: 'Вы в замке.',
+                successNextStageId: 'arrived',
+                teleportHeroLocationIdOnSuccess: 'player_castle',
+              },
+            ],
+          },
+          arrived: {
+            id: 'arrived',
+            title: 'Замок',
+            narrative: 'Вы прибыли в замок.',
+            choices: [
+              {
+                id: 'finish',
+                label: 'Завершить',
+                description: 'Завершить визит',
+                successNarrative: 'Готово.',
+                successNextStageId: null,
+              },
+            ],
+          },
+        },
+        rewards: { xp: 10, gold: 10, siteCoins: 0 },
+      },
+      { id: userId, username: 'castle_teleport_hero' }
+    );
+
+    testDb
+      .prepare(`UPDATE idle_rpg_heroes SET location_id = 'crossroads_sanctuary' WHERE user_id = ?`)
+      .run(userId);
+    testDb
+      .prepare(
+        `INSERT INTO idle_rpg_quests (user_id, quest_id, status, stage_id, kills_done)
+         VALUES (?, 'test_castle_tp_quest', 'active', 'start', 0)`
+      )
+      .run(userId);
+
+    const res = resolveQuestChoice(testDb, userId, 'test_castle_tp_quest', 'go_castle');
+    expect(res.state.hero.location_id).toBe('player_castle');
+    expect(res.state.hero.castle_visited).toBe(true);
+
+    const row = testDb
+      .prepare('SELECT location_id, castle_visited FROM idle_rpg_heroes WHERE user_id = ?')
+      .get(userId) as { location_id: string; castle_visited: number };
+    expect(row).toEqual({ location_id: 'player_castle', castle_visited: 1 });
   });
 });
 

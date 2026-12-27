@@ -148,6 +148,13 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
   const [activeBgmTrack, setActiveBgmTrack] = useState<BlackjackBgmTrack | null>(null);
 
   const table3DRef = useRef<DicePoker3DTableHandle | null>(null);
+  const rollFallbackTimerRef = useRef<number | null>(null);
+  const clearRollFallbackTimer = useCallback(() => {
+    if (rollFallbackTimerRef.current !== null) {
+      window.clearTimeout(rollFallbackTimerRef.current);
+      rollFallbackTimerRef.current = null;
+    }
+  }, []);
   const pendingResultRef = useRef<{
     round: CastleDicePokerRoundDTO;
     state: IdleRpgStateDTO;
@@ -164,6 +171,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      clearRollFallbackTimer();
       const pending = pendingResultRef.current;
       pendingResultRef.current = null;
       if (pending?.state) {
@@ -171,7 +179,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
       }
       table3DRef.current?.cancelPendingPour();
     };
-  }, []);
+  }, [clearRollFallbackTimer]);
 
   const quipHistoryRef = useRef(createDiceQuipHistory());
   const [quipState, setQuipState] = useState<{
@@ -298,6 +306,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
   // Called by 3D physics table when all thrown dice finish bouncing & land on exact server faces
   const handleRollSettled = useCallback(() => {
+    clearRollFallbackTimer();
     const pending = pendingResultRef.current;
     pendingResultRef.current = null;
     if (!isMountedRef.current) {
@@ -361,15 +370,22 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         };
         // Immediately sync gold deduction while keeping board outcome hidden until dice settle
         onSyncIdleStateRef.current(res.state);
-        table3DRef.current?.triggerRoll({
-          playerDice: res.round.player_dice,
-          snezhokDice: res.round.snezhok_dice,
-          playerRollIndices: [0, 1, 2, 3, 4],
-          snezhokRollIndices: [0, 1, 2, 3, 4],
-          playerThrowHint: throwHint,
-          fromManualCup,
-        });
+        clearRollFallbackTimer();
+        if (table3DRef.current) {
+          rollFallbackTimerRef.current = window.setTimeout(handleRollSettled, 6500);
+          table3DRef.current.triggerRoll({
+            playerDice: res.round.player_dice,
+            snezhokDice: res.round.snezhok_dice,
+            playerRollIndices: [0, 1, 2, 3, 4],
+            snezhokRollIndices: [0, 1, 2, 3, 4],
+            playerThrowHint: throwHint,
+            fromManualCup,
+          });
+        } else {
+          rollFallbackTimerRef.current = window.setTimeout(handleRollSettled, 400);
+        }
       } catch (err) {
+        clearRollFallbackTimer();
         if (!isMountedRef.current) return;
         pendingResultRef.current = null;
         table3DRef.current?.cancelPendingPour();
@@ -381,7 +397,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         setErrorMsg(msg);
       }
     },
-    [betAmount, canStartNewRound, heroGold, pushQuip]
+    [betAmount, canStartNewRound, clearRollFallbackTimer, handleRollSettled, heroGold, pushQuip]
   );
 
   const handleConfirmReroll = useCallback(
@@ -403,15 +419,22 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
           state: res.state,
           isResolution: true,
         };
-        table3DRef.current?.triggerRoll({
-          playerDice: res.round.player_dice,
-          snezhokDice: res.round.snezhok_dice,
-          playerRollIndices: res.round.player_rerolled_indices,
-          snezhokRollIndices: res.round.snezhok_rerolled_indices,
-          playerThrowHint: throwHint,
-          fromManualCup,
-        });
+        clearRollFallbackTimer();
+        if (table3DRef.current) {
+          rollFallbackTimerRef.current = window.setTimeout(handleRollSettled, 6500);
+          table3DRef.current.triggerRoll({
+            playerDice: res.round.player_dice,
+            snezhokDice: res.round.snezhok_dice,
+            playerRollIndices: res.round.player_rerolled_indices,
+            snezhokRollIndices: res.round.snezhok_rerolled_indices,
+            playerThrowHint: throwHint,
+            fromManualCup,
+          });
+        } else {
+          rollFallbackTimerRef.current = window.setTimeout(handleRollSettled, 400);
+        }
       } catch (err) {
+        clearRollFallbackTimer();
         if (!isMountedRef.current) return;
         pendingResultRef.current = null;
         table3DRef.current?.cancelPendingPour();
@@ -421,7 +444,14 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         setErrorMsg(msg);
       }
     },
-    [isRerollPhase, isRolling, pushQuip, selectedReroll]
+    [
+      clearRollFallbackTimer,
+      handleRollSettled,
+      isRerollPhase,
+      isRolling,
+      pushQuip,
+      selectedReroll,
+    ]
   );
 
   const handleManualCupThrow = useCallback(

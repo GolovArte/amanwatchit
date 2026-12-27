@@ -125,7 +125,7 @@ export interface EldoriaDialogueOverlayProps {
   onOpenCastleBlackjack?: () => void;
   onOpenCastleConstruction?: () => void;
   onOpenCastleInventory?: () => void;
-  castleActiveBuildSummary?: string | null;
+  castleActiveBuildSummary?: React.ReactNode;
   hiddenForCutscene?: boolean;
   onActiveSpeakerChange?: (speakerName: string | null) => void;
 }
@@ -2055,9 +2055,11 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
             >
               <Hammer className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {castleActiveBuildSummary
-                  ? `Строительство · ${castleActiveBuildSummary}`
-                  : 'Строительство'}
+                {castleActiveBuildSummary ? (
+                  <>Строительство · {castleActiveBuildSummary}</>
+                ) : (
+                  'Строительство'
+                )}
               </span>
             </button>
           )}

@@ -195,6 +195,14 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
 
   const isMountedRef = useRef<boolean>(true);
   const tickIntervalRef = useRef<number | null>(null);
+  const spinFallbackTimerRef = useRef<number | null>(null);
+
+  const clearSpinFallbackTimer = useCallback(() => {
+    if (spinFallbackTimerRef.current !== null) {
+      window.clearTimeout(spinFallbackTimerRef.current);
+      spinFallbackTimerRef.current = null;
+    }
+  }, []);
 
   const stopTickInterval = useCallback(() => {
     if (tickIntervalRef.current !== null) {
@@ -208,12 +216,13 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     return () => {
       isMountedRef.current = false;
       stopTickInterval();
+      clearSpinFallbackTimer();
       if (pendingStateRef.current) {
         onSyncIdleStateRef.current(pendingStateRef.current);
         pendingStateRef.current = null;
       }
     };
-  }, [stopTickInterval]);
+  }, [clearSpinFallbackTimer, stopTickInterval]);
 
   // Load initial slot session state and snap 3D reels to last saved symbols
   useEffect(() => {
@@ -340,68 +349,82 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
           typeof window !== 'undefined' &&
           window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-        machine3DRef.current?.resolveSpin({
-          reels: res.spin.reels,
-          outcome: res.spin.outcome,
-          reducedMotion,
-          onAnticipationChange: (anticipating) => {
-            if (!isMountedRef.current) return;
-            setIsReelThreeAnticipating(anticipating);
-          },
-          onReelStopped: (idx, sym) => {
-            if (!isMountedRef.current) return;
-            const symKind =
-              sym === 'rune' || sym === 'chest'
-                ? 'high'
-                : sym === 'skull'
-                  ? 'skull'
-                  : 'normal';
-            setDisplayReels((prev) => {
-              const next: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId] = [
-                ...prev,
-              ];
-              next[idx] = sym;
-              return next;
-            });
-            playSlotReelStopSfx(idx, symKind);
-            if (idx === 2) {
-              stopTickInterval();
-              setIsReelThreeAnticipating(false);
-            }
-          },
-          onAllSettled: () => {
-            if (!isMountedRef.current) return;
-            stopTickInterval();
-            setIsReelThreeAnticipating(false);
-            setSpinData(res.spin);
-            setDisplayedGold(res.state.hero.gold);
-            setRevealedOutcome(res.spin.outcome);
-            setShowOutcome(true);
-            setIsSpinning(false);
-            setActionSeq((s) => s + 1);
+        let settled = false;
+        const completeSpinUi = () => {
+          if (settled) return;
+          settled = true;
+          clearSpinFallbackTimer();
+          if (!isMountedRef.current) return;
+          stopTickInterval();
+          setIsReelThreeAnticipating(false);
+          setDisplayReels(res.spin.reels);
+          setSpinData(res.spin);
+          setDisplayedGold(res.state.hero.gold);
+          setRevealedOutcome(res.spin.outcome);
+          setShowOutcome(true);
+          setIsSpinning(false);
+          setActionSeq((s) => s + 1);
 
-            if (pendingStateRef.current) {
-              onSyncIdleStateRef.current(pendingStateRef.current);
-              pendingStateRef.current = null;
-            }
+          if (pendingStateRef.current) {
+            onSyncIdleStateRef.current(pendingStateRef.current);
+            pendingStateRef.current = null;
+          }
 
-            pushQuip(mapSlotOutcomeToMood(res.spin.outcome));
+          pushQuip(mapSlotOutcomeToMood(res.spin.outcome));
 
-            if (res.spin.outcome === 'jackpot') {
-              playSlotJackpotSfx(true);
-            } else if (
-              res.spin.outcome === 'big_win' ||
-              res.spin.outcome === 'win' ||
-              res.spin.outcome === 'small_win'
-            ) {
-              playSlotJackpotSfx(false);
-            } else if (res.spin.outcome === 'skull_curse') {
-              playSlotSkullCurseSfx();
-            }
-          },
-        });
+          if (res.spin.outcome === 'jackpot') {
+            playSlotJackpotSfx(true);
+          } else if (
+            res.spin.outcome === 'big_win' ||
+            res.spin.outcome === 'win' ||
+            res.spin.outcome === 'small_win'
+          ) {
+            playSlotJackpotSfx(false);
+          } else if (res.spin.outcome === 'skull_curse') {
+            playSlotSkullCurseSfx();
+          }
+        };
+
+        clearSpinFallbackTimer();
+        if (machine3DRef.current) {
+          spinFallbackTimerRef.current = window.setTimeout(completeSpinUi, 5500);
+          machine3DRef.current.resolveSpin({
+            reels: res.spin.reels,
+            outcome: res.spin.outcome,
+            reducedMotion,
+            onAnticipationChange: (anticipating) => {
+              if (!isMountedRef.current) return;
+              setIsReelThreeAnticipating(anticipating);
+            },
+            onReelStopped: (idx, sym) => {
+              if (!isMountedRef.current) return;
+              const symKind =
+                sym === 'rune' || sym === 'chest'
+                  ? 'high'
+                  : sym === 'skull'
+                    ? 'skull'
+                    : 'normal';
+              setDisplayReels((prev) => {
+                const next: [RunicSlotSymbolId, RunicSlotSymbolId, RunicSlotSymbolId] = [
+                  ...prev,
+                ];
+                next[idx] = sym;
+                return next;
+              });
+              playSlotReelStopSfx(idx, symKind);
+              if (idx === 2) {
+                stopTickInterval();
+                setIsReelThreeAnticipating(false);
+              }
+            },
+            onAllSettled: completeSpinUi,
+          });
+        } else {
+          spinFallbackTimerRef.current = window.setTimeout(completeSpinUi, 400);
+        }
       } catch (err) {
         stopTickInterval();
+        clearSpinFallbackTimer();
         if (!isMountedRef.current) return;
         machine3DRef.current?.abortSpin();
         setIsSpinning(false);
@@ -414,7 +437,15 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
         setErrorMsg(message);
       }
     },
-    [betAmount, effectiveGold, heroGold, isSpinning, pushQuip, stopTickInterval]
+    [
+      betAmount,
+      clearSpinFallbackTimer,
+      effectiveGold,
+      heroGold,
+      isSpinning,
+      pushQuip,
+      stopTickInterval,
+    ]
   );
 
   // Stable callback ref so memoized RunicSlots3DMachine never re-renders due to a new inline arrow function
@@ -636,6 +667,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
               ref={machine3DRef}
               canSpin={canSpin}
               isSpinning={isSpinning}
+              displayReels={displayReels}
               highlightedReelIndices={highlightedReelIndices}
               outcome={revealedOutcome}
               showOutcome={showOutcome}

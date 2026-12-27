@@ -62,7 +62,7 @@ export function RequestsPage() {
   const isGameMode = formMode === 'game';
   const isReadingMode = formMode === 'reading';
   const [statusFilter, setStatusFilter] = useState<'all' | RequestStatus>('all');
-  const [editingLotId, setEditingLotId] = useState<number | null>(null);
+  const [editingRequestId, setEditingRequestId] = useState<number | null>(null);
   const [editingWhyDraft, setEditingWhyDraft] = useState('');
 
   // Unified catalog + TMDB / IGDB / MangaDex + Comic Vine picker state
@@ -127,7 +127,7 @@ export function RequestsPage() {
       queryClient.invalidateQueries({ queryKey: ['auctions'] });
       queryClient.invalidateQueries({ queryKey: ['winners'] });
       queryClient.invalidateQueries({ queryKey: ['watched'] });
-      setEditingLotId(null);
+      setEditingRequestId(null);
       setEditingWhyDraft('');
       notify(
         updated.title.why_watch ? 'Комментарий сохранён.' : 'Комментарий удалён.',
@@ -2251,7 +2251,7 @@ export function RequestsPage() {
                   user &&
                   (user.role === 'admin' || user.id === activeLot.added_by_user_id)
               );
-              const isEditingThisLot = Boolean(activeLot && editingLotId === activeLot.id);
+              const isEditingThisLot = Boolean(activeLot && editingRequestId === req.id);
               const statusTone =
                 req.status === 'approved'
                   ? 'text-[#22C55E]'
@@ -2319,7 +2319,7 @@ export function RequestsPage() {
                     {isEditingThisLot && activeLot ? (
                       <div className="mt-2.5 p-3 rounded-xl bg-[#0B0B0E]/80 border border-[#D4A853]/35 space-y-2.5">
                         <label
-                          htmlFor={`edit-why-${activeLot.id}`}
+                          htmlFor={`edit-why-${req.id}`}
                           className="block text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]"
                         >
                           {reqIsGame
@@ -2329,7 +2329,7 @@ export function RequestsPage() {
                               : 'Почему стоит посмотреть'}
                         </label>
                         <textarea
-                          id={`edit-why-${activeLot.id}`}
+                          id={`edit-why-${req.id}`}
                           rows={3}
                           maxLength={1000}
                           value={editingWhyDraft}
@@ -2352,7 +2352,7 @@ export function RequestsPage() {
                               type="button"
                               disabled={updateLotWhyWatchMutation.isPending}
                               onClick={() => {
-                                setEditingLotId(null);
+                                setEditingRequestId(null);
                                 setEditingWhyDraft('');
                               }}
                               className="px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] disabled:opacity-45 transition-colors cursor-pointer"
@@ -2392,7 +2392,7 @@ export function RequestsPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                setEditingLotId(activeLot.id);
+                                setEditingRequestId(req.id);
                                 setEditingWhyDraft(req.title.why_watch ?? '');
                               }}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/12 bg-[#0B0B0E]/70 text-[11px] font-medium text-[#D4A853] hover:border-[#D4A853]/50 hover:bg-[#D4A853]/10 transition-colors cursor-pointer"

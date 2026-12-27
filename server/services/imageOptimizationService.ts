@@ -142,11 +142,18 @@ export async function optimizeRasterImageToWebp(
     );
   }
 
-  // If the uploaded image was already WebP within dimension bounds and re-encoding didn't shrink it,
-  // keep the original buffer to avoid unnecessary generational quality loss.
+  // If the uploaded image was already WebP within dimension bounds, has no EXIF/XMP/IPTC metadata
+  // or rotation orientation to strip/apply, and re-encoding didn't shrink it, keep the original buffer.
+  const hasMetadata = Boolean(
+    metadata.exif ||
+      metadata.xmp ||
+      metadata.iptc ||
+      (metadata.orientation && metadata.orientation !== 1)
+  );
   if (
     detectedMime === 'image/webp' &&
     !needsResize &&
+    !hasMetadata &&
     outputBuffer.length >= rawBuffer.length
   ) {
     return {

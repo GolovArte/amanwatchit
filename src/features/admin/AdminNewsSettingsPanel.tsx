@@ -4,6 +4,7 @@ import { Newspaper, Save } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import type { NewsSettingsDTO } from '../../types';
+import { formatUtcDateTime } from '../../utils/dateFormat';
 
 interface NewsSettingsDraft {
   max_images_per_post: string;
@@ -228,7 +229,7 @@ export function AdminNewsSettingsPanel({ compact = false }: { compact?: boolean 
         {config.updated_by_username && config.updated_at && (
           <p className="text-[10px] text-[#6E6A63]">
             Изм.: {config.updated_by_username} ·{' '}
-            {new Date(`${config.updated_at}Z`).toLocaleString('ru-RU')}
+            {formatUtcDateTime(config.updated_at)}
           </p>
         )}
       </form>
@@ -351,7 +352,7 @@ export function AdminNewsSettingsPanel({ compact = false }: { compact?: boolean 
           {config.updated_by_username && config.updated_at && (
             <p>
               Последнее изменение: {config.updated_by_username} ·{' '}
-              {new Date(`${config.updated_at}Z`).toLocaleString('ru-RU')}
+              {formatUtcDateTime(config.updated_at)}
             </p>
           )}
         </div>

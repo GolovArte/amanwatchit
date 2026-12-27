@@ -21,12 +21,14 @@ describe('Админский просмотр игроков Элдории', ()
       .post('/api/v1/auth/register')
       .send({ username: 'alice_hero', password: 'password123', accepted_terms: true })
       .expect(201);
+    await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const bobAgent = request.agent(app);
     await bobAgent
       .post('/api/v1/auth/register')
       .send({ username: 'bob_new', password: 'password123', accepted_terms: true })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Unauthenticated & non-admin blocked
     await request(app).get('/api/v1/admin/idle-rpg/players').expect(401);

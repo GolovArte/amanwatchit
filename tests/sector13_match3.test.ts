@@ -243,6 +243,7 @@ describe('Sector 13 Match-3 Server Persistence & Auth API', () => {
     const reg = await agent
       .post('/api/v1/auth/register')
       .send({ username: 'aman_player', password: 'password123' });
+    await agent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(reg.status).toBe(201);
 
     // 3. Initial campaign state: Gate 1 unlocked, po_kong lvl 1 equipped
@@ -428,6 +429,7 @@ describe('Sector 13 Match-3 Server Persistence & Auth API', () => {
       .post('/api/v1/auth/register-premium')
       .send({ username: 'fresh_vip', password: 'password123' })
       .expect(201);
+    await premAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(premReg.body.role).toBe('premium');
     expect(premReg.body.premium_active).toBe(false);
     expect(premReg.body.news_post_terms_accepted).toBe(false);

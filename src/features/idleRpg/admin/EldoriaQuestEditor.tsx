@@ -26,6 +26,7 @@ import { api } from '../../../api/client';
 import { getQuestPrerequisiteIds } from '../../../idleRpg/quests';
 import type {
   IdleRpgEntityType,
+  IdleRpgWorldRegistryDTO,
   QuestChoice,
   QuestDefinition,
   QuestDialogueLine,
@@ -269,8 +270,14 @@ const BLOCK_STYLES: Record<
 interface EldoriaQuestEditorProps {
   world: EldoriaWorldView;
   isSaving: boolean;
-  onSaveEntity: (type: IdleRpgEntityType, payload: unknown) => Promise<void>;
-  onDeleteOrResetEntity: (type: IdleRpgEntityType, entityId: string) => Promise<void>;
+  onSaveEntity: (
+    type: IdleRpgEntityType,
+    payload: unknown
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
+  onDeleteOrResetEntity: (
+    type: IdleRpgEntityType,
+    entityId: string
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
 }
 
 interface EditableQuestDraft {
@@ -887,17 +894,22 @@ export function EldoriaQuestEditor({
       return;
     }
     const payload = draftToPayload(draft);
-    await onSaveEntity('quest', payload);
+    const updatedWorld = await onSaveEntity('quest', payload);
+    if (!updatedWorld) return;
     setSelectedQuestId(payload.id);
     setIsNew(false);
   };
 
   const handleDeleteOrReset = async () => {
-    await onDeleteOrResetEntity('quest', draft.id);
+    const updatedWorld = await onDeleteOrResetEntity('quest', draft.id);
+    if (!updatedWorld) return;
     if (origin === 'custom') {
-      const next = world.quests.find((q) => q.id !== draft.id);
+      const next = updatedWorld.quests.find((q) => q.id !== draft.id);
       if (next) selectQuest(next);
       else startNewQuest();
+    } else {
+      const resetQuest = updatedWorld.quests.find((q) => q.id === draft.id);
+      if (resetQuest) selectQuest(resetQuest);
     }
   };
 

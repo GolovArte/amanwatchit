@@ -1,6 +1,9 @@
 import type { AppDatabase } from '../../db/database.ts';
 import { computeHeroStats } from '../../../src/idleRpg/classes.ts';
-import { getEldoriaWorldRegistry } from '../idleRpgRegistryService.ts';
+import {
+  getEldoriaWorldRegistry,
+  type EldoriaWorldRegistry,
+} from '../idleRpgRegistryService.ts';
 import type {
   EnemyDefinition,
   EquipmentTemplate,
@@ -591,10 +594,12 @@ function resolveCombatTick(
 export function settleIdleTicksInTx(
   db: AppDatabase,
   hero: HeroRow,
-  nowMs: number
+  nowMs: number,
+  existingWorld?: EldoriaWorldRegistry
 ): { hero: HeroRow; report: IdleSummaryReportDTO | null } {
+  const world = existingWorld ?? getEldoriaWorldRegistry(db);
   const settings = getIdleRpgFatigueSettings(db);
-  const inventory = listRawInventory(db, hero.user_id);
+  const inventory = listRawInventory(db, hero.user_id, world);
   const equipped = getEquippedTemplates(inventory);
   const activeBackstoryId = getEffectiveBackstoryId(hero);
   const heldTalismanIds = parseTalismanIds(hero.held_talismans_json);
@@ -618,13 +623,12 @@ export function settleIdleTicksInTx(
         'system',
         `Герой выспался в городе! Усталость полностью снята (0/${computed.stats.maxFatigue}), здоровье (${computed.stats.maxHp}/${computed.stats.maxHp} HP) восстановлено.`
       );
-      const sleepWorld = getEldoriaWorldRegistry(db);
       const sleepCompanions = buildCompanionList(
         db,
         hero.user_id,
         hero.level,
         inventory,
-        sleepWorld,
+        world,
         settings.base_fatigue
       );
       for (const comp of sleepCompanions) {
@@ -646,7 +650,7 @@ export function settleIdleTicksInTx(
         JSON.stringify(wokenLogs),
         hero.user_id
       );
-      syncFatigueZeroQuestProgressInTx(db, hero.user_id, sleepWorld, 0);
+      syncFatigueZeroQuestProgressInTx(db, hero.user_id, world, 0);
       const updatedHero = db
         .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
         .get(hero.user_id) as HeroRow;
@@ -705,7 +709,6 @@ export function settleIdleTicksInTx(
     return { hero, report: null };
   }
 
-  const world = getEldoriaWorldRegistry(db);
   const ticksToRun = Math.min(rawTicks, IDLE_RPG_MAX_OFFLINE_TICKS);
   const location = world.getLocationById(hero.location_id);
 

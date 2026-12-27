@@ -538,7 +538,13 @@ function releaseTradePassiveCooldown(
   }
 }
 
-function decrementInventory(db: AppDatabase, userId: number, itemId: string, amount: number): number {
+function decrementInventory(
+  db: AppDatabase,
+  userId: number,
+  itemId: string,
+  amount: number,
+  options?: { skipDenTrim?: boolean }
+): number {
   const existing = db
     .prepare('SELECT id, quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
     .get(userId, itemId) as { id: number; quantity: number } | undefined;
@@ -550,7 +556,9 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
   const remaining = existing.quantity - amount;
   if (remaining <= 0) {
     db.prepare('DELETE FROM user_inventory WHERE id = ? AND user_id = ?').run(existing.id, userId);
-    trimExcessDenWallPlacementsForItem(db, userId, itemId, 0);
+    if (!options?.skipDenTrim) {
+      trimExcessDenWallPlacementsForItem(db, userId, itemId, 0);
+    }
     releaseTradePassiveCooldown(db, userId, itemId, amount);
     return 0;
   }
@@ -560,7 +568,9 @@ function decrementInventory(db: AppDatabase, userId: number, itemId: string, amo
      SET quantity = ?, updated_at = datetime('now')
      WHERE id = ? AND user_id = ?`
   ).run(remaining, existing.id, userId);
-  trimExcessDenWallPlacementsForItem(db, userId, itemId, remaining);
+  if (!options?.skipDenTrim) {
+    trimExcessDenWallPlacementsForItem(db, userId, itemId, remaining);
+  }
   releaseTradePassiveCooldown(db, userId, itemId, amount);
   return remaining;
 }
@@ -699,6 +709,8 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
     .prepare('SELECT coins_balance FROM users WHERE id = ?')
     .get(userId) as { coins_balance: number } | undefined;
   const userBalance = userRow?.coins_balance ?? 0;
+  const lockedOutgoingCoins = getLockedOutgoingCoins(db, userId);
+  const availableBalance = Math.max(0, userBalance - lockedOutgoingCoins);
 
   const rows = db
     .prepare(
@@ -726,7 +738,7 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
       mapRowToDefinition(row, itemNameById),
       row.owned_quantity,
       row.acquired_quantity ?? 0,
-      userBalance
+      availableBalance
     )
   );
 }
@@ -2118,15 +2130,37 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
 
     // Perform atomic item swap & lock newly traded-in items from same-day passive bonus claims
     if (offeredDef && trade.offered_quantity > 0) {
-      decrementInventory(db, trade.sender_id, offeredDef.id, trade.offered_quantity);
+      decrementInventory(db, trade.sender_id, offeredDef.id, trade.offered_quantity, {
+        skipDenTrim: true,
+      });
       incrementInventory(db, recipientId, offeredDef.id, trade.offered_quantity);
       recordTradePassiveCooldown.run(recipientId, offeredDef.id, tradeDateKey, trade.offered_quantity);
     }
 
     if (requestedDef && trade.requested_quantity > 0) {
-      decrementInventory(db, recipientId, requestedDef.id, trade.requested_quantity);
+      decrementInventory(db, recipientId, requestedDef.id, trade.requested_quantity, {
+        skipDenTrim: true,
+      });
       incrementInventory(db, trade.sender_id, requestedDef.id, trade.requested_quantity);
       recordTradePassiveCooldown.run(trade.sender_id, requestedDef.id, tradeDateKey, trade.requested_quantity);
+    }
+
+    // Trim Den wall placements once after both sides of the swap settle so trading the same item_id preserves mounted paintings
+    if (offeredDef && trade.offered_quantity > 0) {
+      trimExcessDenWallPlacementsForItem(
+        db,
+        trade.sender_id,
+        offeredDef.id,
+        getOwnedQuantity(db, trade.sender_id, offeredDef.id)
+      );
+    }
+    if (requestedDef && trade.requested_quantity > 0) {
+      trimExcessDenWallPlacementsForItem(
+        db,
+        recipientId,
+        requestedDef.id,
+        getOwnedQuantity(db, recipientId, requestedDef.id)
+      );
     }
 
     // Perform atomic coin transfer + audit ledger entries
@@ -2590,6 +2624,20 @@ export function updateShopItemForAdmin(
     let nextCategory = existing.category;
     if (updates.category !== undefined) {
       nextCategory = validateItemCategory(updates.category);
+      if (existing.category === 'collectible' && nextCategory !== 'collectible') {
+        const activeRecipes = db
+          .prepare('SELECT id, ingredients_json FROM shop_craft_recipes WHERE is_active = 1')
+          .all() as Array<{ id: number; ingredients_json: string }>;
+        const usedInActiveRecipe = activeRecipes.some((r) =>
+          parseStoredCraftIngredients(r.ingredients_json).some((ing) => ing.item_id === itemId)
+        );
+        if (usedInActiveRecipe) {
+          throw new AppError(
+            409,
+            'Нельзя сменить категорию предмета: он используется как ингредиент в активном рецепте крафта.'
+          );
+        }
+      }
     }
 
     let nextIconKey = existing.icon_key;
@@ -3045,7 +3093,11 @@ function normalizeAndValidateCraftIngredients(
   }));
 }
 
-function hydrateCraftRecipes(db: AppDatabase, rows: CraftRecipeRow[]): ShopCraftRecipeDTO[] {
+function hydrateCraftRecipes(
+  db: AppDatabase,
+  rows: CraftRecipeRow[],
+  options?: { requireCollectibleIngredients?: boolean }
+): ShopCraftRecipeDTO[] {
   if (rows.length === 0) return [];
 
   const allItemRows = db
@@ -3072,7 +3124,7 @@ function hydrateCraftRecipes(db: AppDatabase, rows: CraftRecipeRow[]): ShopCraft
 
     for (const ing of rawIngredients) {
       const def = itemDefById.get(ing.item_id);
-      if (!def) {
+      if (!def || (options?.requireCollectibleIngredients && def.category !== 'collectible')) {
         valid = false;
         break;
       }
@@ -3116,7 +3168,7 @@ export function listCraftRecipesForUser(
     )
     .all() as CraftRecipeRow[];
 
-  const hydrated = hydrateCraftRecipes(db, rows);
+  const hydrated = hydrateCraftRecipes(db, rows, { requireCollectibleIngredients: true });
   if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
     return hydrated;
   }
@@ -3436,7 +3488,7 @@ export function executeCraftRecipe(
     // Atomically deduct materials and grant result item
     const consumedSummary: Array<{ item_id: string; name: string; quantity: number }> = [];
     for (const ing of recipe.ingredients) {
-      decrementInventory(db, userId, ing.item_id, ing.quantity);
+      decrementInventory(db, userId, ing.item_id, ing.quantity, { skipDenTrim: true });
       consumedSummary.push({
         item_id: ing.item_id,
         name: ing.item.name,
@@ -3446,6 +3498,17 @@ export function executeCraftRecipe(
 
     incrementInventory(db, userId, recipe.result_item_id, recipe.result_quantity);
     recordUserItemAcquisition(db, userId, recipe.result_item_id, recipe.result_quantity, 'craft');
+
+    // Trim Den wall placements after granting result_item_id so self-referential recipes preserve mounted paintings
+    for (const ing of recipe.ingredients) {
+      trimExcessDenWallPlacementsForItem(
+        db,
+        userId,
+        ing.item_id,
+        getOwnedQuantity(db, userId, ing.item_id)
+      );
+    }
+
     const newOwnedQuantity = getOwnedQuantity(db, userId, recipe.result_item_id);
 
     return {

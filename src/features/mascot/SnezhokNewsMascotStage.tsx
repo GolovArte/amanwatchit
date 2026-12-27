@@ -53,6 +53,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
 
   const [dustParticles, setDustParticles] = useState<BroomDustParticle[]>([]);
   const [shockGlintVisible, setShockGlintVisible] = useState(false);
+  const [staticPoseKey, setStaticPoseKey] = useState(0);
 
   const clearTrackedTimeouts = useCallback(() => {
     for (const timerId of timeoutIdsRef.current) {
@@ -85,7 +86,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   }, [clearTrackedTimeouts]);
 
   const animFrameRef = useRef<MascotAnimFrame>({
-    pose: 'broom_walk_1',
+    pose: prefersReducedMotion ? 'gaze_shock' : 'broom_walk_1',
     frameIndex: 0,
     sitLegSwingDeg: 0,
     sitUpperTiltDeg: 0,
@@ -230,6 +231,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     );
 
     if (prefersReducedMotion) {
+      setStaticPoseKey((k) => k + 1);
       return () => {
         clearTrackedTimeouts();
       };
@@ -443,6 +445,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
           frameRef={animFrameRef}
           facingLeft={true}
           sizePx={spriteSizePx}
+          staticPoseKey={staticPoseKey}
         />
       </div>
     </div>

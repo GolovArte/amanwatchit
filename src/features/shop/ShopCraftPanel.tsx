@@ -580,7 +580,11 @@ export function ShopCraftPanel({
     const nextIds: string[] = [];
     for (const ing of recipe.ingredients) {
       const inv = inventoryByItemId.get(ing.item_id);
-      const available = inv ? Math.max(0, inv.quantity - (inv.locked_quantity ?? 0)) : 0;
+      if (ing.item.category !== 'collectible' || !inv || inv.item.category !== 'collectible') {
+        notify(`Материал «${ing.item.name}» больше не относится к коллекционным предметам.`, 'error');
+        return;
+      }
+      const available = Math.max(0, inv.quantity - (inv.locked_quantity ?? 0));
       if (available < ing.quantity) {
         notify(`Недостаточно «${ing.item.name}» для этого рецепта.`, 'error');
         return;
@@ -936,8 +940,10 @@ export function ShopCraftPanel({
             {recipes.map((recipe) => {
               const materials = expandRecipeMaterials(recipe);
               const hasAllMaterials = recipe.ingredients.every((ing) => {
+                if (ing.item.category !== 'collectible') return false;
                 const inv = inventoryByItemId.get(ing.item_id);
-                const avail = inv ? Math.max(0, inv.quantity - (inv.locked_quantity ?? 0)) : 0;
+                if (!inv || inv.item.category !== 'collectible') return false;
+                const avail = Math.max(0, inv.quantity - (inv.locked_quantity ?? 0));
                 return avail >= ing.quantity;
               });
 

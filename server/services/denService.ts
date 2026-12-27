@@ -160,6 +160,15 @@ function roundToTwo(val: number): number {
 }
 
 function validateCoordinate(raw: unknown, min: number, max: number, label: string): number {
+  if (
+    raw === null ||
+    raw === undefined ||
+    raw === '' ||
+    typeof raw === 'boolean' ||
+    (typeof raw === 'string' && !raw.trim())
+  ) {
+    throw new AppError(400, `Некорректное значение параметра «${label}».`);
+  }
   const num = Number(raw);
   if (!Number.isFinite(num)) {
     throw new AppError(400, `Некорректное значение параметра «${label}».`);

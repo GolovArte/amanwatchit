@@ -646,6 +646,7 @@ export function SubwayDinoGame({
   progress,
   cosmetics,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -671,10 +672,10 @@ export function SubwayDinoGame({
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [hudScore, setHudScore] = useState(0);
   useEffect(() => {
-    if (hudScore > 0) {
+    if (phase === 'PLAYING' && hudScore > 0) {
       onReportProgress?.(hudScore);
     }
-  }, [hudScore, onReportProgress]);
+  }, [phase, hudScore, onReportProgress]);
   const [hudCoins, setHudCoins] = useState(0);
   const [hudPowerups, setHudPowerups] = useState<{
     shield: number;
@@ -764,6 +765,14 @@ export function SubwayDinoGame({
       setHudCoins(w.coins);
       setLocalBest((prev) => Math.max(prev, finalScore));
 
+      if (durationMs < 2000 && finalScore <= 150) {
+        onCancelSession?.();
+        setLastResult(null);
+        setRunError(null);
+        setIsSubmitting(false);
+        return;
+      }
+
       setIsSubmitting(true);
       setRunError(null);
       try {
@@ -781,7 +790,7 @@ export function SubwayDinoGame({
         setIsSubmitting(false);
       }
     },
-    [onStartSession, onSubmitRun]
+    [onCancelSession, onStartSession, onSubmitRun]
   );
 
   const handleFinishEarly = useCallback(() => {

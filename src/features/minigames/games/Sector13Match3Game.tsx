@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
+  Flag,
   Flame,
   Lock,
   Mountain,
@@ -113,6 +114,7 @@ interface RunSummaryData {
   waveReached: number;
   rewardResult: MiniGameRunResultDTO | null;
   rewardError: string | null;
+  campaignSaveError: string | null;
 }
 
 function createDefaultCampaignState(): Sector13CampaignStateDTO {
@@ -262,6 +264,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }) => {
@@ -282,10 +285,10 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   // Live Gameplay HUD state
   const [score, setScore] = useState(0);
   useEffect(() => {
-    if (score > 0) {
+    if (screen === 'PLAYING' && score > 0) {
       onReportProgress?.(score);
     }
-  }, [score, onReportProgress]);
+  }, [screen, score, onReportProgress]);
   const [crystalsCollected, setCrystalsCollected] = useState(0);
   const [crystalTarget, setCrystalTarget] = useState(12);
   const [timeLeft, setTimeLeft] = useState(105);
@@ -455,6 +458,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       }
 
       // Persist campaign / endless progress to server SQLite using the verified session token
+      let campaignSaveError: string | null = null;
       if (token) {
         try {
           if (mode === 'campaign') {
@@ -474,9 +478,17 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
             });
             setCampaign(updated);
           }
-        } catch {
-          // Keep gameplay summary accessible even if offline hiccup occurs
+        } catch (err) {
+          campaignSaveError =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Не удалось сохранить прогресс кампании на сервере.';
+          setCampaignError(campaignSaveError);
         }
+      } else if (victory || mode === 'endless') {
+        campaignSaveError =
+          'Игровая сессия не была подтверждена сервером — прогресс не сохранён.';
+        setCampaignError(campaignSaveError);
       }
 
       const nextSummary: RunSummaryData = {
@@ -495,11 +507,12 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         waveReached: waveRef.current,
         rewardResult,
         rewardError,
+        campaignSaveError,
       };
       setSummary(nextSummary);
       setIsBusy(false);
 
-      if (mode === 'campaign' && victory && gate.outroLines.length > 0) {
+      if (mode === 'campaign' && victory && !campaignSaveError && gate.outroLines.length > 0) {
         setStoryLines(gate.outroLines);
         setStoryIndex(0);
         setScreen('STORY_OUTRO');
@@ -513,6 +526,10 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   // Start actual gameplay session on board
   const startGameplaySession = useCallback(
     async (mode: PlayMode, gate: GateSpec) => {
+      if (!config.enabled) {
+        setCampaignError('Мини-игра временно отключена администратором.');
+        return;
+      }
       const startEpoch = runEpochRef.current + 1;
       runEpochRef.current = startEpoch;
       runSubmittedRef.current = false;
@@ -586,10 +603,14 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       sessionPromiseRef.current = tokenPromise;
       await tokenPromise;
     },
-    [onStartSession, pushBanter, syncFrenzy]
+    [config.enabled, onStartSession, pushBanter, syncFrenzy]
   );
 
   const handleLaunchGate = (gate: GateSpec, skipIntro = false) => {
+    if (!config.enabled) {
+      setCampaignError('Мини-игра временно отключена администратором.');
+      return;
+    }
     setSelectedGateId(gate.gateId);
     activeGateRef.current = gate;
     if (!skipIntro && gate.introLines.length > 0) {
@@ -602,6 +623,10 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   };
 
   const handleLaunchEndless = () => {
+    if (!config.enabled) {
+      setCampaignError('Мини-игра временно отключена администратором.');
+      return;
+    }
     void startGameplaySession('endless', selectedGate);
   };
 
@@ -1149,6 +1174,11 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
 
   const handleExitToMap = () => {
     runEpochRef.current += 1;
+    if (!runSubmittedRef.current) {
+      sessionTokenRef.current = null;
+      sessionPromiseRef.current = null;
+      onCancelSession?.();
+    }
     setIsBusy(false);
     setScreen('MAP');
   };
@@ -1482,7 +1512,10 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       summary.mode === 'campaign' && summary.gateId && summary.gateId < 8
         ? SECTOR13_GATES.find((g) => g.gateId === summary.gateId! + 1) ?? null
         : null;
-    const canOpenNextGate = nextGate !== null && nextGate.gateId <= campaign.unlocked_gate;
+    const canOpenNextGate =
+      !summary.campaignSaveError &&
+      nextGate !== null &&
+      nextGate.gateId <= campaign.unlocked_gate;
 
     return (
       <div className="relative overflow-hidden rounded-2xl border border-amber-500/35 bg-stone-950 p-6 text-amber-50 shadow-2xl">
@@ -1499,12 +1532,20 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
             {summary.gateTitle}
           </p>
           <h3 className="mt-1 text-2xl font-black text-white sm:text-3xl">
-            {summary.mode === 'endless'
-              ? 'Разлом стабилизирован!'
-              : summary.victory
-                ? 'Врата Демона запечатаны!'
-                : 'Время портала истекло'}
+            {summary.campaignSaveError
+              ? 'Не удалось сохранить прогресс'
+              : summary.mode === 'endless'
+                ? 'Разлом стабилизирован!'
+                : summary.victory
+                  ? 'Врата Демона запечатаны!'
+                  : 'Время портала истекло'}
           </h3>
+
+          {summary.campaignSaveError && (
+            <div className="mt-3 rounded-xl border border-red-500/45 bg-red-950/55 px-4 py-2.5 text-xs font-medium text-red-200">
+              {summary.campaignSaveError}
+            </div>
+          )}
 
           {/* Stars display for campaign victory */}
           {summary.mode === 'campaign' && (
@@ -1727,6 +1768,17 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {playMode === 'endless' && (
+              <button
+                type="button"
+                disabled={isBusy || runSubmittedRef.current}
+                onClick={() => void finalizeRun(false, 'endless')}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span>Завершить разлом</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleMute}
@@ -1886,6 +1938,16 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
                     >
                       Начать заново
                     </button>
+                    {playMode === 'endless' && (
+                      <button
+                        type="button"
+                        disabled={isBusy || runSubmittedRef.current}
+                        onClick={() => void finalizeRun(false, 'endless')}
+                        className="w-full rounded-xl border border-amber-400/50 bg-amber-500/15 py-2.5 text-sm font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Завершить разлом
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleExitToMap}
@@ -1984,8 +2046,9 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
 
           <button
             type="button"
+            disabled={!config.enabled}
             onClick={handleLaunchEndless}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-400/45 bg-cyan-950/50 px-3.5 py-2 text-xs font-black text-cyan-100 transition hover:bg-cyan-900/60"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-400/45 bg-cyan-950/50 px-3.5 py-2 text-xs font-black text-cyan-100 transition hover:bg-cyan-900/60 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <InfinityIcon className="h-4 w-4 text-cyan-300" />
             <span>Бесконечный разлом</span>
@@ -2001,6 +2064,12 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
           </button>
         </div>
       </div>
+
+      {!config.enabled && (
+        <div className="mt-3 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-2.5 text-xs font-semibold text-amber-200">
+          Мини-игра временно отключена администратором. Запуск врат и начисление е-баллов приостановлены.
+        </div>
+      )}
 
       {campaignError && (
         <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-2 text-xs text-red-200">
@@ -2196,8 +2265,9 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={!config.enabled}
                   onClick={() => handleLaunchGate(selectedGate, false)}
-                  className="inline-flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3 text-sm font-black uppercase tracking-wide text-stone-950 shadow-lg transition hover:brightness-110"
+                  className="inline-flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3 text-sm font-black uppercase tracking-wide text-stone-950 shadow-lg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>
@@ -2209,8 +2279,9 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
                 {selectedGateProgress?.completed && (
                   <button
                     type="button"
+                    disabled={!config.enabled}
                     onClick={() => handleLaunchGate(selectedGate, true)}
-                    className="w-full rounded-xl border border-stone-700 bg-stone-950 py-2 text-xs font-bold text-stone-300 transition hover:bg-stone-800"
+                    className="w-full rounded-xl border border-stone-700 bg-stone-950 py-2 text-xs font-bold text-stone-300 transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Сразу в бой (без диалога)
                   </button>

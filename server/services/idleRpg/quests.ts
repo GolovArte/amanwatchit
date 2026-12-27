@@ -578,11 +578,16 @@ export function completeQuestSkirmish(
         nowMs
       );
     }
+    const nextHeroLocationId = pendingTeleportLocId ?? hero.location_id;
     db.prepare(
       `UPDATE idle_rpg_heroes
-       SET log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
+       SET log_json = ?,
+           location_id = ?,
+           castle_visited = CASE WHEN ? = 'player_castle' THEN 1 ELSE castle_visited END,
+           in_battle_arena = 0,
+           updated_at = datetime('now')
        WHERE user_id = ?`
-    ).run(JSON.stringify(nextLogs), pendingTeleportLocId ?? hero.location_id, userId);
+    ).run(JSON.stringify(nextLogs), nextHeroLocationId, nextHeroLocationId, userId);
 
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
@@ -872,13 +877,21 @@ export function resolveQuestChoice(
 
         db.prepare(
           `UPDATE idle_rpg_heroes
-           SET hp = ?, fatigue = ?, fatigue_buffs_json = ?, log_json = ?, location_id = ?, in_battle_arena = 0, updated_at = datetime('now')
+           SET hp = ?,
+               fatigue = ?,
+               fatigue_buffs_json = ?,
+               log_json = ?,
+               location_id = ?,
+               castle_visited = CASE WHEN ? = 'player_castle' THEN 1 ELSE castle_visited END,
+               in_battle_arena = 0,
+               updated_at = datetime('now')
            WHERE user_id = ?`
         ).run(
           nextHp,
           spentFatigue,
           serializeFatigueBuffs(beforeState.activeBuffs),
           JSON.stringify(logs),
+          teleportLocationId,
           teleportLocationId,
           userId
         );

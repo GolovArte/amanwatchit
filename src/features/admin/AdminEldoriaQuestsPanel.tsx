@@ -32,12 +32,12 @@ export function AdminEldoriaQuestsPanel() {
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string | null>(null);
 
   const questsQuery = useQuery({
-    queryKey: ['admin-rpg-quests'],
+    queryKey: ['admin-idle-rpg-quests'],
     queryFn: api.listAdminIdleRpgQuests,
   });
 
   const invalidateQuestQueries = () => {
-    queryClient.invalidateQueries({ queryKey: ['admin-rpg-quests'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-idle-rpg-quests'] });
     queryClient.invalidateQueries({ queryKey: ['idle-rpg-state'] });
   };
 
@@ -395,7 +395,7 @@ export function AdminEldoriaQuestsPanel() {
             const isDirty =
               draft.site_coins.trim() !== String(quest.site_coins) ||
               draft.site_inventory_item_id !== savedEligibleItemId ||
-              (hasIneligibleAssignedItem && drafts[quest.quest_id] !== undefined);
+              hasIneligibleAssignedItem;
             const isBusy = busyQuestId === quest.quest_id;
 
             return (

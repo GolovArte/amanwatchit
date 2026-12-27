@@ -113,12 +113,14 @@ import type {
 export class ApiError extends Error {
   public readonly status: number;
   public readonly detail: string;
+  public readonly softReject: boolean;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, softReject = false) {
     super(detail);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail;
+    this.softReject = softReject;
   }
 }
 
@@ -183,20 +185,29 @@ async function parseApiResponse<T>(
     if (response.status === 401) {
       notifyUnauthorized(path);
     }
-    if (response.status === 429) {
-      throw new ApiError(
-        429,
-        'Слишком много запросов к серверу (Rate exceeded). Подождите 10–15 секунд и повторите.'
-      );
-    }
-    const detail =
+    const parsedDetail =
       parsed &&
       typeof parsed === 'object' &&
       'detail' in parsed &&
-      typeof (parsed as { detail?: unknown }).detail === 'string'
-        ? (parsed as { detail: string }).detail
-        : `${fallbackErrorPrefix} (HTTP ${response.status}).`;
-    throw new ApiError(response.status, detail);
+      typeof (parsed as { detail?: unknown }).detail === 'string' &&
+      (parsed as { detail: string }).detail.trim().length > 0
+        ? (parsed as { detail: string }).detail.trim()
+        : null;
+    if (response.status === 429) {
+      throw new ApiError(
+        429,
+        parsedDetail ??
+          'Слишком много запросов к серверу (Rate exceeded). Подождите 10–15 секунд и повторите.'
+      );
+    }
+    const detail = parsedDetail ?? `${fallbackErrorPrefix} (HTTP ${response.status}).`;
+    const softReject = Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        'soft_reject' in parsed &&
+        (parsed as { soft_reject?: unknown }).soft_reject === true
+    );
+    throw new ApiError(response.status, detail, softReject);
   }
 
   return parsed as T;
@@ -623,13 +634,16 @@ export const api = {
     return requestJson<WatchedUserSummaryDTO[]>('/watched/users');
   },
 
-  listWatched(userId?: number, status?: WatchStatus): Promise<WatchedEntryDTO[]> {
+  listWatched(userId?: number, status?: WatchStatus, titleId?: number): Promise<WatchedEntryDTO[]> {
     const params = new URLSearchParams();
     if (userId !== undefined) {
       params.set('user_id', String(userId));
     }
     if (status) {
       params.set('status', status);
+    }
+    if (titleId !== undefined) {
+      params.set('title_id', String(titleId));
     }
     const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson<WatchedEntryDTO[]>(`/watched${qs}`);
@@ -790,6 +804,9 @@ export const api = {
       channel_name?: string | null;
       channel_url?: string | null;
       thumbnail_url?: string | null;
+      duration_seconds?: number | null;
+      view_count?: number | null;
+      published_at?: string | null;
     }
   ): Promise<WatchRecommendationDTO> {
     return requestJson<WatchRecommendationDTO>(`/watch-recommendations/${recommendationId}`, {
@@ -1905,8 +1922,22 @@ export const api = {
     });
   },
 
+  markAllNewsPostsViewed(): Promise<{
+    marked_count: number;
+    unread_count: number;
+    has_unread: boolean;
+  }> {
+    return requestJson('/news/views/all', {
+      method: 'POST',
+    });
+  },
+
   listNewsPosts(limit = 100): Promise<NewsPostDTO[]> {
     return requestJson<NewsPostDTO[]>(`/news?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  getNewsPost(postId: number): Promise<NewsPostDTO> {
+    return requestJson<NewsPostDTO>(`/news/${postId}`);
   },
 
   createNewsPost(payload: {

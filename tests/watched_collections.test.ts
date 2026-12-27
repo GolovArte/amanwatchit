@@ -57,12 +57,14 @@ describe('Коллекции на странице Просмотр (Watched Col
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'Alice', password: 'password123' })
       .expect(201);
+    await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     await bobAgent
       .post('/api/v1/auth/register')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'Bob', password: 'password123' })
       .expect(201);
+    await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Alice adds 3 movies and 1 game
     const hp1 = await aliceAgent
@@ -287,6 +289,7 @@ describe('Коллекции на странице Просмотр (Watched Col
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'Alice', password: 'password123' })
       .expect(201);
+    await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Seed 3 titles with explicit release_date values out of order + 1 undated title
     const insertTitle = db.prepare(

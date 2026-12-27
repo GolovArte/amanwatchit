@@ -34,12 +34,14 @@ describe('Админская статистика посещений и онла
         .post('/api/v1/auth/register')
         .send({ username: 'stats_alice', password: 'password123', accepted_terms: true })
         .expect(201);
+      await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
       const bobAgent = request.agent(server);
       await bobAgent
         .post('/api/v1/auth/register')
         .send({ username: 'stats_bob', password: 'password123', accepted_terms: true })
         .expect(201);
+      await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
       const rawSetCookie = aliceReg.headers['set-cookie'] as string | string[] | undefined;
       const firstCookie = Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie;

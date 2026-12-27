@@ -193,6 +193,17 @@ export interface WatchedReviewBackfillSummary {
   total_coins_awarded: number;
 }
 
+function getTodayWatchedRewardCount(db: AppDatabase, userId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM watched_review_rewards
+       WHERE user_id = ? AND date(created_at) = date('now')`
+    )
+    .get(userId) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 /**
  * Idempotently credits previously added titles for a specific user:
  * - In 'watching' and 'plan_to_watch': any title without a reward record receives base per-title coins (no review length check, no milestone credit).
@@ -203,22 +214,39 @@ export function backfillWatchedReviewRewardsForUser(
   userId: number
 ): WatchedReviewBackfillSummary {
   const settings = getWatchedReviewRewardSettings(db);
+  const hasMilestoneProgram =
+    settings.milestone_every > 0 && settings.milestone_bonus_coins > 0;
   const hasAnyReward =
-    settings.enabled &&
-    (settings.coins_per_review > 0 ||
-      (settings.milestone_every > 0 && settings.milestone_bonus_coins > 0));
+    settings.enabled && (settings.coins_per_review > 0 || hasMilestoneProgram);
   if (!hasAnyReward) {
     return { awarded_reviews: 0, total_coins_awarded: 0 };
   }
 
+  let todayCount = getTodayWatchedRewardCount(db, userId);
+
   const candidates = db
     .prepare(
-      `SELECT we.id, we.title_id, we.watch_status, we.notes
+      `SELECT
+         we.id,
+         we.title_id,
+         we.watch_status,
+         we.notes,
+         EXISTS (
+           SELECT 1 FROM watched_review_rewards wr
+           WHERE wr.user_id = we.added_by_user_id AND wr.title_id = we.title_id
+         ) AS has_existing_reward
        FROM watched_entries we
        JOIN users u ON u.id = we.added_by_user_id
+       JOIN titles t ON t.id = we.title_id
        WHERE we.added_by_user_id = ?
          AND u.is_active = 1
-         AND we.title_id IS NOT NULL
+         AND (
+           t.tmdb_id IS NOT NULL
+           OR t.igdb_id IS NOT NULL
+           OR t.mangadex_id IS NOT NULL
+           OR t.comicvine_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM catalog_items ci WHERE ci.title_id = t.id)
+         )
          AND (
            (we.watch_status != 'watched' AND NOT EXISTS (
              SELECT 1 FROM watched_review_rewards wr
@@ -242,18 +270,31 @@ export function backfillWatchedReviewRewardsForUser(
     title_id: number;
     watch_status: WatchStatus;
     notes: string | null;
+    has_existing_reward: number;
   }>;
+
+  if (candidates.length === 0) {
+    return { awarded_reviews: 0, total_coins_awarded: 0 };
+  }
 
   let awardedReviews = 0;
   let totalCoinsAwarded = 0;
 
   for (const row of candidates) {
+    const isNewReward = row.has_existing_reward === 0;
+    if (isNewReward && todayCount >= MAX_DAILY_WATCHED_REWARDED_TITLES) {
+      continue;
+    }
     if (
       row.watch_status === 'watched' &&
       (row.notes ?? '').trim().length <= settings.min_review_length
     ) {
       continue;
     }
+    if (row.watch_status !== 'watched' && settings.coins_per_review <= 0) {
+      continue;
+    }
+
     const award = evaluateWatchedReviewReward(
       db,
       userId,
@@ -262,6 +303,9 @@ export function backfillWatchedReviewRewardsForUser(
       row.watch_status,
       row.notes
     );
+    if (isNewReward && award && award.review_coins >= 0) {
+      todayCount += 1;
+    }
     if (award && award.coins_awarded > 0) {
       awardedReviews += 1;
       totalCoinsAwarded += award.coins_awarded;
@@ -280,21 +324,50 @@ export function backfillWatchedReviewRewardsForUser(
  */
 export function backfillAllWatchedReviewRewards(db: AppDatabase): WatchedReviewBackfillSummary {
   const settings = getWatchedReviewRewardSettings(db);
+  const hasMilestoneProgram =
+    settings.milestone_every > 0 && settings.milestone_bonus_coins > 0;
   const hasAnyReward =
-    settings.enabled &&
-    (settings.coins_per_review > 0 ||
-      (settings.milestone_every > 0 && settings.milestone_bonus_coins > 0));
+    settings.enabled && (settings.coins_per_review > 0 || hasMilestoneProgram);
   if (!hasAnyReward) {
     return { awarded_reviews: 0, total_coins_awarded: 0 };
   }
 
+  const todayCountByUser = new Map<number, number>();
+  const todayRows = db
+    .prepare(
+      `SELECT user_id, COUNT(*) AS cnt
+       FROM watched_review_rewards
+       WHERE date(created_at) = date('now')
+       GROUP BY user_id`
+    )
+    .all() as Array<{ user_id: number; cnt: number }>;
+  for (const r of todayRows) {
+    todayCountByUser.set(r.user_id, Number(r.cnt ?? 0));
+  }
+
   const candidates = db
     .prepare(
-      `SELECT we.id, we.added_by_user_id AS user_id, we.title_id, we.watch_status, we.notes
+      `SELECT
+         we.id,
+         we.added_by_user_id AS user_id,
+         we.title_id,
+         we.watch_status,
+         we.notes,
+         EXISTS (
+           SELECT 1 FROM watched_review_rewards wr
+           WHERE wr.user_id = we.added_by_user_id AND wr.title_id = we.title_id
+         ) AS has_existing_reward
        FROM watched_entries we
        JOIN users u ON u.id = we.added_by_user_id
+       JOIN titles t ON t.id = we.title_id
        WHERE u.is_active = 1
-         AND we.title_id IS NOT NULL
+         AND (
+           t.tmdb_id IS NOT NULL
+           OR t.igdb_id IS NOT NULL
+           OR t.mangadex_id IS NOT NULL
+           OR t.comicvine_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM catalog_items ci WHERE ci.title_id = t.id)
+         )
          AND (
            (we.watch_status != 'watched' AND NOT EXISTS (
              SELECT 1 FROM watched_review_rewards wr
@@ -319,18 +392,32 @@ export function backfillAllWatchedReviewRewards(db: AppDatabase): WatchedReviewB
     title_id: number;
     watch_status: WatchStatus;
     notes: string | null;
+    has_existing_reward: number;
   }>;
+
+  if (candidates.length === 0) {
+    return { awarded_reviews: 0, total_coins_awarded: 0 };
+  }
 
   let awardedReviews = 0;
   let totalCoinsAwarded = 0;
 
   for (const row of candidates) {
+    const isNewReward = row.has_existing_reward === 0;
+    const currentUserTodayCount = todayCountByUser.get(row.user_id) ?? 0;
+    if (isNewReward && currentUserTodayCount >= MAX_DAILY_WATCHED_REWARDED_TITLES) {
+      continue;
+    }
     if (
       row.watch_status === 'watched' &&
       (row.notes ?? '').trim().length <= settings.min_review_length
     ) {
       continue;
     }
+    if (row.watch_status !== 'watched' && settings.coins_per_review <= 0) {
+      continue;
+    }
+
     const award = evaluateWatchedReviewReward(
       db,
       row.user_id,
@@ -339,6 +426,9 @@ export function backfillAllWatchedReviewRewards(db: AppDatabase): WatchedReviewB
       row.watch_status,
       row.notes
     );
+    if (isNewReward && award && award.review_coins >= 0) {
+      todayCountByUser.set(row.user_id, currentUserTodayCount + 1);
+    }
     if (award && award.coins_awarded > 0) {
       awardedReviews += 1;
       totalCoinsAwarded += award.coins_awarded;
@@ -435,7 +525,7 @@ export function evaluateWatchedReviewReward(
   const isWatchedTab = watchStatus === 'watched';
   const trimmedNotes = typeof notes === 'string' ? notes.trim() : '';
 
-  const tx = db.transaction(() => {
+  const runEval = (): WatchedReviewRewardAwardDTO | null => {
     const settings = getWatchedReviewRewardSettings(db);
     if (!settings.enabled) {
       return null;
@@ -625,7 +715,11 @@ export function evaluateWatchedReviewReward(
       coins_balance: updatedUser.coins_balance,
       watch_status: watchStatus,
     };
-  });
+  };
 
+  if (db.inTransaction) {
+    return runEval();
+  }
+  const tx = db.transaction(runEval);
   return tx.immediate();
 }

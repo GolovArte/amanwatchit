@@ -326,9 +326,11 @@ export function EarnCoinsPage() {
         }
         return result;
       } catch (err) {
-        const message =
-          err instanceof ApiError ? err.detail : 'Не удалось сохранить результат забега.';
-        notify(message, 'error');
+        if (!(err instanceof ApiError && err.softReject)) {
+          const message =
+            err instanceof ApiError ? err.detail : 'Не удалось сохранить результат забега.';
+          notify(message, 'error');
+        }
         throw err;
       }
     },

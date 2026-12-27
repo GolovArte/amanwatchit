@@ -11,6 +11,7 @@ import {
 import {
   ArrowDown,
   Calendar,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -33,6 +34,7 @@ import {
   CATEGORY_LABELS,
   canUserPostNews,
   type NewsPostDTO,
+  type NewsUnreadStatusDTO,
   type TitleCategory,
 } from '../../types';
 import { WinnerTimelineCard, type TimelineWinnerEntry } from '../winners/WinnerTimelineCard';
@@ -168,6 +170,9 @@ function NewsEditorForm({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const imagesRef = useRef<string[]>(images);
+  imagesRef.current = images;
+  const uploadingCountRef = useRef(0);
 
   const uploadFiles = useCallback(
     async (fileList: FileList | File[]) => {
@@ -179,18 +184,14 @@ function NewsEditorForm({
         return;
       }
 
-      const availableSlots = maxImages - images.length;
+      const availableSlots = maxImages - (imagesRef.current.length + uploadingCountRef.current);
       if (availableSlots <= 0) {
         notify(`Можно прикрепить не более ${maxImages} изображений к одному посту.`, 'error');
         return;
       }
 
-      const toUpload = files.slice(0, availableSlots);
-      if (files.length > availableSlots) {
-        notify(`Добавлены первые ${availableSlots} изображений (лимит ${maxImages}).`, 'info');
-      }
-
-      for (const file of toUpload) {
+      const validFiles: File[] = [];
+      for (const file of files) {
         if (file.type && !ALLOWED_MIME_TYPES.has(file.type)) {
           notify('Поддерживаются изображения PNG, JPEG, WebP, AVIF, а также GIF и MP4.', 'error');
           continue;
@@ -209,26 +210,40 @@ function NewsEditorForm({
           );
           continue;
         }
+        validFiles.push(file);
+      }
 
-        setUploadingCount((c) => c + 1);
+      if (validFiles.length === 0) return;
+
+      const toUpload = validFiles.slice(0, availableSlots);
+      if (validFiles.length > availableSlots) {
+        notify(`Добавлены первые ${availableSlots} изображений (лимит ${maxImages}).`, 'info');
+      }
+
+      // Reserve slots synchronously across concurrent drop/paste calls before awaiting network I/O
+      uploadingCountRef.current += toUpload.length;
+      setUploadingCount((c) => c + toUpload.length);
+
+      for (const file of toUpload) {
         try {
           const uploaded = await api.uploadNewsImage(file);
-          setImages((prev) =>
-            prev.length < maxImages && !prev.includes(uploaded.url)
-              ? [...prev, uploaded.url]
-              : prev
-          );
+          if (imagesRef.current.length < maxImages && !imagesRef.current.includes(uploaded.url)) {
+            const next = [...imagesRef.current, uploaded.url];
+            imagesRef.current = next;
+            setImages(next);
+          }
         } catch (err) {
           notify(
             err instanceof ApiError ? err.detail : 'Не удалось загрузить изображение.',
             'error'
           );
         } finally {
+          uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
           setUploadingCount((c) => Math.max(0, c - 1));
         }
       }
     },
-    [images.length, maxImages, notify]
+    [maxImages, notify]
   );
 
   const handleAddByUrl = async () => {
@@ -238,19 +253,20 @@ function NewsEditorForm({
       notify('Прикрепление изображений к постам сейчас отключено администратором.', 'error');
       return;
     }
-    if (images.length >= maxImages) {
+    if (imagesRef.current.length + uploadingCountRef.current >= maxImages) {
       notify(`Максимум ${maxImages} изображений на пост.`, 'error');
       return;
     }
 
+    uploadingCountRef.current += 1;
     setUploadingCount((c) => c + 1);
     try {
       const uploaded = await api.uploadNewsImageFromUrl(clean);
-      setImages((prev) =>
-        prev.length < maxImages && !prev.includes(uploaded.url)
-          ? [...prev, uploaded.url]
-          : prev
-      );
+      if (imagesRef.current.length < maxImages && !imagesRef.current.includes(uploaded.url)) {
+        const next = [...imagesRef.current, uploaded.url];
+        imagesRef.current = next;
+        setImages(next);
+      }
       setRemoteUrl('');
       setShowUrlInput(false);
     } catch (err) {
@@ -259,6 +275,7 @@ function NewsEditorForm({
         'error'
       );
     } finally {
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
       setUploadingCount((c) => Math.max(0, c - 1));
     }
   };
@@ -285,7 +302,9 @@ function NewsEditorForm({
     }
   };
 
-  const exceedsImageLimit = images.length > maxImages;
+  const effectiveSaveMaxImages =
+    mode === 'edit' ? Math.max(maxImages, initialImages.length) : maxImages;
+  const exceedsImageLimit = images.length > effectiveSaveMaxImages;
   const canSubmit =
     !isSubmitting &&
     uploadingCount === 0 &&
@@ -436,11 +455,13 @@ function NewsEditorForm({
                 <button
                   type="button"
                   onClick={() => {
-                    setImages((prev) => prev.filter((_, i) => i !== idx));
+                    const next = imagesRef.current.filter((_, i) => i !== idx);
+                    imagesRef.current = next;
+                    setImages(next);
                     setCensoredImages((prev) => {
-                      const next = new Set(prev);
-                      next.delete(url);
-                      return next;
+                      const nextSet = new Set(prev);
+                      nextSet.delete(url);
+                      return nextSet;
                     });
                   }}
                   aria-label="Удалить изображение"
@@ -754,6 +775,19 @@ export function NewsPage() {
     [queryClient, user]
   );
 
+  const isDeepLinkMissingFromFeed = Boolean(
+    paramPostId &&
+      newsQuery.data &&
+      !newsQuery.data.some((p) => p.id === paramPostId)
+  );
+
+  const deepLinkPostQuery = useQuery({
+    queryKey: ['news-post', paramPostId],
+    queryFn: () => api.getNewsPost(paramPostId!),
+    enabled: isDeepLinkMissingFromFeed,
+    retry: false,
+  });
+
   // When arriving from a comment notification link (/news?post=<id>), open that post's comments,
   // scroll straight to it, and mark its comment notifications as seen.
   useEffect(() => {
@@ -770,7 +804,9 @@ export function NewsPage() {
 
   useEffect(() => {
     if (!paramPostId || feedTab !== 'posts' || !newsQuery.data) return;
-    const targetExists = newsQuery.data.some((p) => p.id === paramPostId);
+    const targetExists =
+      newsQuery.data.some((p) => p.id === paramPostId) ||
+      deepLinkPostQuery.data?.id === paramPostId;
     if (!targetExists) return;
 
     const timer = window.setTimeout(() => {
@@ -783,12 +819,35 @@ export function NewsPage() {
         next.delete('post');
         setSearchParams(next, { replace: true });
       }
-    }, 120);
+    }, 150);
 
     return () => window.clearTimeout(timer);
-  }, [paramPostId, feedTab, newsQuery.data, prefersReducedMotion]);
+  }, [paramPostId, feedTab, newsQuery.data, deepLinkPostQuery.data, prefersReducedMotion]);
 
+  const unreadPostsCount = newsUnreadQuery.data?.unread_count ?? 0;
   const hasUnreadPosts = Boolean(newsUnreadQuery.data?.has_unread);
+  const markAllReadMutation = useMutation({
+    mutationFn: () => api.markAllNewsPostsViewed(),
+    onSuccess: (res) => {
+      if (user) {
+        queryClient.setQueryData(['news-unread', user.id], (prev: NewsUnreadStatusDTO | undefined) =>
+          prev
+            ? { ...prev, unread_count: res.unread_count, has_unread: res.has_unread }
+            : { unread_count: res.unread_count, has_unread: res.has_unread, total_posts_count: 0 }
+        );
+      }
+      setSessionUnreadPostIds(new Set());
+      void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
+      void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+      notify('Все публикации отмечены прочитанными.', 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось отметить публикации прочитанными.',
+        'error'
+      );
+    },
+  });
   const markedPostIdsRef = useRef<Set<number>>(new Set());
   const [sessionUnreadPostIds, setSessionUnreadPostIds] = useState<Set<number>>(() => new Set());
 
@@ -1030,8 +1089,12 @@ export function NewsPage() {
   }, [winnersQuery.data]);
 
   const indexedPosts = useMemo<TimelineNewsPostEntry[]>(() => {
-    const raw = newsQuery.data ?? [];
-    return raw.map((post) => {
+    const base = newsQuery.data ?? [];
+    const extra =
+      deepLinkPostQuery.data && !base.some((p) => p.id === deepLinkPostQuery.data!.id)
+        ? [...base, deepLinkPostQuery.data]
+        : base;
+    return extra.map((post) => {
       const date = parseUtcDate(post.created_at);
       return {
         post,
@@ -1041,7 +1104,7 @@ export function NewsPage() {
         formattedTime: formatTime(date),
       };
     });
-  }, [newsQuery.data]);
+  }, [newsQuery.data, deepLinkPostQuery.data]);
 
   const { pinnedPosts, regularPosts, sortedPosts } = useMemo(() => {
     const pinned: TimelineNewsPostEntry[] = [];
@@ -1302,7 +1365,23 @@ export function NewsPage() {
             </div>
 
             {feedTab === 'posts' && (
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {user && unreadPostsCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={markAllReadMutation.isPending}
+                    onClick={() => markAllReadMutation.mutate()}
+                    title="Отметить все новости прочитанными"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#141419]/50 backdrop-blur-md text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {markAllReadMutation.isPending
+                        ? 'Сохраняем...'
+                        : `Прочитать все (${unreadPostsCount})`}
+                    </span>
+                  </button>
+                )}
                 <span className="inline-flex items-center gap-1.5 text-xs text-[#9A968E] whitespace-nowrap shrink-0">
                   <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden sm:inline">На экране:</span>

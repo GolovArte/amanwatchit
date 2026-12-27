@@ -139,8 +139,11 @@ interface SkirmishArenaOverlayProps {
   /** Admin-only flag for internal testing controls (never enabled for regular players). */
   isAdmin?: boolean;
   onConsumeItem?: (instanceId: string, targetNpcId?: string | null) => Promise<void> | void;
-  onComplete?: (outcome: 'victory' | 'defeat', summary: SkirmishCompletionSummary) => void;
-  onExit: () => void;
+  onComplete?: (outcome: 'victory' | 'defeat', summary: SkirmishCompletionSummary) => Promise<void> | void;
+  completionStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  completionError?: string | null;
+  onRetryComplete?: () => Promise<void> | void;
+  onExit: (options?: { force?: boolean }) => Promise<void> | void;
 }
 
 interface TypingChallengeState {
@@ -316,6 +319,9 @@ export function SkirmishArenaOverlay({
   isAdmin = false,
   onConsumeItem,
   onComplete,
+  completionStatus = 'idle',
+  completionError = null,
+  onRetryComplete,
   onExit,
 }: SkirmishArenaOverlayProps) {
   const [activeConfig, setActiveConfig] = useState<SkirmishConfig>(config);
@@ -1895,12 +1901,41 @@ export function SkirmishArenaOverlay({
     });
   }, [activeConfig, allEnemies, clearScheduledTimers]);
 
-  const handleSafeExit = useCallback(() => {
-    clearScheduledTimers();
-    setActiveCritCutscene(null);
-    stopSkirmishBgm();
-    onExit();
-  }, [clearScheduledTimers, onExit]);
+  const [isWaitingExit, setIsWaitingExit] = useState(false);
+
+  const handleSafeExit = useCallback(
+    async (force = false) => {
+      if (isWaitingExit) return;
+      if (
+        !force &&
+        phase === 'SUMMARY' &&
+        finalOutcome === 'victory' &&
+        activeConfig.tutorialQuestId &&
+        completionStatus === 'saving'
+      ) {
+        setIsWaitingExit(true);
+        try {
+          await onExit({ force: false });
+        } finally {
+          setIsWaitingExit(false);
+        }
+        return;
+      }
+      clearScheduledTimers();
+      setActiveCritCutscene(null);
+      stopSkirmishBgm();
+      await onExit({ force });
+    },
+    [
+      activeConfig.tutorialQuestId,
+      clearScheduledTimers,
+      completionStatus,
+      finalOutcome,
+      isWaitingExit,
+      onExit,
+      phase,
+    ]
+  );
 
   const canUseDebugWin = Boolean(isAdmin && import.meta.env.DEV && !isAmanFinalBossSkirmish);
 
@@ -2929,11 +2964,12 @@ export function SkirmishArenaOverlay({
           )}
           <button
             type="button"
-            onClick={handleSafeExit}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#D4A853]/40 bg-[#0D0B12]/80 hover:bg-[#241B29] hover:border-[#FDE68A]/65 text-xs font-semibold text-[#F5EFE2] transition-colors cursor-pointer shrink-0 backdrop-blur-xs"
+            disabled={isWaitingExit || completionStatus === 'saving'}
+            onClick={() => void handleSafeExit(false)}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#D4A853]/40 bg-[#0D0B12]/80 hover:bg-[#241B29] hover:border-[#FDE68A]/65 disabled:opacity-50 text-xs font-semibold text-[#F5EFE2] transition-colors cursor-pointer shrink-0 backdrop-blur-xs"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-[#E5BC6B]" />
-            <span>Покинуть стычку</span>
+            <span>{completionStatus === 'saving' ? 'Сохраняем…' : 'Покинуть стычку'}</span>
           </button>
         </div>
       </div>
@@ -3975,10 +4011,21 @@ export function SkirmishArenaOverlay({
               </div>
 
               {activeConfig.tutorialQuestId && finalOutcome === 'victory' ? (
-                <p className="mt-3 text-xs text-emerald-300/95">
-                  {activeConfig.victoryNotice ??
-                    `Стычка «${activeConfig.title}» пройдена! Нажмите «Завершить стычку», чтобы продолжить задание «${activeConfig.questTitle ?? activeConfig.title}».`}
-                </p>
+                completionStatus === 'error' ? (
+                  <div className="mt-3 rounded-lg border border-red-400/45 bg-red-950/55 px-3 py-2 text-xs text-red-200">
+                    {completionError ??
+                      'Не удалось отправить результат победы на сервер. Повторите попытку, чтобы не потерять прогресс стычки.'}
+                  </div>
+                ) : completionStatus === 'saving' ? (
+                  <p className="mt-3 text-xs text-amber-200/95">
+                    Сохраняем победу в стычке «{activeConfig.title}» на сервере…
+                  </p>
+                ) : (
+                  <p className="mt-3 text-xs text-emerald-300/95">
+                    {activeConfig.victoryNotice ??
+                      `Стычка «${activeConfig.title}» пройдена! Нажмите «Завершить стычку», чтобы продолжить задание «${activeConfig.questTitle ?? activeConfig.title}».`}
+                  </p>
+                )
               ) : activeConfig.mode === 'sandbox' ? (
                 <p className="mt-3 text-xs text-slate-400">
                   Режим песочницы: здоровье, усталость и инвентарь вашего героя в Элдории остались
@@ -3997,11 +4044,38 @@ export function SkirmishArenaOverlay({
                     <span>Сыграть ещё раз</span>
                   </button>
                 )}
+                {activeConfig.tutorialQuestId &&
+                  finalOutcome === 'victory' &&
+                  completionStatus === 'error' &&
+                  onRetryComplete && (
+                    <button
+                      type="button"
+                      onClick={() => void onRetryComplete()}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Повторить отправку</span>
+                    </button>
+                  )}
                 <button
                   type="button"
-                  onClick={handleSafeExit}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    finalOutcome === 'victory'
+                  disabled={
+                    isWaitingExit ||
+                    (Boolean(activeConfig.tutorialQuestId) &&
+                      finalOutcome === 'victory' &&
+                      completionStatus === 'saving')
+                  }
+                  onClick={() =>
+                    void handleSafeExit(
+                      Boolean(
+                        activeConfig.tutorialQuestId &&
+                          finalOutcome === 'victory' &&
+                          completionStatus === 'error'
+                      )
+                    )
+                  }
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-bold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap ${
+                    finalOutcome === 'victory' && completionStatus !== 'error'
                       ? activeConfig.tutorialQuestId
                         ? 'bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E]'
                         : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
@@ -4009,7 +4083,15 @@ export function SkirmishArenaOverlay({
                   }`}
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>Завершить стычку</span>
+                  <span>
+                    {completionStatus === 'saving' || isWaitingExit
+                      ? 'Сохраняем победу…'
+                      : completionStatus === 'error' &&
+                          activeConfig.tutorialQuestId &&
+                          finalOutcome === 'victory'
+                        ? 'Выйти без сохранения'
+                        : 'Завершить стычку'}
+                  </span>
                 </button>
               </div>
             </div>

@@ -1654,7 +1654,7 @@ export function AdminShopPanel() {
     queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
     queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
     queryClient.invalidateQueries({ queryKey: ['den-state'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-rpg-quests'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-idle-rpg-quests'] });
     queryClient.invalidateQueries({ queryKey: ['idle-rpg-state'] });
   };
 

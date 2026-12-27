@@ -114,7 +114,10 @@ export function isEnvAdminConfigured(): boolean {
  * Synchronizes an admin account from environment variables (ADMIN_USERNAME / ADMIN_PASSWORD)
  * when explicitly configured. Revokes existing admin sessions whenever ADMIN_PASSWORD rotates.
  */
-export function syncEnvAdmin(db: AppDatabase): void {
+export function syncEnvAdmin(
+  db: AppDatabase,
+  realtimeHub?: { disconnectUser: (userId: number) => number }
+): void {
   if (!isEnvAdminConfigured()) {
     return;
   }
@@ -138,7 +141,7 @@ export function syncEnvAdmin(db: AppDatabase): void {
       } else {
         db.prepare("UPDATE users SET role = 'admin', is_active = 1 WHERE id = ?").run(existing.id);
       }
-      return existing.id;
+      return { adminId: existing.id, passwordChanged };
     }
 
     const passwordHash = hashPassword(password);
@@ -149,10 +152,13 @@ export function syncEnvAdmin(db: AppDatabase): void {
       )
       .run(username, passwordHash);
 
-    return Number(info.lastInsertRowid);
+    return { adminId: Number(info.lastInsertRowid), passwordChanged: false };
   });
 
-  const adminId = tx.immediate();
+  const { adminId, passwordChanged } = tx.immediate();
+  if (passwordChanged) {
+    realtimeHub?.disconnectUser(adminId);
+  }
   grantDailyBonusIfEligible(db, adminId);
 }
 
@@ -269,13 +275,27 @@ export function loginUser(
   }
 
   grantDailyBonusIfEligible(db, row.id);
+  try {
+    claimInventoryPassiveBonus(db, row.id);
+  } catch {
+    // Passive bonus claim failure must not block user login
+  }
   const refreshed = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow;
   const token = createSession(db, row.id);
 
   return { user: toUserDTO(db, refreshed), token };
 }
 
-export function getUserBySessionToken(db: AppDatabase, token: string | undefined): UserDTO | null {
+export interface SessionAuthContext {
+  user: UserDTO;
+  tokenHash: string;
+  expiresAtMs: number;
+}
+
+export function getSessionContextByToken(
+  db: AppDatabase,
+  token: string | undefined
+): SessionAuthContext | null {
   if (!token) {
     return null;
   }
@@ -284,12 +304,12 @@ export function getUserBySessionToken(db: AppDatabase, token: string | undefined
 
   const row = db
     .prepare(
-      `SELECT u.*
+      `SELECT u.*, s.expires_at AS session_expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1`
     )
-    .get(tokenHash, nowIso) as UserRow | undefined;
+    .get(tokenHash, nowIso) as (UserRow & { session_expires_at: string }) | undefined;
 
   if (!row) {
     return null;
@@ -299,16 +319,33 @@ export function getUserBySessionToken(db: AppDatabase, token: string | undefined
   const bonus = grantDailyBonusIfEligible(db, row.id);
   let balanceChanged = bonus.granted;
   if (bonus.granted) {
-    const passive = claimInventoryPassiveBonus(db, row.id);
-    if (passive.granted) {
-      balanceChanged = true;
+    try {
+      const passive = claimInventoryPassiveBonus(db, row.id);
+      if (passive.granted) {
+        balanceChanged = true;
+      }
+    } catch {
+      // Passive bonus claim failure must not break session validation
     }
   }
   const finalRow = balanceChanged
     ? (db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow)
     : row;
 
-  return toUserDTO(db, finalRow);
+  const parsedExpiresAt = Date.parse(row.session_expires_at);
+  const expiresAtMs = Number.isFinite(parsedExpiresAt)
+    ? parsedExpiresAt
+    : Date.now() + SESSION_TTL_MS;
+
+  return {
+    user: toUserDTO(db, finalRow),
+    tokenHash,
+    expiresAtMs,
+  };
+}
+
+export function getUserBySessionToken(db: AppDatabase, token: string | undefined): UserDTO | null {
+  return getSessionContextByToken(db, token)?.user ?? null;
 }
 
 export function acceptUserTerms(db: AppDatabase, userId: number): UserDTO {

@@ -920,7 +920,11 @@ export function submitMiniGameRun(
         nowMs,
       });
     }
-    throw new AppError(outcome.statusCode, outcome.userMessage);
+    throw new AppError(
+      outcome.statusCode,
+      outcome.userMessage,
+      outcome.softReject ? { softReject: true } : undefined
+    );
   }
 
   return outcome.result;

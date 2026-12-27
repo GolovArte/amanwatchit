@@ -97,10 +97,10 @@ export function MinesweeperGame({
   );
   const [score, setScore] = useState<number>(0);
   useEffect(() => {
-    if (score > 0) {
+    if (phase === 'PLAYING' && score > 0) {
       onReportProgress?.(score);
     }
-  }, [score, onReportProgress]);
+  }, [phase, score, onReportProgress]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(() => readMinesweeperMuted());
   const [boardShake, setBoardShake] = useState<boolean>(false);
@@ -116,6 +116,7 @@ export function MinesweeperGame({
   // Server run session & submission state
   const sessionTokenRef = useRef<string | null>(null);
   const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
+  const sessionStartedAtRef = useRef<number>(0);
   const sessionGenerationRef = useRef<number>(0);
   const runStartMsRef = useRef<number>(0);
   const submittedRef = useRef<boolean>(false);
@@ -169,6 +170,7 @@ export function MinesweeperGame({
       setDinoMessage('Кликни по любой клетке — первый ход всегда безопасен!');
       sessionTokenRef.current = null;
       sessionPromiseRef.current = null;
+      sessionStartedAtRef.current = 0;
       runStartMsRef.current = 0;
       submittedRef.current = false;
       moveCounterRef.current = 0;
@@ -257,6 +259,7 @@ export function MinesweeperGame({
           return null;
         }
         sessionTokenRef.current = token;
+        sessionStartedAtRef.current = Date.now();
         return token;
       })
       .catch(() => {
@@ -315,11 +318,14 @@ export function MinesweeperGame({
         setDinoMessage('БАБАХ! Мои чешуйки... Кликни по мне, чтобы начать заново!');
 
         const durationMs = startedAtMs > 0 ? Date.now() - startedAtMs : 0;
-        if (durationMs < 2000) {
+        const sessionElapsedMs =
+          sessionStartedAtRef.current > 0 ? Date.now() - sessionStartedAtRef.current : 0;
+        if (durationMs < 2000 || sessionElapsedMs < 2000) {
           sessionGenerationRef.current += 1;
           submittedRef.current = true;
           sessionTokenRef.current = null;
           sessionPromiseRef.current = null;
+          sessionStartedAtRef.current = 0;
           onCancelSession?.();
           return;
         }

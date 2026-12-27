@@ -164,6 +164,7 @@ describe('Автоконвертация аудио в Opus (96k озвучка 
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({ username: 'audio_user', password: 'ReaderPassword123!' })
       .expect(201);
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // 1. Direct upload auto-converts WAV to Opus immediately
     const wavBuf = createTestPcmWavBuffer(1.2);

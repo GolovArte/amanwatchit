@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'motion/react';
@@ -42,6 +42,8 @@ export function AuctionDetailPage() {
   const [spinDurationDraft, setSpinDurationDraft] = useState<string>(() =>
     String(readSavedSpinDurationSec())
   );
+  const [pendingEliminatedLotIds, setPendingEliminatedLotIds] = useState<number[]>([]);
+  const lastSpinResultRef = useRef<SpinStepResultDTO | null>(null);
 
   const effectiveSpinDurationSec = clampSpinDurationSec(
     spinDurationDraft.trim() === '' ? DEFAULT_SPIN_DURATION_SEC : Number(spinDurationDraft)
@@ -53,7 +55,30 @@ export function AuctionDetailPage() {
     enabled: Number.isInteger(auctionId) && auctionId > 0,
   });
 
+  useEffect(() => {
+    setPendingEliminatedLotIds([]);
+    lastSpinResultRef.current = null;
+  }, [auctionId]);
+
+  useEffect(() => {
+    const serverLots = auctionQuery.data?.lots;
+    if (!serverLots || pendingEliminatedLotIds.length === 0) return;
+    const serverEliminated = new Set(
+      serverLots.filter((l) => l.elimination_order != null).map((l) => l.id)
+    );
+    const remainingPending = pendingEliminatedLotIds.filter((lotId) => !serverEliminated.has(lotId));
+    if (remainingPending.length !== pendingEliminatedLotIds.length) {
+      setPendingEliminatedLotIds(remainingPending);
+    }
+  }, [auctionQuery.data?.lots, pendingEliminatedLotIds]);
+
   const invalidateAfterSpin = () => {
+    const lastSpin = lastSpinResultRef.current;
+    if (lastSpin && !lastSpin.is_final && lastSpin.eliminated_lot_id != null) {
+      const elimId = lastSpin.eliminated_lot_id;
+      setPendingEliminatedLotIds((prev) => (prev.includes(elimId) ? prev : [...prev, elimId]));
+    }
+    lastSpinResultRef.current = null;
     queryClient.invalidateQueries({ queryKey: ['auction', auctionId] });
     queryClient.invalidateQueries({ queryKey: ['current-auction'] });
     queryClient.invalidateQueries({ queryKey: ['auctions'] });
@@ -123,12 +148,15 @@ export function AuctionDetailPage() {
   const isEliminationMode = auctionMode.id === 'elimination';
   const lots = auction.lots ?? [];
   const rounds = auction.rounds ?? [];
-  const survivingLots = lots.filter((l) => l.elimination_order == null);
+  const pendingEliminatedSet = new Set(pendingEliminatedLotIds);
+  const survivingLots = lots.filter(
+    (l) => l.elimination_order == null && !pendingEliminatedSet.has(l.id)
+  );
   const eliminatedLots = lots
-    .filter((l) => l.elimination_order != null)
-    .sort((a, b) => (a.elimination_order ?? 0) - (b.elimination_order ?? 0));
+    .filter((l) => l.elimination_order != null || pendingEliminatedSet.has(l.id))
+    .sort((a, b) => (a.elimination_order ?? Number.MAX_SAFE_INTEGER) - (b.elimination_order ?? Number.MAX_SAFE_INTEGER));
   const orderedLots = [...survivingLots, ...eliminatedLots];
-  const nextRoundNumber = rounds.length + 1;
+  const nextRoundNumber = rounds.length + pendingEliminatedLotIds.length + 1;
   const missingMandatoryCount = auction.mandatory_missing_catalog_item_ids?.length ?? 0;
 
   const wheelSectors = survivingLots.map((lot) => ({
@@ -167,9 +195,11 @@ export function AuctionDetailPage() {
         spinMutation.mutateAsync(),
         new Promise<void>((resolve) => window.setTimeout(resolve, impulseDelayMs)),
       ]);
+      lastSpinResultRef.current = result;
       setIsGodzillaWindingUp(false);
       return result;
     } catch (err) {
+      lastSpinResultRef.current = null;
       setIsGodzillaWindingUp(false);
       setIsWheelAnimating(false);
       throw err;

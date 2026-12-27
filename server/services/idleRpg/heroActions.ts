@@ -736,8 +736,14 @@ export function unequipCompanionSlot(
   const tx = db.transaction(() => {
     const initial = ensureHeroExists(db, userId, nowMs);
     requireCharacterCreated(initial);
-    const { hero } = settleIdleTicksInTx(db, initial, nowMs);
+    const world = getEldoriaWorldRegistry(db);
+    const { hero } = settleIdleTicksInTx(db, initial, nowMs, world);
     requireNotSleeping(hero, nowMs);
+
+    const settings = getIdleRpgFatigueSettings(db);
+    const beforeInv = listRawInventory(db, userId, world);
+    const beforeHeroState = resolveHeroFatigueState(hero, beforeInv, settings, nowMs);
+    requireNotExhausted(beforeHeroState.currentFatigue, beforeHeroState.stats.maxFatigue);
 
     const cleanNpcId = npcId.trim();
     const compRow = db
@@ -753,8 +759,6 @@ export function unequipCompanionSlot(
        WHERE user_id = ? AND companion_npc_id = ? AND equipped_slot = ?`
     ).run(userId, cleanNpcId, slot);
 
-    const world = getEldoriaWorldRegistry(db);
-    const settings = getIdleRpgFatigueSettings(db);
     const updatedInv = listRawInventory(db, userId, world);
     const companions = buildCompanionList(
       db,
@@ -774,7 +778,7 @@ export function unequipCompanionSlot(
     const updatedHero = db
       .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
       .get(userId) as HeroRow;
-    return buildStateDto(db, updatedHero, nowMs, null);
+    return buildStateDto(db, updatedHero, nowMs, null, world);
   });
 
   return tx.immediate();

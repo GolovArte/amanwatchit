@@ -59,6 +59,33 @@ function clearReloadGuard(): void {
   }
 }
 
+function hasPotentialUnsavedFormWork(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    // Any open modal/dialog or contenteditable editor with text
+    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
+      return true;
+    }
+    const editables = document.querySelectorAll<HTMLElement>('[contenteditable="true"]');
+    for (const el of editables) {
+      if ((el.textContent ?? '').trim().length > 0) return true;
+    }
+    const textareas = document.querySelectorAll<HTMLTextAreaElement>('textarea');
+    for (const ta of textareas) {
+      if (ta.value !== ta.defaultValue || ta.value.trim().length > 0) return true;
+    }
+    const inputs = document.querySelectorAll<HTMLInputElement>(
+      'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])'
+    );
+    for (const input of inputs) {
+      if (input.value !== input.defaultValue) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Keeps every open browser tab synchronized with the server in real time:
  * 1. Connects to `/api/v1/events` (SSE) with resilient fallback polling of `/api/v1/version`
@@ -121,8 +148,13 @@ export function AppLiveSync() {
         return;
       }
 
-      // Background tabs refresh immediately so they are already up to date when focused
+      // Background tabs refresh immediately only when no unsaved forms/editors/modals are open
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (hasPotentialUnsavedFormWork()) {
+          setAutoReloadPaused(true);
+          setPendingVersion(serverVersion);
+          return;
+        }
         performReload(serverVersion);
         return;
       }
@@ -308,7 +340,12 @@ export function AppLiveSync() {
 
     const reconnectIfNeeded = () => {
       if (disposed) return;
-      if (source && source.readyState === EventSource.OPEN) return;
+      if (
+        source &&
+        (source.readyState === EventSource.OPEN || source.readyState === EventSource.CONNECTING)
+      ) {
+        return;
+      }
       consecutiveErrors = 0;
       connect();
     };

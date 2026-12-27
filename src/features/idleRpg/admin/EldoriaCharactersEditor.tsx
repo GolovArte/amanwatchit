@@ -4,6 +4,7 @@ import { resolveCharacterClass } from '../../../idleRpg/classes';
 import type {
   EnemyDefinition,
   IdleRpgEntityType,
+  IdleRpgWorldRegistryDTO,
   NpcDefinition,
 } from '../../../types/idleRpg';
 import { PixelEnemySprite, PixelNpcSprite } from '../PixelSprites';
@@ -23,8 +24,14 @@ import { EldoriaAudioField } from './EldoriaAudioField';
 interface EldoriaCharactersEditorProps {
   world: EldoriaWorldView;
   isSaving: boolean;
-  onSaveEntity: (type: IdleRpgEntityType, payload: unknown) => Promise<void>;
-  onDeleteOrResetEntity: (type: IdleRpgEntityType, entityId: string) => Promise<void>;
+  onSaveEntity: (
+    type: IdleRpgEntityType,
+    payload: unknown
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
+  onDeleteOrResetEntity: (
+    type: IdleRpgEntityType,
+    entityId: string
+  ) => Promise<IdleRpgWorldRegistryDTO | null>;
 }
 
 function createEmptyNpc(defaultLocationId: string): NpcDefinition {
@@ -177,33 +184,43 @@ export function EldoriaCharactersEditor({
     } else {
       delete payload.canRoam;
     }
-    await onSaveEntity('npc', payload);
+    const updatedWorld = await onSaveEntity('npc', payload);
+    if (!updatedWorld) return;
     setSelectedNpcId(npcDraft.id);
     setIsNewNpc(false);
   };
 
   const handleDeleteNpc = async () => {
-    await onDeleteOrResetEntity('npc', npcDraft.id);
+    const updatedWorld = await onDeleteOrResetEntity('npc', npcDraft.id);
+    if (!updatedWorld) return;
     if (npcOrigin === 'custom') {
-      const next = world.npcs.find((n) => n.id !== npcDraft.id);
+      const next = updatedWorld.npcs.find((n) => n.id !== npcDraft.id);
       if (next) selectNpc(next);
       else startNewNpc();
+    } else {
+      const resetNpc = updatedWorld.npcs.find((n) => n.id === npcDraft.id);
+      if (resetNpc) selectNpc(resetNpc);
     }
   };
 
   const handleSaveEnemy = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveEntity('enemy', enemyDraft);
+    const updatedWorld = await onSaveEntity('enemy', enemyDraft);
+    if (!updatedWorld) return;
     setSelectedEnemyId(enemyDraft.id);
     setIsNewEnemy(false);
   };
 
   const handleDeleteEnemy = async () => {
-    await onDeleteOrResetEntity('enemy', enemyDraft.id);
+    const updatedWorld = await onDeleteOrResetEntity('enemy', enemyDraft.id);
+    if (!updatedWorld) return;
     if (enemyOrigin === 'custom') {
-      const next = world.enemies.find((en) => en.id !== enemyDraft.id);
+      const next = updatedWorld.enemies.find((en) => en.id !== enemyDraft.id);
       if (next) selectEnemy(next);
       else startNewEnemy();
+    } else {
+      const resetEnemy = updatedWorld.enemies.find((en) => en.id === enemyDraft.id);
+      if (resetEnemy) selectEnemy(resetEnemy);
     }
   };
 

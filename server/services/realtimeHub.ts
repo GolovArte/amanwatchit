@@ -13,8 +13,15 @@ interface SseClient {
   id: number;
   res: Response;
   userId: number | null;
+  tokenHash: string | null;
+  expiresAtMs: number | null;
   ip: string;
   connectedAtMs: number;
+}
+
+export interface SseClientSessionInfo {
+  tokenHash?: string | null;
+  expiresAtMs?: number | null;
 }
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -52,13 +59,18 @@ export class RealtimeHub {
     authenticatedConnections: number;
     guestConnections: number;
   } {
+    const now = Date.now();
     const byUser = new Map<number, { count: number; earliest: number }>();
     let guestConnections = 0;
     let authenticatedConnections = 0;
 
-    for (const client of this.clients.values()) {
+    for (const client of Array.from(this.clients.values())) {
       if (client.res.writableEnded || client.res.destroyed) {
         this.clients.delete(client.id);
+        continue;
+      }
+      if (client.expiresAtMs !== null && client.expiresAtMs <= now) {
+        this.disconnectClient(client.id);
         continue;
       }
       if (client.userId === null) {
@@ -90,14 +102,24 @@ export class RealtimeHub {
     };
   }
 
-  public attachClient(req: Request, res: Response, userId: number | null): void {
+  public attachClient(
+    req: Request,
+    res: Response,
+    userId: number | null,
+    sessionInfo?: SseClientSessionInfo
+  ): void {
     const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+    const now = Date.now();
 
-    // Prune closed sockets and count open connections from this IP
+    // Prune closed or expired sockets and count open connections from this IP
     let sameIpCount = 0;
-    for (const existing of this.clients.values()) {
+    for (const existing of Array.from(this.clients.values())) {
       if (existing.res.writableEnded || existing.res.destroyed) {
         this.clients.delete(existing.id);
+        continue;
+      }
+      if (existing.expiresAtMs !== null && existing.expiresAtMs <= now) {
+        this.disconnectClient(existing.id);
         continue;
       }
       if (existing.ip === clientIp) {
@@ -146,7 +168,25 @@ export class RealtimeHub {
     res.flushHeaders?.();
 
     const id = this.nextClientId++;
-    const client: SseClient = { id, res, userId, ip: clientIp, connectedAtMs: Date.now() };
+    const tokenHash =
+      userId !== null && typeof sessionInfo?.tokenHash === 'string' && sessionInfo.tokenHash
+        ? sessionInfo.tokenHash
+        : null;
+    const expiresAtMs =
+      userId !== null &&
+      typeof sessionInfo?.expiresAtMs === 'number' &&
+      Number.isFinite(sessionInfo.expiresAtMs)
+        ? sessionInfo.expiresAtMs
+        : null;
+    const client: SseClient = {
+      id,
+      res,
+      userId,
+      tokenHash,
+      expiresAtMs,
+      ip: clientIp,
+      connectedAtMs: now,
+    };
     this.clients.set(id, client);
 
     // Suggest quick auto-reconnect after deploy restarts
@@ -170,6 +210,40 @@ export class RealtimeHub {
     });
   }
 
+  public disconnectSession(tokenHash: string): number {
+    if (!tokenHash) return 0;
+    let disconnected = 0;
+    for (const client of Array.from(this.clients.values())) {
+      if (client.tokenHash === tokenHash) {
+        this.disconnectClient(client.id);
+        disconnected += 1;
+      }
+    }
+    return disconnected;
+  }
+
+  public disconnectUser(userId: number): number {
+    let disconnected = 0;
+    for (const client of Array.from(this.clients.values())) {
+      if (client.userId === userId) {
+        this.disconnectClient(client.id);
+        disconnected += 1;
+      }
+    }
+    return disconnected;
+  }
+
+  public pruneExpiredSessions(nowMs = Date.now()): number {
+    let disconnected = 0;
+    for (const client of Array.from(this.clients.values())) {
+      if (client.expiresAtMs !== null && client.expiresAtMs <= nowMs) {
+        this.disconnectClient(client.id);
+        disconnected += 1;
+      }
+    }
+    return disconnected;
+  }
+
   public broadcastVersion(versionInfo: AppVersionInfo): void {
     this.lastKnownVersion = versionInfo.version;
     for (const client of this.clients.values()) {
@@ -178,7 +252,12 @@ export class RealtimeHub {
   }
 
   public notifyAllAuthenticated(payload: NotificationPushPayload): void {
-    for (const client of this.clients.values()) {
+    const now = Date.now();
+    for (const client of Array.from(this.clients.values())) {
+      if (client.expiresAtMs !== null && client.expiresAtMs <= now) {
+        this.disconnectClient(client.id);
+        continue;
+      }
       if (client.userId !== null) {
         this.sendEventToClient(client, 'notifications:updated', payload);
       }
@@ -187,8 +266,13 @@ export class RealtimeHub {
 
   public notifyUsers(userIds: number[], payload: NotificationPushPayload): void {
     if (userIds.length === 0) return;
+    const now = Date.now();
     const targets = new Set(userIds);
-    for (const client of this.clients.values()) {
+    for (const client of Array.from(this.clients.values())) {
+      if (client.expiresAtMs !== null && client.expiresAtMs <= now) {
+        this.disconnectClient(client.id);
+        continue;
+      }
       if (client.userId !== null && targets.has(client.userId)) {
         this.sendEventToClient(client, 'notifications:updated', payload);
       }
@@ -241,7 +325,12 @@ export class RealtimeHub {
   private ensureTimersRunning(): void {
     if (!this.heartbeatTimer) {
       this.heartbeatTimer = setInterval(() => {
-        for (const client of this.clients.values()) {
+        const now = Date.now();
+        for (const client of Array.from(this.clients.values())) {
+          if (client.expiresAtMs !== null && client.expiresAtMs <= now) {
+            this.disconnectClient(client.id);
+            continue;
+          }
           this.safeWrite(client, ': keepalive\n\n');
         }
         if (this.clients.size === 0) {

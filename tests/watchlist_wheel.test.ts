@@ -51,6 +51,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regRes = await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'viewer1', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(regRes.status).toBe(201);
     expect(regRes.body.role).toBe('user');
     expect(regRes.body.coins_balance).toBe(10);
@@ -69,6 +70,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const reg = await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'daily_tester', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const userId = reg.body.id as number;
     expect(reg.body.coins_balance).toBe(10);
 
@@ -95,6 +97,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await agent1
       .post('/api/v1/auth/register')
       .send({ username: 'user_notmdb', password: 'password123' });
+    await agent1.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const noTokenRes = await agent1.get('/api/v1/metadata/search?q=Дюна');
     expect(noTokenRes.status).toBe(503);
@@ -155,6 +158,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await agent2
       .post('/api/v1/auth/register')
       .send({ username: 'user_tmdb', password: 'password123' });
+    await agent2.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const search1 = await agent2.get('/api/v1/metadata/search?q=Дюна');
     expect(search1.status).toBe(200);
@@ -187,6 +191,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'bettor', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const createdReq = await userAgent
       .post('/api/v1/requests')
@@ -262,6 +267,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regPlayer = await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'player_wheel', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     await adminAgent
       .post('/api/v1/admin/grant-coins')
       .send({ user_id: regPlayer.body.id, amount: 90 });
@@ -379,6 +385,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'tpl_user', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Create 2 movies in catalog and bet on both
     const r1 = await userAgent.post('/api/v1/requests').send({ name: 'Начало', media_type: 'movie' });
@@ -438,6 +445,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'win_user', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Create 2 catalog items: Alpha (50 coins) and Beta (50 coins)
     const rAlpha = await userAgent.post('/api/v1/requests').send({ name: 'Альфа', media_type: 'movie' });
@@ -544,6 +552,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regUser = await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'regular_u', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(regUser.status).toBe(201);
     expect(regUser.body.role).toBe('user');
     expect(regUser.body.coins_balance).toBe(10);
@@ -551,6 +560,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regPremium = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'premium_u', password: 'password123' });
+    await premiumAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(regPremium.status).toBe(201);
     expect(regPremium.body.role).toBe('premium');
     expect(regPremium.body.premium_active).toBe(false);
@@ -632,6 +642,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regUser = await userAgent
       .post('/api/v1/auth/register')
       .send({ username: 'plain_member', password: 'password123' });
+    await userAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const plainUserId = regUser.body.id as number;
     expect(regUser.body.role).toBe('user');
     expect(regUser.body.premium_active).toBe(false);
@@ -639,6 +650,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regPremium = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'vip_member', password: 'password123' });
+    await premiumAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const vipUserId = regPremium.body.id as number;
     expect(regPremium.body.role).toBe('premium');
     expect(regPremium.body.premium_active).toBe(false);
@@ -732,6 +744,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regPrem = await premiumAgent
       .post('/api/v1/auth/register-premium')
       .send({ username: 'weight_prem', password: 'password123' });
+    await premiumAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const premUserId = regPrem.body.id as number;
     expect(regPrem.body.coins_balance).toBe(10);
     await adminAgent
@@ -816,6 +829,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regRegular = await regularAgent
       .post('/api/v1/auth/register')
       .send({ username: 'weight_regular', password: 'password123' });
+    await regularAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     expect(regRegular.status).toBe(201);
     expect(regRegular.body.coins_balance).toBe(10);
 
@@ -854,9 +868,11 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const regU1 = await user1Agent
       .post('/api/v1/auth/register')
       .send({ username: 'sched_u1', password: 'password123' });
+    await user1Agent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const regU2 = await user2Agent
       .post('/api/v1/auth/register')
       .send({ username: 'sched_u2', password: 'password123' });
+    await user2Agent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const user1Id = regU1.body.id as number;
     const user2Id = regU2.body.id as number;
 
@@ -960,6 +976,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await tmdbUser
       .post('/api/v1/auth/register')
       .send({ username: 'tmdb_watcher', password: 'password123' });
+    await tmdbUser.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     const watchedTmdb = await tmdbUser.post('/api/v1/watched').send({
       tmdb_id: 990123,
@@ -1073,9 +1090,11 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await user1
       .post('/api/v1/auth/register')
       .send({ username: 'cat_u1', password: 'password123' });
+    await user1.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     await user2
       .post('/api/v1/auth/register')
       .send({ username: 'cat_u2', password: 'password123' });
+    await user2.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // User 1 adds a lot via "Добавить лот"
     const addedLot = await user1.post('/api/v1/catalog').send({
@@ -1159,9 +1178,11 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     const reg1 = await user1
       .post('/api/v1/auth/register')
       .send({ username: 'status_u1', password: 'password123' });
+    await user1.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     await user2
       .post('/api/v1/auth/register')
       .send({ username: 'status_u2', password: 'password123' });
+    await user2.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     const user1Id = reg1.body.id as number;
 
     // Add a title to "Список на просмотр"
@@ -1280,9 +1301,11 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
     await owner
       .post('/api/v1/auth/register')
       .send({ username: 'ep_owner', password: 'password123' });
+    await owner.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
     await other
       .post('/api/v1/auth/register')
       .send({ username: 'ep_other', password: 'password123' });
+    await other.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
     // Add TMDB TV show to "Список на просмотр"
     const created = await owner.post('/api/v1/watched').send({
@@ -1379,6 +1402,7 @@ describe('Watchlist Wheel — полный цикл MVP', () => {
       await agent1
         .post('/api/v1/auth/register')
         .send({ username: 'persist_user', password: 'password123' });
+      await agent1.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
 
       const addedWatching = await agent1.post('/api/v1/watched').send({
         tmdb_id: 77421,

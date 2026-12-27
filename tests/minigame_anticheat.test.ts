@@ -835,4 +835,43 @@ describe('Mini-game anti-cheat & admin moderation', () => {
 
     db.close();
   });
+
+  it('soft-rejects low-score early losses in Subway Dino and Stack Tower without recording security strikes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-04T12:00:00Z'));
+
+    const { db, createUser, loginAs } = setupTestServer();
+    createUser('early_crasher', 'user');
+    const agent = await loginAs('early_crasher');
+
+    // Subway early crash: score=86, elapsed=1419ms (< 1500ms) -> 400 soft_reject, 0 strikes
+    const sSub = await agent.post('/api/v1/minigames/subway/sessions').expect(201);
+    vi.advanceTimersByTime(1419);
+    const rSub = await agent.post('/api/v1/minigames/subway/runs').send({
+      session_token: sSub.body.session_token,
+      score: 86,
+      duration_ms: 1419,
+    });
+    expect(rSub.status).toBe(400);
+    expect(rSub.body.soft_reject).toBe(true);
+
+    // Stack Tower early miss: score=3, elapsed=1200ms (< 1500ms) -> 400 soft_reject, 0 strikes
+    vi.advanceTimersByTime(3_000);
+    const sStack = await agent.post('/api/v1/minigames/stack/sessions').expect(201);
+    vi.advanceTimersByTime(1200);
+    const rStack = await agent.post('/api/v1/minigames/stack/runs').send({
+      session_token: sStack.body.session_token,
+      score: 3,
+      duration_ms: 1200,
+    });
+    expect(rStack.status).toBe(400);
+    expect(rStack.body.soft_reject).toBe(true);
+
+    const eventsAfterSoft = db
+      .prepare('SELECT COUNT(*) AS cnt FROM minigame_security_events')
+      .get() as { cnt: number };
+    expect(eventsAfterSoft.cnt).toBe(0);
+
+    db.close();
+  });
 });

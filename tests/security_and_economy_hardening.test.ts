@@ -78,6 +78,7 @@ async function setupAdminAndUsers(app: ReturnType<typeof createApiApp>) {
     .post('/api/v1/auth/register')
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'sec_alice', password: 'Password123!' });
+  await aliceAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
   expect(aliceRes.status).toBe(201);
 
   const bobAgent = request.agent(app);
@@ -85,6 +86,7 @@ async function setupAdminAndUsers(app: ReturnType<typeof createApiApp>) {
     .post('/api/v1/auth/register')
     .set('X-Requested-With', 'XMLHttpRequest')
     .send({ username: 'sec_bob', password: 'Password123!' });
+  await bobAgent.post('/api/v1/me/accept-terms').set('X-Requested-With', 'XMLHttpRequest');
   expect(bobRes.status).toBe(201);
 
   return {

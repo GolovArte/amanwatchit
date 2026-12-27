@@ -18,6 +18,7 @@ import { getTalismanById } from '../../../idleRpg/talismans';
 import { areQuestPrerequisitesMet } from '../../../idleRpg/quests';
 import { formatNpcDutyLabel, getPrimaryStationDuty } from '../../../idleRpg/npcMobility';
 import { CASTLE_ROOM_LABELS, type CastleRoomKey } from '../../../idleRpg/castleLife';
+import { useVisibleNowMs } from '../LiveCountdownText';
 import {
   EQUIPMENT_SLOT_LABELS,
   RPG_RARITY_META,
@@ -73,7 +74,7 @@ export interface NpcAndShopOverlayProps {
   liveNpcRuntime: Record<string, NpcRuntimeLocationDTO> | null | undefined;
   npcTransitShiftMs: Record<string, number>;
   activeTransitPause: { transitKey: string; startedAtMs: number } | null;
-  nowMs: number;
+  nowMs?: number;
   serverTimeOffsetMs: number;
   isInPlayerCastle: boolean;
   castleRoomKey: CastleRoomKey;
@@ -142,6 +143,8 @@ export function NpcAndShopOverlay({
   onOpenQuestInJournal,
 }: NpcAndShopOverlayProps) {
   const { hero } = state;
+  const localNowMs = useVisibleNowMs(nowMs === undefined);
+  const effectiveNowMs = nowMs ?? localNowMs;
 
   const overlayNpcList = npcCatalogScope === 'all' ? world.npcs : locationNpcs;
   const overlayActiveNpc =
@@ -655,7 +658,7 @@ export function NpcAndShopOverlay({
                               const isPausedHere = activeTransitPause?.transitKey === key;
                               const evalNowMs = isPausedHere
                                 ? activeTransitPause.startedAtMs + serverTimeOffsetMs
-                                : nowMs + serverTimeOffsetMs;
+                                : effectiveNowMs + serverTimeOffsetMs;
                               const shiftedArriveMs = rt.transit.arrives_at_ms + shift;
                               const remainingMs = Math.max(0, shiftedArriveMs - evalNowMs);
                               const activeLeg = rt.transit.legs.find((leg) => {

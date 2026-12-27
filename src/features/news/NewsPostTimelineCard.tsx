@@ -489,7 +489,9 @@ export function NewsPostTimelineCard({
 
   const isCompact = scale === 'compact';
   const isMedium = scale === 'medium';
-  const isCollapsed = Boolean(post.is_pinned && post.collapsed_by_me);
+  const [deepLinkUncollapsed, setDeepLinkUncollapsed] = useState(false);
+  const uncollapseTriggeredRef = useRef(false);
+  const isCollapsed = Boolean(post.is_pinned && post.collapsed_by_me && !deepLinkUncollapsed);
   const shouldClampBody = isCompact && !bodyExpanded && post.body.length > 220;
   const collapsedPreview =
     post.title.trim() ||
@@ -499,8 +501,16 @@ export function NewsPostTimelineCard({
   useEffect(() => {
     if (forceOpenComments) {
       setCommentsOpen(true);
+      if (post.is_pinned && post.collapsed_by_me && !uncollapseTriggeredRef.current) {
+        uncollapseTriggeredRef.current = true;
+        setDeepLinkUncollapsed(true);
+        onToggleCollapse?.(post);
+      }
+    } else {
+      uncollapseTriggeredRef.current = false;
+      setDeepLinkUncollapsed(false);
     }
-  }, [forceOpenComments]);
+  }, [forceOpenComments, post.id, post.is_pinned, post.collapsed_by_me]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     if (prefersReducedMotion || !cardRef.current) return;

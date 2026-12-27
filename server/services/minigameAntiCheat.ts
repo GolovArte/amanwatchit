@@ -273,13 +273,16 @@ export function validateDurationAndCaps(params: {
 
   if (score > 0 && serverElapsedMs < rule.min_duration_ms) {
     const isMinesweeperEarlyLoss = gameId === 'minesweeper' && score <= 300;
+    const isSubwayEarlyLoss = gameId === 'subway' && score <= 150;
+    const isStackEarlyLoss = (gameId === 'stack' || gameId === 'stack_tower') && score <= 5;
+    const isSoftEarlyLoss = isMinesweeperEarlyLoss || isSubwayEarlyLoss || isStackEarlyLoss;
     return {
       ok: false,
       reason: `duration_too_short:${serverElapsedMs}ms<${rule.min_duration_ms}ms`,
       userMessage: isMinesweeperEarlyLoss
         ? 'Партия в Сапёре завершилась слишком быстро для начисления очков. Попробуйте ещё раз!'
         : 'Забег завершился слишком быстро для начисления очков. Сыграйте полноценную партию.',
-      ...(isMinesweeperEarlyLoss ? { softReject: true } : {}),
+      ...(isSoftEarlyLoss ? { softReject: true } : {}),
     };
   }
 

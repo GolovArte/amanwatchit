@@ -6,6 +6,12 @@ import type {
   ImageStorageStatsDTO,
 } from '../../src/types/index.ts';
 import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
+import {
+  createMediaMaintenanceConflictError,
+  getActiveMediaMaintenanceTask,
+  releaseMediaMaintenanceLock,
+  tryAcquireMediaMaintenanceLock,
+} from './mediaMaintenanceLock.ts';
 
 type ImageTableName = 'news_images' | 'shop_cached_images' | 'den_custom_images';
 
@@ -20,7 +26,10 @@ const IMAGE_TABLES: ReadonlyArray<{
 ];
 
 const DEFAULT_DELAY_MS_BETWEEN_IMAGES = 40;
-const AUTO_VACUUM_FREELIST_THRESHOLD_BYTES = 512 * 1024; // 512 KiB
+const DEFAULT_ORPHAN_GRACE_PERIOD_HOURS = 24;
+const NEWS_MEDIA_URL_ID_RE = /\/api\/v1\/news\/images\/([a-f0-9]{16,64})(?:\.mp4)?/gi;
+const DEN_IMAGE_URL_ID_RE = /\/api\/v1\/den\/images\/([a-f0-9]{16,64})/gi;
+const SHOP_IMAGE_URL_ID_RE = /\/api\/v1\/shop\/images\/([a-f0-9]{16,64})/gi;
 
 interface RunnerContext {
   status: ImageOptimizationJobStatusDTO;
@@ -196,10 +205,133 @@ export function runDatabaseVacuum(db: AppDatabase): {
   };
 }
 
+export interface OrphanMediaCleanupResult {
+  news_deleted: number;
+  den_deleted: number;
+  shop_deleted: number;
+  freed_bytes: number;
+}
+
+function collectRegexIds(text: string | null | undefined, regex: RegExp, target: Set<string>): void {
+  if (!text) return;
+  regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    target.add(match[1].toLowerCase());
+  }
+}
+
+/**
+ * Safely deletes unreferenced BLOBs older than `gracePeriodHours` (default 24h)
+ * from `news_images`, `den_custom_images`, and `shop_cached_images` after checking
+ * every active reference in posts, Den walls, shop items, and site settings.
+ */
+export function cleanupOrphanMediaBlobs(
+  db: AppDatabase,
+  options?: { gracePeriodHours?: number }
+): OrphanMediaCleanupResult {
+  const graceHours = Math.max(0, Math.floor(options?.gracePeriodHours ?? DEFAULT_ORPHAN_GRACE_PERIOD_HOURS));
+  const cutoffModifier = `-${graceHours} hours`;
+
+  const result: OrphanMediaCleanupResult = {
+    news_deleted: 0,
+    den_deleted: 0,
+    shop_deleted: 0,
+    freed_bytes: 0,
+  };
+
+  const tx = db.transaction(() => {
+    // 1. news_images referenced in news_posts.image_urls_json
+    const referencedNewsIds = new Set<string>();
+    const postRows = db
+      .prepare('SELECT image_urls_json FROM news_posts')
+      .all() as Array<{ image_urls_json: string | null }>;
+    for (const row of postRows) {
+      collectRegexIds(row.image_urls_json, NEWS_MEDIA_URL_ID_RE, referencedNewsIds);
+    }
+
+    const oldNewsRows = db
+      .prepare(
+        `SELECT id, size_bytes FROM news_images WHERE created_at <= datetime('now', ?)`
+      )
+      .all(cutoffModifier) as Array<{ id: string; size_bytes: number }>;
+    const deleteNewsStmt = db.prepare('DELETE FROM news_images WHERE id = ?');
+    for (const row of oldNewsRows) {
+      if (!referencedNewsIds.has(row.id.toLowerCase())) {
+        const info = deleteNewsStmt.run(row.id);
+        if (info.changes > 0) {
+          result.news_deleted += 1;
+          result.freed_bytes += Number(row.size_bytes) || 0;
+        }
+      }
+    }
+
+    // 2. den_custom_images referenced in den_wall_placements.custom_image_url
+    const referencedDenIds = new Set<string>();
+    const denRows = db
+      .prepare('SELECT custom_image_url FROM den_wall_placements WHERE custom_image_url IS NOT NULL')
+      .all() as Array<{ custom_image_url: string | null }>;
+    for (const row of denRows) {
+      collectRegexIds(row.custom_image_url, DEN_IMAGE_URL_ID_RE, referencedDenIds);
+    }
+
+    const oldDenRows = db
+      .prepare(
+        `SELECT id, size_bytes FROM den_custom_images WHERE created_at <= datetime('now', ?)`
+      )
+      .all(cutoffModifier) as Array<{ id: string; size_bytes: number }>;
+    const deleteDenStmt = db.prepare('DELETE FROM den_custom_images WHERE id = ?');
+    for (const row of oldDenRows) {
+      if (!referencedDenIds.has(row.id.toLowerCase())) {
+        const info = deleteDenStmt.run(row.id);
+        if (info.changes > 0) {
+          result.den_deleted += 1;
+          result.freed_bytes += Number(row.size_bytes) || 0;
+        }
+      }
+    }
+
+    // 3. shop_cached_images referenced in shop_items.icon_url or site_settings
+    const referencedShopIds = new Set<string>();
+    const shopItemRows = db
+      .prepare('SELECT icon_url FROM shop_items WHERE icon_url IS NOT NULL')
+      .all() as Array<{ icon_url: string | null }>;
+    for (const row of shopItemRows) {
+      collectRegexIds(row.icon_url, SHOP_IMAGE_URL_ID_RE, referencedShopIds);
+    }
+    const settingRows = db
+      .prepare(`SELECT value FROM site_settings WHERE value LIKE '%/api/v1/shop/images/%'`)
+      .all() as Array<{ value: string | null }>;
+    for (const row of settingRows) {
+      collectRegexIds(row.value, SHOP_IMAGE_URL_ID_RE, referencedShopIds);
+    }
+
+    const oldShopRows = db
+      .prepare(
+        `SELECT id, size_bytes FROM shop_cached_images WHERE created_at <= datetime('now', ?)`
+      )
+      .all(cutoffModifier) as Array<{ id: string; size_bytes: number }>;
+    const deleteShopStmt = db.prepare('DELETE FROM shop_cached_images WHERE id = ?');
+    for (const row of oldShopRows) {
+      if (!referencedShopIds.has(row.id.toLowerCase())) {
+        const info = deleteShopStmt.run(row.id);
+        if (info.changes > 0) {
+          result.shop_deleted += 1;
+          result.freed_bytes += Number(row.size_bytes) || 0;
+        }
+      }
+    }
+  });
+
+  tx.immediate();
+  return result;
+}
+
 export interface StartOptimizationOptions {
   trigger: 'startup' | 'manual';
   vacuumOnly?: boolean;
   forceVacuum?: boolean;
+  vacuum?: boolean;
   delayMsBetweenImages?: number;
 }
 
@@ -209,6 +341,14 @@ export function startImageOptimizationJob(
 ): { started: boolean; status: ImageOptimizationJobStatusDTO } {
   const ctx = getRunnerContext(db);
   if (ctx.status.running) {
+    return { started: false, status: { ...ctx.status } };
+  }
+
+  if (!tryAcquireMediaMaintenanceLock(db, 'image')) {
+    const activeTask = getActiveMediaMaintenanceTask(db);
+    if (options.trigger === 'manual') {
+      throw createMediaMaintenanceConflictError(activeTask ?? 'audio');
+    }
     return { started: false, status: { ...ctx.status } };
   }
 
@@ -324,14 +464,21 @@ export function startImageOptimizationJob(
         }
       }
 
+      if (db.open && !options.vacuumOnly) {
+        try {
+          cleanupOrphanMediaBlobs(db);
+        } catch {
+          // Never fail optimization job because of orphan cleanup
+        }
+      }
+
       if (db.open) {
         const metricsBeforeVacuum = readDbSizeMetrics(db);
-        const shouldVacuum =
-          options.vacuumOnly ||
-          options.forceVacuum ||
-          ctx.status.saved_bytes > 0 ||
-          (options.trigger === 'manual' &&
-            metricsBeforeVacuum.reclaimableBytes >= AUTO_VACUUM_FREELIST_THRESHOLD_BYTES);
+        // Never run blocking synchronous VACUUM automatically on server startup / background sweeps.
+        // Only run full VACUUM when explicitly requested by an administrator.
+        const shouldVacuum = Boolean(
+          options.vacuumOnly || options.forceVacuum || options.vacuum
+        );
 
         if (shouldVacuum) {
           ctx.status.phase = 'vacuuming';
@@ -342,8 +489,15 @@ export function startImageOptimizationJob(
             ctx.status.db_bytes_after = vacuumResult.db_bytes_after;
           }
         } else {
-          ctx.status.db_bytes_after =
-            metricsBeforeVacuum.dbFileBytes + metricsBeforeVacuum.walFileBytes;
+          if (ctx.status.saved_bytes > 0) {
+            try {
+              db.pragma('incremental_vacuum(128)');
+            } catch {
+              // Ignore if auto_vacuum is not set to incremental
+            }
+          }
+          const metricsAfter = readDbSizeMetrics(db);
+          ctx.status.db_bytes_after = metricsAfter.dbFileBytes + metricsAfter.walFileBytes;
         }
       }
     } catch (err) {
@@ -354,6 +508,7 @@ export function startImageOptimizationJob(
       ctx.status.phase = 'idle';
       ctx.status.finished_at = new Date().toISOString();
       ctx.activePromise = null;
+      releaseMediaMaintenanceLock(db, 'image');
 
       if (ctx.status.converted_count > 0 || ctx.status.vacuum_ran) {
         const savedMb = (ctx.status.saved_bytes / (1024 * 1024)).toFixed(2);
@@ -390,6 +545,15 @@ export function scheduleStartupImageOptimization(
   const timer = setTimeout(() => {
     if (!db.open) return;
     try {
+      const cleanup = cleanupOrphanMediaBlobs(db);
+      const totalDeleted = cleanup.news_deleted + cleanup.den_deleted + cleanup.shop_deleted;
+      if (totalDeleted > 0) {
+        const freedKb = (cleanup.freed_bytes / 1024).toFixed(1);
+        console.log(
+          `[ImageOptimizer] Удалено неиспользуемых медиафайлов старше 24ч: ${totalDeleted} (${freedKb} КБ).`
+        );
+      }
+
       const stats = getImageStorageStats(db);
       if (stats.pending_images > 0) {
         console.log(

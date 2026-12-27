@@ -18,13 +18,36 @@ import {
   optimizeDiskAudioFileToOpus,
 } from './audioOptimizationService.ts';
 import { runDatabaseVacuum } from './imageStorageMigrationService.ts';
+import {
+  createMediaMaintenanceConflictError,
+  getActiveMediaMaintenanceTask,
+  releaseMediaMaintenanceLock,
+  tryAcquireMediaMaintenanceLock,
+} from './mediaMaintenanceLock.ts';
 
 const DEFAULT_DELAY_MS_BETWEEN_AUDIO = 150;
 const DEFAULT_STARTUP_DELAY_MS = 6000;
+const AUDIO_STATS_CACHE_TTL_MS = 45_000;
+const UNCOMPRESSIBLE_DISK_AUDIO_SETTING_KEY = 'audio_uncompressible_files_json';
+
+interface UncompressibleDiskAudioRecord {
+  size: number;
+  mtimeMs: number;
+}
+
+type UncompressibleDiskAudioMap = Record<string, UncompressibleDiskAudioRecord>;
+
+interface CachedAudioStatsEntry {
+  baseDir: string;
+  diskSection: AudioStorageSectionStatsDTO;
+  dbSection: AudioStorageSectionStatsDTO;
+  cachedAtMs: number;
+}
 
 interface AudioRunnerContext {
   status: AudioOptimizationJobStatusDTO;
   activePromise: Promise<AudioOptimizationJobStatusDTO> | null;
+  cachedStats: CachedAudioStatsEntry | null;
 }
 
 const runnerByDb = new WeakMap<AppDatabase, AudioRunnerContext>();
@@ -55,10 +78,18 @@ function getRunnerContext(db: AppDatabase): AudioRunnerContext {
     ctx = {
       status: createInitialAudioJobStatus(),
       activePromise: null,
+      cachedStats: null,
     };
     runnerByDb.set(db, ctx);
   }
   return ctx;
+}
+
+export function invalidateAudioStorageStatsCache(db: AppDatabase): void {
+  const ctx = runnerByDb.get(db);
+  if (ctx) {
+    ctx.cachedStats = null;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -72,18 +103,69 @@ export function getDefaultDiskAudioBaseDir(): string {
   return path.resolve(process.cwd(), 'public', 'assets');
 }
 
+function loadUncompressibleDiskAudioMap(db: AppDatabase): UncompressibleDiskAudioMap {
+  if (!db.open) return {};
+  try {
+    const row = db
+      .prepare('SELECT value FROM site_settings WHERE key = ?')
+      .get(UNCOMPRESSIBLE_DISK_AUDIO_SETTING_KEY) as { value?: string } | undefined;
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: UncompressibleDiskAudioMap = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (
+        val &&
+        typeof val === 'object' &&
+        typeof (val as { size?: unknown }).size === 'number' &&
+        typeof (val as { mtimeMs?: unknown }).mtimeMs === 'number'
+      ) {
+        result[key] = {
+          size: (val as { size: number }).size,
+          mtimeMs: Math.round((val as { mtimeMs: number }).mtimeMs),
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function saveUncompressibleDiskAudioMap(
+  db: AppDatabase,
+  map: UncompressibleDiskAudioMap
+): void {
+  if (!db.open) return;
+  try {
+    db.prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
+    ).run(UNCOMPRESSIBLE_DISK_AUDIO_SETTING_KEY, JSON.stringify(map));
+  } catch {
+    // Non-critical persistence error
+  }
+}
+
 interface DiskAudioEntry {
   absPath: string;
+  relPath: string;
   ext: string;
   sizeBytes: number;
+  mtimeMs: number;
   isOpus: boolean;
   needsOptimization: boolean;
 }
 
-function collectDiskAudioEntries(baseDir: string): DiskAudioEntry[] {
-  if (!fs.existsSync(baseDir)) return [];
+function collectDiskAudioEntries(
+  baseDir: string,
+  uncompressibleMap: UncompressibleDiskAudioMap = {}
+): DiskAudioEntry[] {
+  const resolvedBase = path.resolve(baseDir);
+  if (!fs.existsSync(resolvedBase)) return [];
   const entries: DiskAudioEntry[] = [];
-  const stack: string[] = [baseDir];
+  const stack: string[] = [resolvedBase];
 
   while (stack.length > 0) {
     const dir = stack.pop()!;
@@ -107,20 +189,33 @@ function collectDiskAudioEntries(baseDir: string): DiskAudioEntry[] {
       if (!ALL_DISK_AUDIO_EXTENSIONS.has(ext)) continue;
 
       let sizeBytes = 0;
+      let mtimeMs = 0;
       try {
-        sizeBytes = fs.statSync(fullPath).size;
+        const stat = fs.statSync(fullPath);
+        sizeBytes = stat.size;
+        mtimeMs = Math.round(stat.mtimeMs);
       } catch {
         continue;
       }
 
+      const relPath = path.relative(resolvedBase, fullPath).replace(/\\/g, '/');
       const isOpus = ext === '.ogg' ? isOggOpusFileSync(fullPath) : false;
+      const recordedSkip = uncompressibleMap[relPath];
+      const isKnownUncompressible =
+        Boolean(recordedSkip) &&
+        recordedSkip.size === sizeBytes &&
+        recordedSkip.mtimeMs === mtimeMs;
+
       const needsOptimization =
-        CONVERTIBLE_DISK_AUDIO_EXTENSIONS.has(ext) || (ext === '.ogg' && !isOpus);
+        !isKnownUncompressible &&
+        (CONVERTIBLE_DISK_AUDIO_EXTENSIONS.has(ext) || (ext === '.ogg' && !isOpus));
 
       entries.push({
         absPath: fullPath,
+        relPath,
         ext,
         sizeBytes,
+        mtimeMs,
         isOpus,
         needsOptimization,
       });
@@ -130,8 +225,7 @@ function collectDiskAudioEntries(baseDir: string): DiskAudioEntry[] {
   return entries;
 }
 
-function readDiskSectionStats(baseDir: string): AudioStorageSectionStatsDTO {
-  const entries = collectDiskAudioEntries(baseDir);
+function summarizeDiskSectionStats(entries: DiskAudioEntry[]): AudioStorageSectionStatsDTO {
   let optimizedCount = 0;
   let pendingCount = 0;
   let opusCount = 0;
@@ -159,6 +253,14 @@ function readDiskSectionStats(baseDir: string): AudioStorageSectionStatsDTO {
     opus_count: opusCount,
     total_bytes: totalBytes,
   };
+}
+
+function readDiskSectionStats(
+  baseDir: string,
+  uncompressibleMap: UncompressibleDiskAudioMap
+): AudioStorageSectionStatsDTO {
+  const entries = collectDiskAudioEntries(baseDir, uncompressibleMap);
+  return summarizeDiskSectionStats(entries);
 }
 
 function readDatabaseAudioSectionStats(db: AppDatabase): AudioStorageSectionStatsDTO {
@@ -194,16 +296,11 @@ function readDatabaseAudioSectionStats(db: AppDatabase): AudioStorageSectionStat
   };
 }
 
-export function getAudioStorageStats(
-  db: AppDatabase,
-  options?: { diskAudioBaseDir?: string }
+function buildAudioStorageStatsDto(
+  diskSection: AudioStorageSectionStatsDTO,
+  dbSection: AudioStorageSectionStatsDTO,
+  jobStatus: AudioOptimizationJobStatusDTO
 ): AudioStorageStatsDTO {
-  const ctx = getRunnerContext(db);
-  const diskBaseDir = options?.diskAudioBaseDir ?? getDefaultDiskAudioBaseDir();
-  const diskSection = readDiskSectionStats(diskBaseDir);
-  const dbSection = readDatabaseAudioSectionStats(db);
-  const sections = [diskSection, dbSection];
-
   return {
     ffmpeg_available: getCachedFfmpegOpusAvailable(),
     voice_bitrate_kbps: AUDIO_VOICE_BITRATE_KBPS,
@@ -212,9 +309,68 @@ export function getAudioStorageStats(
     optimized_files: diskSection.optimized_count + dbSection.optimized_count,
     pending_files: diskSection.pending_count + dbSection.pending_count,
     total_audio_bytes: diskSection.total_bytes + dbSection.total_bytes,
-    sections,
-    job: { ...ctx.status },
+    sections: [{ ...diskSection }, { ...dbSection }],
+    job: { ...jobStatus },
   };
+}
+
+export function getAudioStorageStats(
+  db: AppDatabase,
+  options?: { diskAudioBaseDir?: string; forceRefresh?: boolean }
+): AudioStorageStatsDTO {
+  const ctx = getRunnerContext(db);
+  const diskBaseDir = path.resolve(options?.diskAudioBaseDir ?? getDefaultDiskAudioBaseDir());
+  const now = Date.now();
+
+  // While an optimization job is actively running, return cached/in-memory stats
+  // without synchronously scanning disk headers on every 2s UI poll.
+  if (ctx.status.running) {
+    if (ctx.cachedStats && ctx.cachedStats.baseDir === diskBaseDir) {
+      return buildAudioStorageStatsDto(
+        ctx.cachedStats.diskSection,
+        ctx.cachedStats.dbSection,
+        ctx.status
+      );
+    }
+    const emptyDiskSection: AudioStorageSectionStatsDTO = {
+      key: 'disk',
+      label: 'Диск (Элдория и музыка)',
+      total_count: 0,
+      optimized_count: 0,
+      pending_count: 0,
+      failed_count: 0,
+      opus_count: 0,
+      total_bytes: 0,
+    };
+    const dbSection = readDatabaseAudioSectionStats(db);
+    return buildAudioStorageStatsDto(emptyDiskSection, dbSection, ctx.status);
+  }
+
+  if (
+    !options?.forceRefresh &&
+    ctx.cachedStats &&
+    ctx.cachedStats.baseDir === diskBaseDir &&
+    now - ctx.cachedStats.cachedAtMs < AUDIO_STATS_CACHE_TTL_MS
+  ) {
+    return buildAudioStorageStatsDto(
+      ctx.cachedStats.diskSection,
+      ctx.cachedStats.dbSection,
+      ctx.status
+    );
+  }
+
+  const uncompressibleMap = loadUncompressibleDiskAudioMap(db);
+  const diskSection = readDiskSectionStats(diskBaseDir, uncompressibleMap);
+  const dbSection = readDatabaseAudioSectionStats(db);
+
+  ctx.cachedStats = {
+    baseDir: diskBaseDir,
+    diskSection,
+    dbSection,
+    cachedAtMs: now,
+  };
+
+  return buildAudioStorageStatsDto(diskSection, dbSection, ctx.status);
 }
 
 export interface StartAudioOptimizationOptions {
@@ -233,8 +389,16 @@ export function startAudioOptimizationJob(
     return { started: false, status: { ...ctx.status } };
   }
 
+  if (!tryAcquireMediaMaintenanceLock(db, 'audio')) {
+    const activeTask = getActiveMediaMaintenanceTask(db);
+    if (options.trigger === 'manual') {
+      throw createMediaMaintenanceConflictError(activeTask ?? 'image');
+    }
+    return { started: false, status: { ...ctx.status } };
+  }
+
   const delayMs = options.delayMsBetweenFiles ?? DEFAULT_DELAY_MS_BETWEEN_AUDIO;
-  const diskBaseDir = options.diskAudioBaseDir ?? getDefaultDiskAudioBaseDir();
+  const diskBaseDir = path.resolve(options.diskAudioBaseDir ?? getDefaultDiskAudioBaseDir());
   const includeDisk = options.includeDisk !== false;
 
   ctx.status = {
@@ -273,9 +437,20 @@ export function startAudioOptimizationJob(
         : [];
 
       // 2. Collect pending non-Opus static files on disk (if enabled)
-      const diskCandidates = includeDisk
-        ? collectDiskAudioEntries(diskBaseDir).filter((entry) => entry.needsOptimization)
-        : [];
+      const uncompressibleMap = loadUncompressibleDiskAudioMap(db);
+      let uncompressibleDirty = false;
+      const diskEntries = includeDisk ? collectDiskAudioEntries(diskBaseDir, uncompressibleMap) : [];
+      const diskCandidates = diskEntries.filter((entry) => entry.needsOptimization);
+
+      // Snapshot section stats once at job start so 2s UI polling never rescans disk
+      if (db.open) {
+        ctx.cachedStats = {
+          baseDir: diskBaseDir,
+          diskSection: summarizeDiskSectionStats(diskEntries),
+          dbSection: readDatabaseAudioSectionStats(db),
+          cachedAtMs: Date.now(),
+        };
+      }
 
       ctx.status.total_candidates = dbCandidates.length + diskCandidates.length;
 
@@ -361,10 +536,21 @@ export function startAudioOptimizationJob(
             ctx.status.bytes_before += res.bytesBefore;
             ctx.status.bytes_after += res.bytesAfter;
             ctx.status.saved_bytes = Math.max(0, ctx.status.bytes_before - ctx.status.bytes_after);
+            if (uncompressibleMap[entry.relPath]) {
+              delete uncompressibleMap[entry.relPath];
+              uncompressibleDirty = true;
+            }
           } else {
             ctx.status.skipped_count += 1;
             ctx.status.bytes_before += res.bytesBefore;
             ctx.status.bytes_after += res.bytesAfter;
+            if (res.reason === 'uncompressible' || res.reason === 'target_exists') {
+              uncompressibleMap[entry.relPath] = {
+                size: entry.sizeBytes,
+                mtimeMs: entry.mtimeMs,
+              };
+              uncompressibleDirty = true;
+            }
           }
         } catch {
           ctx.status.failed_count += 1;
@@ -372,6 +558,10 @@ export function startAudioOptimizationJob(
 
         ctx.status.processed_count += 1;
         await sleep(delayMs);
+      }
+
+      if (db.open && uncompressibleDirty) {
+        saveUncompressibleDiskAudioMap(db, uncompressibleMap);
       }
 
       // Gently VACUUM SQLite if DB audio rows shrank noticeably
@@ -391,6 +581,8 @@ export function startAudioOptimizationJob(
       ctx.status.phase = 'idle';
       ctx.status.finished_at = new Date().toISOString();
       ctx.activePromise = null;
+      ctx.cachedStats = null;
+      releaseMediaMaintenanceLock(db, 'audio');
 
       if (ctx.status.converted_count > 0 || ctx.status.vacuum_ran) {
         const savedMb = (ctx.status.saved_bytes / (1024 * 1024)).toFixed(2);
