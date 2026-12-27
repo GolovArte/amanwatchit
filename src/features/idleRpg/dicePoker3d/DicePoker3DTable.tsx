@@ -287,7 +287,7 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       renderer.setClearColor(0x000000, 0);
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.18;
+      renderer.toneMappingExposure = 0.94;
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.setSize(initWidth, initHeight, false);
       // Soft grounded contact shadow discs on every die & cup avoid per-frame shadow-map stalls
@@ -301,27 +301,28 @@ export const DicePoker3DTable = forwardRef<DicePoker3DTableHandle, DicePoker3DTa
       container.innerHTML = '';
       container.appendChild(canvas);
 
-      // Mandatory procedural studio environment map for PBR brass/obsidian/ivory highlights
+      // Subtle procedural studio environment map (kept low so velvet, oak & brass keep deep tavern contrast)
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       const roomEnv = new RoomEnvironment();
       const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
       roomEnv.dispose();
       scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.28;
       pmremGenerator.dispose();
 
-      // Rich warm candlelit castle lighting rig (bright, warm mahogany & crimson velvet, never dark!)
-      const hemiLight = new THREE.HemisphereLight(0xf2d8b4, 0x4a2818, 1.15);
+      // Dramatic warm candlelit tavern lighting rig
+      const hemiLight = new THREE.HemisphereLight(0x8fa8d4, 0x24130a, 0.22);
       scene.add(hemiLight);
 
-      const keyLight = new THREE.DirectionalLight(0xffe3b8, 2.55);
+      const keyLight = new THREE.DirectionalLight(0xffd996, 2.6);
       keyLight.position.set(2.4, 11.2, 5.2);
       scene.add(keyLight);
 
-      const hearthRimLight = new THREE.PointLight(0xff9a42, 4.2, 22, 1.35);
+      const hearthRimLight = new THREE.PointLight(0xff8c2e, 3.4, 22, 1.45);
       hearthRimLight.position.set(-6.4, 4.4, -3.2);
       scene.add(hearthRimLight);
 
-      const coolFillLight = new THREE.DirectionalLight(0x9bb4e0, 0.62);
+      const coolFillLight = new THREE.DirectionalLight(0x7fa0d6, 0.35);
       coolFillLight.position.set(5.4, 5.2, -4.6);
       scene.add(coolFillLight);
 

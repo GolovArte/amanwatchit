@@ -488,31 +488,32 @@ export function createDiceTableGroup(pool: DisposablePool, maxAniso: number): TH
     map: railWood.map,
     bumpMap: railWood.bumpMap,
     bumpScale: 0.028,
-    color: new THREE.Color('#e0b48d'),
-    roughness: 0.44,
+    color: new THREE.Color('#a67752'),
+    roughness: 0.62,
     metalness: 0.05,
-    envMapIntensity: 0.56,
+    envMapIntensity: 0.35,
   });
   const darkWoodMat = new THREE.MeshStandardMaterial({
     map: slabWood.map,
     bumpMap: slabWood.bumpMap,
     bumpScale: 0.036,
-    color: new THREE.Color('#c89a74'),
-    roughness: 0.48,
+    color: new THREE.Color('#8c6242'),
+    roughness: 0.68,
     metalness: 0.04,
-    envMapIntensity: 0.44,
+    envMapIntensity: 0.28,
   });
   const velvetMat = new THREE.MeshStandardMaterial({
     map: velvetTex,
-    roughness: 0.9,
+    color: new THREE.Color('#b88b8b'),
+    roughness: 0.94,
     metalness: 0.0,
-    envMapIntensity: 0.42,
+    envMapIntensity: 0.2,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#e4b354'),
+    color: new THREE.Color('#c9922c'),
     roughness: 0.26,
-    metalness: 0.88,
-    envMapIntensity: 1.2,
+    metalness: 0.92,
+    envMapIntensity: 0.85,
   });
   pool.materials.push(woodMat, darkWoodMat, velvetMat, brassMat);
 
@@ -623,9 +624,10 @@ export function createDiceTableGroup(pool: DisposablePool, maxAniso: number): TH
   const coasterGeo = new THREE.RingGeometry(0.52, 0.64, 36);
   pool.geometries.push(coasterGeo);
   const coasterMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#d4a64c'),
-    roughness: 0.35,
-    metalness: 0.82,
+    color: new THREE.Color('#b58024'),
+    roughness: 0.34,
+    metalness: 0.88,
+    envMapIntensity: 0.72,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -668,19 +670,22 @@ export function createDiceCupRig(
   const leatherTex = createLeatherTexture(pool, maxAniso, owner);
   const leatherMat = new THREE.MeshStandardMaterial({
     map: leatherTex,
-    roughness: 0.72,
+    color: owner === 'player' ? new THREE.Color('#c99c7c') : new THREE.Color('#bfa8cc'),
+    roughness: 0.76,
     metalness: 0.04,
+    envMapIntensity: 0.42,
   });
   const innerVelvetMat = new THREE.MeshStandardMaterial({
-    color: owner === 'player' ? new THREE.Color('#210a0f') : new THREE.Color('#140814'),
+    color: owner === 'player' ? new THREE.Color('#18070a') : new THREE.Color('#0f0510'),
     roughness: 0.96,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: owner === 'player' ? new THREE.Color('#dfb054') : new THREE.Color('#cfa04a'),
-    roughness: 0.24,
-    metalness: 0.9,
+    color: owner === 'player' ? new THREE.Color('#c9922c') : new THREE.Color('#b58028'),
+    roughness: 0.26,
+    metalness: 0.92,
+    envMapIntensity: 0.82,
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 0,
   });
@@ -864,7 +869,7 @@ export function createSharedDieAssets(pool: DisposablePool, maxAniso: number): S
         bumpScale: 0.032,
         roughness: owner === 'player' ? 0.28 : 0.22,
         metalness: owner === 'player' ? 0.06 : 0.24,
-        envMapIntensity: owner === 'player' ? 0.85 : 1.15,
+        envMapIntensity: owner === 'player' ? 0.45 : 0.65,
         emissive: new THREE.Color(emissiveHex),
         emissiveIntensity,
       });

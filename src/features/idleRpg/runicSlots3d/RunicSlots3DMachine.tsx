@@ -195,7 +195,7 @@ export const RunicSlots3DMachine = memo(
     webglLostRef.current = false;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.16;
+    renderer.toneMappingExposure = 0.94;
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
     );
@@ -213,12 +213,13 @@ export const RunicSlots3DMachine = memo(
 
     const scene = new THREE.Scene();
 
-    // Mandatory studio reflections so brass, chrome, and ruby pop authentically
+    // Subtle studio reflections (kept low so dark iron/oak stay rich in the candlelit tavern)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.3;
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 40);
@@ -227,12 +228,12 @@ export const RunicSlots3DMachine = memo(
     camera.position.copy(baseCamPos);
     camera.lookAt(camLookAt);
 
-    // Balanced 3-point warm tavern + studio PBR lighting rig
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x5c361a, 0.85);
+    // Dramatic warm candlelit tavern 3-point PBR lighting rig
+    const hemiLight = new THREE.HemisphereLight(0x8fa8d4, 0x26150a, 0.22);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffe6ba, 2.35);
-    keyLight.position.set(-2.8, 7.6, 5.4);
+    const keyLight = new THREE.DirectionalLight(0xffd996, 2.65);
+    keyLight.position.set(-3.2, 7.8, 5.2);
     keyLight.castShadow = useShadows;
     if (useShadows) {
       keyLight.shadow.mapSize.set(1024, 1024);
@@ -247,12 +248,12 @@ export const RunicSlots3DMachine = memo(
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffb454, 1.35);
-    rimLight.position.set(4.8, 5.2, -3.5);
+    const rimLight = new THREE.DirectionalLight(0xff8c2e, 2.1);
+    rimLight.position.set(5.0, 4.4, -3.2);
     scene.add(rimLight);
 
-    const fillLight = new THREE.PointLight(0xffcf88, 1.4, 12, 2);
-    fillLight.position.set(0.4, 2.4, 4.2);
+    const fillLight = new THREE.PointLight(0xffb35c, 0.55, 11, 2);
+    fillLight.position.set(0.4, 2.3, 4.2);
     scene.add(fillLight);
 
     const pool = createDisposablePool();
@@ -784,7 +785,7 @@ export const RunicSlots3DMachine = memo(
 
       // Highlight ruby knob on hover / pull
       const targetKnobEmissive =
-        leverDragging ? 1.25 : leverHovered && curProps.canSpin ? 0.95 : 0.42;
+        leverDragging ? 1.15 : leverHovered && curProps.canSpin ? 0.72 : 0.22;
       rig.leverKnobMat.emissiveIntensity = THREE.MathUtils.damp(
         rig.leverKnobMat.emissiveIntensity,
         targetKnobEmissive,
@@ -805,9 +806,9 @@ export const RunicSlots3DMachine = memo(
       );
       const targetBtnGlow = curProps.canSpin
         ? buttonHovered
-          ? 1.35
-          : 0.65 + Math.sin(elapsed * 3.2) * 0.16
-        : 0.2;
+          ? 1.15
+          : 0.45 + Math.sin(elapsed * 3.2) * 0.14
+        : 0.14;
       rig.spinButtonMat.emissiveIntensity = THREE.MathUtils.damp(
         rig.spinButtonMat.emissiveIntensity,
         targetBtnGlow,
@@ -941,11 +942,11 @@ export const RunicSlots3DMachine = memo(
           borderMat.emissiveIntensity = 0.9 + pulse * 0.45;
         } else {
           light.color.copy(_colWarmWhite);
-          light.intensity = THREE.MathUtils.damp(light.intensity, 1.15, 6, dt);
+          light.intensity = THREE.MathUtils.damp(light.intensity, 0.42, 6, dt);
           borderMat.emissive.copy(_colDim);
           borderMat.emissiveIntensity = THREE.MathUtils.damp(
             borderMat.emissiveIntensity,
-            0.16,
+            0.1,
             6,
             dt
           );
@@ -980,7 +981,7 @@ export const RunicSlots3DMachine = memo(
         rig.paylineMat.emissive.copy(_colGold);
         rig.paylineMat.emissiveIntensity = curProps.isSpinning ? 0.85 : 0.4;
         rig.paylineMat.opacity = curProps.isSpinning ? 0.5 : 0.28;
-        rig.marqueeMat.emissiveIntensity = curProps.isSpinning ? 0.72 : 0.54;
+        rig.marqueeMat.emissiveIntensity = curProps.isSpinning ? 1.15 : 0.92;
       }
 
       // Chasing marquee bulbs along the dwarven crown arch
@@ -997,22 +998,22 @@ export const RunicSlots3DMachine = memo(
         if (isCurseGlow) {
           const lit = (Math.floor(elapsed * 7) + b) % 2 === 0;
           bm.emissive.copy(lit ? _colEmerald : _colBlack);
-          bm.emissiveIntensity = lit ? 1.6 : 0.08;
+          bm.emissiveIntensity = lit ? 1.8 : 0.06;
         } else if (curProps.outcome === 'jackpot' && curProps.showOutcome) {
           const wave = 0.5 + 0.5 * Math.sin(elapsed * 18 - b * 0.8);
           bm.emissive.copy(b % 2 === 0 ? _colGold : _colCrimson);
-          bm.emissiveIntensity = 0.6 + wave * 1.9;
+          bm.emissiveIntensity = 0.45 + wave * 2.1;
         } else if (isWinGlow) {
           const lit = (Math.floor(elapsed * 10) + b) % 2 === 0;
           bm.emissive.copy(_colGold);
-          bm.emissiveIntensity = lit ? 1.85 : 0.25;
+          bm.emissiveIntensity = lit ? 2.1 : 0.14;
         } else {
           // Smooth warm chasing wave across the crown
           let dist = Math.abs(b - chasePos);
           if (dist > bulbCount * 0.5) dist = bulbCount - dist;
-          const lit = Math.max(0, 1 - dist / 2.6);
+          const lit = Math.max(0, 1 - dist / 2.4);
           bm.emissive.copy(_colGold);
-          bm.emissiveIntensity = 0.22 + lit * 1.45;
+          bm.emissiveIntensity = 0.08 + lit * 1.95;
         }
       }
 

@@ -554,39 +554,40 @@ export function createDwarvenSlotMachineRig(
   const oakMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
       map: oakTex,
-      roughness: 0.72,
-      metalness: 0.08,
+      color: 0x9c7250,
+      roughness: 0.76,
+      metalness: 0.06,
     })
   );
 
   const darkIronMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x201d24,
-      roughness: 0.56,
-      metalness: 0.62,
+      color: 0x161218,
+      roughness: 0.44,
+      metalness: 0.76,
     })
   );
 
   const brassMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd4a44a,
-      roughness: 0.24,
-      metalness: 0.92,
+      color: 0xc9922c,
+      roughness: 0.25,
+      metalness: 0.94,
     })
   );
 
   const antiqueBronzeMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x8b6226,
-      roughness: 0.38,
-      metalness: 0.85,
+      color: 0x73491b,
+      roughness: 0.36,
+      metalness: 0.88,
     })
   );
 
   const chromeMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xe6decb,
-      roughness: 0.16,
+      color: 0xd6cfc0,
+      roughness: 0.14,
       metalness: 0.96,
     })
   );
@@ -599,34 +600,20 @@ export function createDwarvenSlotMachineRig(
     })
   );
 
-  // 0. Tavern Floor Plinth + Contact Shadow (grounded at y = 0)
-  const shadowGeo = pool.trackGeo(new THREE.PlaneGeometry(5.8, 4.4));
+  // 0. Soft radial contact shadow grounded at y = 0 (blends seamlessly into the tavern floor)
+  const shadowGeo = pool.trackGeo(new THREE.PlaneGeometry(5.6, 3.8));
   const shadowMat = pool.trackMat(
     new THREE.MeshBasicMaterial({
       map: createContactShadowTexture(pool),
       transparent: true,
       depthWrite: false,
-      opacity: 0.72,
+      opacity: 0.82,
     })
   );
   const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.set(0.15, 0.01, 0.15);
+  contactShadow.position.set(0.12, 0.01, 0.15);
   root.add(contactShadow);
-
-  const floorGeo = pool.trackGeo(new THREE.CylinderGeometry(4.4, 4.6, 0.18, 40));
-  const floorMat = pool.trackMat(
-    new THREE.MeshStandardMaterial({
-      map: oakTex,
-      color: 0x5c402c,
-      roughness: 0.84,
-      metalness: 0.05,
-    })
-  );
-  const floorPlinth = new THREE.Mesh(floorGeo, floorMat);
-  floorPlinth.position.set(0, -0.09, 0.15);
-  floorPlinth.receiveShadow = !isSoftwareGl;
-  root.add(floorPlinth);
 
   // 1. Heavy Dwarven Pedestal Base & 4 Sculpted Bronze Feet (y: 0 -> 0.38)
   const footGeo = pool.trackGeo(new THREE.BoxGeometry(0.46, 0.2, 0.46));
@@ -736,11 +723,11 @@ export function createDwarvenSlotMachineRig(
   const spinButtonGeo = pool.trackGeo(new THREE.CylinderGeometry(0.19, 0.21, 0.11, 24));
   const spinButtonMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd93829,
-      emissive: 0x991b1b,
-      emissiveIntensity: 0.7,
-      roughness: 0.24,
-      metalness: 0.18,
+      color: 0xa81616,
+      emissive: 0x7f1111,
+      emissiveIntensity: 0.48,
+      roughness: 0.2,
+      metalness: 0.12,
     })
   );
   const spinButtonMesh = new THREE.Mesh(spinButtonGeo, spinButtonMat);
@@ -877,8 +864,8 @@ export function createDwarvenSlotMachineRig(
     const reelMat = pool.trackMat(
       new THREE.MeshStandardMaterial({
         map: reelStripTex,
-        roughness: 0.34,
-        metalness: 0.14,
+        roughness: 0.48,
+        metalness: 0.1,
         emissive: new THREE.Color(0x000000),
         emissiveIntensity: 0,
       })
@@ -917,7 +904,7 @@ export function createDwarvenSlotMachineRig(
     cabinetGroup.add(botStrip);
 
     // Individual point light illuminating each drum face (brightens on win / anticipation!)
-    const light = new THREE.PointLight(0xffdf9a, 1.15, 2.6, 2);
+    const light = new THREE.PointLight(0xffcf80, 0.42, 2.2, 2);
     light.position.set(rx, REEL_CENTER_Y + 0.12, 1.38);
     cabinetGroup.add(light);
     reelGlowLights.push(light);
@@ -956,13 +943,13 @@ export function createDwarvenSlotMachineRig(
   const glassGeo = pool.trackGeo(new THREE.PlaneGeometry(2.78, 1.68));
   const glassMat = pool.trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xfff8e6,
-      roughness: 0.08,
-      metalness: 0.05,
+      color: 0xffe9c2,
+      roughness: 0.1,
+      metalness: 0.04,
       transparent: true,
-      opacity: 0.13,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      opacity: 0.06,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.08,
       depthWrite: false,
     })
   );
@@ -1000,12 +987,12 @@ export function createDwarvenSlotMachineRig(
   const marqueeTex = createMarqueeTexture(pool, maxAniso);
   const marqueeMat = pool.trackMat(
     new THREE.MeshStandardMaterial({
-      map: marqueeTex,
+      color: 0x2a1a10,
       emissiveMap: marqueeTex,
       emissive: new THREE.Color(0xffdfa0),
-      emissiveIntensity: 0.58,
-      roughness: 0.28,
-      metalness: 0.12,
+      emissiveIntensity: 0.95,
+      roughness: 0.34,
+      metalness: 0.08,
     })
   );
   const marqueeMesh = new THREE.Mesh(marqueeGeo, marqueeMat);
@@ -1029,11 +1016,11 @@ export function createDwarvenSlotMachineRig(
 
     const bMat = pool.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xfff3c4,
+        color: 0x4d3110,
         emissive: new THREE.Color(0xfbbf24),
-        emissiveIntensity: 0.9,
-        roughness: 0.15,
-        metalness: 0.1,
+        emissiveIntensity: 0.8,
+        roughness: 0.18,
+        metalness: 0.08,
       })
     );
     marqueeBulbs.push(bMat);
@@ -1128,13 +1115,13 @@ export function createDwarvenSlotMachineRig(
   const knobGeo = pool.trackGeo(new THREE.SphereGeometry(0.24, 24, 20));
   const leverKnobMat = pool.trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xdc2626,
-      emissive: 0x7f1d1d,
-      emissiveIntensity: 0.45,
-      roughness: 0.12,
-      metalness: 0.08,
+      color: 0x9e1111,
+      emissive: 0x6b0b0b,
+      emissiveIntensity: 0.24,
+      roughness: 0.1,
+      metalness: 0.06,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
+      clearcoatRoughness: 0.06,
     })
   );
   const knobMesh = new THREE.Mesh(knobGeo, leverKnobMat);
