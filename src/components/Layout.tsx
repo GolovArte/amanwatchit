@@ -167,9 +167,7 @@ export function Layout() {
     { to: '/news', label: 'Новости' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
-    ...(import.meta.env.DEV
-      ? [{ to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true }]
-      : []),
+    { to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true },
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },

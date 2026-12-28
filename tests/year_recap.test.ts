@@ -393,21 +393,21 @@ describe('Club Year in Review ("Итоги года")', () => {
     expect(planHit.is_watched).toBe(false);
   });
 
-  it('returns 404 for year recap API routes when NODE_ENV is production', async () => {
+  it('keeps year recap API routes enabled and auth-protected when NODE_ENV is production', async () => {
     const db = createDatabase(':memory:');
     const app = createApiApp(db);
     const prevEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
-      await request(app).get('/api/v1/year-recap').expect(404);
-      await request(app).get('/api/v1/year-recap/search?category=movie&q=test').expect(404);
-      await request(app).put('/api/v1/year-recap/entry').send({}).expect(404);
-      await request(app).delete('/api/v1/year-recap/entry').expect(404);
-      await request(app).post('/api/v1/year-recap/swap').send({}).expect(404);
-      await request(app).post('/api/v1/year-recap/images').expect(404);
-      await request(app).get('/api/v1/year-recap/images/abc').expect(404);
-      await request(app).post('/api/v1/admin/year-recap/years').send({ year: 2026 }).expect(404);
-      await request(app).patch('/api/v1/admin/year-recap/years/2026/reveal').send({ is_revealed: true }).expect(404);
+      await request(app).get('/api/v1/year-recap').expect(401);
+      await request(app).get('/api/v1/year-recap/search?category=movie&q=test').expect(401);
+      await request(app).put('/api/v1/year-recap/entry').send({}).expect(401);
+      await request(app).delete('/api/v1/year-recap/entry').expect(401);
+      await request(app).post('/api/v1/year-recap/swap').send({}).expect(401);
+      await request(app).post('/api/v1/year-recap/images').expect(401);
+      await request(app).get('/api/v1/year-recap/images/abc').expect(401);
+      await request(app).post('/api/v1/admin/year-recap/years').send({ year: 2026 }).expect(401);
+      await request(app).patch('/api/v1/admin/year-recap/years/2026/reveal').send({ is_revealed: true }).expect(401);
     } finally {
       process.env.NODE_ENV = prevEnv;
     }

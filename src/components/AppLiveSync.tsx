@@ -326,7 +326,7 @@ export function AppLiveSync() {
         void queryClient.invalidateQueries({ queryKey: ['shop-user-inventory'] });
         void queryClient.invalidateQueries({ queryKey: ['den-state'] });
       }
-      if (import.meta.env.DEV && (payload.scope === 'year_recap' || payload.scope === 'all')) {
+      if (payload.scope === 'year_recap' || payload.scope === 'all') {
         void queryClient.invalidateQueries({ queryKey: ['year-recap'] });
         if (typeof window !== 'undefined' && payload.scope === 'year_recap') {
           window.dispatchEvent(

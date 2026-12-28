@@ -3451,16 +3451,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  // Club Year in Review ("Итоги года") — disabled in production while under development
-  const requireYearRecapEnabled: express.RequestHandler = (_req, res, next) => {
-    if (process.env.NODE_ENV === 'production') {
-      res.status(404).json({ detail: 'Раздел итогов года временно недоступен.' });
-      return;
-    }
-    next();
-  };
-
-  router.get('/year-recap', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+  // Club Year in Review ("Итоги года")
+  router.get('/year-recap', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       res.json(getYearRecapOverview(db, req.currentUser!, req.query.year));
     } catch (err) {
@@ -3468,7 +3460,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.get('/year-recap/search', requireYearRecapEnabled, requireAuth, metadataRateLimiter, async (req: AuthenticatedRequest, res, next) => {
+  router.get('/year-recap/search', requireAuth, metadataRateLimiter, async (req: AuthenticatedRequest, res, next) => {
     try {
       const results = await searchClubTitlesForYearRecap(
         db,
@@ -3488,7 +3480,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.put('/year-recap/entry', requireYearRecapEnabled, requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.put('/year-recap/entry', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const saved = await upsertYearRecapEntry(
         db,
@@ -3523,7 +3515,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.delete('/year-recap/entry', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+  router.delete('/year-recap/entry', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const result = deleteYearRecapEntry(
         db,
@@ -3538,7 +3530,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/year-recap/swap', requireYearRecapEnabled, requireAuth, (req: AuthenticatedRequest, res, next) => {
+  router.post('/year-recap/swap', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const entries = swapYearRecapRanks(
         db,
@@ -3556,7 +3548,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.put(
     '/year-recap/category-partial',
-    requireYearRecapEnabled,
     requireAuth,
     (req: AuthenticatedRequest, res, next) => {
       try {
@@ -3576,7 +3567,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post(
     '/year-recap/views',
-    requireYearRecapEnabled,
     requireAuth,
     (req: AuthenticatedRequest, res, next) => {
       try {
@@ -3597,7 +3587,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post(
     '/year-recap/rewards/claim',
-    requireYearRecapEnabled,
     requireAuth,
     (req: AuthenticatedRequest, res, next) => {
       try {
@@ -3616,7 +3605,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post(
     '/year-recap/images',
-    requireYearRecapEnabled,
     requireAuth,
     newsUploadRateLimiter,
     express.raw({
@@ -3641,7 +3629,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
-  router.get('/year-recap/images/:imageId', requireYearRecapEnabled, requireAuth, (req, res, next) => {
+  router.get('/year-recap/images/:imageId', requireAuth, (req, res, next) => {
     try {
       const imageId = Array.isArray(req.params.imageId) ? req.params.imageId[0] : req.params.imageId;
       const image = getYearRecapCoverImageById(db, imageId ?? '');
@@ -3666,7 +3654,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post(
     '/admin/year-recap/years',
-    requireYearRecapEnabled,
     requireAdmin,
     (req: AuthenticatedRequest, res, next) => {
       try {
@@ -3686,7 +3673,6 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.patch(
     '/admin/year-recap/years/:year/reveal',
-    requireYearRecapEnabled,
     requireAdmin,
     (req: AuthenticatedRequest, res, next) => {
       try {
