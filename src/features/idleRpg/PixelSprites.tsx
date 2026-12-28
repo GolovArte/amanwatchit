@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { RpgClassId, RpgHeroGender } from '../../types/idleRpg';
+import {
+  UGOLYOK_V2_MAID_IDLE_URL,
+  UGOLYOK_V2_MAID_WALK_URLS,
+} from '../dev/ugolyokAssets';
 
 /**
  * Custom 16-bit transparent pixel-art hero sprites for all 8 RPG classes × 2 genders.
@@ -515,6 +519,7 @@ export const NPC_SPRITE_URLS: Record<string, string> = {
   hidden_cat_npc: '/assets/npcs/hidden_cat_npc.png',
   rogue_detective: '/assets/npcs/rogue_detective.png',
   maid_snezhok: '/assets/npcs/maid_snezhok.png',
+  maid_ugolyok: UGOLYOK_V2_MAID_IDLE_URL,
   captive_gnome: '/assets/npcs/captive_gnome_npc.png',
 };
 
@@ -525,6 +530,7 @@ export const NPC_WALK_FRAME_URLS: Readonly<Record<string, readonly string[]>> = 
     '/assets/npcs/maid_snezhok_walk_3.png?v=2',
     '/assets/npcs/maid_snezhok_walk_4.png?v=2',
   ],
+  maid_ugolyok: UGOLYOK_V2_MAID_WALK_URLS,
 };
 
 export function hasNpcWalkFrames(spriteKey: string): boolean {

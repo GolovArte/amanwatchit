@@ -1,4 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { CastleGameHost } from '../../idleRpg/castleLife';
+import { UGOLYOK_V2_DICE_FRAME_URLS } from '../dev/ugolyokAssets';
 import type { DicePokerOutcome } from '../../types';
 import {
   SnezhokLiveSpriteCanvas,
@@ -75,6 +77,10 @@ const ALL_DICE_FRAME_IDS: readonly SnezhokDiceFrameId[] = [
 
 const ALL_DICE_FRAME_URLS: readonly string[] = ALL_DICE_FRAME_IDS.map(
   (frameId) => SNEZHOK_DICE_FRAME_URLS[frameId]
+);
+
+const ALL_UGOLYOK_DICE_FRAME_URLS: readonly string[] = ALL_DICE_FRAME_IDS.map(
+  (frameId) => UGOLYOK_V2_DICE_FRAME_URLS[frameId]
 );
 
 function mapDiceStateToLiveEnergy(state: SnezhokDiceAnimState): SnezhokLiveEnergyMode {
@@ -333,10 +339,10 @@ export function deriveSnezhokDiceAnimState(params: {
 
 const preloadedDiceUrls = new Set<string>();
 
-function preloadDiceFrames(): void {
+function preloadDiceFrames(frameUrls: Record<SnezhokDiceFrameId, string>): void {
   if (typeof Image === 'undefined') return;
   for (const id of ALL_DICE_FRAME_IDS) {
-    const url = SNEZHOK_DICE_FRAME_URLS[id];
+    const url = frameUrls[id];
     if (!url || preloadedDiceUrls.has(url)) continue;
     preloadedDiceUrls.add(url);
     const img = new Image();
@@ -401,6 +407,7 @@ const DiceComicEmote: React.FC<{ kind: ComicEmoteKind }> = ({ kind }) => {
 };
 
 export interface SnezhokDicePortraitProps {
+  host?: CastleGameHost;
   state: SnezhokDiceAnimState;
   quipTrigger?: string;
   actionTrigger?: number;
@@ -432,11 +439,16 @@ function readPrefersReducedMotion(): boolean {
 }
 
 export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
+  host = 'snezhok',
   state,
   quipTrigger,
   actionTrigger = 0,
   className = '',
 }: SnezhokDicePortraitProps) {
+  const frameUrlMap = host === 'ugolyok' ? UGOLYOK_V2_DICE_FRAME_URLS : SNEZHOK_DICE_FRAME_URLS;
+  const allHostFrameUrls =
+    host === 'ugolyok' ? ALL_UGOLYOK_DICE_FRAME_URLS : ALL_DICE_FRAME_URLS;
+
   const [settledState, setSettledState] = useState<SnezhokDiceAnimState | null>(null);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(
     readPrefersReducedMotion
@@ -459,14 +471,15 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
   const config = ANIM_CONFIGS[effectiveState] ?? ANIM_CONFIGS.idle;
   const effectiveStateRef = useRef<SnezhokDiceAnimState>(effectiveState);
   const activeFrameIdRef = useRef<SnezhokDiceFrameId>(config.staticFrame);
-  const initialCanvasFrameUrlRef = useRef<string>(SNEZHOK_DICE_FRAME_URLS[config.staticFrame]);
+  const initialCanvasFrameUrlRef = useRef<string>(frameUrlMap[config.staticFrame]);
   const applyTimelineFrameRef = useRef<(() => void) | null>(null);
 
   effectiveStateRef.current = effectiveState;
 
   useEffect(() => {
-    preloadDiceFrames();
-  }, []);
+    preloadDiceFrames(frameUrlMap);
+    spriteCanvasRef.current?.setFrameUrl(frameUrlMap[activeFrameIdRef.current]);
+  }, [frameUrlMap]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -569,7 +582,7 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
     const setFrameDirect = (frameId: SnezhokDiceFrameId) => {
       if (activeFrameIdRef.current === frameId) return;
       activeFrameIdRef.current = frameId;
-      spriteCanvasRef.current?.setFrameUrl(SNEZHOK_DICE_FRAME_URLS[frameId]);
+      spriteCanvasRef.current?.setFrameUrl(frameUrlMap[frameId]);
       rootRef.current?.setAttribute('data-dice-frame', frameId);
     };
 
@@ -623,7 +636,7 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
 
       if (activeFrameIdRef.current !== nextFrame) {
         activeFrameIdRef.current = nextFrame;
-        spriteCanvasRef.current?.setFrameUrl(SNEZHOK_DICE_FRAME_URLS[nextFrame]);
+        spriteCanvasRef.current?.setFrameUrl(frameUrlMap[nextFrame]);
         rootRef.current?.setAttribute('data-dice-frame', nextFrame);
       }
     };
@@ -702,7 +715,7 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
   return (
     <div
       ref={rootRef}
-      data-dice-rig="snezhok"
+      data-dice-rig={host}
       data-dice-state={effectiveState}
       data-dice-frame={activeFrameIdRef.current}
       className={`relative select-none pointer-events-none ${className}`}
@@ -727,11 +740,11 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
             <SnezhokLiveSpriteCanvas
               ref={spriteCanvasRef}
               activeFrameUrl={initialCanvasFrameUrlRef.current}
-              allFrameUrls={ALL_DICE_FRAME_URLS}
+              allFrameUrls={allHostFrameUrls}
               energyMode={mapDiceStateToLiveEnergy(effectiveState)}
               impulseTrigger={actionTrigger}
               reducedMotion={prefersReducedMotion}
-              alt="Снежок за столом с костями"
+              alt={host === 'ugolyok' ? 'Уголёк за столом с костями' : 'Снежок за столом с костями'}
             />
           </div>
 

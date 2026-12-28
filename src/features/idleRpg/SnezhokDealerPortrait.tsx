@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { CastleGameHost } from '../../idleRpg/castleLife';
+import { UGOLYOK_V2_DEALER_FRAME_URLS } from '../dev/ugolyokAssets';
 import type { BlackjackOutcome, CastleBlackjackHandDTO } from '../../types';
 import {
   SnezhokLiveSpriteCanvas,
@@ -103,6 +105,10 @@ const ALL_DEALER_FRAME_IDS: readonly SnezhokDealerFrameId[] = [
 
 const ALL_DEALER_FRAME_URLS: readonly string[] = ALL_DEALER_FRAME_IDS.map(
   (frameId) => SNEZHOK_DEALER_FRAME_URLS[frameId]
+);
+
+const ALL_UGOLYOK_DEALER_FRAME_URLS: readonly string[] = ALL_DEALER_FRAME_IDS.map(
+  (frameId) => UGOLYOK_V2_DEALER_FRAME_URLS[frameId]
 );
 
 function mapDealerStateToLiveEnergy(state: SnezhokDealerAnimState): SnezhokLiveEnergyMode {
@@ -424,10 +430,10 @@ export function deriveSnezhokDealerAnimState(params: {
 
 const preloadedDealerUrls = new Set<string>();
 
-function preloadDealerFrames(): void {
+function preloadDealerFrames(frameUrls: Record<SnezhokDealerFrameId, string>): void {
   if (typeof Image === 'undefined') return;
   for (const frameId of ALL_DEALER_FRAME_IDS) {
-    const url = SNEZHOK_DEALER_FRAME_URLS[frameId];
+    const url = frameUrls[frameId];
     if (!url || preloadedDealerUrls.has(url)) continue;
     preloadedDealerUrls.add(url);
     const img = new Image();
@@ -479,8 +485,9 @@ const PixelComicEmote: React.FC<{ kind: SnezhokComicEmoteKind }> = ({ kind }) =>
 };
 
 export interface SnezhokDealerPortraitProps {
+  host?: CastleGameHost;
   state: SnezhokDealerAnimState;
-  /** Change this value whenever Snezhok delivers a new line to trigger expressive lip-sync + bounce. */
+  /** Change this value whenever the dealer delivers a new line to trigger expressive lip-sync + bounce. */
   quipTrigger?: string;
   /** Increment whenever a card-toss or reveal action fires to replay one-shot card-deal motion crisply. */
   actionTrigger?: number;
@@ -495,6 +502,7 @@ export interface SnezhokDealerPortraitProps {
 }
 
 export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
+  host = 'snezhok',
   state,
   quipTrigger,
   actionTrigger = 0,
@@ -503,6 +511,9 @@ export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
   overlaySlot,
   onSequenceComplete,
 }) => {
+  const frameUrlMap = host === 'ugolyok' ? UGOLYOK_V2_DEALER_FRAME_URLS : SNEZHOK_DEALER_FRAME_URLS;
+  const allHostFrameUrls =
+    host === 'ugolyok' ? ALL_UGOLYOK_DEALER_FRAME_URLS : ALL_DEALER_FRAME_URLS;
   const [settledState, setSettledState] = useState<SnezhokDealerAnimState | null>(null);
   const [stepIndex, setStepIndex] = useState<number>(0);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(false);
@@ -537,10 +548,10 @@ export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
     }
   }, [state]);
 
-  // Preload all 9 aligned dealer PNGs once so swaps never stall or flicker
+  // Preload all 9 aligned dealer PNGs for the active host so swaps never stall or flicker
   useEffect(() => {
-    preloadDealerFrames();
-  }, []);
+    preloadDealerFrames(frameUrlMap);
+  }, [frameUrlMap]);
 
   // Track user reduced-motion preference live
   useEffect(() => {
@@ -718,14 +729,14 @@ export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
 
   return (
     <div
-      data-dealer-rig="snezhok"
+      data-dealer-rig={host}
       data-dealer-state={effectiveState}
       data-dealer-raw-state={state}
       data-dealer-frame={activeFrameId}
       data-dealer-frame-count={activeSteps.length}
       className={`relative select-none pointer-events-none ${className}`}
     >
-      {/* Warm candlelit atmospheric rim halo behind Snezhok */}
+      {/* Warm candlelit atmospheric rim halo behind dealer */}
       <div
         aria-hidden="true"
         className={`absolute -inset-x-6 -inset-y-4 rounded-full blur-2xl transition-all duration-500 ${
@@ -751,13 +762,13 @@ export const SnezhokDealerPortrait: React.FC<SnezhokDealerPortraitProps> = ({
           {/* All 9 pixel-aligned frames pre-uploaded to WebGL for 0ms swaps + live hair & bust spring physics */}
           <div className="relative w-full h-full">
             <SnezhokLiveSpriteCanvas
-              activeFrameUrl={SNEZHOK_DEALER_FRAME_URLS[activeFrameId]}
-              allFrameUrls={ALL_DEALER_FRAME_URLS}
+              activeFrameUrl={frameUrlMap[activeFrameId]}
+              allFrameUrls={allHostFrameUrls}
               energyMode={mapDealerStateToLiveEnergy(effectiveState)}
               impulseTrigger={actionTrigger + stateShiftKey + speakPulseKey}
               mirrored={mirrored}
               reducedMotion={prefersReducedMotion}
-              alt="Крупье Снежок"
+              alt={host === 'ugolyok' ? 'Крупье Уголёк' : 'Крупье Снежок'}
             />
           </div>
 

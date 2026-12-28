@@ -16,13 +16,14 @@ import { api, ApiError } from '../../api/client';
 import {
   CASTLE_RUNIC_SLOTS_BACKDROP,
   createSlotsQuipHistory,
-  getSnezhokSlotsQuipAudioUrl,
+  getCastleSlotsQuipAudioUrl,
   mapSlotOutcomeToMood,
-  pickSnezhokSlotsQuip,
+  pickCastleSlotsQuip,
   RUNIC_SLOT_PAYTABLE,
   RUNIC_SLOT_SYMBOL_MAP,
   type SlotsSnezhokMood,
 } from '../../idleRpg/castleSlots';
+import type { CastleGameHost } from '../../idleRpg/castleLife';
 import {
   isRpgSfxMuted,
   playChipBetSfx,
@@ -51,6 +52,7 @@ import type {
 } from '../../types';
 import type { SnezhokDealerAnimState } from './SnezhokDealerPortrait';
 import { SnezhokFullBodyPortrait } from './SnezhokFullBodyPortrait';
+import { CastleGameHostToggle } from './CastleGameHostToggle';
 import {
   RunicSlots3DMachine,
   type RunicSlots3DMachineHandle,
@@ -59,6 +61,8 @@ import {
 interface CastleRunicSlotsOverlayProps {
   heroDisplayName: string;
   heroGold: number;
+  gameHost: CastleGameHost;
+  onChangeGameHost: (host: CastleGameHost) => void;
   onSyncIdleState: (nextState: IdleRpgStateDTO) => void;
   onBackToHub: () => void;
   onExit: () => void;
@@ -134,10 +138,17 @@ function getOutcomeBadge(outcome: RunicSlotOutcome): {
 export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = ({
   heroDisplayName,
   heroGold,
+  gameHost,
+  onChangeGameHost,
   onSyncIdleState,
   onBackToHub,
   onExit,
 }) => {
+  const isUgolyok = gameHost === 'ugolyok';
+  const gameHostRef = useRef<CastleGameHost>(gameHost);
+  gameHostRef.current = gameHost;
+  const prevGameHostRef = useRef<CastleGameHost>(gameHost);
+
   const machine3DRef = useRef<RunicSlots3DMachineHandle | null>(null);
 
   const [spinData, setSpinData] = useState<CastleSlotsSpinDTO | null>(null);
@@ -181,14 +192,14 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     seq: number;
   }>(() => ({
     mood: 'idle',
-    text: pickSnezhokSlotsQuip('idle', null, quipHistoryRef.current),
+    text: pickCastleSlotsQuip(gameHost, 'idle', null, quipHistoryRef.current),
     seq: 0,
   }));
 
   const pushQuip = useCallback((mood: SlotsSnezhokMood) => {
     setQuipState((prev) => ({
       mood,
-      text: pickSnezhokSlotsQuip(mood, prev.text, quipHistoryRef.current),
+      text: pickCastleSlotsQuip(gameHostRef.current, mood, prev.text, quipHistoryRef.current),
       seq: prev.seq + 1,
     }));
   }, []);
@@ -245,20 +256,36 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
     };
   }, []);
 
-  // Play Gnomish Jackpot (Snezhok runic slots song) on mount, then loop High Stakes
+  // Play active host's slots song (Snezhok or Ugolyok), then loop High Stakes
   useEffect(() => {
     startCastleGameMusicSequence('slots', {
+      host: gameHost,
       onTrackChange: (track) => setActiveBgmTrack(track),
     });
     return () => {
       stopBlackjackBgm();
     };
-  }, []);
+  }, [gameHost]);
 
-  // Play Snezhok's voiced slots quip and smoothly duck background music while she speaks
+  // Swap quip line immediately when switching between Snezhok and Ugolyok
   useEffect(() => {
-    const audioUrl = getSnezhokSlotsQuipAudioUrl(quipState.mood, quipState.text);
+    if (prevGameHostRef.current === gameHost) return;
+    prevGameHostRef.current = gameHost;
+    stopDialogueAudio();
+    setBlackjackBgmDucked(false);
+    quipHistoryRef.current = createSlotsQuipHistory();
+    setQuipState((prev) => ({
+      mood: 'idle',
+      text: pickCastleSlotsQuip(gameHost, 'idle', null, quipHistoryRef.current),
+      seq: prev.seq + 1,
+    }));
+  }, [gameHost]);
+
+  // Play voiced slots quip for active host (Snezhok voiced; Ugolyok silent until voiced)
+  useEffect(() => {
+    const audioUrl = getCastleSlotsQuipAudioUrl(gameHost, quipState.mood, quipState.text);
     if (!audioUrl || sfxMuted) {
+      stopDialogueAudio();
       setBlackjackBgmDucked(false);
       return;
     }
@@ -273,7 +300,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
       stopDialogueAudio();
       setBlackjackBgmDucked(false);
     };
-  }, [quipState.seq, quipState.mood, quipState.text, sfxMuted]);
+  }, [gameHost, quipState.seq, quipState.mood, quipState.text, sfxMuted]);
 
   const minBet = spinData?.min_bet ?? 10;
   const maxBet = spinData?.max_bet ?? 1000;
@@ -576,6 +603,12 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <CastleGameHostToggle
+            host={gameHost}
+            onChange={onChangeGameHost}
+            disabled={isSpinning}
+          />
+
           <div className="flex items-center gap-1.5 text-sm sm:text-base font-semibold text-[#FDE68A] tabular-nums">
             <Coins className="w-4 h-4 text-[#D4A853] shrink-0" />
             <span>{effectiveGold.toLocaleString('ru-RU')} з.</span>
@@ -709,11 +742,15 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
 
         {/* RIGHT EDGE: Full-Height Standing Snezhok (Head-to-Boots, pose changes & tavern dance!) */}
         <aside className="w-full lg:w-[360px] xl:w-[405px] shrink-0 flex flex-col items-center justify-end gap-2 pb-1">
-          {/* Snezhok Speech Bubble cleanly above her head */}
+          {/* Host Speech Bubble cleanly above her head */}
           <div className="relative w-full max-w-[345px] rounded-xl border border-[#D4A853]/55 bg-[#120F16]/96 px-3.5 py-2.5 shadow-[0_12px_30px_rgba(0,0,0,0.78)]">
             <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[11px] font-semibold text-[#E5BC6B]">
-                Снежок наблюдает
+              <span
+                className={`text-[11px] font-semibold ${
+                  isUgolyok ? 'text-[#FDA4AF]' : 'text-[#E5BC6B]'
+                }`}
+              >
+                {isUgolyok ? 'Уголёк наблюдает' : 'Снежок наблюдает'}
               </span>
               <div className="flex items-center gap-2.5">
                 <button
@@ -726,7 +763,13 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
                     });
                   }}
                   aria-pressed={danceMode}
-                  title={danceMode ? 'Остановить танец Снежка' : 'Попросить Снежка станцевать'}
+                  title={
+                    danceMode
+                      ? 'Остановить танец'
+                      : isUgolyok
+                        ? 'Попросить Уголька станцевать'
+                        : 'Попросить Снежка станцевать'
+                  }
                   className={`inline-flex items-center gap-1 text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
                     danceMode
                       ? 'text-[#FDE047] font-semibold'
@@ -740,7 +783,9 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
                   type="button"
                   disabled={isSpinning}
                   onClick={() => pushQuip('tease')}
-                  title="Услышать ещё шутку от Снежка"
+                  title={
+                    isUgolyok ? 'Услышать ещё фразу от Уголька' : 'Услышать ещё шутку от Снежка'
+                  }
                   className="inline-flex items-center gap-1 text-[11px] text-[#BFB4A2] hover:text-[#FDE68A] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <MessageCircle className="w-3 h-3" />
@@ -757,7 +802,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
             />
           </div>
 
-          {/* Full-Body Standing Snezhok (Head to Boots, full natural height, click to dance & tease!) */}
+          {/* Full-Body Standing Host (Head to Boots, full natural height, click to dance & tease!) */}
           <button
             type="button"
             disabled={isSpinning}
@@ -765,10 +810,16 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
               pushQuip('tease');
               setDanceTrigger((d) => d + 1);
             }}
-            title="Нажмите на Снежка — станцует и пошутит!"
+            title={
+              isUgolyok
+                ? 'Нажмите на Уголька — станцует и пошутит!'
+                : 'Нажмите на Снежка — станцует и пошутит!'
+            }
             className="relative shrink-0 flex items-end justify-center cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FBBF24]/70 rounded-xl overflow-visible"
           >
             <SnezhokFullBodyPortrait
+              key={gameHost}
+              host={gameHost}
               state={snezhokAnimState}
               quipTrigger={quipState.text}
               actionTrigger={actionSeq + quipState.seq}
@@ -938,7 +989,8 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
             <div className="mt-3 pt-3 border-t border-white/10 text-[11px] leading-relaxed text-[#A8A093]">
               Три одинаковых символа приносят крупный выигрыш. Две одинаковые иконки без
               черепа на третьем барабане тоже платят! Проклятый череп сбивает парные
-              комбинации, а два или три черепа вызывают насмешки Снежка.
+              комбинации, а два или три черепа вызывают насмешки{' '}
+              {isUgolyok ? 'Уголька' : 'Снежка'}.
             </div>
           </div>
         </div>

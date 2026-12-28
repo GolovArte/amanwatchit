@@ -239,6 +239,82 @@ export const SNEZHOK_SLOTS_QUIP_AUDIO_URLS: Readonly<
   ],
 };
 
+export const UGOLYOK_SLOTS_QUIPS: Readonly<Record<SlotsSnezhokMood, readonly string[]>> = {
+  idle: [
+    'Гномья медь, запах раскалённого масла и три барабана. Тяни рычаг, хозяин — посмотрим, обожжёшься или заберёшь золото.',
+    'Снежок вечно суетится вокруг этого автомата, а он любит твёрдую руку. Делай ставку и буди руны.',
+    'Мечи, зелья, сундуки… и те самые черепа, от которых у всех стынет спина. Мне они даже нравятся. Крути.',
+    'Шестерёнки уже тёплые, как угли в камине. Бросай монету — не заставляй машину ждать.',
+    'Не смотри на рычаг с таким почтением. Дёргай смелее, я присмотрю, чтобы гномий механизм не схалтурил.',
+  ],
+  spinning: [
+    'Вот этот гул мне по душе… шестерни проснулись. Смотри внимательно, не моргай.',
+    'Крутятся ровно, с искрой. Посмотрим, что выплюнет кузня на этот раз.',
+    'Мелькает золото, мелькает тень… сейчас барабаны вынесут свой приговор.',
+    'Тихо. Слушай, как щёлкают руны. Хороший звук — перед крупным кушем или красивым провалом.',
+    'Набирают ход. Либо сейчас посыплются монеты, либо череп тебе подмигнёт.',
+  ],
+  jackpot: [
+    '…Ого. Три в ряд на максимум. Признаю, хозяин, ты заставил меня приподнять бровь — а это бывает редко.',
+    'Ну надо же. Гномья машина буквально рассыпалась перед тобой в искрах. Забирай всё до последней монеты.',
+    'Неплохо, очень неплохо. Даже я не ожидала такого жара от старой латуни. Снежок умрёт от зависти.',
+    'Джекпот. Вот это я понимаю — игра с огоньком. Держи свой куш, заслужил.',
+  ],
+  big_win: [
+    'Красиво легло. Три одинаковых — машина явно к тебе неравнодушна сегодня.',
+    'Хм. Вытащил крупный куш почти без усилий. Не расслабляйся, автомат злопамятный.',
+    'Искры в твою пользу, хозяин. Забирай золото, пока шестерни не одумались.',
+    'Солидный вылов. С таким везением нам скоро придётся расширять сокровищницу.',
+  ],
+  win: [
+    'Аккуратно и со вкусом. Не джекпот, но кошелёк стал тяжелее.',
+    'Есть совпадение. Автомат тебя подкармливает — проверяет, хватит ли духу крутить дальше.',
+    'Хороший оборот. Монеты твои, а азарт только разгорается.',
+    'Чистый выигрыш, без лишнего шума. Вот такой стиль мне нравится.',
+  ],
+  small_win: [
+    'Скромная искра, но и из искры разгорается костёр. Крути ещё.',
+    'Мелочь вернулась обратно в ладонь. Машина просто дразнит тебя.',
+    'Немного золота на удачу — и ни одного черепа. Уже неплохой знак.',
+    'Разминка для рычага. Давай посмотрим, на что ты способен по-настоящему.',
+  ],
+  skull_curse: [
+    'Хм… зелёный оскал подземелья. Череп сжёг твою комбинацию дотла, хозяин.',
+    'Проклятый череп. Не переживай — он просто напомнил, кто здесь главный. И заодно согрел казну.',
+    'Вот и костяной гость пожаловал. Красивый, правда? Жаль, что дорогой.',
+    'Один взгляд черепа — и золото испарилось. Попробуй отыграться, я не тороплюсь.',
+    'Усмешка подземелья. Снежок бы сейчас расхохоталась, а я просто тихо приберу ставку.',
+  ],
+  lose: [
+    'Мимо. Барабаны легли холодно — но угли ещё тлеют, попробуй снова.',
+    'Пустой оборот. Зато звякнула монета внутри — приятный, честный звук.',
+    'Не в этот раз, хозяин. Автомат любит тех, у кого крепкие нервы и глубокий кошелёк.',
+    'Вразнобой. Дёргай рычаг ещё — кузня не прощает нерешительных.',
+    'Холостой ход. Ничего, следующий бросок шестерёнок может вспыхнуть золотом.',
+  ],
+  tease: [
+    'Если думаешь, что мой взгляд приносит удачу — смотри сколько угодно. Ставку это, правда, не отменяет.',
+    'Снежок вечно прыгает вокруг барабанов, а я просто знаю, когда металл готов сдаться. Тяни рычаг.',
+    'Не отвлекайся на мой плащ, хозяин — следи за рунами. Они коварнее, чем кажутся.',
+    'Хочешь секрет? Автомат чувствует сомнение. Дёргай так, будто золото уже твоё.',
+    'Если выбьешь три Руны Кузни — так уж и быть, заварю тебе самый крепкий пряный кофе в замке.',
+  ],
+};
+
+export const UGOLYOK_SLOTS_QUIP_AUDIO_URLS: Readonly<
+  Record<SlotsSnezhokMood, readonly (string | null)[]>
+> = {
+  idle: [null, null, null, null, null],
+  spinning: [null, null, null, null, null],
+  jackpot: [null, null, null, null],
+  big_win: [null, null, null, null],
+  win: [null, null, null, null],
+  small_win: [null, null, null, null],
+  skull_curse: [null, null, null, null, null],
+  lose: [null, null, null, null, null],
+  tease: [null, null, null, null, null],
+};
+
 export function getSnezhokSlotsQuipAudioUrl(
   mood: SlotsSnezhokMood,
   text: string | null | undefined
@@ -247,6 +323,20 @@ export function getSnezhokSlotsQuipAudioUrl(
   const idx = SNEZHOK_SLOTS_QUIPS[mood]?.indexOf(text) ?? -1;
   if (idx < 0) return null;
   return SNEZHOK_SLOTS_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+}
+
+export function getCastleSlotsQuipAudioUrl(
+  host: 'snezhok' | 'ugolyok',
+  mood: SlotsSnezhokMood,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  if (host === 'ugolyok') {
+    const idx = UGOLYOK_SLOTS_QUIPS[mood]?.indexOf(text) ?? -1;
+    if (idx < 0) return null;
+    return UGOLYOK_SLOTS_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+  }
+  return getSnezhokSlotsQuipAudioUrl(mood, text);
 }
 
 export interface SlotsQuipHistory {
@@ -276,12 +366,14 @@ export function mapSlotOutcomeToMood(outcome: RunicSlotOutcome): SlotsSnezhokMoo
   }
 }
 
-export function pickSnezhokSlotsQuip(
+export function pickCastleSlotsQuip(
+  host: 'snezhok' | 'ugolyok',
   mood: SlotsSnezhokMood,
   currentText: string | null,
   history?: SlotsQuipHistory
 ): string {
-  const pool = SNEZHOK_SLOTS_QUIPS[mood] ?? SNEZHOK_SLOTS_QUIPS.idle;
+  const source = host === 'ugolyok' ? UGOLYOK_SLOTS_QUIPS : SNEZHOK_SLOTS_QUIPS;
+  const pool = source[mood] ?? source.idle;
   const recentSet = new Set(history?.recent ?? []);
   let candidates = pool.filter((line) => line !== currentText && !recentSet.has(line));
   if (candidates.length === 0) {
@@ -298,4 +390,12 @@ export function pickSnezhokSlotsQuip(
     }
   }
   return picked;
+}
+
+export function pickSnezhokSlotsQuip(
+  mood: SlotsSnezhokMood,
+  currentText: string | null,
+  history?: SlotsQuipHistory
+): string {
+  return pickCastleSlotsQuip('snezhok', mood, currentText, history);
 }

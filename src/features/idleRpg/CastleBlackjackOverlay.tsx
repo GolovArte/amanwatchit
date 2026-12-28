@@ -16,9 +16,10 @@ import { api, ApiError } from '../../api/client';
 import {
   CASTLE_BLACKJACK_TABLE_BACKDROP,
   createBlackjackQuipHistory,
-  getSnezhokBlackjackQuipAudioUrl,
-  pickSnezhokBlackjackQuip,
+  getCastleBlackjackQuipAudioUrl,
+  pickCastleBlackjackQuip,
   type BlackjackSnezhokMood,
+  type CastleGameHost,
 } from '../../idleRpg/castleLife';
 import {
   playBlackjackLoseSfx,
@@ -30,8 +31,8 @@ import {
   stopDialogueAudio,
 } from '../../idleRpg/soundEffects';
 import {
-  BLACKJACK_INTRO_TRACK,
   isBlackjackBgmMuted,
+  isCastleIntroVocalTrack,
   setBlackjackBgmMuted,
   startBlackjackBetMusicSequence,
   stopBlackjackBgm,
@@ -49,10 +50,13 @@ import {
   deriveSnezhokDealerAnimState,
   SnezhokDealerPortrait,
 } from './SnezhokDealerPortrait';
+import { CastleGameHostToggle } from './CastleGameHostToggle';
 
 interface CastleBlackjackOverlayProps {
   heroDisplayName: string;
   heroGold: number;
+  gameHost: CastleGameHost;
+  onChangeGameHost: (host: CastleGameHost) => void;
   onSyncIdleState: (nextState: IdleRpgStateDTO) => void;
   onBackToHub?: () => void;
   onExit: () => void;
@@ -95,11 +99,15 @@ function computeVisibleCardsTotal(cards: BlackjackCardDTO[]): { total: number; s
   return { total, soft: aces > 0 && total <= 21 };
 }
 
-function getOutcomePresentation(outcome: BlackjackOutcome | null): {
+function getOutcomePresentation(
+  outcome: BlackjackOutcome | null,
+  host: CastleGameHost
+): {
   title: string;
   toneClass: string;
   mood: BlackjackSnezhokMood;
 } | null {
+  const isUgolyok = host === 'ugolyok';
   switch (outcome) {
     case 'blackjack':
       return {
@@ -117,7 +125,7 @@ function getOutcomePresentation(outcome: BlackjackOutcome | null): {
       };
     case 'dealer_bust':
       return {
-        title: 'ПЕРЕБОР У СНЕЖКА',
+        title: isUgolyok ? 'ПЕРЕБОР У УГОЛЬКА' : 'ПЕРЕБОР У СНЕЖКА',
         toneClass:
           'border-[#4ADE80]/75 bg-[#0C2617]/95 text-[#BBF7D0] shadow-[0_12px_32px_rgba(34,197,94,0.22)]',
         mood: 'dealer_bust',
@@ -138,7 +146,7 @@ function getOutcomePresentation(outcome: BlackjackOutcome | null): {
       };
     case 'lose':
       return {
-        title: 'СНЕЖОК ВЫИГРАЛА',
+        title: isUgolyok ? 'УГОЛЁК ВЫИГРАЛА' : 'СНЕЖОК ВЫИГРАЛА',
         toneClass:
           'border-[#F87171]/70 bg-[#2B1014]/95 text-[#FECACA] shadow-[0_12px_32px_rgba(239,68,68,0.22)]',
         mood: 'lose',
@@ -237,10 +245,17 @@ const PlayingCardView: React.FC<PlayingCardViewProps> = ({
 export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
   heroDisplayName,
   heroGold,
+  gameHost,
+  onChangeGameHost,
   onSyncIdleState,
   onBackToHub,
   onExit,
 }) => {
+  const isUgolyok = gameHost === 'ugolyok';
+  const gameHostRef = useRef<CastleGameHost>(gameHost);
+  gameHostRef.current = gameHost;
+  const prevGameHostRef = useRef<CastleGameHost>(gameHost);
+
   const [hand, setHand] = useState<CastleBlackjackHandDTO | null>(null);
   const [betAmount, setBetAmount] = useState<number>(50);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
@@ -262,7 +277,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
   const [activeBgmTrack, setActiveBgmTrack] = useState<BlackjackBgmTrack | null>(null);
   const activeBgmTrackRef = useRef<BlackjackBgmTrack | null>(null);
 
-  // Session counters & Snezhok dealer banter (recency-weighted anti-repetition history)
+  // Session counters & host dealer banter (recency-weighted anti-repetition history)
   const quipHistoryRef = useRef(createBlackjackQuipHistory());
   const [sessionStats, setSessionStats] = useState({ hands: 0, wins: 0, netGold: 0 });
   const [dealerQuipState, setDealerQuipState] = useState<{
@@ -272,7 +287,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     seq: number;
   }>(() => ({
     mood: 'idle',
-    text: pickSnezhokBlackjackQuip('idle', null, quipHistoryRef.current),
+    text: pickCastleBlackjackQuip(gameHost, 'idle', null, quipHistoryRef.current),
     isWelcome: true,
     seq: 0,
   }));
@@ -344,16 +359,19 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     });
   }, []);
 
-  // Play Snezhok's voiced blackjack quip — except suppress non-welcome voice lines
-  // while Track 1 with vocals (Golden Bet) is audibly playing; re-enable once Track 2 starts.
+  // Play voiced blackjack quip for active host (Snezhok voiced; Ugolyok silent until voiced)
   useEffect(() => {
-    const audioUrl = getSnezhokBlackjackQuipAudioUrl(
+    const audioUrl = getCastleBlackjackQuipAudioUrl(
+      gameHost,
       dealerQuipState.mood,
       dealerQuipState.text
     );
-    if (!audioUrl) return;
+    if (!audioUrl) {
+      stopDialogueAudio();
+      return;
+    }
     const isIntroVocalsPlaying =
-      activeBgmTrackRef.current?.id === BLACKJACK_INTRO_TRACK.id && !bgmMutedRef.current;
+      isCastleIntroVocalTrack(activeBgmTrackRef.current?.id) && !bgmMutedRef.current;
     if (!dealerQuipState.isWelcome && isIntroVocalsPlaying) {
       return;
     }
@@ -361,12 +379,41 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     return () => {
       stopDialogueAudio();
     };
-  }, [dealerQuipState.seq, dealerQuipState.mood, dealerQuipState.text, dealerQuipState.isWelcome]);
+  }, [
+    gameHost,
+    dealerQuipState.seq,
+    dealerQuipState.mood,
+    dealerQuipState.text,
+    dealerQuipState.isWelcome,
+  ]);
+
+  // Swap quip line & active game song immediately when switching between Snezhok and Ugolyok
+  useEffect(() => {
+    if (prevGameHostRef.current === gameHost) return;
+    prevGameHostRef.current = gameHost;
+    stopDialogueAudio();
+    quipHistoryRef.current = createBlackjackQuipHistory();
+    setDealerQuipState((prev) => ({
+      mood: 'idle',
+      text: pickCastleBlackjackQuip(gameHost, 'idle', null, quipHistoryRef.current),
+      isWelcome: true,
+      seq: prev.seq + 1,
+    }));
+    if (hasStartedBetMusicRef.current) {
+      startBlackjackBetMusicSequence({
+        host: gameHost,
+        onTrackChange: (track) => {
+          activeBgmTrackRef.current = track;
+          setActiveBgmTrack(track);
+        },
+      });
+    }
+  }, [gameHost]);
 
   const setNextQuip = useCallback((mood: BlackjackSnezhokMood, isWelcome = false) => {
     setDealerQuipState((prev) => ({
       mood,
-      text: pickSnezhokBlackjackQuip(mood, prev.text, quipHistoryRef.current),
+      text: pickCastleBlackjackQuip(gameHostRef.current, mood, prev.text, quipHistoryRef.current),
       isWelcome,
       seq: prev.seq + 1,
     }));
@@ -402,7 +449,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
           setDealerHoleFlipped(true);
           setOutcomeRevealed(true);
           setIsRevealingDealer(false);
-          const pres = getOutcomePresentation(res.hand.outcome);
+          const pres = getOutcomePresentation(res.hand.outcome, gameHostRef.current);
           if (pres) setNextQuip(pres.mood, true);
         } else if (res.hand.status === 'player_turn') {
           setRevealedDealerCount(res.hand.dealer_cards.length);
@@ -440,7 +487,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
       clearAllTimers();
       pendingIdleStateRef.current = nextIdleState;
       const totalDealerCards = resolvedHand.dealer_cards.length;
-      const pres = getOutcomePresentation(resolvedHand.outcome);
+      const pres = getOutcomePresentation(resolvedHand.outcome, gameHostRef.current);
 
       const finalizeOutcome = () => {
         pendingIdleStateRef.current = null;
@@ -558,6 +605,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     if (!hasStartedBetMusicRef.current) {
       hasStartedBetMusicRef.current = true;
       startBlackjackBetMusicSequence({
+        host: gameHostRef.current,
         onTrackChange: (track) => {
           activeBgmTrackRef.current = track;
           setActiveBgmTrack(track);
@@ -722,7 +770,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
   }, [dealerHoleFlipped, hand, visibleDealerCards]);
 
   const outcomePres =
-    hand?.status === 'resolved' && outcomeRevealed ? getOutcomePresentation(hand.outcome) : null;
+    hand?.status === 'resolved' && outcomeRevealed
+      ? getOutcomePresentation(hand.outcome, gameHost)
+      : null;
 
   const isPlayerTurn = hand?.status === 'player_turn' && !isRevealingDealer;
   const canStartNewRound =
@@ -778,9 +828,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h3 className="font-display text-base sm:text-lg font-semibold text-[#F8E7BA] tracking-wide truncate">
-              Блэкджек со Снежком
+              {isUgolyok ? 'Блэкджек с Угольком' : 'Блэкджек со Снежком'}
             </h3>
-            <span className="hidden md:inline text-[11px] text-[#C8BEAA]/80 tracking-wide">
+            <span className="hidden lg:inline text-[11px] text-[#C8BEAA]/80 tracking-wide">
               Дилер стоит на 17 · Блэкджек 3 к 2
             </span>
           </div>
@@ -806,6 +856,12 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <CastleGameHostToggle
+            host={gameHost}
+            onChange={onChangeGameHost}
+            disabled={isPlayerTurn || isRevealingDealer}
+          />
+
           <div className="flex items-center gap-1.5 text-sm sm:text-base font-semibold text-[#FDE68A] tabular-nums">
             <Coins className="w-4 h-4 text-[#D4A853] shrink-0" />
             <span>{effectiveGold.toLocaleString('ru-RU')} з.</span>
@@ -884,6 +940,8 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         <div className="relative h-full w-full flex items-end justify-center overflow-visible">
           <div className="relative h-full flex items-end justify-center -translate-x-[3%] sm:-translate-x-[5%] [clip-path:polygon(-120px_-120px,calc(100%+120px)_-120px,calc(100%+120px)_91%,100%_91%,0_100%,-120px_100%)]">
             <SnezhokDealerPortrait
+              key={gameHost}
+              host={gameHost}
               state={dealerAnimState}
               quipTrigger={dealerQuip}
               actionTrigger={dealActionSeq}
@@ -893,7 +951,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         </div>
       </div>
 
-      {/* Subtle shadow seam hugging the far wooden table edge so Snezhok's waist sits behind the rail */}
+      {/* Subtle shadow seam hugging the far wooden table edge so dealer's waist sits behind the rail */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-[39.5%] h-8 z-[6] bg-gradient-to-b from-transparent via-[#1B0E07]/45 to-transparent"
@@ -901,12 +959,16 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
 
       {/* MIDDLE CARD TABLE STAGE: Speech Bubble above rail + Dealer Hand, Outcome & Player Hand across the green felt */}
       <div className="relative z-10 flex-1 flex flex-col justify-between px-3 sm:px-6 lg:px-8 py-2 sm:py-3 overflow-hidden">
-        {/* UPPER ZONE (Left of Snezhok, above the far table edge): Dealer Speech Bubble */}
+        {/* UPPER ZONE (Left of Dealer, above the far table edge): Dealer Speech Bubble */}
         <div className="relative z-10 flex items-start justify-start pt-1 sm:pt-3 lg:pt-5 pointer-events-none">
           <div className="w-[46%] sm:w-[32%] lg:w-[30%] flex justify-start sm:justify-end">
             <div className="relative rounded-xl border border-[#D4A853]/55 bg-[#120F16]/88 backdrop-blur-[2px] px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.72)] max-w-[210px] sm:max-w-[260px] lg:max-w-[285px] text-left">
-              <div className="text-[9px] sm:text-[10px] uppercase tracking-[0.14em] font-semibold text-[#E5BC6B] mb-0.5">
-                Крупье Снежок
+              <div
+                className={`text-[9px] sm:text-[10px] uppercase tracking-[0.14em] font-semibold mb-0.5 ${
+                  isUgolyok ? 'text-[#FDA4AF]' : 'text-[#E5BC6B]'
+                }`}
+              >
+                {isUgolyok ? 'Крупье Уголёк' : 'Крупье Снежок'}
               </div>
               <p className="text-[10px] sm:text-xs lg:text-[13px] leading-snug text-[#F6F1E6]">
                 «{dealerQuip}»
@@ -924,7 +986,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
           {/* DEALER HAND ON UPPER GREEN FELT */}
           <div className="flex flex-col items-center">
             <div className="flex items-center gap-2 mb-1 sm:mb-1.5 text-[11px] sm:text-xs font-medium tracking-wide text-[#E6DFCF] drop-shadow-[0_2px_6px_rgba(0,0,0,0.92)]">
-              <span>Рука Снежка</span>
+              <span>{isUgolyok ? 'Рука Уголька' : 'Рука Снежка'}</span>
               {dealerVisibleScore && visibleDealerCards.length > 0 && (
                 <>
                   <span className="text-[#D4A853]/60">·</span>
@@ -994,7 +1056,8 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
               </div>
             ) : (
               <div className="text-xs sm:text-sm text-[#EAE3D2]/90 text-center drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
-                Выберите ставку внизу и нажмите «Раздать», чтобы обыграть Снежка.
+                Выберите ставку внизу и нажмите «Раздать», чтобы обыграть{' '}
+                {isUgolyok ? 'Уголька' : 'Снежка'}.
               </div>
             )}
 

@@ -645,7 +645,10 @@ export function NpcAndShopOverlay({
                                 displayedZone ? ` · ${displayedZone.name}` : ''
                               }`;
                               subNote = 'рядом в отряде';
-                            } else if (activeNpc.id === 'maid_snezhok') {
+                            } else if (
+                              activeNpc.id === 'maid_snezhok' ||
+                              activeNpc.id === 'maid_ugolyok'
+                            ) {
                               dotClass =
                                 'bg-[#4ADE80] animate-pulse shadow-[0_0_6px_rgba(74,222,128,0.85)]';
                               borderClass = 'border-[#4ADE80]/40 bg-[#0B1F16]/70 text-[#DCFCE7]';

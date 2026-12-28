@@ -295,6 +295,13 @@ export const CHARACTER_VOICE_PROFILES: Readonly<Record<string, RpgVoiceProfile>>
     style:
       'Playful, cheeky, energetic teasing castle maid and blackjack croupier speaking Russian with sassy charm and lively laughter',
   },
+  maid_ugolyok: {
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Sulafat',
+    language: 'ru-RU',
+    style:
+      'Velvety, warm, confident, subtly smoky young female castle companion and high-stakes croupier speaking Russian with effortless dry wit, calm ember allure, and knowing amusement',
+  },
   gnome_scout_captive: {
     model: 'gemini-3.8-flash-tts',
     voice: 'Zubenelgenubi',
@@ -612,6 +619,12 @@ export function resolveDialogueSpeakerVoice(speakerName: string): {
     return {
       speakerKey: 'maid_snezhok',
       profile: { ...CHARACTER_VOICE_PROFILES.maid_snezhok, model: 'gemini-3.8-flash-tts' },
+    };
+  }
+  if (s.startsWith('Уголёк')) {
+    return {
+      speakerKey: 'maid_ugolyok',
+      profile: { ...CHARACTER_VOICE_PROFILES.maid_ugolyok, model: 'gemini-3.8-flash-tts' },
     };
   }
   if (s.startsWith('Гномик') || s.startsWith('Шмыг') || s.startsWith('Пленный гномик')) {

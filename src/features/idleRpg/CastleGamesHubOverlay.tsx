@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Coins, Dice5, Dices, Flame, Music, Play, Sparkles } from 'lucide-react';
-import { CASTLE_BLACKJACK_TABLE_BACKDROP } from '../../idleRpg/castleLife';
+import {
+  CASTLE_BLACKJACK_TABLE_BACKDROP,
+  type CastleGameHost,
+} from '../../idleRpg/castleLife';
 import { CASTLE_RUNIC_SLOTS_BACKDROP } from '../../idleRpg/castleSlots';
 import { CASTLE_DICE_POKER_BACKDROP } from '../../idleRpg/castleDicePoker';
 import { SnezhokFullBodyPortrait } from './SnezhokFullBodyPortrait';
+import { CastleGameHostToggle } from './CastleGameHostToggle';
 import { playCustomAudioTrack, stopDialogueAudio } from '../../idleRpg/soundEffects';
 
 export type CastleSnezhokGameId = 'blackjack' | 'slots' | 'dice_poker';
@@ -11,6 +15,8 @@ export type CastleSnezhokGameId = 'blackjack' | 'slots' | 'dice_poker';
 interface CastleGamesHubOverlayProps {
   heroDisplayName: string;
   heroGold: number;
+  gameHost: CastleGameHost;
+  onChangeGameHost: (host: CastleGameHost) => void;
   onSelectGame: (gameId: CastleSnezhokGameId) => void;
   onExit: () => void;
 }
@@ -19,6 +25,12 @@ const HUB_GREETINGS: readonly string[] = [
   'Добро пожаловать в мой тайный игровой уголок, хозяин! Выбирай, во что сегодня будешь проигрывать мне золотые!',
   'Карты перетасованы, гномий автомат гудит, а кости уже греются в стаканчике. Во что сыграем, красавчик?',
   'У нас тут три честных развлечения: блэкджек, гномьи слоты и покер на костях. В каждом твоё золото смотрится потрясающе!',
+];
+
+const UGOLYOK_HUB_GREETINGS: readonly string[] = [
+  'Проходи ближе к свету, хозяин. Со мной ставки горячее, а ночь в зале пролетает незаметно.',
+  'Карты пахнут бархатом, руническая кузня гудит, а кости уже нагрелись в моих ладонях. С чего начнём?',
+  'Блэкджек, гномий автомат или покер на костях — выбирай, куда сегодня вложишь своё золото и удачу.',
 ];
 
 const HUB_GREETING_AUDIO_URLS: readonly string[] = [
@@ -38,48 +50,59 @@ interface GameMenuItem {
   ctaLabel: string;
 }
 
-const CASTLE_GAMES_LIST: readonly GameMenuItem[] = [
-  {
-    id: 'blackjack',
-    title: 'Блэкджек со Снежком',
-    subtitle: 'Классическое двадцать одно',
-    description:
-      'Партия против крупье Снежка за зелёным сукном. Добрать карту, остановиться или удвоить ставку ради выплаты 3 к 2.',
-    meta: 'Дилер стоит на 17 · Выплата 3 к 2 · 10–5 000 з.',
-    imageUrl: CASTLE_BLACKJACK_TABLE_BACKDROP,
-    fallbackGradient: 'from-[#144634] via-[#0B281E] to-[#06130F]',
-    ctaLabel: 'Сесть за стол',
-  },
-  {
-    id: 'slots',
-    title: 'Фэнтези-слоты · Рунический автомат',
-    subtitle: 'Гномья машина с 3 барабанами',
-    description:
-      'Механический гномий автомат с мечами, зельями, сундуками, проклятыми черепами и Рунами Кузни. Дёргай рычаг и лови до ×35.',
-    meta: '3 барабана · 5 символов · До ×35 · 10–1 000 з.',
-    imageUrl: CASTLE_RUNIC_SLOTS_BACKDROP,
-    fallbackGradient: 'from-[#3B2112] via-[#1E130D] to-[#0D0A09]',
-    ctaLabel: 'Крутить автомат',
-  },
-  {
-    id: 'dice_poker',
-    title: 'Покер на костях',
-    subtitle: '5 костей · 2 броска как в «Ведьмаке»',
-    description:
-      'Дуэль на пяти костях против Снежка: первый бросок, выбор костей на переброс и вскрытие комбинаций от пары до Покера.',
-    meta: '5 костей · 2 броска · До ×3 · 10–2 000 з.',
-    imageUrl: CASTLE_DICE_POKER_BACKDROP,
-    fallbackGradient: 'from-[#3F1620] via-[#1E0F14] to-[#0D0A0C]',
-    ctaLabel: 'Бросить кости',
-  },
-];
+function buildCastleGamesList(host: CastleGameHost): readonly GameMenuItem[] {
+  const isUgolyok = host === 'ugolyok';
+  return [
+    {
+      id: 'blackjack',
+      title: isUgolyok ? 'Блэкджек с Угольком' : 'Блэкджек со Снежком',
+      subtitle: 'Классическое двадцать одно',
+      description: isUgolyok
+        ? 'Партия против знойной крупье Уголька за зелёным сукном. Добрать карту, остановиться или удвоить ставку ради выплаты 3 к 2.'
+        : 'Партия против крупье Снежка за зелёным сукном. Добрать карту, остановиться или удвоить ставку ради выплаты 3 к 2.',
+      meta: 'Дилер стоит на 17 · Выплата 3 к 2 · 10–5 000 з.',
+      imageUrl: CASTLE_BLACKJACK_TABLE_BACKDROP,
+      fallbackGradient: 'from-[#144634] via-[#0B281E] to-[#06130F]',
+      ctaLabel: 'Сесть за стол',
+    },
+    {
+      id: 'slots',
+      title: 'Фэнтези-слоты · Рунический автомат',
+      subtitle: 'Гномья машина с 3 барабанами',
+      description:
+        'Механический гномий автомат с мечами, зельями, сундуками, проклятыми черепами и Рунами Кузни. Дёргай рычаг и лови до ×35.',
+      meta: '3 барабана · 5 символов · До ×35 · 10–1 000 з.',
+      imageUrl: CASTLE_RUNIC_SLOTS_BACKDROP,
+      fallbackGradient: 'from-[#3B2112] via-[#1E130D] to-[#0D0A09]',
+      ctaLabel: 'Крутить автомат',
+    },
+    {
+      id: 'dice_poker',
+      title: 'Покер на костях',
+      subtitle: '5 костей · 2 броска как в «Ведьмаке»',
+      description: isUgolyok
+        ? 'Дуэль на пяти костях против Уголька: первый бросок, выбор костей на переброс и вскрытие комбинаций от пары до Покера.'
+        : 'Дуэль на пяти костях против Снежка: первый бросок, выбор костей на переброс и вскрытие комбинаций от пары до Покера.',
+      meta: '5 костей · 2 броска · До ×3 · 10–2 000 з.',
+      imageUrl: CASTLE_DICE_POKER_BACKDROP,
+      fallbackGradient: 'from-[#3F1620] via-[#1E0F14] to-[#0D0A0C]',
+      ctaLabel: 'Бросить кости',
+    },
+  ];
+}
 
 export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
   heroDisplayName,
   heroGold,
+  gameHost,
+  onChangeGameHost,
   onSelectGame,
   onExit,
 }) => {
+  const isUgolyok = gameHost === 'ugolyok';
+  const activeGreetings = isUgolyok ? UGOLYOK_HUB_GREETINGS : HUB_GREETINGS;
+  const gamesList = buildCastleGamesList(gameHost);
+
   const [greetingIndex, setGreetingIndex] = useState<number>(() =>
     Math.floor(Math.random() * HUB_GREETINGS.length)
   );
@@ -88,7 +111,7 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
   const [danceTrigger, setDanceTrigger] = useState<number>(0);
   const [danceMode, setDanceMode] = useState<boolean>(false);
 
-  const greeting = HUB_GREETINGS[greetingIndex] ?? HUB_GREETINGS[0];
+  const greeting = activeGreetings[greetingIndex % activeGreetings.length] ?? activeGreetings[0];
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -101,23 +124,27 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onExit]);
 
-  // Play Snezhok's voiced parlor greeting when entering the games hub or cycling greetings
+  // Play Snezhok's voiced parlor greeting when Snezhok is active; keep silent for Ugolyok until voiced
   useEffect(() => {
-    const audioUrl = HUB_GREETING_AUDIO_URLS[greetingIndex] ?? HUB_GREETING_AUDIO_URLS[0];
+    if (isUgolyok) {
+      stopDialogueAudio();
+      return;
+    }
+    const audioUrl = HUB_GREETING_AUDIO_URLS[greetingIndex % HUB_GREETING_AUDIO_URLS.length];
     if (!audioUrl) return;
     playCustomAudioTrack(audioUrl);
     return () => {
       stopDialogueAudio();
     };
-  }, [greetingIndex]);
+  }, [greetingIndex, isUgolyok]);
 
   const handleNextGreeting = () => {
-    setGreetingIndex((prev) => (prev + 1) % HUB_GREETINGS.length);
+    setGreetingIndex((prev) => (prev + 1) % activeGreetings.length);
   };
 
   return (
     <section
-      aria-label="Игры со Снежком"
+      aria-label={isUgolyok ? 'Игры с Угольком' : 'Игры со Снежком'}
       className="relative w-full min-h-[720px] sm:min-h-[780px] lg:min-h-[840px] overflow-hidden bg-[#0A0A0F] flex flex-col justify-between select-none"
     >
       {/* Atmospheric castle parlor backdrop */}
@@ -152,7 +179,7 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h3 className="font-display text-base sm:text-lg font-semibold text-[#F8E7BA] tracking-wide truncate">
-              Игры со Снежком
+              {isUgolyok ? 'Игры с Угольком' : 'Игры со Снежком'}
             </h3>
             <span className="hidden md:inline text-[11px] text-[#C8BEAA]/80">
               Игорный зал замка · Ставки на золото героя
@@ -178,18 +205,26 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
         </div>
       </header>
 
-      {/* MAIN CONTENT: Game Cards Grid + Snezhok Host on the Side */}
+      {/* MAIN CONTENT: Game Cards Grid + Selected Host on the Side */}
       <div className="relative z-10 flex-1 flex flex-col lg:flex-row items-stretch justify-between gap-5 px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
         {/* Left/Center: Game Selection Cards */}
         <div className="flex-1 flex flex-col justify-center min-w-0">
-          <div className="mb-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-[#C8BEAA]">
-              Игрок: <span className="text-[#F8E7BA] font-medium">{heroDisplayName}</span> · Выберите игру на золото
+              Игрок: <span className="text-[#F8E7BA] font-medium">{heroDisplayName}</span> · Выберите соперницу и игру на золото
             </p>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[#C8BEAA]">С кем играть:</span>
+              <CastleGameHostToggle
+                host={gameHost}
+                onChange={onChangeGameHost}
+                size="prominent"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-            {CASTLE_GAMES_LIST.map((game) => {
+            {gamesList.map((game) => {
               const imgBroken = Boolean(failedImages[game.id]);
               return (
                 <div
@@ -264,8 +299,12 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
           {/* Speech bubble cleanly above her head */}
           <div className="relative w-full max-w-[335px] rounded-xl border border-[#D4A853]/45 bg-[#120F16]/94 px-3.5 py-3 shadow-[0_10px_28px_rgba(0,0,0,0.65)]">
             <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[11px] font-semibold text-[#E5BC6B]">
-                Снежок · Хозяйка зала
+              <span
+                className={`text-[11px] font-semibold ${
+                  isUgolyok ? 'text-[#FDA4AF]' : 'text-[#E5BC6B]'
+                }`}
+              >
+                {isUgolyok ? 'Уголёк · Знойная крупье' : 'Снежок · Хозяйка зала'}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -278,7 +317,13 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
                     });
                   }}
                   aria-pressed={danceMode}
-                  title={danceMode ? 'Остановить танец' : 'Танец Снежка'}
+                  title={
+                    danceMode
+                      ? 'Остановить танец'
+                      : isUgolyok
+                        ? 'Танец Уголька'
+                        : 'Танец Снежка'
+                  }
                   className={`inline-flex items-center gap-1 text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
                     danceMode
                       ? 'text-[#FDE047] font-semibold'
@@ -307,17 +352,23 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
             />
           </div>
 
-          {/* Full-Body Standing Snezhok (Head to Boots, no cropping, click to dance!) */}
+          {/* Full-Body Standing Parlor Host (Head to Boots, no cropping, click to dance!) */}
           <button
             type="button"
             onClick={() => {
               handleNextGreeting();
               setDanceTrigger((d) => d + 1);
             }}
-            title="Нажмите на Снежка — станцует и сменит позу!"
+            title={
+              isUgolyok
+                ? 'Нажмите на Уголька — станцует и сменит позу!'
+                : 'Нажмите на Снежка — станцует и сменит позу!'
+            }
             className="relative shrink-0 flex items-end justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FBBF24]/70 rounded-xl overflow-visible"
           >
             <SnezhokFullBodyPortrait
+              key={gameHost}
+              host={gameHost}
               state="idle"
               quipTrigger={greeting}
               actionTrigger={greetingIndex}

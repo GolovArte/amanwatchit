@@ -20,11 +20,12 @@ import {
   CASTLE_DICE_POKER_BACKDROP,
   createDiceQuipHistory,
   DICE_POKER_COMBO_GUIDE,
-  getSnezhokDiceQuipAudioUrl,
+  getCastleDiceQuipAudioUrl,
   mapDiceOutcomeToMood,
-  pickSnezhokDiceQuip,
+  pickCastleDiceQuip,
   type DicePokerSnezhokMood,
 } from '../../idleRpg/castleDicePoker';
+import type { CastleGameHost } from '../../idleRpg/castleLife';
 import {
   isRpgSfxMuted,
   playBlackjackLoseSfx,
@@ -54,6 +55,7 @@ import {
   deriveSnezhokDiceAnimState,
   SnezhokDicePortrait,
 } from './SnezhokDicePortrait';
+import { CastleGameHostToggle } from './CastleGameHostToggle';
 import {
   DicePoker3DTable,
   type DicePoker3DTableHandle,
@@ -63,6 +65,8 @@ import {
 interface CastleDicePokerOverlayProps {
   heroDisplayName: string;
   heroGold: number;
+  gameHost: CastleGameHost;
+  onChangeGameHost: (host: CastleGameHost) => void;
   onSyncIdleState: (nextState: IdleRpgStateDTO) => void;
   onBackToHub: () => void;
   onExit: () => void;
@@ -81,7 +85,8 @@ const DIE_UNICODE_FACE: Record<DicePokerDieValue, string> = {
 
 function getOutcomeBanner(
   outcome: DicePokerOutcome,
-  multiplier: number
+  multiplier: number,
+  host: CastleGameHost
 ): { title: string; toneClass: string; deltaClass: string } | null {
   switch (outcome) {
     case 'poker_win':
@@ -114,7 +119,7 @@ function getOutcomeBanner(
       };
     case 'lose':
       return {
-        title: 'СНЕЖОК ВЫИГРАЛА',
+        title: host === 'ugolyok' ? 'УГОЛЁК ВЫИГРАЛА' : 'СНЕЖОК ВЫИГРАЛА',
         toneClass:
           'border-[#F87171]/70 bg-[#2B1014]/95 text-[#FECACA] shadow-[0_10px_26px_rgba(239,68,68,0.22)]',
         deltaClass: 'text-[#FCA5A5]',
@@ -127,10 +132,17 @@ function getOutcomeBanner(
 export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
   heroDisplayName,
   heroGold,
+  gameHost,
+  onChangeGameHost,
   onSyncIdleState,
   onBackToHub,
   onExit,
 }) => {
+  const isUgolyok = gameHost === 'ugolyok';
+  const gameHostRef = useRef<CastleGameHost>(gameHost);
+  gameHostRef.current = gameHost;
+  const prevGameHostRef = useRef<CastleGameHost>(gameHost);
+
   const [round, setRound] = useState<CastleDicePokerRoundDTO | null>(null);
   const [betAmount, setBetAmount] = useState<number>(50);
   const [selectedReroll, setSelectedReroll] = useState<number[]>([]);
@@ -188,14 +200,14 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     seq: number;
   }>(() => ({
     mood: 'idle',
-    text: pickSnezhokDiceQuip('idle', null, quipHistoryRef.current),
+    text: pickCastleDiceQuip(gameHost, 'idle', null, quipHistoryRef.current),
     seq: 0,
   }));
 
   const pushQuip = useCallback((mood: DicePokerSnezhokMood) => {
     setQuipState((prev) => ({
       mood,
-      text: pickSnezhokDiceQuip(mood, prev.text, quipHistoryRef.current),
+      text: pickCastleDiceQuip(gameHostRef.current, mood, prev.text, quipHistoryRef.current),
       seq: prev.seq + 1,
     }));
   }, []);
@@ -226,20 +238,36 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     };
   }, [pushQuip]);
 
-  // Play Tavern Luck (Snezhok dice song) upon entering the table, then loop High Stakes
+  // Play active host's dice poker song (Snezhok or Ugolyok), then loop High Stakes
   useEffect(() => {
     startCastleGameMusicSequence('dice_poker', {
+      host: gameHost,
       onTrackChange: (track) => setActiveBgmTrack(track),
     });
     return () => {
       stopBlackjackBgm();
     };
-  }, []);
+  }, [gameHost]);
 
-  // Play Snezhok's voiced dice poker quip (when available) and smoothly duck BGM
+  // Swap quip line immediately when switching between Snezhok and Ugolyok
   useEffect(() => {
-    const audioUrl = getSnezhokDiceQuipAudioUrl(quipState.mood, quipState.text);
+    if (prevGameHostRef.current === gameHost) return;
+    prevGameHostRef.current = gameHost;
+    stopDialogueAudio();
+    setBlackjackBgmDucked(false);
+    quipHistoryRef.current = createDiceQuipHistory();
+    setQuipState((prev) => ({
+      mood: 'idle',
+      text: pickCastleDiceQuip(gameHost, 'idle', null, quipHistoryRef.current),
+      seq: prev.seq + 1,
+    }));
+  }, [gameHost]);
+
+  // Play voiced dice poker quip for active host (Snezhok voiced; Ugolyok silent until voiced)
+  useEffect(() => {
+    const audioUrl = getCastleDiceQuipAudioUrl(gameHost, quipState.mood, quipState.text);
     if (!audioUrl || sfxMuted) {
+      stopDialogueAudio();
       setBlackjackBgmDucked(false);
       return;
     }
@@ -254,7 +282,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
       stopDialogueAudio();
       setBlackjackBgmDucked(false);
     };
-  }, [quipState.seq, quipState.mood, quipState.text, sfxMuted]);
+  }, [gameHost, quipState.seq, quipState.mood, quipState.text, sfxMuted]);
 
   const phase = round?.phase ?? 'idle';
   const isRerollPhase = phase === 'player_reroll';
@@ -544,14 +572,14 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
 
   const outcomeBanner =
     round?.phase === 'resolved' && outcomeRevealed && !isRolling
-      ? getOutcomeBanner(round.outcome, round.multiplier)
+      ? getOutcomeBanner(round.outcome, round.multiplier, gameHost)
       : null;
 
   const hasActiveBoard = Boolean(round && round.player_dice.length === 5);
 
   return (
     <section
-      aria-label="Покер на костях со Снежком"
+      aria-label={isUgolyok ? 'Покер на костях с Угольком' : 'Покер на костях со Снежком'}
       className="relative w-full h-[640px] sm:h-[760px] lg:h-[850px] xl:h-[900px] overflow-hidden bg-[#0A0709] flex flex-col justify-between select-none"
     >
       {/* Candlelit Castle Parlor Background behind Snezhok & 3D Table */}
@@ -590,9 +618,9 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h3 className="font-display text-base sm:text-lg font-semibold text-[#F8E7BA] tracking-wide truncate">
-              Покер на костях со Снежком
+              {isUgolyok ? 'Покер на костях с Угольком' : 'Покер на костях со Снежком'}
             </h3>
-            <span className="hidden lg:inline text-[11px] text-[#C8BEAA]/80">
+            <span className="hidden xl:inline text-[11px] text-[#C8BEAA]/80">
               3D-стол · 5 костей · 2 броска · Победа ×1.85 · Каре ×2.1 · Покер ×2.4
             </span>
           </div>
@@ -618,6 +646,12 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <CastleGameHostToggle
+            host={gameHost}
+            onChange={onChangeGameHost}
+            disabled={isRerollPhase || isRolling}
+          />
+
           <div className="flex items-center gap-1.5 text-sm sm:text-base font-semibold text-[#FDE68A] tabular-nums">
             <Coins className="w-4 h-4 text-[#D4A853] shrink-0" />
             <span>{heroGold.toLocaleString('ru-RU')} з.</span>
@@ -715,6 +749,8 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
       >
         <div className="relative h-full w-full flex items-end justify-center overflow-visible">
           <SnezhokDicePortrait
+            key={gameHost}
+            host={gameHost}
             state={snezhokAnimState}
             quipTrigger={quipState.text}
             actionTrigger={actionSeq + quipState.seq}
@@ -742,21 +778,27 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
         />
       </div>
 
-      {/* UPPER TABLE OVERLAYS: Snezhok Speech Bubble (Left) + Hand Status Readout (Right) — pointer-events-none over 3D table */}
+      {/* UPPER TABLE OVERLAYS: Opponent Speech Bubble (Left) + Hand Status Readout (Right) — pointer-events-none over 3D table */}
       <div className="pointer-events-none relative z-20 flex-1 flex flex-col justify-between px-3 sm:px-6 lg:px-8 pt-2 sm:pt-3 pb-2">
         <div className="flex items-start justify-between gap-3">
-          {/* Snezhok's Speech Bubble (Upper-Left, just like Blackjack) */}
+          {/* Opponent's Speech Bubble (Upper-Left, just like Blackjack) */}
           <div className="w-[48%] sm:w-[34%] lg:w-[30%] flex justify-start sm:justify-end">
             <div className="pointer-events-auto relative rounded-xl border border-[#D4A853]/55 bg-[#120D14]/94 px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-[0_12px_28px_rgba(0,0,0,0.78)] max-w-[235px] sm:max-w-[275px] lg:max-w-[295px] text-left">
               <div className="flex items-center justify-between gap-2 mb-0.5">
-                <span className="text-[10px] font-semibold tracking-wider text-[#E5BC6B]">
-                  Соперница Снежок
+                <span
+                  className={`text-[10px] font-semibold tracking-wider ${
+                    isUgolyok ? 'text-[#FDA4AF]' : 'text-[#E5BC6B]'
+                  }`}
+                >
+                  {isUgolyok ? 'Соперница Уголёк' : 'Соперница Снежок'}
                 </span>
                 <button
                   type="button"
                   disabled={isRolling}
                   onClick={() => pushQuip('tease')}
-                  title="Услышать ещё шутку от Снежка"
+                  title={
+                    isUgolyok ? 'Услышать ещё фразу от Уголька' : 'Услышать ещё шутку от Снежка'
+                  }
                   className="inline-flex items-center gap-1 text-[10px] text-[#BFB4A2] hover:text-[#FDE68A] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <MessageCircle className="w-3 h-3" />
@@ -777,7 +819,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
           <div className="w-[46%] sm:w-[34%] lg:w-[30%] flex flex-col items-end text-right gap-1.5 pt-0.5">
             <div className="rounded-xl border border-[#D4A853]/30 bg-[#120D14]/90 px-3 py-2 shadow-[0_10px_24px_rgba(0,0,0,0.7)] max-w-[245px]">
               <div className="text-[10px] text-[#C8BEAA]">
-                Кости Снежка
+                {isUgolyok ? 'Кости Уголька' : 'Кости Снежка'}
                 {round?.phase === 'resolved' &&
                   outcomeRevealed &&
                   round.snezhok_rerolled_indices.length > 0 && (

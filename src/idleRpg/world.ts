@@ -1048,6 +1048,23 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     recruitable: false,
   },
   {
+    id: 'maid_ugolyok',
+    name: 'Уголёк',
+    roleTitle: 'Знойная крупье и хозяйка очага',
+    description:
+      'Сдержанная, язвительная и обворожительно спокойная напарница Снежка в личном замке героя. В алом расшитом золотом плаще и маленькой феске она неслышно ходит по комнатам замка, держит огонь в очаге и обожает высокие ставки в блэкджеке, слотах и костях.',
+    gender: 'female',
+    locationId: 'player_castle',
+    homeLocationId: 'player_castle',
+    canRoam: false,
+    spriteKey: 'maid_ugolyok',
+    greeting:
+      'Огонь в очаге ровный, колода согрета в ладонях, а Снежок уже успела наболтать на три главы вперёд. Ну что, хозяин, прогуляемся по замку или проверим, на чьей стороне сегодня фортуна?',
+    voiceProfile: getCharacterVoiceProfile('maid_ugolyok'),
+    equippedIds: ['shadow_daggers', 'travelers_tunic'],
+    recruitable: false,
+  },
+  {
     id: 'gnome_scout_captive',
     name: 'Гномик Шмыг',
     roleTitle: 'Лазутчик гильдии трусокрадов',
@@ -1217,7 +1234,7 @@ export const RPG_LOCATION_LIST: readonly LocationDefinition[] = [
     ],
     accentHex: '#E5B85C',
     enemyIds: [],
-    npcIds: ['maid_snezhok'],
+    npcIds: ['maid_snezhok', 'maid_ugolyok'],
     zones: [
       {
         id: 'castle_garden_baths',

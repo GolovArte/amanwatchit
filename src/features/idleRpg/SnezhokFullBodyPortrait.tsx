@@ -1,4 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { CastleGameHost } from '../../idleRpg/castleLife';
+import { UGOLYOK_V2_FULL_FRAME_URLS } from '../dev/ugolyokAssets';
 import type { SnezhokDealerAnimState } from './SnezhokDealerPortrait';
 import {
   preloadSnezhokSprites,
@@ -41,6 +43,18 @@ const ALL_FULL_FRAME_URLS: readonly string[] = [
   SNEZHOK_FULL_FRAME_URLS.cheer,
   SNEZHOK_FULL_FRAME_URLS.dance_left,
   SNEZHOK_FULL_FRAME_URLS.dance_right,
+];
+
+const ALL_UGOLYOK_FULL_FRAME_URLS: readonly string[] = [
+  UGOLYOK_V2_FULL_FRAME_URLS.idle,
+  UGOLYOK_V2_FULL_FRAME_URLS.talk,
+  UGOLYOK_V2_FULL_FRAME_URLS.smug,
+  UGOLYOK_V2_FULL_FRAME_URLS.shock,
+  UGOLYOK_V2_FULL_FRAME_URLS.beckon,
+  UGOLYOK_V2_FULL_FRAME_URLS.curtsy,
+  UGOLYOK_V2_FULL_FRAME_URLS.cheer,
+  UGOLYOK_V2_FULL_FRAME_URLS.dance_left,
+  UGOLYOK_V2_FULL_FRAME_URLS.dance_right,
 ];
 
 interface DanceStep {
@@ -147,6 +161,7 @@ function getFullStateStyle(state: SnezhokDealerAnimState): FullStateStyle {
 }
 
 export interface SnezhokFullBodyPortraitProps {
+  host?: CastleGameHost;
   state?: SnezhokDealerAnimState;
   quipTrigger?: string;
   actionTrigger?: number;
@@ -189,6 +204,7 @@ function readPrefersReducedMotion(): boolean {
  * idle expressions, beckon, curtsy, victory cheer, and rhythmic left/right tavern & concert dances.
  */
 export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
+  host = 'snezhok',
   state = 'idle',
   quipTrigger,
   actionTrigger = 0,
@@ -198,6 +214,10 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
   mirrored = false,
   className = '',
 }: SnezhokFullBodyPortraitProps) {
+  const frameUrlMap = host === 'ugolyok' ? UGOLYOK_V2_FULL_FRAME_URLS : SNEZHOK_FULL_FRAME_URLS;
+  const allHostFrameUrls =
+    host === 'ugolyok' ? ALL_UGOLYOK_FULL_FRAME_URLS : ALL_FULL_FRAME_URLS;
+
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(
     readPrefersReducedMotion
   );
@@ -218,13 +238,14 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
   const activeFrameIdRef = useRef<SnezhokFullFrameId>(getFullStateStyle(state).baseFrame);
   const activeMotionClassRef = useRef<string>('');
   const initialFrameUrlRef = useRef<string>(
-    SNEZHOK_FULL_FRAME_URLS[getFullStateStyle(state).baseFrame]
+    frameUrlMap[getFullStateStyle(state).baseFrame]
   );
 
-  // Preload and decode all 9 full-body sprites on mount so lever pulls never stall on image decoding
+  // Preload and decode all 9 full-body sprites for the active host so lever pulls never stall
   useEffect(() => {
-    preloadSnezhokSprites(ALL_FULL_FRAME_URLS);
-  }, []);
+    preloadSnezhokSprites(allHostFrameUrls);
+    spriteCanvasRef.current?.setFrameUrl(frameUrlMap[activeFrameIdRef.current]);
+  }, [allHostFrameUrls, frameUrlMap]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -304,7 +325,7 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
   ) => {
     if (activeFrameIdRef.current !== frame) {
       activeFrameIdRef.current = frame;
-      spriteCanvasRef.current?.setFrameUrl(SNEZHOK_FULL_FRAME_URLS[frame]);
+      spriteCanvasRef.current?.setFrameUrl(frameUrlMap[frame]);
       rootRef.current?.setAttribute('data-pose', frame);
     }
     spriteCanvasRef.current?.setEnergyMode(energyMode);
@@ -584,13 +605,13 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
   return (
     <div
       ref={rootRef}
-      data-fullbody-rig="snezhok"
+      data-fullbody-rig={host}
       data-dealer-state={effectiveState}
       data-pose={activeFrameIdRef.current}
       data-dancing={showMusicNotes ? 'true' : 'false'}
       className={`relative select-none pointer-events-none aspect-[855/1281] ${className}`}
     >
-      {/* Grounded contact shadow directly beneath Snezhok's boots */}
+      {/* Grounded contact shadow directly beneath host's boots */}
       <div
         aria-hidden="true"
         className={`absolute bottom-[1.2%] left-1/2 -translate-x-1/2 h-[4.5%] rounded-full bg-black/68 blur-md transition-all duration-300 ${
@@ -605,7 +626,7 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
         }`}
       />
 
-      {/* Playful golden musical notes while Snezhok dances */}
+      {/* Playful golden musical notes while dancing */}
       {showMusicNotes && (
         <div aria-hidden="true" className="absolute inset-0 pointer-events-none z-20 overflow-visible">
           <span
@@ -638,14 +659,14 @@ export const SnezhokFullBodyPortrait = memo(function SnezhokFullBodyPortrait({
         <SnezhokLiveSpriteCanvas
           ref={spriteCanvasRef}
           activeFrameUrl={initialFrameUrlRef.current}
-          allFrameUrls={ALL_FULL_FRAME_URLS}
+          allFrameUrls={allHostFrameUrls}
           energyMode={activeStyle.energyMode}
           impulseTrigger={0}
           mirrored={mirrored}
           reducedMotion={prefersReducedMotion}
           framing="full_body"
           crossFadeMs={isConcert50s ? 180 : 0}
-          alt="Снежок в полный рост"
+          alt={host === 'ugolyok' ? 'Уголёк в полный рост' : 'Снежок в полный рост'}
         />
       </div>
     </div>

@@ -381,6 +381,70 @@ export const SNEZHOK_DICE_QUIP_AUDIO_URLS: Readonly<
   tease: [null, null, null, null],
 };
 
+export const UGOLYOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[]>> = {
+  idle: [
+    'Пять костей, дубовый лоток и жар от камина. Делай ставку, хозяин — посмотрим, чья рука сегодня вернее.',
+    'В костях не спрячешься за блефом, тут всё решает звон граней. Готов сыграть со мной, а не со Снежком?',
+    'Кости уже тёплые. Бросай — и посмотрим, покорятся ли тебе шестёрки.',
+    'Обыграешь мою комбинацию — заберёшь ×1.85. Выкинешь Каре или Покер — заплачу до ×2.4 без единого вздоха.',
+  ],
+  roll1: [
+    'Любопытный расклад. Ну же, хозяин, выбирай хладнокровно: что бережёшь, а что отправишь в огонь переброса?',
+    'Посмотри на мои кости. Спокойно. У тебя ещё есть второй бросок — не промахнись.',
+    'Неплохо легло. Вопрос только в том, хватит ли тебе смелости рискнуть ради комбинации повыше.',
+    'Выбирай кости для переброса. Я никуда не тороплюсь — люблю смотреть, как игроки думают.',
+    'Интересно… оставишь как есть или попробуешь вырвать у судьбы что-то погорячее?',
+  ],
+  rerolling: [
+    'Звенит дерево, крутятся грани… вот он, лучший миг партии.',
+    'Полетели. Шестёрки знают, чья ладонь теплее.',
+    'Слушай этот стук. Сейчас всё решится без лишних слов.',
+    'Красивый бросок. Посмотрим, на какую грань упадёт удача.',
+  ],
+  poker_win: [
+    '…Покер или Каре? Ну надо же. Признаю, хозяин, такой бросок заставил бы замолчать даже весь «Золотой Кубок».',
+    'Впечатляет. Честно — я даже проверять кости не буду, слишком красиво легло. Забирай свой огромный куш.',
+    'Хм… все грани легли как по приказу. Сегодня огонь явно на твоей стороне. Держи золото.',
+  ],
+  win: [
+    'Твоя комбинация старше. Спорить с костями бессмысленно — забирай выигрыш, хозяин.',
+    'Вытянул-таки победу на втором броске. Хороший расчёт… но реванш я запомню.',
+    'Чистая победа. Мне нравится, когда соперник умеет держать удар. Сыграем ещё?',
+    'Неплохо, очень неплохо. Забирай монеты — посмотрим, удержишь ли удачу в следующем раунде.',
+  ],
+  lose: [
+    'Мои кости старше. Тихо, чисто и без суеты — золотишко переходит ко мне.',
+    'Увы, хозяин, не те грани. Надо было довериться чутью и перебросить ещё одну.',
+    'Кости любят спокойную руку. Снежок бы уже прыгала от радости, а я просто аккуратно сложу выигрыш.',
+    'На этот раз жар оказался на моей стороне. Хочешь отыграться — стаканчик ждёт.',
+    'Слишком осторожный бросок… или слишком дерзкий. В любом случае, партия моя.',
+  ],
+  draw: [
+    'Ровно вровень, до последней точки. Редкое совпадение — возвращаю ставку, переиграем.',
+    'Ничья. Даже кости решили, что мы с тобой стоим друг друга. Бросай ещё раз.',
+    'Идеальное равновесие. Забирай монеты обратно и докажи, что следующий бросок будет твоим.',
+  ],
+  tease: [
+    'Не гадай по моему лицу — я всё равно не выдам, довольна ли своим броском.',
+    'Снежок вечно дует на кубики и шепчет им сказки. А я просто грею их в ладони — работает не хуже.',
+    'Если выбросишь пять единиц, я даже не засмеюсь. Просто очень многозначительно посмотрю.',
+    'Тряси стакан увереннее, хозяин. Кости сразу чувствуют, когда игрок боится проиграть.',
+  ],
+};
+
+export const UGOLYOK_DICE_QUIP_AUDIO_URLS: Readonly<
+  Record<DicePokerSnezhokMood, readonly (string | null)[]>
+> = {
+  idle: [null, null, null, null],
+  roll1: [null, null, null, null, null],
+  rerolling: [null, null, null, null],
+  poker_win: [null, null, null],
+  win: [null, null, null, null],
+  lose: [null, null, null, null, null],
+  draw: [null, null, null],
+  tease: [null, null, null, null],
+};
+
 export function getSnezhokDiceQuipAudioUrl(
   mood: DicePokerSnezhokMood,
   text: string | null | undefined
@@ -389,6 +453,20 @@ export function getSnezhokDiceQuipAudioUrl(
   const idx = SNEZHOK_DICE_QUIPS[mood]?.indexOf(text) ?? -1;
   if (idx < 0) return null;
   return SNEZHOK_DICE_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+}
+
+export function getCastleDiceQuipAudioUrl(
+  host: 'snezhok' | 'ugolyok',
+  mood: DicePokerSnezhokMood,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  if (host === 'ugolyok') {
+    const idx = UGOLYOK_DICE_QUIPS[mood]?.indexOf(text) ?? -1;
+    if (idx < 0) return null;
+    return UGOLYOK_DICE_QUIP_AUDIO_URLS[mood]?.[idx] ?? null;
+  }
+  return getSnezhokDiceQuipAudioUrl(mood, text);
 }
 
 export interface DiceQuipHistory {
@@ -415,12 +493,14 @@ export function mapDiceOutcomeToMood(outcome: DicePokerOutcome): DicePokerSnezho
   }
 }
 
-export function pickSnezhokDiceQuip(
+export function pickCastleDiceQuip(
+  host: 'snezhok' | 'ugolyok',
   mood: DicePokerSnezhokMood,
   currentText: string | null,
   history?: DiceQuipHistory
 ): string {
-  const pool = SNEZHOK_DICE_QUIPS[mood] ?? SNEZHOK_DICE_QUIPS.idle;
+  const source = host === 'ugolyok' ? UGOLYOK_DICE_QUIPS : SNEZHOK_DICE_QUIPS;
+  const pool = source[mood] ?? source.idle;
   const recentSet = new Set(history?.recent ?? []);
   let candidates = pool.filter((line) => line !== currentText && !recentSet.has(line));
   if (candidates.length === 0) {
@@ -437,4 +517,12 @@ export function pickSnezhokDiceQuip(
     }
   }
   return picked;
+}
+
+export function pickSnezhokDiceQuip(
+  mood: DicePokerSnezhokMood,
+  currentText: string | null,
+  history?: DiceQuipHistory
+): string {
+  return pickCastleDiceQuip('snezhok', mood, currentText, history);
 }

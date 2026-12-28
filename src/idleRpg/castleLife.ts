@@ -1,4 +1,33 @@
 export const CASTLE_MAID_NPC_ID = 'maid_snezhok';
+export const CASTLE_UGOLYOK_NPC_ID = 'maid_ugolyok';
+export type CastleGameHost = 'snezhok' | 'ugolyok';
+
+export function isCastleMaidNpcId(npcId: string | null | undefined): boolean {
+  return npcId === CASTLE_MAID_NPC_ID || npcId === CASTLE_UGOLYOK_NPC_ID;
+}
+
+const CASTLE_GAME_HOST_STORAGE_KEY = 'eldoria_castle_game_host';
+
+export function readPreferredCastleGameHost(): CastleGameHost {
+  if (typeof window === 'undefined') return 'snezhok';
+  try {
+    const raw = window.localStorage.getItem(CASTLE_GAME_HOST_STORAGE_KEY);
+    if (raw === 'ugolyok' || raw === 'snezhok') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'snezhok';
+}
+
+export function writePreferredCastleGameHost(host: CastleGameHost): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CASTLE_GAME_HOST_STORAGE_KEY, host);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export const CASTLE_BLACKJACK_TABLE_BACKDROP =
   '/src/assets/images/castle_blackjack_table_1797777724785.jpg';
 
@@ -385,6 +414,148 @@ export function pickSnezhokRoomComment(
   return source[Math.floor(Math.random() * source.length)] ?? pool[0];
 }
 
+export const UGOLYOK_ROOM_COMMENTS: Readonly<Record<CastleRoomKey, readonly string[]>> = {
+  overview: [
+    'С возвращением, хозяин. Большой зал сегодня спокойный — только Снежок успела дважды пронестись мимо со шваброй.',
+    'Люблю, как вечером отблески факелов ложатся на этот мрамор. Заходи, отдохни — или сразу пойдём за игровой стол.',
+    'Твои трофеи на месте, сквозняков нет, а колода у меня в кармане уже согрелась. Какие планы на вечер?',
+    'Замок дышит ровно, когда хозяин дома. Если устал от болтовни Снежка — просто сядь со мной на пару партий.',
+  ],
+  castle_living_room: [
+    'Вот где по-настоящему хорошо: живой камин, треск углей и зелёное сукно под рукой. Сыграем по-крупному, хозяин?',
+    'Снежок клянётся, что из камина дует из другого мира. А по-моему, там просто отличная тяга для наших ставок.',
+    'Садись ближе к огню. Карты, слоты или кости — выбирай любую игру, я уже настроилась на серьёзную партию.',
+    'В этой гостиной золото блестит особенно красиво. Давай проверим, чей азарт сегодня горячее.',
+  ],
+  castle_bedroom: [
+    'Тихо, тепло, мягкие тени на стенах… даже мне здесь хочется на минутку забыть про карты и просто послушать ночь.',
+    'Отдыхай, хозяин, пока есть время. Я прослежу, чтобы Снежок не гремела вёдрами прямо под дверью.',
+    'Просторная спальня для лорда. Только не ложись в сапогах — мне потом слушать причитания Снежка до самого утра.',
+    'Если приснится удачный расклад — запомни его. Утром проверим за карточным столом.',
+  ],
+  castle_garden_baths: [
+    'Горячая вода под звёздами — лучшее лекарство после долгого похода. Даже угли в моей душе становятся мягче.',
+    'Пар густой, воздух пахнет травами и ночным садом. Отдыхай, хозяин — я покараулю тишину у бортика.',
+    'Смывай дорожную пыль без спешки. А когда согреешься как следует — жду тебя в гостиной на партию в кости.',
+    'Снежок вечно брызгается тут как девчонка, а я просто люблю смотреть на отражение звёзд в тёплой воде.',
+  ],
+  castle_kitchen: [
+    'Пахнет корицей, жареным мясом и свежим перцем. Вот это я понимаю — правильный огонь в очаге.',
+    'Я заварила крепкий пряный чай с гвоздикой. Выпей чашку, хозяин — согревает лучше любого зелья.',
+    'Не мешай печи работать, просто бери самый горячий кусок. На кухне побеждает тот, у кого крепче хватка.',
+    'Огонь здесь послушный. Почти такой же послушный, как кости в моих ладонях.',
+  ],
+  castle_armory: [
+    'Холодная сталь и тёплый блеск латуни. Красивая коллекция, хозяин — видно, что ты не привык отступать.',
+    'Каждый клинок здесь помнит чей-то страх. Хорошо, что дома их можно оставить на стойках и просто отдохнуть.',
+    'Выбираешь оружие на следующий рейд? Смотри, чтобы вес был по руке — лишний пафос в бою мешает.',
+    'Я проверила замки на стойках. Ни одна ржавая заклёпка не испортит твои доспехи.',
+  ],
+  castle_treasury: [
+    'Золото любит тишину и полумрак. Здесь оно смотрится куда благороднее, чем в шумных тавернах.',
+    'Внушительная казна, хозяин. Но золото должно работать — например, звенеть на моём карточном столе.',
+    'Не беспокойся, я не трону ни одной монеты без ставки. Выиграть твоё золото честно куда приятнее.',
+    'Рубины в свете факела горят прямо как угли. Красивое зрелище.',
+  ],
+  castle_mushroom_cellar: [
+    'Странное место… сырое, прохладное, зато эти светящиеся шляпки напоминают ночные огоньки в пустыне.',
+    'Главное — не перепутай съедобные грибы с алхимическими. Хотя со спутниками потом будет весело.',
+    'Тихо здесь, как в забытом склепе. Зато урожай для кухни и зелий растёт исправно.',
+  ],
+  castle_alchemy_lab: [
+    'Обожаю запах серы, мяты и разогретых колб. В этой комнате чувствуется настоящий характер.',
+    'Только не подливай сюда огненный экстракт без меры — Снежок до сих пор вздрагивает при слове «пена».',
+    'Вся алхимия похожа на азартную игру: один верный шаг — и получается золото, один лишний — и дым до потолка.',
+  ],
+  castle_training_hall: [
+    'Сразу видно, где тратится лишний жар. Отличное место, чтобы выпустить пар перед важной ставкой.',
+    'Твёрдая стойка, хозяин. Если бы ты с таким же спокойствием держал карты, мне пришлось бы попотеть.',
+    'Потренируйся вдоволь — я потом проверю, не дрогнет ли твоя рука над стаканчиком для костей.',
+  ],
+  castle_forge: [
+    'Вот здесь я чувствую себя как дома! Настоящий жар, алые угли и звон живого металла.',
+    'Хороший горн не терпит суеты. Раздуваешь огонь ровно — получаешь клинок на века.',
+    'Снежок жалуется, что тут слишком жарко. А по-моему, идеальная температура для разговора по душам.',
+  ],
+  castle_library: [
+    'Шелест старого пергамента и запах кожи… тихая роскошь. Редко кто умеет ценить такую тишину.',
+    'Если найдёшь трактат о теории вероятностей — дай почитать. Хотя интуиция всё равно надёжнее формул.',
+    'Столько мудрости на полках, а самые важные решения всё равно принимаются за один миг.',
+  ],
+  castle_map_room: [
+    'Весь континент на одном столе. Приятно видеть, как далеко простирается твоё имя, хозяин.',
+    'Красивые маршруты. Куда бы ты ни пошёл завтра, сегодня вечером замок твой — и наш.',
+    'Флажки стоят аккуратно. Надеюсь, ты и в походах так же хорошо просчитываешь риски, как в блэкджеке.',
+  ],
+  castle_observatory: [
+    'Звёзды над башней холодные, но от этого ночь кажется ещё глубже. Красивый вид, правда?',
+    'Говорят, по звёздам можно предсказать удачу. Я предпочитаю проверять её звоном монет.',
+    'Высоко, тихо и видно пол-Элдории. Иногда полезно подняться сюда и просто перевести дух.',
+  ],
+  castle_command_room: [
+    'Фигурки на карте, строгий расчёт, холодная голова… неплохая разминка перед серьёзной игрой.',
+    'Здесь рождаются победы, о которых потом поют барды. Главное — не забывай отдыхать между кампаниями.',
+    'Хороший командир знает, когда наступать, а когда вовремя сказать «хватит». Прямо как за карточным столом.',
+  ],
+};
+
+export const UGOLYOK_ROOM_COMMENT_AUDIO_URLS: Readonly<
+  Record<CastleRoomKey, readonly (string | null)[]>
+> = {
+  overview: [null, null, null, null],
+  castle_living_room: [null, null, null, null],
+  castle_bedroom: [null, null, null, null],
+  castle_garden_baths: [null, null, null, null],
+  castle_kitchen: [null, null, null, null],
+  castle_armory: [null, null, null, null],
+  castle_treasury: [null, null, null, null],
+  castle_mushroom_cellar: [null, null, null],
+  castle_alchemy_lab: [null, null, null],
+  castle_training_hall: [null, null, null],
+  castle_forge: [null, null, null],
+  castle_library: [null, null, null],
+  castle_map_room: [null, null, null],
+  castle_observatory: [null, null, null],
+  castle_command_room: [null, null, null],
+};
+
+export function getUgolyokRoomCommentAudioUrl(
+  roomKey: CastleRoomKey,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  const idx = UGOLYOK_ROOM_COMMENTS[roomKey].indexOf(text);
+  if (idx < 0) return null;
+  return UGOLYOK_ROOM_COMMENT_AUDIO_URLS[roomKey][idx] ?? null;
+}
+
+export function getUgolyokRoomCommentKey(roomKey: CastleRoomKey, text: string): string {
+  return `ugolyok::${roomKey}::${text}`;
+}
+
+export function pickUgolyokRoomComment(
+  roomKey: CastleRoomKey,
+  previousText?: string | null,
+  preferSignature = false,
+  playedKeys?: ReadonlySet<string>
+): string {
+  const pool = UGOLYOK_ROOM_COMMENTS[roomKey];
+  const unplayed = playedKeys
+    ? pool.filter((line) => !playedKeys.has(getUgolyokRoomCommentKey(roomKey, line)))
+    : pool;
+  if (
+    preferSignature &&
+    pool.length > 0 &&
+    (!playedKeys || !playedKeys.has(getUgolyokRoomCommentKey(roomKey, pool[0])))
+  ) {
+    return pool[0];
+  }
+  const sourceBase = unplayed.length > 0 ? unplayed : pool;
+  const candidates = sourceBase.filter((line) => line !== previousText);
+  const source = candidates.length > 0 ? candidates : sourceBase;
+  return source[Math.floor(Math.random() * source.length)] ?? pool[0];
+}
+
 const GENERAL_COMPANION_CASTLE_STATUSES: readonly string[] = [
   'Точит клинок об золотой подсвечник',
   'Тайком пересчитывает золотые хозяина',
@@ -733,6 +904,87 @@ export const SNEZHOK_BLACKJACK_QUIP_AUDIO_URLS: Readonly<
   ],
 };
 
+export const UGOLYOK_BLACKJACK_QUIPS: Readonly<Record<BlackjackSnezhokMood, readonly string[]>> = {
+  idle: [
+    'Свечи горят ровно, колода тёплая. Садись, хозяин — покажу, как играют без лишней суеты.',
+    'Решил сменить Снежка на меня? Смелый выбор. Делай ставку — и посмотрим, выдержишь ли мой взгляд.',
+    'Двадцать одно — игра для тех, у кого крепкие нервы. Клади золото на зелёное сукно.',
+    'Я не болтаю без умолку, как Снежок, но карты раздаю с огоньком. Начинаем?',
+    'Не мельчи со ставкой, лорд. Угли любят жар, а не робкие искры.',
+  ],
+  deal: [
+    'Карты на столе. Смотри спокойно и решай: тянешь ещё или остановишься?',
+    'Любопытный расклад. Мой ход впереди, так что подумай дважды.',
+    'Вот твоя пара. Запах риска уже повис над столом — мне это нравится.',
+    'Раздано чисто. Ну же, хозяин, покажи свой характер.',
+    'Открытая карта у меня неслучайная. Рискнёшь добрать или сыграешь осторожно?',
+  ],
+  hit: [
+    'Ещё одна. Смелость украшает игрока… пока не превращается в перебор.',
+    'Держи карту. В твоих глазах уже вспыхнул азарт.',
+    'Добираешь? Уважаю. Посмотрим, благосклонна ли к тебе колода.',
+    'Лови. Тонкая грань между триумфом и пеплом — именно там и начинается настоящая игра.',
+  ],
+  double: [
+    'Удвоение? Ого… вот теперь за этим столом стало по-настоящему жарко.',
+    'Одна карта на двойной кон. Люблю, когда хозяин не прячет характер.',
+    'Красивый жест. Всё или ничего — давай посмотрим, что выйдет из рукава судьбы.',
+  ],
+  stand: [
+    'Хватит? Разумная выдержка. Теперь моя очередь вскрыть карты.',
+    'Остановился вовремя — или слишком рано? Сейчас узнаем.',
+    'Хорошо, фиксирую твой счёт. Смотри внимательно, я открываю свою карту.',
+  ],
+  blackjack: [
+    '…Двадцать одно с раздачи. Признаю, хозяин, это было безупречно. Забирай три к двум.',
+    'Чистый блэкджек. Даже я на секунду потеряла дар речи. Красивый удар, лорд.',
+    'Туз и десятка прямо в сердце. Забирай золото — в следующей раздаче я отвечу.',
+  ],
+  win: [
+    'Твоя взяла. Чистая победа без лишних слов — забирай выигрыш, хозяин.',
+    'Хорошо разыграно. Приятно проигрывать тому, кто действительно умеет думать за столом.',
+    'Удача сегодня на твоей стороне. Забирай монеты, но реванш за мной.',
+    'Красивая партия. Ты меня переиграл — пока что.',
+  ],
+  dealer_bust: [
+    'Перебор… хм, огонь на этот раз обжёг меня саму. Забирай ставку, везунчик.',
+    'Слишком тяжёлая карта пришла. Твоя выдержка окупилась, хозяин — золото твоё.',
+    'Ну надо же, перебрала. Редкое зрелище, запоминай — повторять не планирую.',
+  ],
+  bust: [
+    'Перебор. Огонь оказался слишком горячим, хозяин — ставка переходит ко мне.',
+    'Одна лишняя карта превратила надежду в пепел. Ничего, попробуй ещё раз.',
+    'Жадность сгубила красивую руку. Я аккуратно заберу твои монеты.',
+  ],
+  lose: [
+    'Мои карты старше. Спокойно, чисто и без шума — золото остаётся за столом.',
+    'На этот раз удача выбрала меня. Хочешь отыграться — я никуда не ухожу.',
+    'Чуть-чуть не хватило, хозяин. Снежок бы уже расхохоталась, а я просто раздам новую пару.',
+    'Красивая попытка, но банк сегодня мой. Ставь ещё.',
+  ],
+  push: [
+    'Ничья. Ровно вровень — достойный соперник. Забирай свою ставку обратно.',
+    'Мы идём ноздря в ноздрю, хозяин. Деньги возвращаются, переиграем по-честному.',
+    'Равный счёт. Колода не смогла выбрать между нами — значит, нужна ещё одна раздача.',
+  ],
+};
+
+export const UGOLYOK_BLACKJACK_QUIP_AUDIO_URLS: Readonly<
+  Record<BlackjackSnezhokMood, readonly (string | null)[]>
+> = {
+  idle: [null, null, null, null, null],
+  deal: [null, null, null, null, null],
+  hit: [null, null, null, null],
+  double: [null, null, null],
+  stand: [null, null, null],
+  blackjack: [null, null, null],
+  win: [null, null, null, null],
+  dealer_bust: [null, null, null],
+  bust: [null, null, null],
+  lose: [null, null, null, null],
+  push: [null, null, null],
+};
+
 export function getSnezhokBlackjackQuipAudioUrl(
   mood: BlackjackSnezhokMood,
   text: string | null | undefined
@@ -741,6 +993,20 @@ export function getSnezhokBlackjackQuipAudioUrl(
   const idx = SNEZHOK_BLACKJACK_QUIPS[mood].indexOf(text);
   if (idx < 0) return null;
   return SNEZHOK_BLACKJACK_QUIP_AUDIO_URLS[mood][idx] ?? null;
+}
+
+export function getCastleBlackjackQuipAudioUrl(
+  host: CastleGameHost,
+  mood: BlackjackSnezhokMood,
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  if (host === 'ugolyok') {
+    const idx = UGOLYOK_BLACKJACK_QUIPS[mood].indexOf(text);
+    if (idx < 0) return null;
+    return UGOLYOK_BLACKJACK_QUIP_AUDIO_URLS[mood][idx] ?? null;
+  }
+  return getSnezhokBlackjackQuipAudioUrl(mood, text);
 }
 
 export interface BlackjackQuipHistory {
@@ -759,12 +1025,14 @@ export function createBlackjackQuipHistory(): BlackjackQuipHistory {
   };
 }
 
-export function pickSnezhokBlackjackQuip(
+export function pickCastleBlackjackQuip(
+  host: CastleGameHost,
   mood: BlackjackSnezhokMood,
   previous?: string | null,
   history?: BlackjackQuipHistory
 ): string {
-  const pool = SNEZHOK_BLACKJACK_QUIPS[mood];
+  const sourceMap = host === 'ugolyok' ? UGOLYOK_BLACKJACK_QUIPS : SNEZHOK_BLACKJACK_QUIPS;
+  const pool = sourceMap[mood];
   if (pool.length === 0) return '';
 
   let chosen = pool[0];
@@ -772,7 +1040,7 @@ export function pickSnezhokBlackjackQuip(
   if (history) {
     const moodTurn = history.moodTurnCount.get(mood) ?? 0;
     const weights = pool.map((text) => {
-      const key = `${mood}::${text}`;
+      const key = `${host}::${mood}::${text}`;
       const lastMoodTurn = history.lastMoodTurnByKey.get(key);
       if (lastMoodTurn === undefined) {
         // Strongly prioritize phrases that have never been heard yet
@@ -814,7 +1082,7 @@ export function pickSnezhokBlackjackQuip(
 
     const nextGlobalTurn = history.globalTurn + 1;
     const nextMoodTurn = moodTurn + 1;
-    const chosenKey = `${mood}::${chosen}`;
+    const chosenKey = `${host}::${mood}::${chosen}`;
     history.globalTurn = nextGlobalTurn;
     history.moodTurnCount.set(mood, nextMoodTurn);
     history.lastMoodTurnByKey.set(chosenKey, nextMoodTurn);
@@ -825,4 +1093,12 @@ export function pickSnezhokBlackjackQuip(
   const filtered = pool.filter((q) => q !== previous);
   const src = filtered.length > 0 ? filtered : pool;
   return src[Math.floor(Math.random() * src.length)] ?? pool[0];
+}
+
+export function pickSnezhokBlackjackQuip(
+  mood: BlackjackSnezhokMood,
+  previous?: string | null,
+  history?: BlackjackQuipHistory
+): string {
+  return pickCastleBlackjackQuip('snezhok', mood, previous, history);
 }

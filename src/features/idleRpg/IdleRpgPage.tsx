@@ -150,6 +150,7 @@ import {
 import {
   CASTLE_MAID_NPC_ID,
   CASTLE_ROOM_LABELS,
+  CASTLE_UGOLYOK_NPC_ID,
   getSnezhokRoomCommentAudioUrl,
   getSnezhokRoomCommentKey,
   hasUnplayedSnezhokRoomComment,
@@ -158,6 +159,10 @@ import {
   pickInitialCastleCompanionRooms,
   pickNextCastleCompanionRoom,
   pickSnezhokRoomComment,
+  pickUgolyokRoomComment,
+  readPreferredCastleGameHost,
+  writePreferredCastleGameHost,
+  type CastleGameHost,
   type CastleRoomKey,
 } from '../../idleRpg/castleLife';
 import {
@@ -545,6 +550,13 @@ export function IdleRpgPage() {
   const [panoramaLocked, setPanoramaLocked] = useState<boolean>(false);
   const [activeAmbientNpc, setActiveAmbientNpc] = useState<LocationAmbientNpc | null>(null);
   const [castleGameView, setCastleGameView] = useState<null | 'hub' | CastleSnezhokGameId>(null);
+  const [castleGameHost, setCastleGameHost] = useState<CastleGameHost>(() =>
+    readPreferredCastleGameHost()
+  );
+  const handleChangeCastleGameHost = useCallback((next: CastleGameHost) => {
+    setCastleGameHost(next);
+    writePreferredCastleGameHost(next);
+  }, []);
   const isCastleGameOpen = castleGameView !== null;
   const [keyholeMinigameOpen, setKeyholeMinigameOpen] = useState<boolean>(false);
   const [observatoryFlybyOpen, setObservatoryFlybyOpen] = useState<boolean>(false);
@@ -554,6 +566,9 @@ export function IdleRpgPage() {
   const [castleModalTab, setCastleModalTab] = useState<CastleManagementTab | null>(null);
   const [snezhokRoomComment, setSnezhokRoomComment] = useState<string>('');
   const [snezhokDialogueMode, setSnezhokDialogueMode] = useState<'greeting' | 'comment'>('greeting');
+  const [ugolyokRoomComment, setUgolyokRoomComment] = useState<string>('');
+  const [ugolyokDialogueMode, setUgolyokDialogueMode] = useState<'greeting' | 'comment'>('greeting');
+  const [castleDockMaid, setCastleDockMaid] = useState<CastleGameHost>('snezhok');
   const [castleCompanionRooms, setCastleCompanionRooms] = useState<Record<string, CastleRoomKey>>(
     {}
   );
@@ -3148,11 +3163,17 @@ export function IdleRpgPage() {
       list = locationNpcs.filter((n) => !companionNpcIdSet.has(n.id));
     }
 
-    // Snezhok serves exclusively inside the player's castle and follows the hero into every room
+    // Snezhok & Ugolyok serve exclusively inside the player's castle and walk through every room
     if (isInPlayerCastle && !companionNpcIdSet.has(CASTLE_MAID_NPC_ID)) {
       const snezhok = world.npcMap[CASTLE_MAID_NPC_ID];
       if (snezhok && !list.some((n) => n.id === CASTLE_MAID_NPC_ID)) {
         list = [...list, snezhok];
+      }
+    }
+    if (isInPlayerCastle && !companionNpcIdSet.has(CASTLE_UGOLYOK_NPC_ID)) {
+      const ugolyok = world.npcMap[CASTLE_UGOLYOK_NPC_ID];
+      if (ugolyok && !list.some((n) => n.id === CASTLE_UGOLYOK_NPC_ID)) {
+        list = [...list, ugolyok];
       }
     }
 
@@ -3327,6 +3348,13 @@ export function IdleRpgPage() {
         prev,
         castleRoomKey === 'castle_living_room',
         playedSnezhokRoomLinesRef.current ?? undefined
+      )
+    );
+    setUgolyokRoomComment((prev) =>
+      pickUgolyokRoomComment(
+        castleRoomKey,
+        prev,
+        castleRoomKey === 'castle_living_room'
       )
     );
   }, [isInPlayerCastle, castleRoomKey]);
@@ -3599,6 +3627,12 @@ export function IdleRpgPage() {
     }
   }, [castleRoomKey, snezhokRoomComment, isCastleAmbientVoiceAllowed, markSnezhokRoomLinePlayed]);
 
+  const handleCycleUgolyokComment = useCallback(() => {
+    const nextComment = pickUgolyokRoomComment(castleRoomKey, ugolyokRoomComment, false);
+    setUgolyokDialogueMode('comment');
+    setUgolyokRoomComment(nextComment);
+  }, [castleRoomKey, ugolyokRoomComment]);
+
   const handleStartSnezhokDialogue = useCallback(
     (npc: (typeof world.npcs)[number]) => {
       if (ambientSnezhokRotateTimerRef.current !== null) {
@@ -3607,6 +3641,7 @@ export function IdleRpgPage() {
       }
       ambientSnezhokAudioUrlRef.current = null;
       stopDialogueAudio();
+      setCastleDockMaid('snezhok');
       setSnezhokDialogueMode('greeting');
       setSelectedNpcId(npc.id);
       setActiveAmbientNpc(null);
@@ -3633,18 +3668,55 @@ export function IdleRpgPage() {
     [beginNpcTransitPause, commitActiveTransitPause, talkMutation]
   );
 
-  const handleOpenCastleGamesHub = useCallback(() => {
-    if (!isInPlayerCastle || state?.hero.is_sleeping) return;
-    ambientSnezhokAudioUrlRef.current = null;
-    stopDialogueAudio();
-    setStageCompletion(null);
-    setStageQuestId(null);
-    setStageDialogueNpcId(null);
-    setActiveAmbientNpc(null);
-    setSelectedTavernPatron(null);
-    setCastleModalTab(null);
-    setCastleGameView('hub');
-  }, [isInPlayerCastle, state?.hero.is_sleeping]);
+  const handleStartUgolyokDialogue = useCallback(
+    (npc: (typeof world.npcs)[number]) => {
+      if (ambientSnezhokRotateTimerRef.current !== null) {
+        window.clearTimeout(ambientSnezhokRotateTimerRef.current);
+        ambientSnezhokRotateTimerRef.current = null;
+      }
+      ambientSnezhokAudioUrlRef.current = null;
+      stopDialogueAudio();
+      setCastleDockMaid('ugolyok');
+      setUgolyokDialogueMode('greeting');
+      setSelectedNpcId(npc.id);
+      setActiveAmbientNpc(null);
+      setSelectedTavernPatron(null);
+      setStageCompletion(null);
+      beginNpcTransitPause(npc.id);
+      talkMutation.mutate(
+        { npcId: npc.id, isAmbient: false },
+        {
+          onSuccess: () => {
+            setStageDialogueNpcId(npc.id);
+            setStageQuestId(null);
+          },
+          onError: () => {
+            commitActiveTransitPause();
+          },
+        }
+      );
+    },
+    [beginNpcTransitPause, commitActiveTransitPause, talkMutation]
+  );
+
+  const handleOpenCastleGamesHub = useCallback(
+    (preferredHost?: CastleGameHost) => {
+      if (!isInPlayerCastle || state?.hero.is_sleeping) return;
+      if (preferredHost) {
+        handleChangeCastleGameHost(preferredHost);
+      }
+      ambientSnezhokAudioUrlRef.current = null;
+      stopDialogueAudio();
+      setStageCompletion(null);
+      setStageQuestId(null);
+      setStageDialogueNpcId(null);
+      setActiveAmbientNpc(null);
+      setSelectedTavernPatron(null);
+      setCastleModalTab(null);
+      setCastleGameView('hub');
+    },
+    [handleChangeCastleGameHost, isInPlayerCastle, state?.hero.is_sleeping]
+  );
 
   const handleOpenCastleManagement = useCallback(
     (tab: CastleManagementTab) => {
@@ -4718,11 +4790,17 @@ export function IdleRpgPage() {
           if (npcId === CASTLE_MAID_NPC_ID && isInPlayerCastle) {
             ambientSnezhokAudioUrlRef.current = null;
             stopDialogueAudio();
+            setCastleDockMaid('snezhok');
             setSnezhokDialogueMode('greeting');
             const dialogueAudio = targetNpc?.greetingAudioUrl?.trim();
             if (dialogueAudio) {
               playCustomAudioTrack(dialogueAudio);
             }
+          } else if (npcId === CASTLE_UGOLYOK_NPC_ID && isInPlayerCastle) {
+            ambientSnezhokAudioUrlRef.current = null;
+            stopDialogueAudio();
+            setCastleDockMaid('ugolyok');
+            setUgolyokDialogueMode('greeting');
           } else {
             playNpcGreetingVoice(npcId, targetNpc?.greetingAudioUrl);
           }
@@ -5478,6 +5556,8 @@ export function IdleRpgPage() {
           <CastleGamesHubOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
+            gameHost={castleGameHost}
+            onChangeGameHost={handleChangeCastleGameHost}
             onSelectGame={(gameId) => setCastleGameView(gameId)}
             onExit={() => setCastleGameView(null)}
           />
@@ -5485,6 +5565,8 @@ export function IdleRpgPage() {
           <CastleBlackjackOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
+            gameHost={castleGameHost}
+            onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
             onExit={() => setCastleGameView(null)}
@@ -5493,6 +5575,8 @@ export function IdleRpgPage() {
           <CastleRunicSlotsOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
+            gameHost={castleGameHost}
+            onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
             onExit={() => setCastleGameView(null)}
@@ -5501,6 +5585,8 @@ export function IdleRpgPage() {
           <CastleDicePokerOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
+            gameHost={castleGameHost}
+            onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
             onExit={() => setCastleGameView(null)}
@@ -5951,7 +6037,7 @@ export function IdleRpgPage() {
             />
           )}
 
-          {/* Snezhok Maid Icon & Live Phrases Dock inside the Enlarged Bottom Frame of the Player Castle */}
+          {/* Castle Maids (Snezhok & Ugolyok) Icon & Live Phrases Dock inside the Enlarged Bottom Frame of the Player Castle */}
           {isInPlayerCastle &&
             !isCastleGameOpen &&
             !skirmishConfig &&
@@ -5960,7 +6046,20 @@ export function IdleRpgPage() {
             stageBackdropLayout.bottomFramePx > 0 &&
             (() => {
               const snezhokNpc = world.npcMap[CASTLE_MAID_NPC_ID];
-              if (!snezhokNpc) return null;
+              const ugolyokNpc = world.npcMap[CASTLE_UGOLYOK_NPC_ID];
+              const showUgolyok = castleDockMaid === 'ugolyok' && Boolean(ugolyokNpc);
+              const activeMaidNpc = showUgolyok ? ugolyokNpc : snezhokNpc;
+              if (!activeMaidNpc) return null;
+              const activeComment = showUgolyok
+                ? ugolyokRoomComment || activeMaidNpc.greeting
+                : snezhokRoomComment || activeMaidNpc.greeting;
+              const openActiveMaid = () => {
+                if (showUgolyok) {
+                  handleStartUgolyokDialogue(activeMaidNpc);
+                } else {
+                  handleStartSnezhokDialogue(activeMaidNpc);
+                }
+              };
               return (
                 <div
                   style={{ height: `${stageBackdropLayout.bottomFramePx}px` }}
@@ -5969,51 +6068,100 @@ export function IdleRpgPage() {
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => handleStartSnezhokDialogue(snezhokNpc)}
-                    title="Поговорить со Снежком"
-                    className="group relative shrink-0 w-14 h-14 sm:w-[74px] sm:h-[74px] rounded-xl border border-[#D4A853]/75 bg-[#1B1410]/95 shadow-[0_6px_18px_rgba(0,0,0,0.85)] overflow-hidden cursor-pointer hover:border-[#FEF08A] transition-colors disabled:opacity-60"
+                    onClick={openActiveMaid}
+                    title={showUgolyok ? 'Поговорить с Угольком' : 'Поговорить со Снежком'}
+                    className={`group relative shrink-0 w-14 h-14 sm:w-[74px] sm:h-[74px] rounded-xl bg-[#1B1410]/95 shadow-[0_6px_18px_rgba(0,0,0,0.85)] overflow-hidden cursor-pointer transition-colors disabled:opacity-60 border ${
+                      showUgolyok
+                        ? 'border-[#FB7185]/75 hover:border-[#FDA4AF]'
+                        : 'border-[#D4A853]/75 hover:border-[#FEF08A]'
+                    }`}
                   >
                     <PixelNpcSprite
-                      spriteKey="maid_snezhok"
-                      name={snezhokNpc.name}
+                      spriteKey={activeMaidNpc.spriteKey}
+                      name={activeMaidNpc.name}
                       className="w-full h-full object-contain scale-[1.08] group-hover:scale-[1.15] transition-transform"
                     />
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleStartSnezhokDialogue(snezhokNpc)}
-                    className="flex-1 min-w-0 text-left flex flex-col justify-center gap-0.5 cursor-pointer disabled:opacity-60 group"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs sm:text-sm font-bold text-[#FDE68A] group-hover:text-white transition-colors">
-                        {snezhokNpc.name}
-                      </span>
+                  <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {ugolyokNpc && snezhokNpc ? (
+                        <div className="inline-flex items-center rounded-md border border-white/15 bg-black/45 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setCastleDockMaid('snezhok')}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
+                              !showUgolyok
+                                ? 'bg-[#D4A853]/25 text-[#FDE68A]'
+                                : 'text-[#B8AF9E] hover:text-[#FAF3E3]'
+                            }`}
+                          >
+                            Снежок
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCastleDockMaid('ugolyok')}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
+                              showUgolyok
+                                ? 'bg-[#9F1239]/50 text-[#FFE4E6]'
+                                : 'text-[#B8AF9E] hover:text-[#FAF3E3]'
+                            }`}
+                          >
+                            Уголёк
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs sm:text-sm font-bold text-[#FDE68A]">
+                          {activeMaidNpc.name}
+                        </span>
+                      )}
                       <span className="text-[10px] sm:text-[11px] font-medium text-[#C8B99B]/85">
                         {CASTLE_ROOM_LABELS[castleRoomKey]}
                       </span>
                     </div>
-                    <p className="text-xs sm:text-[13px] leading-snug text-[#FAF3E3] line-clamp-3">
-                      «{snezhokRoomComment || snezhokNpc.greeting}»
-                    </p>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={openActiveMaid}
+                      className="text-left cursor-pointer disabled:opacity-60 group"
+                    >
+                      <p className="text-xs sm:text-[13px] leading-snug text-[#FAF3E3] group-hover:text-white line-clamp-2 sm:line-clamp-3 transition-colors">
+                        «{activeComment}»
+                      </p>
+                    </button>
+                  </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={handleCycleSnezhokComment}
-                      title="Следующая фраза Снежка"
-                      aria-label="Следующая фраза Снежка"
-                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#D4A853]/45 bg-[#1D1610]/90 hover:bg-[#2C2014] hover:border-[#FBBF24] text-[#FDE68A] transition-colors cursor-pointer"
+                      onClick={showUgolyok ? handleCycleUgolyokComment : handleCycleSnezhokComment}
+                      title={
+                        showUgolyok ? 'Следующая фраза Уголька' : 'Следующая фраза Снежка'
+                      }
+                      aria-label={
+                        showUgolyok ? 'Следующая фраза Уголька' : 'Следующая фраза Снежка'
+                      }
+                      className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                        showUgolyok
+                          ? 'border-[#FB7185]/45 bg-[#2A111A]/90 hover:bg-[#3F1826] hover:border-[#FDA4AF] text-[#FFE4E6]'
+                          : 'border-[#D4A853]/45 bg-[#1D1610]/90 hover:bg-[#2C2014] hover:border-[#FBBF24] text-[#FDE68A]'
+                      }`}
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
+                      {showUgolyok ? (
+                        <MessageSquare className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => handleStartSnezhokDialogue(snezhokNpc)}
-                      className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/60 bg-[#D4A853]/16 hover:bg-[#D4A853]/28 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                      onClick={openActiveMaid}
+                      className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                        showUgolyok
+                          ? 'border-[#FB7185]/60 bg-[#9F1239]/25 hover:bg-[#9F1239]/40 text-[#FFE4E6]'
+                          : 'border-[#D4A853]/60 bg-[#D4A853]/16 hover:bg-[#D4A853]/28 text-[#FDE68A]'
+                      }`}
                     >
                       <span>Поговорить</span>
                     </button>
@@ -6414,6 +6562,10 @@ export function IdleRpgPage() {
                   : null
               }
               onCycleSnezhokComment={isInPlayerCastle ? handleCycleSnezhokComment : undefined}
+              ugolyokRoomGreeting={
+                isInPlayerCastle && ugolyokDialogueMode === 'comment' ? ugolyokRoomComment : null
+              }
+              onCycleUgolyokComment={isInPlayerCastle ? handleCycleUgolyokComment : undefined}
               onOpenCastleBlackjack={isInPlayerCastle ? handleOpenCastleGamesHub : undefined}
               onOpenCastleConstruction={
                 isInPlayerCastle ? handleOpenCastleConstruction : undefined
@@ -6971,11 +7123,13 @@ export function IdleRpgPage() {
                     top: '68%',
                     transform: 'translate(-50%, -50%)',
                   }}
-                  title="Открыть меню азартных игр на золото со Снежком"
+                  title="Открыть меню азартных игр на золото со Снежком и Угольком"
                   className="pointer-events-auto absolute z-[1200] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#FBBF24]/75 bg-[#19130B]/92 hover:bg-[#2A1F0F]/96 hover:border-[#FEF08A] text-[11px] font-semibold text-[#FDE68A] shadow-[0_6px_18px_rgba(0,0,0,0.85)] transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Dice5 className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
-                  <span>Игры со Снежком</span>
+                  <span>
+                    {castleGameHost === 'ugolyok' ? 'Игры с Угольком' : 'Игры со Снежком'}
+                  </span>
                 </button>
               )}
 
@@ -7268,6 +7422,10 @@ export function IdleRpgPage() {
                 }
                 if (npc.id === CASTLE_MAID_NPC_ID && isInPlayerCastle) {
                   handleStartSnezhokDialogue(npc);
+                  return;
+                }
+                if (npc.id === CASTLE_UGOLYOK_NPC_ID && isInPlayerCastle) {
+                  handleStartUgolyokDialogue(npc);
                   return;
                 }
                 setSelectedNpcId(npc.id);

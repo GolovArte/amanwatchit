@@ -19,7 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { isNpcRecruitable } from '../../idleRpg/stageSpec';
-import { CASTLE_MAID_NPC_ID } from '../../idleRpg/castleLife';
+import {
+  CASTLE_MAID_NPC_ID,
+  CASTLE_UGOLYOK_NPC_ID,
+  isCastleMaidNpcId,
+  type CastleGameHost,
+} from '../../idleRpg/castleLife';
 import {
   isCustomAudioTrackPlaying,
   playAmanGreetingVoiceSfx,
@@ -122,7 +127,9 @@ export interface EldoriaDialogueOverlayProps {
   snezhokRoomGreeting?: string | null;
   snezhokRoomGreetingAudioUrl?: string | null;
   onCycleSnezhokComment?: () => void;
-  onOpenCastleBlackjack?: () => void;
+  ugolyokRoomGreeting?: string | null;
+  onCycleUgolyokComment?: () => void;
+  onOpenCastleBlackjack?: (preferredHost?: CastleGameHost) => void;
   onOpenCastleConstruction?: () => void;
   onOpenCastleInventory?: () => void;
   castleActiveBuildSummary?: React.ReactNode;
@@ -540,6 +547,8 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   snezhokRoomGreeting,
   snezhokRoomGreetingAudioUrl,
   onCycleSnezhokComment,
+  ugolyokRoomGreeting,
+  onCycleUgolyokComment,
   onOpenCastleBlackjack,
   onOpenCastleConstruction,
   onOpenCastleInventory,
@@ -1132,16 +1141,21 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   } else if (isModeC && stageDialogueNpc) {
     const isAman = stageDialogueNpc.id === 'aman';
     const isSnezhok = stageDialogueNpc.id === CASTLE_MAID_NPC_ID;
+    const isUgolyok = stageDialogueNpc.id === CASTLE_UGOLYOK_NPC_ID;
     const greetingText = isAman
       ? AMAN_PRIMARY_GREETING
       : isSnezhok && snezhokRoomGreeting
         ? snezhokRoomGreeting
-        : stageDialogueNpc.greeting;
+        : isUgolyok && ugolyokRoomGreeting
+          ? ugolyokRoomGreeting
+          : stageDialogueNpc.greeting;
     const greetingAudioUrl = isAman
       ? stageDialogueNpc.greetingAudioUrl?.trim() || AMAN_FALLBACK_AUDIO_URL
       : isSnezhok
         ? snezhokRoomGreetingAudioUrl?.trim() || stageDialogueNpc.greetingAudioUrl?.trim() || null
-        : stageDialogueNpc.greetingAudioUrl?.trim() || null;
+        : isUgolyok
+          ? null
+          : stageDialogueNpc.greetingAudioUrl?.trim() || null;
     const isGreetingPlaying = Boolean(greetingAudioUrl && activeAudioUrl === greetingAudioUrl);
 
     speechBubble = {
@@ -2037,8 +2051,13 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
         </div>
       ) : null;
 
-      const isSnezhokInCastle =
-        stageDialogueNpc.id === CASTLE_MAID_NPC_ID && currentLocation.id === 'player_castle';
+      const isCastleMaidInCastle =
+        isCastleMaidNpcId(stageDialogueNpc.id) && currentLocation.id === 'player_castle';
+      const isUgolyokInCastle =
+        stageDialogueNpc.id === CASTLE_UGOLYOK_NPC_ID && currentLocation.id === 'player_castle';
+      const activeMaidCycleHandler = isUgolyokInCastle
+        ? onCycleUgolyokComment
+        : onCycleSnezhokComment;
 
       const sideActionsPanel = (
         <div
@@ -2046,7 +2065,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
             hasVisibleQuests ? 'sm:flex-col sm:items-stretch' : ''
           }`}
         >
-          {isSnezhokInCastle && onOpenCastleConstruction && (
+          {isCastleMaidInCastle && onOpenCastleConstruction && (
             <button
               type="button"
               disabled={isBusy}
@@ -2064,7 +2083,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
             </button>
           )}
 
-          {isSnezhokInCastle && onOpenCastleInventory && (
+          {isCastleMaidInCastle && onOpenCastleInventory && (
             <button
               type="button"
               disabled={isBusy}
@@ -2076,23 +2095,27 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
             </button>
           )}
 
-          {isSnezhokInCastle && onOpenCastleBlackjack && !hero.is_sleeping && (
+          {isCastleMaidInCastle && onOpenCastleBlackjack && !hero.is_sleeping && (
             <button
               type="button"
               disabled={isBusy}
-              onClick={onOpenCastleBlackjack}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#FBBF24]/55 bg-[#2B2010] hover:bg-[#3B2B14] disabled:opacity-45 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer whitespace-nowrap"
+              onClick={() => onOpenCastleBlackjack(isUgolyokInCastle ? 'ugolyok' : 'snezhok')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg disabled:opacity-45 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                isUgolyokInCastle
+                  ? 'border border-[#FB7185]/60 bg-[#32131D] hover:bg-[#461A28] text-[#FFE4E6]'
+                  : 'border border-[#FBBF24]/55 bg-[#2B2010] hover:bg-[#3B2B14] text-[#FDE68A]'
+              }`}
             >
               <Dice5 className="w-3.5 h-3.5 shrink-0" />
-              <span>Игры со Снежком</span>
+              <span>{isUgolyokInCastle ? 'Игры с Угольком' : 'Игры со Снежком'}</span>
             </button>
           )}
 
-          {isSnezhokInCastle && onCycleSnezhokComment && (
+          {isCastleMaidInCastle && activeMaidCycleHandler && (
             <button
               type="button"
               disabled={isBusy}
-              onClick={onCycleSnezhokComment}
+              onClick={activeMaidCycleHandler}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#221A0E] hover:bg-[#2F2312] disabled:opacity-45 text-xs font-medium text-[#F5E0A8] transition-colors cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
