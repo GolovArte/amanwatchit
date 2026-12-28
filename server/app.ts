@@ -155,12 +155,15 @@ import {
   updateWatchedReviewRewardSettings,
 } from './services/watchedRewardService.ts';
 import {
+  claimYearRecapReward,
   createYearRecapYear,
   deleteYearRecapEntry,
   getYearRecapCoverImageById,
   getYearRecapOverview,
+  recordYearRecapViews,
   saveYearRecapCoverImage,
   searchClubTitlesForYearRecap,
+  setYearRecapCategoryPartial,
   setYearRecapRevealed,
   swapYearRecapRanks,
   upsertYearRecapEntry,
@@ -3550,6 +3553,66 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  router.put(
+    '/year-recap/category-partial',
+    requireYearRecapEnabled,
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = setYearRecapCategoryPartial(
+          db,
+          req.currentUser!,
+          req.body?.year,
+          req.body?.category,
+          req.body?.allow_partial
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/year-recap/views',
+    requireYearRecapEnabled,
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = recordYearRecapViews(
+          db,
+          req.currentUser!,
+          req.body?.year,
+          req.body?.target_user_id,
+          req.body?.category,
+          req.body?.ranks
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/year-recap/rewards/claim',
+    requireYearRecapEnabled,
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = claimYearRecapReward(
+          db,
+          req.currentUser!,
+          req.body?.year,
+          req.body?.reward_type
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     '/year-recap/images',

@@ -36,7 +36,9 @@ export type TransactionReason =
   | 'shop_sell'
   | 'inventory_passive_bonus'
   | 'item_trade'
-  | 'news_like_reward';
+  | 'news_like_reward'
+  | 'year_recap_fill_reward'
+  | 'year_recap_view_reward';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -797,6 +799,8 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   inventory_passive_bonus: 'Пассивный бонус инвентаря',
   item_trade: 'Обмен предметами',
   news_like_reward: 'Лайк на пост в новостях',
+  year_recap_fill_reward: 'Итоги года: все категории заполнены',
+  year_recap_view_reward: 'Итоги года: просмотр итогов участников',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
@@ -1230,8 +1234,11 @@ export const YEAR_RECAP_CATEGORY_SHORT_LABELS: Record<YearRecapCategory, string>
 
 export const YEAR_RECAP_MAX_RANK = 5;
 export const YEAR_RECAP_MAX_SLOTS = YEAR_RECAP_CATEGORY_ORDER.length * YEAR_RECAP_MAX_RANK;
+export const YEAR_RECAP_FILL_REWARD_COINS = 1000;
+export const YEAR_RECAP_VIEW_REWARD_COINS = 1000;
 
 export type YearRecapRank = 1 | 2 | 3 | 4 | 5;
+export type YearRecapRewardType = 'fill_all' | 'view_all';
 
 export interface YearRecapYearDTO {
   year: number;
@@ -1263,7 +1270,37 @@ export interface YearRecapMemberProgressDTO {
   total_filled: number;
   max_slots: number;
   category_counts: Record<YearRecapCategory, number>;
+  partial_categories: Record<YearRecapCategory, boolean>;
+  completed_categories_count: number;
   last_updated_at: string | null;
+}
+
+export interface YearRecapRewardGrantedDTO {
+  reward_type: YearRecapRewardType;
+  amount: number;
+  coins_balance: number;
+}
+
+export interface YearRecapRewardsStatusDTO {
+  fill_all: {
+    reward_coins: number;
+    completed_categories: number;
+    total_categories: number;
+    eligible: boolean;
+    claimed: boolean;
+    claimed_at: string | null;
+  };
+  view_all: {
+    reward_coins: number;
+    is_revealed: boolean;
+    viewed_members: number;
+    total_other_members: number;
+    viewed_entries: number;
+    total_other_entries: number;
+    eligible: boolean;
+    claimed: boolean;
+    claimed_at: string | null;
+  };
 }
 
 export interface YearRecapClubSummaryPickDTO {
@@ -1299,10 +1336,39 @@ export interface YearRecapOverviewDTO {
   selected_year: YearRecapYearDTO;
   available_years: YearRecapYearDTO[];
   my_entries: YearRecapEntryDTO[];
+  my_partial_categories: Record<YearRecapCategory, boolean>;
   members: YearRecapMemberProgressDTO[];
   can_view_others: boolean;
   member_entries: Record<number, YearRecapEntryDTO[]> | null;
+  my_viewed_entries: Record<number, Record<YearRecapCategory, YearRecapRank[]>> | null;
   club_summary: YearRecapClubSummaryDTO | null;
+  rewards: YearRecapRewardsStatusDTO;
+}
+
+export interface YearRecapCategoryPartialResultDTO {
+  year: number;
+  category: YearRecapCategory;
+  allow_partial: boolean;
+  rewards: YearRecapRewardsStatusDTO;
+  reward_granted?: YearRecapRewardGrantedDTO | null;
+}
+
+export interface YearRecapRecordViewsResultDTO {
+  year: number;
+  target_user_id: number;
+  category: YearRecapCategory;
+  viewed_ranks: YearRecapRank[];
+  rewards: YearRecapRewardsStatusDTO;
+  reward_granted?: YearRecapRewardGrantedDTO | null;
+}
+
+export interface YearRecapClaimRewardResultDTO {
+  granted: boolean;
+  already_claimed: boolean;
+  reward_type: YearRecapRewardType;
+  amount: number;
+  coins_balance: number;
+  rewards: YearRecapRewardsStatusDTO;
 }
 
 export interface YearRecapClubTitleSearchResultDTO {

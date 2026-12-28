@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Dices, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Dices, Sparkles } from 'lucide-react';
 import type { LuckyBetRollDTO, LuckyMultiplier } from '../types';
 import {
   playWheelEliminationSound,
@@ -7,10 +7,9 @@ import {
   playWheelTickSound,
   playWheelVictorySound,
   readWheelSoundMuted,
-  saveWheelSoundMuted,
-  syncWheelMasterMute,
-  unlockWheelAudio,
 } from '../utils/wheelAudio';
+import { UgolyokRouletteFinish } from './UgolyokRouletteFinish';
+import { useUgolyokUnlocked } from '../features/mascot/ugolyokUnlock';
 
 interface LuckyBetRouletteProps {
   titleName: string;
@@ -167,6 +166,7 @@ export function LuckyBetRoulette({
   onBetAgain,
   onClose,
 }: LuckyBetRouletteProps) {
+  const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const onRevealCompleteRef = useRef(onRevealComplete);
@@ -174,25 +174,13 @@ export function LuckyBetRoulette({
   const onSpinSpeedChangeRef = useRef(onSpinSpeedChange);
   onSpinSpeedChangeRef.current = onSpinSpeedChange;
 
-  const [muted, setMuted] = useState<boolean>(() => readWheelSoundMuted());
-  const mutedRef = useRef<boolean>(muted);
-  mutedRef.current = muted;
+  const mutedRef = useRef<boolean>(readWheelSoundMuted());
 
   const [phase, setPhase] = useState<'spinning' | 'revealed'>('spinning');
   const [centeredIndex, setCenteredIndex] = useState<number>(3);
 
   const tiles = useMemo(() => buildRouletteTiles(roll.multiplier), [roll.multiplier]);
   const targetTheme = MULTIPLIER_THEMES[roll.multiplier];
-
-  const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    saveWheelSoundMuted(next);
-    syncWheelMasterMute(next);
-    if (!next) {
-      unlockWheelAudio();
-    }
-  };
 
   useEffect(() => {
     const viewportEl = viewportRef.current;
@@ -309,8 +297,8 @@ export function LuckyBetRoulette({
   return (
     <div className="p-5 space-y-5">
       {/* Header strip */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-end justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0 pb-1.5">
           <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#D4A853]/15 border border-[#D4A853]/35 text-[#D4A853] shrink-0">
             <Dices className="w-4 h-4" />
           </span>
@@ -329,14 +317,9 @@ export function LuckyBetRoulette({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleMute}
-          aria-label={muted ? 'Включить звук рулетки' : 'Выключить звук рулетки'}
-          className="p-1.5 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer shrink-0"
-        >
-          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-        </button>
+        {ugolyokUnlocked && (
+          <UgolyokRouletteFinish phase={phase} multiplier={roll.multiplier} />
+        )}
       </div>
 
       {/* Roulette window */}

@@ -4,15 +4,15 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
   Crown,
-  Gift,
   ImagePlus,
   Link2,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,24 +23,25 @@ import type {
   YearRecapClubTitleSearchResultDTO,
   YearRecapEntryDTO,
   YearRecapRank,
+  YearRecapRewardGrantedDTO,
 } from '../../types';
 import {
   YEAR_RECAP_CATEGORY_LABELS,
   YEAR_RECAP_CATEGORY_ORDER,
   YEAR_RECAP_CATEGORY_SHORT_LABELS,
-  YEAR_RECAP_MAX_SLOTS,
 } from '../../types';
-import { GiftUnwrapStage } from './GiftUnwrapStage';
 import { RecapPosterCard, getCategoryIcon, getRankLabel } from './RecapPosterCard';
 
 interface Props {
   year: number;
-  userId: number;
-  username: string;
   entries: YearRecapEntryDTO[];
-  festiveMotionEnabled: boolean;
-  onBurst: (clientX: number, clientY: number, intensity?: 'soft' | 'grand') => void;
-  onGrandFinale: () => void;
+  partialCategories: Record<YearRecapCategory, boolean>;
+  onRewardGranted?: (reward: YearRecapRewardGrantedDTO) => void;
+  onActiveCategoryChange?: (category: YearRecapCategory) => void;
+  onSlotModalOpenChange?: (isOpen: boolean) => void;
+  onPartialCheckedFear?: () => void;
+  onTitleSelected?: (coords: { x: number; y: number }) => void;
+  onNoteTyped?: (char: string) => void;
 }
 
 interface SlotModalState {
@@ -100,12 +101,18 @@ function SlotEditorModal({
   categoryEntries,
   onClose,
   onSaved,
+  onRewardGranted,
+  onTitleSelected,
+  onNoteTyped,
 }: {
   year: number;
   slot: SlotModalState;
   categoryEntries: YearRecapEntryDTO[];
   onClose: () => void;
   onSaved: () => void;
+  onRewardGranted?: (reward: YearRecapRewardGrantedDTO) => void;
+  onTitleSelected?: (coords: { x: number; y: number }) => void;
+  onNoteTyped?: (char: string) => void;
 }) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -210,6 +217,9 @@ function SlotEditorModal({
           'success'
         );
       }
+      if (result.reward_granted && onRewardGranted) {
+        onRewardGranted(result.reward_granted);
+      }
       onSaved();
       onClose();
     },
@@ -241,7 +251,10 @@ function SlotEditorModal({
     return null;
   };
 
-  const handleSelectSearchResult = (item: YearRecapClubTitleSearchResultDTO) => {
+  const handleSelectSearchResult = (
+    item: YearRecapClubTitleSearchResultDTO,
+    buttonEl?: HTMLElement | null
+  ) => {
     const dupRank = findDuplicateRank(item);
     if (dupRank !== null) {
       setFormError(`Этот тайтл уже добавлен на ${dupRank} место в этой категории.`);
@@ -264,6 +277,13 @@ function SlotEditorModal({
     if (watched) {
       setAddToWatched(false);
       setWatchedRatingText('');
+    }
+    if (buttonEl && onTitleSelected) {
+      const rect = buttonEl.getBoundingClientRect();
+      onTitleSelected({
+        x: rect.left + rect.width * 0.54,
+        y: rect.top + rect.height * 0.55,
+      });
     }
   };
 
@@ -324,7 +344,10 @@ function SlotEditorModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-2xl rounded-2xl border border-[#D4A853]/30 bg-[#141419] shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+      <div
+        data-recap-snezhok-modal="1"
+        className="relative w-full max-w-2xl rounded-2xl border border-[#D4A853]/30 bg-[#141419] shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-white/10 bg-[#181820]">
           <div>
@@ -417,7 +440,7 @@ function SlotEditorModal({
                       key={`${item.source}-${item.club_title_id ?? item.tmdb_id ?? item.igdb_id ?? item.mangadex_id ?? item.comicvine_id ?? idx}`}
                       type="button"
                       disabled={isDuplicate}
-                      onClick={() => handleSelectSearchResult(item)}
+                      onClick={(e) => handleSelectSearchResult(item, e.currentTarget)}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors ${
                         isDuplicate
                           ? 'opacity-50 cursor-not-allowed'
@@ -563,10 +586,19 @@ function SlotEditorModal({
                   </span>
                 </div>
                 <textarea
+                  data-recap-snezhok-note="1"
                   rows={3}
                   maxLength={280}
                   value={note}
-                  onChange={(e) => setNote(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const typedChar =
+                      nextVal.length > note.length
+                        ? nextVal.charAt(Math.max(0, (e.target.selectionStart ?? nextVal.length) - 1))
+                        : '✦';
+                    setNote(nextVal);
+                    onNoteTyped?.(typedChar);
+                  }}
                   placeholder="Почему этот тайтл запомнился в этом году? Друзья увидят вашу заметку при распаковке подарка."
                   className="w-full rounded-xl border border-white/12 bg-[#0E0E12] px-3.5 py-2.5 text-sm text-[#F5F3EE] placeholder:text-[#9A968E]/60 focus:outline-none focus:border-[#D4A853]/65 resize-none"
                 />
@@ -639,19 +671,31 @@ function SlotEditorModal({
 
 export function MyTopFiveEditor({
   year,
-  userId,
-  username,
   entries,
-  festiveMotionEnabled,
-  onBurst,
-  onGrandFinale,
+  partialCategories,
+  onRewardGranted,
+  onActiveCategoryChange,
+  onSlotModalOpenChange,
+  onPartialCheckedFear,
+  onTitleSelected,
+  onNoteTyped,
 }: Props) {
   const queryClient = useQueryClient();
   const { notify } = useToast();
 
   const [activeCategory, setActiveCategory] = useState<YearRecapCategory>('movie');
   const [modalSlot, setModalSlot] = useState<SlotModalState | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
+
+  useEffect(() => {
+    onActiveCategoryChange?.(activeCategory);
+  }, [activeCategory, onActiveCategoryChange]);
+
+  useEffect(() => {
+    onSlotModalOpenChange?.(Boolean(modalSlot));
+    return () => {
+      onSlotModalOpenChange?.(false);
+    };
+  }, [modalSlot, onSlotModalOpenChange]);
 
   const countByCategory = useMemo(() => {
     const counts: Record<YearRecapCategory, number> = {
@@ -666,6 +710,17 @@ export function MyTopFiveEditor({
     }
     return counts;
   }, [entries]);
+
+  const completedCategoriesCount = useMemo(() => {
+    let completed = 0;
+    for (const cat of YEAR_RECAP_CATEGORY_ORDER) {
+      const cnt = countByCategory[cat] ?? 0;
+      if (cnt >= 5 || (partialCategories[cat] && cnt >= 1)) {
+        completed += 1;
+      }
+    }
+    return completed;
+  }, [countByCategory, partialCategories]);
 
   const categoryEntriesByRank = useMemo(() => {
     const map = new Map<YearRecapRank, YearRecapEntryDTO>();
@@ -684,8 +739,12 @@ export function MyTopFiveEditor({
   const deleteMutation = useMutation({
     mutationFn: (rank: YearRecapRank) =>
       api.deleteYearRecapEntry({ year, category: activeCategory, rank }),
-    onSuccess: () => {
-      notify('Позиция удалена из вашего Топ-5.', 'info');
+    onSuccess: (res) => {
+      if (res.partial_reset) {
+        notify('Позиция удалена, галочка неполного списка снята.', 'info');
+      } else {
+        notify('Позиция удалена из вашего Топ-5.', 'info');
+      }
       refreshRecap();
     },
     onError: (err) => {
@@ -709,20 +768,57 @@ export function MyTopFiveEditor({
     },
   });
 
+  const partialMutation = useMutation({
+    mutationFn: (allowPartial: boolean) =>
+      api.setYearRecapCategoryPartial({
+        year,
+        category: activeCategory,
+        allow_partial: allowPartial,
+      }),
+    onSuccess: (res) => {
+      if (res.allow_partial) {
+        notify(
+          `Категория «${YEAR_RECAP_CATEGORY_SHORT_LABELS[res.category]}» засчитана как заполненная. Незаполненные места заблокированы.`,
+          'success'
+        );
+      } else {
+        notify(
+          `Незаполненные места в «${YEAR_RECAP_CATEGORY_SHORT_LABELS[res.category]}» снова открыты.`,
+          'info'
+        );
+      }
+      if (res.reward_granted && onRewardGranted) {
+        onRewardGranted(res.reward_granted);
+      }
+      refreshRecap();
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить статус категории.', 'error');
+    },
+  });
+
   const totalFilled = entries.length;
-  const progressPct = Math.round((totalFilled / YEAR_RECAP_MAX_SLOTS) * 100);
+  const activeCount = countByCategory[activeCategory] ?? 0;
+  const isActivePartial = Boolean(partialCategories[activeCategory]);
+  const isActiveCompleted = activeCount >= 5 || (isActivePartial && activeCount >= 1);
+  const progressPct = Math.round(
+    (completedCategoriesCount / YEAR_RECAP_CATEGORY_ORDER.length) * 100
+  );
 
   return (
     <div className="space-y-6">
-      {/* Progress & personal preview bar */}
-      <div className="rounded-2xl border border-white/10 bg-[#141419]/92 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-2 flex-1 max-w-xl">
+      {/* Progress bar */}
+      <div className="rounded-2xl border border-white/10 bg-[#141419]/92 p-4 sm:p-5">
+        <div className="space-y-2 max-w-xl">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-xs uppercase tracking-[0.18em] text-[#D4A853]">
               Ваш прогресс за {year} год
             </span>
             <span className="font-mono text-sm font-semibold text-[#F5F3EE] tabular-nums">
-              {totalFilled} / {YEAR_RECAP_MAX_SLOTS}
+              {completedCategoriesCount} / {YEAR_RECAP_CATEGORY_ORDER.length} кат.
+              <span className="text-xs text-[#9A968E] font-normal ml-2">
+                ({totalFilled} тайтл.)
+              </span>
             </span>
           </div>
           <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
@@ -735,16 +831,6 @@ export function MyTopFiveEditor({
             Отмечайте любые тайтлы, к которым прикоснулись в {year} году — год их выхода не важен.
           </p>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setPreviewOpen((prev) => !prev)}
-          disabled={countByCategory[activeCategory] === 0}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#D4A853]/40 bg-[#D4A853]/10 hover:bg-[#D4A853]/18 text-[#F5D27B] text-sm font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-        >
-          <Gift className="w-4 h-4" />
-          <span>{previewOpen ? 'Вернуться к редактору' : 'Предпросмотр распаковки'}</span>
-        </button>
       </div>
 
       {/* Category tabs */}
@@ -752,10 +838,14 @@ export function MyTopFiveEditor({
         {YEAR_RECAP_CATEGORY_ORDER.map((cat) => {
           const active = activeCategory === cat;
           const count = countByCategory[cat];
+          const partial = Boolean(partialCategories[cat]);
+          const completed = count >= 5 || (partial && count >= 1);
           return (
             <button
               key={cat}
               type="button"
+              data-recap-snezhok-cat={cat}
+              data-recap-snezhok-active={active ? '1' : '0'}
               onClick={() => setActiveCategory(cat)}
               className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 active
@@ -766,196 +856,275 @@ export function MyTopFiveEditor({
               {getCategoryIcon(cat, 'w-4 h-4')}
               <span>{YEAR_RECAP_CATEGORY_SHORT_LABELS[cat]}</span>
               <span
-                className={`font-mono text-xs tabular-nums ${
+                className={`inline-flex items-center gap-1 font-mono text-xs tabular-nums ${
                   active
                     ? 'text-[#0B0B0E]/80'
-                    : count === 5
+                    : completed
                       ? 'text-[#86EFAC]'
                       : 'text-[#9A968E]/75'
                 }`}
               >
-                {count}/5
+                {completed && <Check className="w-3.5 h-3.5" />}
+                {partial && count < 5 ? `${count}` : `${count}/5`}
               </span>
             </button>
           );
         })}
       </div>
 
-      {/* Personal Unwrap Preview OR Slot Editor */}
-      {previewOpen ? (
-        <GiftUnwrapStage
-          year={year}
-          memberId={userId}
-          memberUsername={username}
-          category={activeCategory}
-          entries={entries}
-          festiveMotionEnabled={festiveMotionEnabled}
-          isPreviewMode={true}
-          onBurst={onBurst}
-          onGrandFinale={onGrandFinale}
-        />
-      ) : (
-        <div className="space-y-3">
-          {RANKS.map((rank) => {
-            const entry = categoryEntriesByRank.get(rank) ?? null;
-            const isFirst = rank === 1;
-            return (
-              <div
-                key={`${activeCategory}-${rank}`}
-                className={`rounded-2xl border transition-colors ${
-                  isFirst
-                    ? 'border-[#D4A853]/45 bg-gradient-to-r from-[#1E1713]/95 via-[#141419]/95 to-[#141419]/95'
-                    : 'border-white/10 bg-[#141419]/90'
-                }`}
-              >
-                {entry ? (
-                  <div className="p-4 sm:p-5 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-                    {/* Rank number & poster */}
-                    <div className="flex items-center gap-3.5 shrink-0">
-                      <div
-                        className={`w-10 h-10 rounded-xl border flex items-center justify-center font-display font-bold text-lg shrink-0 ${
-                          isFirst
-                            ? 'border-[#D4A853]/60 bg-[#D4A853]/18 text-[#F5D27B]'
-                            : 'border-white/12 bg-[#1D1D24] text-[#F5F3EE]'
-                        }`}
-                      >
-                        {isFirst ? <Crown className="w-5 h-5" /> : rank}
-                      </div>
-                      <div className="w-14 sm:w-16 shrink-0">
-                        <RecapPosterCard
-                          title={entry.title_name}
-                          category={entry.category}
-                          coverUrl={entry.cover_url}
-                          releaseYear={entry.release_year}
-                          compact
-                        />
-                      </div>
-                    </div>
+      {/* Slot Editor */}
+      <div className="space-y-4">
+          {/* "У меня дед мусульманин" partial-completion toggle bar */}
+          <div
+            className={`rounded-2xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+              isActivePartial
+                ? 'border-[#86EFAC]/35 bg-[#12221B]/80'
+                : 'border-white/10 bg-[#141419]/85'
+            }`}
+          >
+            <label
+              className={`inline-flex items-start sm:items-center gap-3 select-none ${
+                (activeCount === 0 && !isActivePartial) || activeCount >= 5 || partialMutation.isPending
+                  ? 'opacity-65 cursor-not-allowed'
+                  : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isActivePartial}
+                disabled={
+                  partialMutation.isPending ||
+                  activeCount >= 5 ||
+                  (activeCount === 0 && !isActivePartial)
+                }
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (checked) {
+                    onPartialCheckedFear?.();
+                  }
+                  partialMutation.mutate(checked);
+                }}
+                className="mt-0.5 sm:mt-0 w-4 h-4 rounded border-white/25 bg-[#1D1D24] accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed shrink-0"
+              />
+              <div className="space-y-0.5">
+                <span className="text-sm font-semibold text-[#F5F3EE] block">
+                  У меня дед мусульманин
+                </span>
+                <span className="text-xs text-[#9A968E] block leading-relaxed">
+                  {activeCount >= 5
+                    ? 'Все 5 мест в этой категории уже заполнены.'
+                    : isActivePartial
+                      ? 'Незаполненные места заблокированы, категория засчитана как полностью заполненная. Снимите галочку, чтобы добавить ещё тайтлы.'
+                      : activeCount === 0
+                        ? 'Добавьте хотя бы 1 тайтл — тогда можно поставить галочку, заблокировать пустые места и засчитать категорию заполненной.'
+                        : 'Не набирается 5 тайтлов? Поставьте галочку — незаполненные места заблокируются, а категория засчитается как полностью заполненная.'}
+                </span>
+              </div>
+            </label>
 
-                    {/* Title & note */}
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.16em] text-[#D4A853]">
-                        <span className="font-mono">{getRankLabel(rank)}</span>
-                        {entry.release_year && (
-                          <>
-                            <span className="text-white/25">·</span>
-                            <span className="font-mono text-[#9A968E] tabular-nums">
-                              {entry.release_year}
-                            </span>
-                          </>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              {partialMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#D4A853]" />
+              ) : isActiveCompleted ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#86EFAC]/35 bg-[#86EFAC]/10 text-[#86EFAC] text-xs font-medium whitespace-nowrap">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Категория готова</span>
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {RANKS.map((rank) => {
+              const entry = categoryEntriesByRank.get(rank) ?? null;
+              const isFirst = rank === 1;
+              const isLockedEmpty = !entry && isActivePartial;
+              const prevRankHasEntry =
+                rank > 1 && categoryEntriesByRank.has((rank - 1) as YearRecapRank);
+              const nextRankHasEntry =
+                rank < 5 && categoryEntriesByRank.has((rank + 1) as YearRecapRank);
+              const disableMoveUp =
+                rank === 1 || swapMutation.isPending || (isActivePartial && !prevRankHasEntry);
+              const disableMoveDown =
+                rank === 5 || swapMutation.isPending || (isActivePartial && !nextRankHasEntry);
+
+              return (
+                <div
+                  key={`${activeCategory}-${rank}`}
+                  className={`rounded-2xl border transition-colors ${
+                    isLockedEmpty
+                      ? 'border-white/[0.06] bg-[#101015]/65 opacity-65'
+                      : isFirst
+                        ? 'border-[#D4A853]/45 bg-gradient-to-r from-[#1E1713]/95 via-[#141419]/95 to-[#141419]/95'
+                        : 'border-white/10 bg-[#141419]/90'
+                  }`}
+                >
+                  {entry ? (
+                    <div className="p-4 sm:p-5 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
+                      {/* Rank number & poster */}
+                      <div className="flex items-center gap-3.5 shrink-0">
+                        <div
+                          className={`w-10 h-10 rounded-xl border flex items-center justify-center font-display font-bold text-lg shrink-0 ${
+                            isFirst
+                              ? 'border-[#D4A853]/60 bg-[#D4A853]/18 text-[#F5D27B]'
+                              : 'border-white/12 bg-[#1D1D24] text-[#F5F3EE]'
+                          }`}
+                        >
+                          {isFirst ? <Crown className="w-5 h-5" /> : rank}
+                        </div>
+                        <div className="w-14 sm:w-16 shrink-0">
+                          <RecapPosterCard
+                            title={entry.title_name}
+                            category={entry.category}
+                            coverUrl={entry.cover_url}
+                            releaseYear={entry.release_year}
+                            compact
+                          />
+                        </div>
+                      </div>
+
+                      {/* Title & note */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.16em] text-[#D4A853]">
+                          <span className="font-mono">{getRankLabel(rank)}</span>
+                          {entry.release_year && (
+                            <>
+                              <span className="text-white/25">·</span>
+                              <span className="font-mono text-[#9A968E] tabular-nums">
+                                {entry.release_year}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <h4 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE] leading-snug">
+                          {entry.title_name}
+                        </h4>
+                        {entry.note ? (
+                          <p className="text-sm text-[#D6D2C9] italic line-clamp-2">
+                            «{entry.note}»
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[#9A968E]">
+                            Можно добавить короткую заметку о впечатлениях
+                          </p>
                         )}
                       </div>
-                      <h4 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE] leading-snug">
-                        {entry.title_name}
-                      </h4>
-                      {entry.note ? (
-                        <p className="text-sm text-[#D6D2C9] italic line-clamp-2">
-                          «{entry.note}»
-                        </p>
-                      ) : (
-                        <p className="text-xs text-[#9A968E]">
-                          Можно добавить короткую заметку о впечатлениях
-                        </p>
-                      )}
-                    </div>
 
-                    {/* Controls */}
-                    <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-                      <button
-                        type="button"
-                        disabled={rank === 1 || swapMutation.isPending}
-                        onClick={() =>
-                          swapMutation.mutate({
-                            fromRank: rank,
-                            toRank: (rank - 1) as YearRecapRank,
-                          })
-                        }
-                        title="Поднять выше"
-                        className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                      >
-                        <ArrowUp className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={rank === 5 || swapMutation.isPending}
-                        onClick={() =>
-                          swapMutation.mutate({
-                            fromRank: rank,
-                            toRank: (rank + 1) as YearRecapRank,
-                          })
-                        }
-                        title="Опустить ниже"
-                        className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                      >
-                        <ArrowDown className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setModalSlot({
-                            category: activeCategory,
-                            rank,
-                            existing: entry,
-                          })
-                        }
-                        title="Редактировать"
-                        className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#D4A853] hover:border-[#D4A853]/50 cursor-pointer transition-colors"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={deleteMutation.isPending}
-                        onClick={() => deleteMutation.mutate(rank)}
-                        title="Очистить слот"
-                        className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#FCA5A5] hover:border-[#EF4444]/40 cursor-pointer transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {/* Controls */}
+                      <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
+                        <button
+                          type="button"
+                          disabled={disableMoveUp}
+                          onClick={() =>
+                            swapMutation.mutate({
+                              fromRank: rank,
+                              toRank: (rank - 1) as YearRecapRank,
+                            })
+                          }
+                          title="Поднять выше"
+                          className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disableMoveDown}
+                          onClick={() =>
+                            swapMutation.mutate({
+                              fromRank: rank,
+                              toRank: (rank + 1) as YearRecapRank,
+                            })
+                          }
+                          title="Опустить ниже"
+                          className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModalSlot({
+                              category: activeCategory,
+                              rank,
+                              existing: entry,
+                            })
+                          }
+                          title="Редактировать"
+                          className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#D4A853] hover:border-[#D4A853]/50 cursor-pointer transition-colors"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteMutation.isPending}
+                          onClick={() => deleteMutation.mutate(rank)}
+                          title="Очистить слот"
+                          className="p-2 rounded-lg border border-white/10 bg-[#1D1D24] text-[#9A968E] hover:text-[#FCA5A5] hover:border-[#EF4444]/40 cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setModalSlot({
-                        category: activeCategory,
-                        rank,
-                        existing: null,
-                      })
-                    }
-                    className="group w-full p-4 sm:p-5 flex items-center gap-4 text-left hover:bg-white/[0.025] rounded-2xl transition-colors cursor-pointer"
-                  >
-                    <div
-                      className={`w-10 h-10 rounded-xl border border-dashed flex items-center justify-center font-display font-semibold text-lg shrink-0 transition-colors ${
-                        isFirst
-                          ? 'border-[#D4A853]/55 text-[#D4A853] group-hover:bg-[#D4A853]/12'
-                          : 'border-white/20 text-[#9A968E] group-hover:border-[#D4A853]/45 group-hover:text-[#F5F3EE]'
-                      }`}
+                  ) : isLockedEmpty ? (
+                    <div className="w-full p-4 sm:p-5 flex items-center gap-4 text-left select-none">
+                      <div className="w-10 h-10 rounded-xl border border-white/10 bg-white/[0.03] flex items-center justify-center text-[#9A968E] shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-display text-base text-[#9A968E]">
+                          Место № {rank} заблокировано
+                        </p>
+                        <p className="text-xs text-[#7E7A72] mt-0.5">
+                          Активна галочка «У меня дед мусульманин» — снимите её, чтобы открыть слот
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] text-xs font-medium text-[#9A968E] shrink-0">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Закрыто</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModalSlot({
+                          category: activeCategory,
+                          rank,
+                          existing: null,
+                        })
+                      }
+                      className="group w-full p-4 sm:p-5 flex items-center gap-4 text-left hover:bg-white/[0.025] rounded-2xl transition-colors cursor-pointer"
                     >
-                      {rank}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-display text-base sm:text-lg text-[#E5E1D8] group-hover:text-[#F5F3EE]">
-                        {isFirst
-                          ? `Добавить главный тайтл в «${YEAR_RECAP_CATEGORY_SHORT_LABELS[activeCategory]}»`
-                          : `Добавить тайтл на ${rank} место`}
-                      </p>
-                      <p className="text-xs text-[#9A968E] mt-0.5">
-                        Выберите из базы клуба или добавьте вручную с обложкой и заметкой
-                      </p>
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#1D1D24] group-hover:border-[#D4A853]/50 text-xs font-medium text-[#D4A853] shrink-0">
-                      <Plus className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Выбрать</span>
-                    </span>
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                      <div
+                        className={`w-10 h-10 rounded-xl border border-dashed flex items-center justify-center font-display font-semibold text-lg shrink-0 transition-colors ${
+                          isFirst
+                            ? 'border-[#D4A853]/55 text-[#D4A853] group-hover:bg-[#D4A853]/12'
+                            : 'border-white/20 text-[#9A968E] group-hover:border-[#D4A853]/45 group-hover:text-[#F5F3EE]'
+                        }`}
+                      >
+                        {rank}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-display text-base sm:text-lg text-[#E5E1D8] group-hover:text-[#F5F3EE]">
+                          {isFirst
+                            ? `Добавить главный тайтл в «${YEAR_RECAP_CATEGORY_SHORT_LABELS[activeCategory]}»`
+                            : `Добавить тайтл на ${rank} место`}
+                        </p>
+                        <p className="text-xs text-[#9A968E] mt-0.5">
+                          Выберите из базы клуба или добавьте вручную с обложкой и заметкой
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#1D1D24] group-hover:border-[#D4A853]/50 text-xs font-medium text-[#D4A853] shrink-0">
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Выбрать</span>
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
-      )}
 
       {modalSlot && (
         <SlotEditorModal
@@ -964,6 +1133,9 @@ export function MyTopFiveEditor({
           categoryEntries={entries.filter((item) => item.category === modalSlot.category)}
           onClose={() => setModalSlot(null)}
           onSaved={refreshRecap}
+          onRewardGranted={onRewardGranted}
+          onTitleSelected={onTitleSelected}
+          onNoteTyped={onNoteTyped}
         />
       )}
     </div>

@@ -108,11 +108,16 @@ import type {
   WatchStatus,
   WinnerDTO,
   YearRecapCategory,
+  YearRecapCategoryPartialResultDTO,
+  YearRecapClaimRewardResultDTO,
   YearRecapClubTitleSearchResultDTO,
   YearRecapEntryDTO,
   YearRecapImageUploadResponseDTO,
   YearRecapOverviewDTO,
   YearRecapRank,
+  YearRecapRecordViewsResultDTO,
+  YearRecapRewardGrantedDTO,
+  YearRecapRewardType,
   YearRecapYearDTO,
   YouTubePreviewDTO,
 } from '../types';
@@ -2123,9 +2128,19 @@ export const api = {
     note?: string | null;
     add_to_watched?: boolean;
     watched_rating?: number | null;
-  }): Promise<YearRecapEntryDTO & { added_to_watched?: boolean; already_in_watched?: boolean }> {
+  }): Promise<
+    YearRecapEntryDTO & {
+      added_to_watched?: boolean;
+      already_in_watched?: boolean;
+      reward_granted?: YearRecapRewardGrantedDTO | null;
+    }
+  > {
     return requestJson<
-      YearRecapEntryDTO & { added_to_watched?: boolean; already_in_watched?: boolean }
+      YearRecapEntryDTO & {
+        added_to_watched?: boolean;
+        already_in_watched?: boolean;
+        reward_granted?: YearRecapRewardGrantedDTO | null;
+      }
     >('/year-recap/entry', {
       method: 'PUT',
       body: payload,
@@ -2136,8 +2151,8 @@ export const api = {
     year: number;
     category: YearRecapCategory;
     rank: YearRecapRank;
-  }): Promise<{ deleted: boolean }> {
-    return requestJson<{ deleted: boolean }>('/year-recap/entry', {
+  }): Promise<{ deleted: boolean; partial_reset?: boolean }> {
+    return requestJson<{ deleted: boolean; partial_reset?: boolean }>('/year-recap/entry', {
       method: 'DELETE',
       body: payload,
     });
@@ -2150,6 +2165,39 @@ export const api = {
     to_rank: YearRecapRank;
   }): Promise<YearRecapEntryDTO[]> {
     return requestJson<YearRecapEntryDTO[]>('/year-recap/swap', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  setYearRecapCategoryPartial(payload: {
+    year: number;
+    category: YearRecapCategory;
+    allow_partial: boolean;
+  }): Promise<YearRecapCategoryPartialResultDTO> {
+    return requestJson<YearRecapCategoryPartialResultDTO>('/year-recap/category-partial', {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+
+  recordYearRecapViews(payload: {
+    year: number;
+    target_user_id: number;
+    category: YearRecapCategory;
+    ranks: YearRecapRank[];
+  }): Promise<YearRecapRecordViewsResultDTO> {
+    return requestJson<YearRecapRecordViewsResultDTO>('/year-recap/views', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  claimYearRecapReward(payload: {
+    year: number;
+    reward_type: YearRecapRewardType;
+  }): Promise<YearRecapClaimRewardResultDTO> {
+    return requestJson<YearRecapClaimRewardResultDTO>('/year-recap/rewards/claim', {
       method: 'POST',
       body: payload,
     });

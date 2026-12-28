@@ -6,7 +6,7 @@ import type { SnezhokDiceFrameId } from '../idleRpg/SnezhokDicePortrait';
 export type UgolyokVersion = 'v1' | 'v2';
 
 const V1 = '?v=2';
-const V2 = '?v=3';
+const V2 = '?v=6';
 
 // ---------------------------------------------------------------------------
 // Уголёк v1 (сохранённая базовая версия)
@@ -121,6 +121,18 @@ export const UGOLYOK_V2_MASCOT_SPRITE_URLS: Record<MascotSpritePose, string> = {
   pull_2: `/assets/mascot/ugolyok_v2_pull_2.png${V2}`,
   pant_lying: `/assets/mascot/ugolyok_v2_pant_lying.png${V2}`,
 };
+
+export const UGOLYOK_V2_FINISH_SPRITE_URLS = {
+  wait: `/assets/mascot/ugolyok_v2_finish_wait.png${V2}`,
+  zero: `/assets/mascot/ugolyok_v2_finish_zero.png${V2}`,
+  half: `/assets/mascot/ugolyok_v2_finish_half.png${V2}`,
+  stumble: `/assets/mascot/ugolyok_v2_stumble.png${V2}`,
+  shrug: `/assets/mascot/ugolyok_v2_finish_shrug.png${V2}`,
+  cheer: `/assets/mascot/ugolyok_v2_finish_cheer.png${V2}`,
+  sign_a: `/assets/mascot/ugolyok_v2_sign_a.png${V2}`,
+  sign_b: `/assets/mascot/ugolyok_v2_sign_b.png${V2}`,
+  jackpot: `/assets/mascot/ugolyok_v2_finish_jackpot.png${V2}`,
+} as const;
 
 export const UGOLYOK_V2_FULL_FRAME_URLS: Record<SnezhokFullFrameId, string> = {
   idle: `/assets/npcs/ugolyok_v2_full_idle.png${V2}`,

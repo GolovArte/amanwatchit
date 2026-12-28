@@ -1,5 +1,5 @@
-import React, { Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { Suspense, useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout, ToastProvider } from './components/Layout';
 import { AppLiveSync } from './components/AppLiveSync';
@@ -8,6 +8,11 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
 import { ApiError } from './api/client';
 import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
+import {
+  UGOLYOK_GIFT_RELEASE_ID,
+  shouldShowUgolyokGift,
+  writeLocalUgolyokUnlocked,
+} from './features/mascot/ugolyokUnlock';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -66,6 +71,11 @@ const FirstLoginTermsModal = lazyWithRetry(() =>
     default: m.FirstLoginTermsModal,
   }))
 );
+const UgolyokGiftModal = lazyWithRetry(() =>
+  import('./features/mascot/UgolyokGiftModal').then((m) => ({
+    default: m.UgolyokGiftModal,
+  }))
+);
 const DenPage = lazyWithRetry(() =>
   import('./features/den/DenPage').then((m) => ({ default: m.DenPage }))
 );
@@ -119,13 +129,54 @@ const SnezhokAnimationLabPage = lazyWithRetry(() =>
   }))
 );
 
+const GIFT_EXCLUDED_PATHS = new Set([
+  '/login',
+  '/register',
+  '/register-premium',
+  '/terms',
+  '/dev/snezhok',
+]);
+
 function AuthConditionalOverlays() {
-  const { user, isLoading } = useAuth();
-  if (isLoading || !user || user.terms_accepted !== false) return null;
+  const { user, isLoading, acknowledgeRelease } = useAuth();
+  const location = useLocation();
+  const [giftSessionOpen, setGiftSessionOpen] = useState(false);
+
+  const isExcludedPath = GIFT_EXCLUDED_PATHS.has(location.pathname);
+
+  useEffect(() => {
+    if (isLoading || !user || user.terms_accepted === false) {
+      setGiftSessionOpen(false);
+      return;
+    }
+    if (shouldShowUgolyokGift(user)) {
+      setGiftSessionOpen(true);
+    }
+  }, [isLoading, user]);
+
+  if (isLoading || !user) return null;
+
+  if (user.terms_accepted === false) {
+    return (
+      <Suspense fallback={null}>
+        <FirstLoginTermsModal />
+      </Suspense>
+    );
+  }
+
+  if (!giftSessionOpen || isExcludedPath) return null;
 
   return (
     <Suspense fallback={null}>
-      <FirstLoginTermsModal />
+      <UgolyokGiftModal
+        onUnlockPersisted={() => {
+          writeLocalUgolyokUnlocked(user.id);
+          void acknowledgeRelease(UGOLYOK_GIFT_RELEASE_ID);
+        }}
+        onClose={() => {
+          setGiftSessionOpen(false);
+        }}
+      />
     </Suspense>
   );
 }

@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Calendar,
+  Check,
+  CheckCircle2,
+  Coins,
+  Eye,
   Gift,
   Loader2,
   Lock,
@@ -15,7 +19,13 @@ import {
 import { api, ApiError } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../components/Layout';
-import type { YearRecapCategory } from '../types';
+import type {
+  YearRecapCategory,
+  YearRecapOverviewDTO,
+  YearRecapRank,
+  YearRecapRewardGrantedDTO,
+  YearRecapRewardType,
+} from '../types';
 import {
   YEAR_RECAP_CATEGORY_ORDER,
   YEAR_RECAP_CATEGORY_SHORT_LABELS,
@@ -31,6 +41,11 @@ import {
 import { GiftUnwrapStage } from '../features/yearRecap/GiftUnwrapStage';
 import { ClubSummaryView } from '../features/yearRecap/ClubSummaryView';
 import { MyTopFiveEditor } from '../features/yearRecap/MyTopFiveEditor';
+import {
+  YearRecapSnezhokStage,
+  type SnezhokNoteTypeEvent,
+  type SnezhokTitleSelectEvent,
+} from '../features/yearRecap/YearRecapSnezhokStage';
 import {
   getCategoryIcon,
   getMemberAvatarClasses,
@@ -53,7 +68,7 @@ function readInitialFestiveMotion(): boolean {
 }
 
 export function YearRecapPage() {
-  const { user } = useAuth();
+  const { user, updateBalanceLocal } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const celebrationRef = useRef<CelebrationCanvasHandle | null>(null);
@@ -62,9 +77,35 @@ export function YearRecapPage() {
   const [activeTab, setActiveTab] = useState<PageTab>('my');
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [viewerCategory, setViewerCategory] = useState<YearRecapCategory>('movie');
+  const [myEditorCategory, setMyEditorCategory] = useState<YearRecapCategory>('movie');
+  const [isSlotModalOpen, setIsSlotModalOpen] = useState<boolean>(false);
+  const [snezhokFearSeq, setSnezhokFearSeq] = useState<number>(0);
+  const [snezhokTitleSelectEvent, setSnezhokTitleSelectEvent] =
+    useState<SnezhokTitleSelectEvent | null>(null);
+  const [snezhokNoteTypeEvent, setSnezhokNoteTypeEvent] =
+    useState<SnezhokNoteTypeEvent | null>(null);
   const [festiveMotionEnabled, setFestiveMotionEnabled] = useState<boolean>(
     readInitialFestiveMotion
   );
+
+  const handleSnezhokFearTrigger = useCallback(() => {
+    setSnezhokFearSeq((prev) => prev + 1);
+  }, []);
+
+  const handleSnezhokTitleSelected = useCallback((coords: { x: number; y: number }) => {
+    setSnezhokTitleSelectEvent((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      x: coords.x,
+      y: coords.y,
+    }));
+  }, []);
+
+  const handleSnezhokNoteTyped = useCallback((char: string) => {
+    setSnezhokNoteTypeEvent((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      char,
+    }));
+  }, []);
 
   // Admin modals
   const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
@@ -89,25 +130,32 @@ export function YearRecapPage() {
     }
   }, [overview, selectedYear]);
 
-  // Select a default member to unwrap when switching into Members tab
+  const otherMembers = useMemo(
+    () => (overview?.members ?? []).filter((m) => m.user_id !== user?.id),
+    [overview, user?.id]
+  );
+
+  const otherParticipatingCount = useMemo(
+    () => otherMembers.filter((m) => m.total_filled > 0).length,
+    [otherMembers]
+  );
+
+  // Select a default member to unwrap when switching into Members tab (excluding self)
   useEffect(() => {
-    if (!overview || overview.members.length === 0) return;
+    if (!overview) return;
+    if (otherMembers.length === 0) {
+      if (selectedMemberId !== null) setSelectedMemberId(null);
+      return;
+    }
     if (
       selectedMemberId !== null &&
-      overview.members.some((m) => m.user_id === selectedMemberId)
+      otherMembers.some((m) => m.user_id === selectedMemberId)
     ) {
       return;
     }
-    const firstOtherWithEntries = overview.members.find(
-      (m) => m.user_id !== user?.id && m.total_filled > 0
-    );
-    const firstWithEntries = overview.members.find((m) => m.total_filled > 0);
-    setSelectedMemberId(
-      firstOtherWithEntries?.user_id ??
-        firstWithEntries?.user_id ??
-        overview.members[0].user_id
-    );
-  }, [overview, selectedMemberId, user?.id]);
+    const firstWithEntries = otherMembers.find((m) => m.total_filled > 0);
+    setSelectedMemberId(firstWithEntries?.user_id ?? otherMembers[0].user_id);
+  }, [overview, otherMembers, selectedMemberId]);
 
   // Listen for live SSE status broadcasts from AppLiveSync
   useEffect(() => {
@@ -181,9 +229,91 @@ export function YearRecapPage() {
     },
   });
 
+  const handleRewardGranted = useCallback(
+    (reward: YearRecapRewardGrantedDTO) => {
+      updateBalanceLocal(reward.coins_balance);
+      celebrationRef.current?.triggerGrandFinale();
+      const title =
+        reward.reward_type === 'fill_all'
+          ? 'Все категории итогов заполнены!'
+          : 'Все итоги других участников просмотрены!';
+      notify(
+        `${title} Начислено +${reward.amount.toLocaleString('ru-RU')} е-баллов!`,
+        'success'
+      );
+      void queryClient.invalidateQueries({ queryKey: ['year-recap'] });
+    },
+    [notify, queryClient, updateBalanceLocal]
+  );
+
+  const claimRewardMutation = useMutation({
+    mutationFn: (rewardType: YearRecapRewardType) =>
+      api.claimYearRecapReward({ year: activeYear, reward_type: rewardType }),
+    onSuccess: (res) => {
+      if (res.granted) {
+        handleRewardGranted({
+          reward_type: res.reward_type,
+          amount: res.amount,
+          coins_balance: res.coins_balance,
+        });
+      } else {
+        notify('Эта награда уже получена.', 'info');
+        void queryClient.invalidateQueries({ queryKey: ['year-recap'] });
+      }
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось получить награду.', 'error');
+    },
+  });
+
+  const recordViewsMutation = useMutation({
+    mutationFn: (payload: {
+      year: number;
+      target_user_id: number;
+      category: YearRecapCategory;
+      ranks: YearRecapRank[];
+    }) => api.recordYearRecapViews(payload),
+    onSuccess: (res) => {
+      queryClient.setQueriesData<YearRecapOverviewDTO>(
+        { queryKey: ['year-recap'] },
+        (prev) => {
+          if (!prev || prev.selected_year.year !== res.year) return prev;
+          const prevViewed = prev.my_viewed_entries ?? {};
+          const prevTarget = prevViewed[res.target_user_id] ?? {
+            movie: [],
+            series: [],
+            cartoon: [],
+            game: [],
+            reading: [],
+          };
+          return {
+            ...prev,
+            my_viewed_entries: {
+              ...prevViewed,
+              [res.target_user_id]: {
+                ...prevTarget,
+                [res.category]: res.viewed_ranks,
+              },
+            },
+            rewards: res.rewards,
+          };
+        }
+      );
+      if (res.reward_granted) {
+        handleRewardGranted(res.reward_granted);
+      }
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить открытие подарка.',
+        'error'
+      );
+    },
+  });
+
   const selectedMember = useMemo(
-    () => overview?.members.find((m) => m.user_id === selectedMemberId) ?? null,
-    [overview, selectedMemberId]
+    () => otherMembers.find((m) => m.user_id === selectedMemberId) ?? null,
+    [otherMembers, selectedMemberId]
   );
 
   const selectedMemberEntries = useMemo(() => {
@@ -193,11 +323,78 @@ export function YearRecapPage() {
     return overview.member_entries[selectedMember.user_id] ?? [];
   }, [overview, selectedMember]);
 
+  const selectedMemberViewedRanks = useMemo<YearRecapRank[]>(() => {
+    if (!overview || !selectedMember || !overview.my_viewed_entries) {
+      return [];
+    }
+    return overview.my_viewed_entries[selectedMember.user_id]?.[viewerCategory] ?? [];
+  }, [overview, selectedMember, viewerCategory]);
+
+  const recordViewsMutate = recordViewsMutation.mutate;
+  const currentUserId = user?.id ?? null;
+
+  const handleEntriesViewed = useCallback(
+    (ranks: YearRecapRank[]) => {
+      if (!selectedMemberId || !currentUserId || !isRevealed) {
+        return;
+      }
+      if (ranks.length === 0) return;
+      recordViewsMutate({
+        year: activeYear,
+        target_user_id: selectedMemberId,
+        category: viewerCategory,
+        ranks,
+      });
+    },
+    [selectedMemberId, currentUserId, isRevealed, activeYear, viewerCategory, recordViewsMutate]
+  );
+
   const handleJumpToMemberFromSummary = (memberId: number, category: YearRecapCategory) => {
+    if (memberId === user?.id) {
+      setMyEditorCategory(category);
+      setActiveTab('my');
+      return;
+    }
     setSelectedMemberId(memberId);
     setViewerCategory(category);
     setActiveTab('members');
   };
+
+  const handleJumpToNextUnviewed = () => {
+    if (!overview || !overview.can_view_others || !overview.member_entries || !user) {
+      setActiveTab('members');
+      return;
+    }
+    for (const member of overview.members) {
+      if (member.user_id === user.id || member.total_filled === 0) continue;
+      const entries = overview.member_entries[member.user_id] ?? [];
+      const viewedByCat = overview.my_viewed_entries?.[member.user_id];
+      for (const cat of YEAR_RECAP_CATEGORY_ORDER) {
+        const catEntries = entries.filter((e) => e.category === cat);
+        if (catEntries.length === 0) continue;
+        const viewedSet = new Set(viewedByCat?.[cat] ?? []);
+        if (catEntries.some((e) => !viewedSet.has(e.rank))) {
+          setSelectedMemberId(member.user_id);
+          setViewerCategory(cat);
+          setActiveTab('members');
+          return;
+        }
+      }
+    }
+    setActiveTab('members');
+  };
+
+  const getViewedCountForMember = useCallback(
+    (memberId: number): number => {
+      const viewedByCat = overview?.my_viewed_entries?.[memberId];
+      if (!viewedByCat) return 0;
+      return YEAR_RECAP_CATEGORY_ORDER.reduce(
+        (sum, cat) => sum + (viewedByCat[cat]?.length ?? 0),
+        0
+      );
+    },
+    [overview]
+  );
 
   const totalClubFilled = useMemo(
     () => (overview?.members ?? []).reduce((sum, m) => sum + m.total_filled, 0),
@@ -212,6 +409,21 @@ export function YearRecapPage() {
     <div className="relative">
       <YearRecapFestiveBackdrop festiveMotionEnabled={festiveMotionEnabled} />
       <FestiveCelebrationCanvas ref={celebrationRef} enabled={festiveMotionEnabled} />
+      {overview && (
+        <YearRecapSnezhokStage
+          activeTab={activeTab}
+          activeCategory={activeTab === 'members' ? viewerCategory : myEditorCategory}
+          isActiveCategoryPartial={Boolean(
+            overview.my_partial_categories[
+              activeTab === 'members' ? viewerCategory : myEditorCategory
+            ]
+          )}
+          isModalOpen={activeTab === 'my' && isSlotModalOpen}
+          fearTriggerSeq={snezhokFearSeq}
+          titleSelectEvent={snezhokTitleSelectEvent}
+          noteTypeEvent={snezhokNoteTypeEvent}
+        />
+      )}
 
       <div className="relative z-10 space-y-8">
         {/* Festive Almanac Hero Header */}
@@ -340,11 +552,17 @@ export function YearRecapPage() {
                 <span>Мой Топ-5</span>
                 {overview && (
                   <span
-                    className={`font-mono text-xs tabular-nums ${
-                      activeTab === 'my' ? 'text-[#0B0B0E]/75' : 'text-[#9A968E]'
+                    className={`inline-flex items-center gap-1 font-mono text-xs tabular-nums ${
+                      activeTab === 'my'
+                        ? 'text-[#0B0B0E]/75'
+                        : overview.rewards.fill_all.eligible
+                          ? 'text-[#86EFAC]'
+                          : 'text-[#9A968E]'
                     }`}
                   >
-                    {overview.my_entries.length}/25
+                    {overview.rewards.fill_all.eligible && <Check className="w-3.5 h-3.5" />}
+                    {overview.rewards.fill_all.completed_categories}/
+                    {overview.rewards.fill_all.total_categories}
                   </span>
                 )}
               </button>
@@ -366,7 +584,7 @@ export function YearRecapPage() {
                       activeTab === 'members' ? 'text-[#0B0B0E]/75' : 'text-[#9A968E]'
                     }`}
                   >
-                    {participatingCount}/{overview.members.length}
+                    {otherParticipatingCount}/{otherMembers.length}
                   </span>
                 )}
               </button>
@@ -419,16 +637,231 @@ export function YearRecapPage() {
           </div>
         ) : (
           <>
+            {/* Year Recap E-Points Rewards Panel */}
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Reward 1: Fill all 5 categories */}
+              {(() => {
+                const r = overview.rewards.fill_all;
+                const pct = Math.round((r.completed_categories / r.total_categories) * 100);
+                return (
+                  <div
+                    className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
+                      r.claimed
+                        ? 'border-[#86EFAC]/30 bg-[#112019]/85'
+                        : r.eligible
+                          ? 'border-[#D4A853]/60 bg-gradient-to-br from-[#231B11]/95 via-[#16141A]/95 to-[#141419]/95 shadow-[0_12px_36px_-18px_rgba(212,168,83,0.45)]'
+                          : 'border-white/10 bg-[#141419]/92'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-[11px] uppercase tracking-[0.18em] text-[#D4A853] font-mono">
+                            Награда за заполнение
+                          </p>
+                          <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE] leading-snug">
+                            Заполнить все категории
+                          </h2>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/12 font-mono text-xs font-semibold text-[#F5D27B] shrink-0 whitespace-nowrap">
+                          <Coins className="w-3.5 h-3.5" />+{r.reward_coins.toLocaleString('ru-RU')}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-[#9A968E] leading-relaxed">
+                        Заполните 5 мест в каждой категории или отметьте «У меня дед мусульманин»,
+                        если тайтлов меньше 5.
+                      </p>
+
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-[#B5B0A6]">Готовых категорий</span>
+                          <span className="font-mono font-semibold text-[#F5F3EE] tabular-nums">
+                            {r.completed_categories} / {r.total_categories}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-500 ${
+                              r.claimed
+                                ? 'bg-[#86EFAC]'
+                                : 'bg-gradient-to-r from-[#1D6B4F] to-[#D4A853]'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      {r.claimed ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#86EFAC]">
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Награда получена (+{r.reward_coins.toLocaleString('ru-RU')} е-баллов)</span>
+                        </span>
+                      ) : r.eligible ? (
+                        <button
+                          type="button"
+                          disabled={claimRewardMutation.isPending}
+                          onClick={() => claimRewardMutation.mutate('fill_all')}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4A853] to-[#EBC773] hover:from-[#E5BC6B] hover:to-[#F7DA8C] text-[#0B0B0E] text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-55"
+                        >
+                          {claimRewardMutation.isPending ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-4 h-4" />
+                          )}
+                          <span>Забрать +{r.reward_coins.toLocaleString('ru-RU')} е-баллов</span>
+                        </button>
+                      ) : (
+                        <>
+                          <span className="text-xs text-[#9A968E]">
+                            Осталось категорий: {r.total_categories - r.completed_categories}
+                          </span>
+                          {activeTab !== 'my' && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('my')}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/14 bg-white/[0.04] hover:border-[#D4A853]/45 text-xs font-medium text-[#F5F3EE] transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-[#D4A853]" />
+                              <span>Заполнить</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Reward 2: View all other participants' recaps */}
+              {(() => {
+                const r = overview.rewards.view_all;
+                const pct =
+                  r.is_revealed && r.total_other_entries > 0
+                    ? Math.round((r.viewed_entries / r.total_other_entries) * 100)
+                    : 0;
+                return (
+                  <div
+                    className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
+                      r.claimed
+                        ? 'border-[#86EFAC]/30 bg-[#112019]/85'
+                        : r.eligible
+                          ? 'border-[#D4A853]/60 bg-gradient-to-br from-[#231B11]/95 via-[#16141A]/95 to-[#141419]/95 shadow-[0_12px_36px_-18px_rgba(212,168,83,0.45)]'
+                          : 'border-white/10 bg-[#141419]/92'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-[11px] uppercase tracking-[0.18em] text-[#D4A853] font-mono">
+                            Награда за просмотр
+                          </p>
+                          <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F5F3EE] leading-snug">
+                            Посмотреть итоги всех участников
+                          </h2>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/12 font-mono text-xs font-semibold text-[#F5D27B] shrink-0 whitespace-nowrap">
+                          <Coins className="w-3.5 h-3.5" />+{r.reward_coins.toLocaleString('ru-RU')}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-[#9A968E] leading-relaxed">
+                        Распакуйте все подарки остальных участников клуба во вкладке «Итоги
+                        участников» после открытия года.
+                      </p>
+
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-[#B5B0A6]">
+                            {!r.is_revealed
+                              ? 'Ожидание открытия итогов'
+                              : r.total_other_members === 0
+                                ? 'Участников с итогами пока нет'
+                                : `Участники: ${r.viewed_members}/${r.total_other_members}`}
+                          </span>
+                          {r.is_revealed && r.total_other_entries > 0 && (
+                            <span className="font-mono font-semibold text-[#F5F3EE] tabular-nums">
+                              {r.viewed_entries} / {r.total_other_entries} под.
+                            </span>
+                          )}
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-500 ${
+                              r.claimed
+                                ? 'bg-[#86EFAC]'
+                                : 'bg-gradient-to-r from-[#1D6B4F] to-[#D4A853]'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      {r.claimed ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#86EFAC]">
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Награда получена (+{r.reward_coins.toLocaleString('ru-RU')} е-баллов)</span>
+                        </span>
+                      ) : !r.is_revealed ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-[#9A968E]">
+                          <Lock className="w-3.5 h-3.5 text-[#D4A853]" />
+                          <span>Доступно после публикации итогов года</span>
+                        </span>
+                      ) : r.eligible ? (
+                        <button
+                          type="button"
+                          disabled={claimRewardMutation.isPending}
+                          onClick={() => claimRewardMutation.mutate('view_all')}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4A853] to-[#EBC773] hover:from-[#E5BC6B] hover:to-[#F7DA8C] text-[#0B0B0E] text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-55"
+                        >
+                          {claimRewardMutation.isPending ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-4 h-4" />
+                          )}
+                          <span>Забрать +{r.reward_coins.toLocaleString('ru-RU')} е-баллов</span>
+                        </button>
+                      ) : r.total_other_entries === 0 ? (
+                        <span className="text-xs text-[#9A968E]">
+                          Появится, когда другие участники добавят тайтлы
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-xs text-[#9A968E]">
+                            Осталось подарков: {r.total_other_entries - r.viewed_entries}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleJumpToNextUnviewed}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 hover:bg-[#D4A853]/18 text-xs font-medium text-[#F5D27B] transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>К следующему подарку</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </section>
+
             {/* Tab 1: My Top-5 Editor */}
             {activeTab === 'my' && user && (
               <MyTopFiveEditor
                 year={activeYear}
-                userId={user.id}
-                username={user.username}
                 entries={overview.my_entries}
-                festiveMotionEnabled={festiveMotionEnabled}
-                onBurst={handleBurst}
-                onGrandFinale={handleGrandFinale}
+                partialCategories={overview.my_partial_categories}
+                onRewardGranted={handleRewardGranted}
+                onActiveCategoryChange={setMyEditorCategory}
+                onSlotModalOpenChange={setIsSlotModalOpen}
+                onPartialCheckedFear={handleSnezhokFearTrigger}
+                onTitleSelected={handleSnezhokTitleSelected}
+                onNoteTyped={handleSnezhokNoteTyped}
               />
             )}
 
@@ -448,57 +881,99 @@ export function YearRecapPage() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                    {overview.members.map((member) => {
-                      const isSelected = selectedMemberId === member.user_id;
-                      const isSelf = member.user_id === user?.id;
-                      const pct = Math.round((member.total_filled / member.max_slots) * 100);
-                      return (
-                        <button
-                          key={member.user_id}
-                          type="button"
-                          onClick={() => {
-                            if (isRevealed) {
-                              setSelectedMemberId(member.user_id);
-                            } else if (isSelf) {
-                              setActiveTab('my');
-                            }
-                          }}
-                          className={`text-left rounded-2xl border p-3.5 transition-all ${
-                            isRevealed && isSelected
-                              ? 'border-[#D4A853] bg-[#1C1813]/95 shadow-[0_10px_28px_-14px_rgba(212,168,83,0.45)]'
-                              : 'border-white/10 bg-[#141419]/90 hover:border-white/25'
-                          } ${isRevealed || isSelf ? 'cursor-pointer' : 'cursor-default'}`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className={`w-9 h-9 rounded-full border text-xs font-semibold flex items-center justify-center shrink-0 ${getMemberAvatarClasses(
-                                member.username
-                              )}`}
-                            >
-                              {getMemberInitials(member.username)}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-semibold text-[#F5F3EE] truncate">
-                                {member.username}
-                              </p>
-                              <p className="font-mono text-[11px] text-[#9A968E] tabular-nums">
-                                {member.total_filled} / {member.max_slots}
-                                {isSelf ? ' · вы' : ''}
-                              </p>
-                            </div>
-                          </div>
+                  {otherMembers.length === 0 ? (
+                    <div className="rounded-2xl border border-white/10 bg-[#141419]/85 px-5 py-8 text-center text-sm text-[#9A968E]">
+                      Других участников клуба пока нет.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                      {otherMembers.map((member) => {
+                        const isSelected = selectedMemberId === member.user_id;
+                        const allCategoriesDone =
+                          member.completed_categories_count >= YEAR_RECAP_CATEGORY_ORDER.length;
+                        const pct = allCategoriesDone
+                          ? 100
+                          : Math.round(
+                              (member.completed_categories_count / YEAR_RECAP_CATEGORY_ORDER.length) *
+                                100
+                            );
+                        const viewedCount = isRevealed ? getViewedCountForMember(member.user_id) : 0;
+                        const isFullyViewed =
+                          isRevealed &&
+                          member.total_filled > 0 &&
+                          viewedCount >= member.total_filled;
 
-                          <div className="mt-3 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-[#1D6B4F] to-[#D4A853]"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        return (
+                          <button
+                            key={member.user_id}
+                            type="button"
+                            onClick={() => {
+                              if (isRevealed) {
+                                setSelectedMemberId(member.user_id);
+                              }
+                            }}
+                            className={`text-left rounded-2xl border p-3.5 transition-all ${
+                              isRevealed && isSelected
+                                ? 'border-[#D4A853] bg-[#1C1813]/95 shadow-[0_10px_28px_-14px_rgba(212,168,83,0.45)]'
+                                : isFullyViewed
+                                  ? 'border-[#86EFAC]/25 bg-[#121C17]/90 hover:border-[#86EFAC]/45'
+                                  : 'border-white/10 bg-[#141419]/90 hover:border-white/25'
+                            } ${isRevealed ? 'cursor-pointer' : 'cursor-default'}`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`w-9 h-9 rounded-full border text-xs font-semibold flex items-center justify-center shrink-0 ${getMemberAvatarClasses(
+                                  member.username
+                                )}`}
+                              >
+                                {getMemberInitials(member.username)}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-semibold text-[#F5F3EE] truncate">
+                                  {member.username}
+                                </p>
+                                <p className="font-mono text-[11px] text-[#9A968E] tabular-nums">
+                                  {member.completed_categories_count}/{YEAR_RECAP_CATEGORY_ORDER.length} кат.
+                                  {' · '}
+                                  {member.total_filled}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="mt-3 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  allCategoriesDone
+                                    ? 'bg-[#86EFAC]'
+                                    : 'bg-gradient-to-r from-[#1D6B4F] to-[#D4A853]'
+                                }`}
+                                style={{ width: `${Math.max(pct, member.total_filled > 0 ? 8 : 0)}%` }}
+                              />
+                            </div>
+
+                            {isRevealed && member.total_filled > 0 && (
+                              <p
+                                className={`mt-2 inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${
+                                  isFullyViewed ? 'text-[#86EFAC]' : 'text-[#F5D27B]/90'
+                                }`}
+                              >
+                                {isFullyViewed ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Просмотрено</span>
+                                  </>
+                                ) : (
+                                  <span>
+                                    Открыто {viewedCount}/{member.total_filled}
+                                  </span>
+                                )}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
 
                 {/* Sealed Secret Collection Curtain OR Gift-Box Unwrap Stage */}
@@ -563,7 +1038,9 @@ export function YearRecapPage() {
                         </div>
 
                         <span className="font-mono text-xs text-[#9A968E] tabular-nums">
-                          Заполнено {selectedMember.total_filled} из {selectedMember.max_slots}
+                          Категорий: {selectedMember.completed_categories_count}/
+                          {YEAR_RECAP_CATEGORY_ORDER.length} · тайтлов:{' '}
+                          {selectedMember.total_filled}
                         </span>
                       </div>
 
@@ -571,10 +1048,19 @@ export function YearRecapPage() {
                         {YEAR_RECAP_CATEGORY_ORDER.map((cat) => {
                           const active = viewerCategory === cat;
                           const count = selectedMember.category_counts[cat] ?? 0;
+                          const isOther = selectedMember.user_id !== user?.id;
+                          const viewedInCat = isOther
+                            ? (overview.my_viewed_entries?.[selectedMember.user_id]?.[cat]
+                                ?.length ?? 0)
+                            : 0;
+                          const catViewedDone = isOther && count > 0 && viewedInCat >= count;
+
                           return (
                             <button
                               key={cat}
                               type="button"
+                              data-recap-snezhok-cat={cat}
+                              data-recap-snezhok-active={active ? '1' : '0'}
                               onClick={() => setViewerCategory(cat)}
                               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                                 active
@@ -585,10 +1071,15 @@ export function YearRecapPage() {
                               {getCategoryIcon(cat, 'w-3.5 h-3.5')}
                               <span>{YEAR_RECAP_CATEGORY_SHORT_LABELS[cat]}</span>
                               <span
-                                className={`font-mono text-xs tabular-nums ${
-                                  active ? 'text-[#0B0B0E]/75' : 'text-[#9A968E]/70'
+                                className={`inline-flex items-center gap-0.5 font-mono text-xs tabular-nums ${
+                                  active
+                                    ? 'text-[#0B0B0E]/75'
+                                    : catViewedDone
+                                      ? 'text-[#86EFAC]'
+                                      : 'text-[#9A968E]/70'
                                 }`}
                               >
+                                {catViewedDone && <Check className="w-3 h-3" />}
                                 {count}
                               </span>
                             </button>
@@ -604,6 +1095,8 @@ export function YearRecapPage() {
                       category={viewerCategory}
                       entries={selectedMemberEntries}
                       festiveMotionEnabled={festiveMotionEnabled}
+                      serverViewedRanks={selectedMemberViewedRanks}
+                      onEntriesViewed={handleEntriesViewed}
                       onBurst={handleBurst}
                       onGrandFinale={handleGrandFinale}
                     />

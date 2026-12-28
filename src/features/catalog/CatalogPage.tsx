@@ -26,6 +26,8 @@ import { WatchRezkaButton } from '../../components/WatchRezkaButton';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { LuckyBetRoulette } from '../../components/LuckyBetRoulette';
 import { SnezhokMascotStage } from '../mascot/SnezhokMascotStage';
+import { UgolyokMascotStage } from '../mascot/UgolyokMascotStage';
+import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
 import type { MascotJumpPresetEvent, MascotRouletteProgress } from '../mascot/mascotTypes';
 import { AuctionSection } from '../auction/AuctionListPage';
 import { computeDynamicBetPresets } from '../../utils/betPresets';
@@ -55,6 +57,7 @@ const CATALOG_PAGE_BG_URL = '/assets/aistudio/orig_38d20f6d.webp';
 
 export function CatalogPage() {
   const { user, updateBalanceLocal } = useAuth();
+  const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -75,6 +78,7 @@ export function CatalogPage() {
   const [editingWhyWatchItemId, setEditingWhyWatchItemId] = useState<number | null>(null);
   const [whyWatchDraft, setWhyWatchDraft] = useState('');
   const [mascotPresetEvent, setMascotPresetEvent] = useState<MascotJumpPresetEvent | null>(null);
+  const [ugolyokButtonEvent, setUgolyokButtonEvent] = useState<MascotJumpPresetEvent | null>(null);
   const [mascotRegularSuccessSeq, setMascotRegularSuccessSeq] = useState<number>(0);
   const [mascotRouletteState, setMascotRouletteState] = useState<MascotRouletteProgress>({
     active: false,
@@ -85,6 +89,7 @@ export function CatalogPage() {
   });
   const mascotRouletteSpeedRef = useRef<number>(0);
   const mascotPresetSeqRef = useRef<number>(0);
+  const ugolyokButtonSeqRef = useRef<number>(0);
 
   const isLuckySpinLocked = Boolean(pendingLuckyResult && !luckySpinFinished);
 
@@ -1623,7 +1628,14 @@ export function CatalogPage() {
                   type="button"
                   role="switch"
                   aria-checked={luckyMode}
-                  onClick={() => setLuckyMode((prev) => !prev)}
+                  onClick={(e) => {
+                    ugolyokButtonSeqRef.current += 1;
+                    setUgolyokButtonEvent({
+                      seq: ugolyokButtonSeqRef.current,
+                      element: e.currentTarget,
+                    });
+                    setLuckyMode((prev) => !prev);
+                  }}
                   className={`w-full text-left px-3.5 py-3 rounded-lg border transition-colors cursor-pointer ${
                     luckyMode
                       ? 'border-[#D4A853] bg-[#D4A853]/14 text-[#F5F3EE]'
@@ -1689,6 +1701,13 @@ export function CatalogPage() {
                   </button>
                   <button
                     type="submit"
+                    onClick={(e) => {
+                      ugolyokButtonSeqRef.current += 1;
+                      setUgolyokButtonEvent({
+                        seq: ugolyokButtonSeqRef.current,
+                        element: e.currentTarget,
+                      });
+                    }}
                     disabled={
                       betMutation.isPending || availableBalance <= 0 || currentBetNumeric <= 0
                     }
@@ -1784,7 +1803,7 @@ export function CatalogPage() {
       {/* Interactive Chibi Mascot Snezhok Stage for Home Page */}
       <SnezhokMascotStage
         isBetModalOpen={Boolean(activeBetItem)}
-        isOtherModalOpen={Boolean(selectedDetailItemId !== null || watchedModalItem)}
+        isOtherModalOpen={Boolean(watchedModalItem || (!activeBetItem && selectedDetailItemId !== null))}
         luckyMode={luckyMode}
         presetClickEvent={mascotPresetEvent}
         regularBetSuccessSeq={mascotRegularSuccessSeq}
@@ -1792,6 +1811,19 @@ export function CatalogPage() {
         rouletteSpeedRef={mascotRouletteSpeedRef}
         layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
       />
+
+      {/* Interactive Chibi Mascot Ugolyok v2 Stage for Home Page (cards + auction left + modal wall/lucky/confirm) */}
+      {ugolyokUnlocked && (
+        <UgolyokMascotStage
+          isBetModalOpen={Boolean(activeBetItem)}
+          isOtherModalOpen={Boolean(watchedModalItem || (!activeBetItem && selectedDetailItemId !== null))}
+          luckyMode={luckyMode}
+          buttonClickEvent={ugolyokButtonEvent}
+          regularBetSuccessSeq={mascotRegularSuccessSeq}
+          rouletteActive={mascotRouletteState.active}
+          layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
+        />
+      )}
       </div>
     </>
   );

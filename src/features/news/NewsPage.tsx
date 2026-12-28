@@ -51,6 +51,8 @@ import {
 import { NewsGifVideo } from './NewsGifVideo';
 import { NewsPostAgreementModal } from './NewsPostAgreementModal';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
+import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
+import { UGOLYOK_V2_MASCOT_SPRITE_URLS } from '../dev/ugolyokAssets';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -605,6 +607,7 @@ function NewsEditorForm({
 
 export function NewsPage() {
   const { user, acceptNewsPostTerms } = useAuth();
+  const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const prefersReducedMotion = useReducedMotion();
@@ -1937,11 +1940,22 @@ export function NewsPage() {
           </button>
         )}
 
-      {/* Interactive Snezhok Mascot on the News Feed */}
+      {/* Interactive Snezhok Mascot on the right edge of the News Feed */}
       <SnezhokNewsMascotStage
         active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
         layoutVersion={feedScale}
       />
+
+      {/* Interactive Ugolyok v2 Mascot on the left edge of the News Feed */}
+      {ugolyokUnlocked && (
+        <SnezhokNewsMascotStage
+          active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
+          layoutVersion={feedScale}
+          edge="left"
+          cacheKey="ugolyok_v2"
+          spriteUrls={UGOLYOK_V2_MASCOT_SPRITE_URLS}
+        />
+      )}
     </>
   );
 }

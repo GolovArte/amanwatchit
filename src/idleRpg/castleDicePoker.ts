@@ -336,13 +336,48 @@ const SNEZHOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[
 export const SNEZHOK_DICE_QUIP_AUDIO_URLS: Readonly<
   Record<DicePokerSnezhokMood, readonly (string | null)[]>
 > = {
-  idle: [null, null, null, null],
-  roll1: [null, null, null, null, null],
-  rerolling: [null, null, null, null],
-  poker_win: [null, null, null],
-  win: [null, null, null, null],
-  lose: [null, null, null, null, null],
-  draw: [null, null, null],
+  idle: [
+    '/assets/audio/castle_snezhok/dice_idle_01.ogg',
+    '/assets/audio/castle_snezhok/dice_idle_02.ogg',
+    '/assets/audio/castle_snezhok/dice_idle_03.ogg',
+    '/assets/audio/castle_snezhok/dice_idle_04.ogg',
+  ],
+  roll1: [
+    '/assets/audio/castle_snezhok/dice_roll1_01.ogg',
+    '/assets/audio/castle_snezhok/dice_roll1_02.ogg',
+    '/assets/audio/castle_snezhok/dice_roll1_03.ogg',
+    '/assets/audio/castle_snezhok/dice_roll1_04.ogg',
+    '/assets/audio/castle_snezhok/dice_roll1_05.ogg',
+  ],
+  rerolling: [
+    '/assets/audio/castle_snezhok/dice_rerolling_01.ogg',
+    '/assets/audio/castle_snezhok/dice_rerolling_02.ogg',
+    '/assets/audio/castle_snezhok/dice_rerolling_03.ogg',
+    '/assets/audio/castle_snezhok/dice_rerolling_04.ogg',
+  ],
+  poker_win: [
+    '/assets/audio/castle_snezhok/dice_poker_win_01.ogg',
+    '/assets/audio/castle_snezhok/dice_poker_win_02.ogg',
+    '/assets/audio/castle_snezhok/dice_poker_win_03.ogg',
+  ],
+  win: [
+    '/assets/audio/castle_snezhok/dice_win_01.ogg',
+    '/assets/audio/castle_snezhok/dice_win_02.ogg',
+    '/assets/audio/castle_snezhok/dice_win_03.ogg',
+    '/assets/audio/castle_snezhok/dice_win_04.ogg',
+  ],
+  lose: [
+    '/assets/audio/castle_snezhok/dice_lose_01.ogg',
+    '/assets/audio/castle_snezhok/dice_lose_02.ogg',
+    '/assets/audio/castle_snezhok/dice_lose_03.ogg',
+    '/assets/audio/castle_snezhok/dice_lose_04.ogg',
+    '/assets/audio/castle_snezhok/dice_lose_05.ogg',
+  ],
+  draw: [
+    '/assets/audio/castle_snezhok/dice_draw_01.ogg',
+    null,
+    null,
+  ],
   tease: [null, null, null, null],
 };
 

@@ -193,7 +193,9 @@ export function runMigrations(db: AppDatabase): void {
         'shop_sell',
         'inventory_passive_bonus',
         'item_trade',
-        'news_like_reward'
+        'news_like_reward',
+        'year_recap_fill_reward',
+        'year_recap_view_reward'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -1040,7 +1042,9 @@ export function runMigrations(db: AppDatabase): void {
       !coinTxSchemaRow.sql.includes("'shop_sell'") ||
       !coinTxSchemaRow.sql.includes("'inventory_passive_bonus'") ||
       !coinTxSchemaRow.sql.includes("'item_trade'") ||
-      !coinTxSchemaRow.sql.includes("'news_like_reward'"))
+      !coinTxSchemaRow.sql.includes("'news_like_reward'") ||
+      !coinTxSchemaRow.sql.includes("'year_recap_fill_reward'") ||
+      !coinTxSchemaRow.sql.includes("'year_recap_view_reward'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
@@ -1074,7 +1078,9 @@ export function runMigrations(db: AppDatabase): void {
               'shop_sell',
               'inventory_passive_bonus',
               'item_trade',
-              'news_like_reward'
+              'news_like_reward',
+              'year_recap_fill_reward',
+              'year_recap_view_reward'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -1857,6 +1863,36 @@ export function runMigrations(db: AppDatabase): void {
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS year_recap_category_settings (
+      year INTEGER NOT NULL REFERENCES year_recap_years(year) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'game', 'reading')),
+      allow_partial INTEGER NOT NULL DEFAULT 0 CHECK (allow_partial IN (0, 1)),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (year, user_id, category)
+    );
+
+    CREATE TABLE IF NOT EXISTS year_recap_entry_views (
+      year INTEGER NOT NULL REFERENCES year_recap_years(year) ON DELETE CASCADE,
+      viewer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK (category IN ('movie', 'series', 'cartoon', 'game', 'reading')),
+      rank INTEGER NOT NULL CHECK (rank >= 1 AND rank <= 5),
+      viewed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (year, viewer_user_id, target_user_id, category, rank)
+    );
+    CREATE INDEX IF NOT EXISTS idx_year_recap_entry_views_viewer
+      ON year_recap_entry_views(year, viewer_user_id);
+
+    CREATE TABLE IF NOT EXISTS year_recap_rewards (
+      year INTEGER NOT NULL REFERENCES year_recap_years(year) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reward_type TEXT NOT NULL CHECK (reward_type IN ('fill_all', 'view_all')),
+      coins_awarded INTEGER NOT NULL CHECK (coins_awarded > 0),
+      claimed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (year, user_id, reward_type)
     );
   `);
 

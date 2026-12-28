@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MASCOT_FRAME_MS,
+  MASCOT_SPRITE_URLS,
+  computeNewsLeftMascotGutterX,
   computeNewsMascotGutterX,
   getNewsMascotDisplaySizePx,
+  type MascotSpritePose,
 } from './mascotTypes';
 import {
   sampleNewsMascotFrame,
   type MascotAnimFrame,
 } from './mascotAnimator';
-import { SnezhokMascotCanvas, preloadMascotSprites } from './SnezhokMascotCanvas';
+import { SnezhokMascotCanvas, preloadMascotSpritesFor } from './SnezhokMascotCanvas';
 import { useMascotEnabled } from './useMascotEnabled';
 
 export interface SnezhokNewsMascotStageProps {
@@ -16,6 +19,12 @@ export interface SnezhokNewsMascotStageProps {
   active: boolean;
   /** Changes when the user switches feed scale (large / medium / compact) to recompute gutter midpoint */
   layoutVersion: string;
+  /** Screen edge from which the mascot enters ('right' for Snezhok, 'left' for Ugolyok) */
+  edge?: 'right' | 'left';
+  /** Cache key for the mascot sprite set */
+  cacheKey?: string;
+  /** Sprite URL dictionary for the mascot character */
+  spriteUrls?: Record<MascotSpritePose, string>;
 }
 
 interface BroomDustParticle {
@@ -41,7 +50,11 @@ interface BroomDustParticle {
 export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   active,
   layoutVersion,
+  edge = 'right',
+  cacheKey = 'snezhok',
+  spriteUrls = MASCOT_SPRITE_URLS,
 }) => {
+  const isLeftEdge = edge === 'left';
   const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
   const spriteSizePx = getNewsMascotDisplaySizePx(isDesktop);
 
@@ -98,11 +111,28 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     bodyScaleY: 1,
   });
 
-  // Live layout metrics (startX off-screen right, stopX halfway between viewport right & posts right, centerY mid-page)
+  // Live layout metrics (off-screen startX -> midpoint stopX of respective free gutter -> mid-page centerY)
   const layoutRef = useRef<{ startX: number; stopX: number; centerY: number }>({
-    startX: typeof window !== 'undefined' ? window.innerWidth + spriteSizePx * 0.62 : 1400,
-    stopX: typeof window !== 'undefined' ? window.innerWidth - spriteSizePx * 0.65 : 1180,
-    centerY: typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.5 + spriteSizePx * 0.44) : 440,
+    startX:
+      typeof window !== 'undefined'
+        ? isLeftEdge
+          ? -spriteSizePx * 0.62
+          : window.innerWidth + spriteSizePx * 0.62
+        : isLeftEdge
+          ? -120
+          : 1400,
+    stopX:
+      typeof window !== 'undefined'
+        ? isLeftEdge
+          ? spriteSizePx * 0.65
+          : window.innerWidth - spriteSizePx * 0.65
+        : isLeftEdge
+          ? 120
+          : 1180,
+    centerY:
+      typeof window !== 'undefined'
+        ? Math.round(window.innerHeight * 0.5 + spriteSizePx * 0.44)
+        : 440,
   });
 
   const measureLayout = useCallback(() => {
@@ -111,6 +141,19 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     const vh = window.innerHeight;
     const postsEl = document.querySelector<HTMLElement>('[data-mascot-news-posts-container="true"]');
     const fallbackWidth = Math.min(vw - 32, 768);
+
+    if (isLeftEdge) {
+      const postsLeft = postsEl
+        ? postsEl.getBoundingClientRect().left
+        : (vw - fallbackWidth) * 0.5;
+      layoutRef.current = {
+        startX: Math.round(-spriteSizePx * 0.62),
+        stopX: computeNewsLeftMascotGutterX(postsLeft, vw, spriteSizePx),
+        centerY: Math.round(vh * 0.5 + spriteSizePx * 0.44),
+      };
+      return;
+    }
+
     const postsRight = postsEl
       ? postsEl.getBoundingClientRect().right
       : (vw + fallbackWidth) * 0.5;
@@ -120,12 +163,12 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       stopX: computeNewsMascotGutterX(postsRight, vw, spriteSizePx),
       centerY: Math.round(vh * 0.5 + spriteSizePx * 0.44),
     };
-  }, [spriteSizePx]);
+  }, [isLeftEdge, spriteSizePx]);
 
   useEffect(() => {
     if (!enabled || !active) return;
-    preloadMascotSprites();
-  }, [enabled, active]);
+    preloadMascotSpritesFor(cacheKey, spriteUrls);
+  }, [enabled, active, cacheKey, spriteUrls]);
 
   useEffect(() => {
     if (!enabled || !active) return;
@@ -141,18 +184,19 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   }, [enabled, active, layoutVersion, measureLayout]);
 
   const spawnSweepDustBurst = useCallback((actorX: number, actorY: number, sizePx: number) => {
-    // Broom bristles sweep near Snezhok's bottom-left (since she faces left, sweeping right-to-left)
-    const originX = actorX - sizePx * 0.28;
+    // Broom bristles sweep ahead of the mascot toward the posts column
+    const dir = isLeftEdge ? 1 : -1;
+    const originX = actorX + dir * sizePx * 0.28;
     const originY = actorY - sizePx * 0.08;
 
     const batch: BroomDustParticle[] = [
-      // 3 billowing soft dust puffs sweeping leftward and gently rising
+      // 3 billowing soft dust puffs sweeping forward and gently rising
       {
         id: ++dustSeqRef.current,
         kind: 'puff',
         x: originX,
         y: originY,
-        dx: -(42 + Math.random() * 26),
+        dx: dir * (42 + Math.random() * 26),
         dy: -(12 + Math.random() * 18),
         size: Math.round(sizePx * 0.145),
         delayMs: 0,
@@ -160,9 +204,9 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       {
         id: ++dustSeqRef.current,
         kind: 'puff',
-        x: originX + 6,
+        x: originX - dir * 6,
         y: originY - 4,
-        dx: -(56 + Math.random() * 34),
+        dx: dir * (56 + Math.random() * 34),
         dy: -(20 + Math.random() * 24),
         size: Math.round(sizePx * 0.115),
         delayMs: 45,
@@ -170,9 +214,9 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       {
         id: ++dustSeqRef.current,
         kind: 'puff',
-        x: originX - 6,
+        x: originX + dir * 6,
         y: originY + 2,
-        dx: -(34 + Math.random() * 22),
+        dx: dir * (34 + Math.random() * 22),
         dy: -(8 + Math.random() * 14),
         size: Math.round(sizePx * 0.095),
         delayMs: 90,
@@ -183,7 +227,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
         kind: 'mote' as const,
         x: originX + (idx - 2) * 5,
         y: originY - idx * 2,
-        dx: -(52 + idx * 14 + Math.random() * 26),
+        dx: dir * (52 + idx * 14 + Math.random() * 26),
         dy: -(18 + (idx % 3) * 14 + Math.random() * 18),
         size: 4 + (idx % 3) * 2,
         delayMs: idx * 28,
@@ -195,7 +239,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     scheduleTimeout(() => {
       setDustParticles((prev) => prev.filter((p) => !batchIds.has(p.id)));
     }, 950);
-  }, [scheduleTimeout]);
+  }, [isLeftEdge, scheduleTimeout]);
 
   // Main strict 24 FPS choreography loop
   useEffect(() => {
@@ -406,13 +450,15 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
           }}
         />
 
-        {/* Crisp non-text anime surprise glint lines radiating above-left as her eyes widen in amazement */}
+        {/* Crisp non-text anime surprise glint lines radiating toward the posts as her eyes widen in amazement */}
         {shockGlintVisible && (
           <svg
             viewBox="0 0 64 64"
             className="mascot-shock-glint absolute pointer-events-none"
             style={{
-              left: `${Math.round(spriteSizePx * 0.02)}px`,
+              ...(isLeftEdge
+                ? { right: `${Math.round(spriteSizePx * 0.02)}px`, transform: 'scaleX(-1)' }
+                : { left: `${Math.round(spriteSizePx * 0.02)}px` }),
               top: `${Math.round(spriteSizePx * 0.02)}px`,
               width: `${Math.round(spriteSizePx * 0.34)}px`,
               height: `${Math.round(spriteSizePx * 0.34)}px`,
@@ -440,12 +486,14 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
           </svg>
         )}
 
-        {/* Native 320x320 supersampled 24 FPS Snezhok canvas (flipped left to walk right-to-left & stare at posts) */}
+        {/* Native 320x320 supersampled 24 FPS mascot canvas (facing toward the news posts column) */}
         <SnezhokMascotCanvas
           frameRef={animFrameRef}
-          facingLeft={true}
+          facingLeft={!isLeftEdge}
           sizePx={spriteSizePx}
           staticPoseKey={staticPoseKey}
+          cacheKey={cacheKey}
+          spriteUrls={spriteUrls}
         />
       </div>
     </div>

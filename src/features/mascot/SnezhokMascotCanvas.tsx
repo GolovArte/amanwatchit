@@ -14,6 +14,10 @@ export interface SnezhokMascotCanvasProps {
   sizePx: number;
   /** Optional key to trigger a static redraw under prefers-reduced-motion when frameRef mutates. */
   staticPoseKey?: string | number;
+  /** Optional cache key for character sprite sheets (defaults to 'snezhok'). */
+  cacheKey?: string;
+  /** Optional custom sprite URL map (defaults to Snezhok's MASCOT_SPRITE_URLS). */
+  spriteUrls?: Record<MascotSpritePose, string>;
   className?: string;
 }
 
@@ -24,18 +28,90 @@ export interface SnezhokMascotCanvasProps {
  */
 const CANVAS_RES = 320;
 
-const imageCache = new Map<MascotSpritePose, HTMLImageElement>();
-let preloadStarted = false;
+interface CachedMascotSprite {
+  img: HTMLImageElement;
+  bitmap: ImageBitmap | null;
+}
+
+const spriteCaches = new Map<string, Map<MascotSpritePose, CachedMascotSprite>>();
+const preloadStartedKeys = new Set<string>();
+
+function getOrCreateCache(cacheKey: string): Map<MascotSpritePose, CachedMascotSprite> {
+  let cache = spriteCaches.get(cacheKey);
+  if (!cache) {
+    cache = new Map<MascotSpritePose, CachedMascotSprite>();
+    spriteCaches.set(cacheKey, cache);
+  }
+  return cache;
+}
+
+function getReadySpriteSource(
+  entry: CachedMascotSprite | undefined
+): { source: CanvasImageSource; width: number; height: number; isBitmap: boolean } | null {
+  if (!entry) return null;
+  if (entry.bitmap && entry.bitmap.width > 0 && entry.bitmap.height > 0) {
+    return {
+      source: entry.bitmap,
+      width: entry.bitmap.width,
+      height: entry.bitmap.height,
+      isBitmap: true,
+    };
+  }
+  if (entry.img.complete && entry.img.naturalWidth > 0 && entry.img.naturalHeight > 0) {
+    return {
+      source: entry.img,
+      width: entry.img.naturalWidth,
+      height: entry.img.naturalHeight,
+      isBitmap: false,
+    };
+  }
+  return null;
+}
+
+function promoteToImageBitmap(entry: CachedMascotSprite): void {
+  if (entry.bitmap || typeof createImageBitmap !== 'function') return;
+  if (!entry.img.complete || entry.img.naturalWidth <= 0) return;
+  createImageBitmap(entry.img)
+    .then((bmp) => {
+      if (!entry.bitmap) {
+        entry.bitmap = bmp;
+      } else {
+        bmp.close();
+      }
+    })
+    .catch(() => {
+      // Fallback seamlessly to the loaded HTMLImageElement
+    });
+}
+
+export function preloadMascotSpritesFor(
+  cacheKey: string,
+  spriteUrls: Record<MascotSpritePose, string>
+): void {
+  if (preloadStartedKeys.has(cacheKey) || typeof Image === 'undefined') return;
+  preloadStartedKeys.add(cacheKey);
+  const cache = getOrCreateCache(cacheKey);
+  (Object.entries(spriteUrls) as [MascotSpritePose, string][]).forEach(([pose, url]) => {
+    const img = new Image();
+    img.decoding = 'sync';
+    const entry: CachedMascotSprite = { img, bitmap: null };
+    img.addEventListener(
+      'load',
+      () => {
+        promoteToImageBitmap(entry);
+      },
+      { once: true }
+    );
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) {
+      promoteToImageBitmap(entry);
+    }
+    cache.set(pose, entry);
+  });
+}
 
 export function preloadMascotSprites(): void {
-  if (preloadStarted || typeof Image === 'undefined') return;
-  preloadStarted = true;
-  (Object.entries(MASCOT_SPRITE_URLS) as [MascotSpritePose, string][]).forEach(([pose, url]) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = url;
-    imageCache.set(pose, img);
-  });
+  preloadMascotSpritesFor('snezhok', MASCOT_SPRITE_URLS);
 }
 
 /**
@@ -45,10 +121,12 @@ export function preloadMascotSprites(): void {
  */
 function drawCrispMascotFrame(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
   frame: MascotAnimFrame
 ): void {
-  if (!img.complete || img.naturalWidth === 0) return;
+  if (srcWidth <= 0 || srcHeight <= 0) return;
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -65,11 +143,11 @@ function drawCrispMascotFrame(
     ctx.rotate((frame.sitLegSwingDeg * Math.PI) / 180);
     ctx.translate(-pivotX, -splitY);
     ctx.drawImage(
-      img,
+      source,
       0,
       splitY - 2,
-      img.naturalWidth,
-      img.naturalHeight - (splitY - 2),
+      srcWidth,
+      srcHeight - (splitY - 2),
       0,
       splitY - 2,
       CANVAS_RES,
@@ -83,10 +161,10 @@ function drawCrispMascotFrame(
     ctx.rotate((frame.sitUpperTiltDeg * Math.PI) / 180);
     ctx.translate(-pivotX, -splitY);
     ctx.drawImage(
-      img,
+      source,
       0,
       0,
-      img.naturalWidth,
+      srcWidth,
       splitY + 4,
       0,
       0,
@@ -99,7 +177,7 @@ function drawCrispMascotFrame(
 
   // All standing, leaning, jumping, hand-pressing, running, and roulette reaction poses:
   // 100% solid single draw at full 320x320 native resolution!
-  ctx.drawImage(img, 0, 0, CANVAS_RES, CANVAS_RES);
+  ctx.drawImage(source, 0, 0, CANVAS_RES, CANVAS_RES);
 }
 
 /**
@@ -110,11 +188,14 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
   facingLeft,
   sizePx,
   staticPoseKey,
+  cacheKey = 'snezhok',
+  spriteUrls = MASCOT_SPRITE_URLS,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const facingLeftRef = useRef<boolean>(facingLeft);
   facingLeftRef.current = facingLeft;
+  const reducedRedrawRef = useRef<(() => void) | null>(null);
 
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -123,8 +204,8 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
   );
 
   useEffect(() => {
-    preloadMascotSprites();
-  }, []);
+    preloadMascotSpritesFor(cacheKey, spriteUrls);
+  }, [cacheKey, spriteUrls]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -149,6 +230,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
 
     let rafId = 0;
     let lastDrawnKey = '';
+    let hasDrawnOnce = false;
     let disposed = false;
     let pendingLoadImg: HTMLImageElement | null = null;
     let pendingLoadHandler: (() => void) | null = null;
@@ -166,46 +248,80 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
       const frame = frameRef.current;
       if (!frame) return;
 
-      const primaryImg = imageCache.get(frame.pose);
-      const primaryLoaded =
-        primaryImg && primaryImg.complete && primaryImg.naturalWidth > 0 ? 1 : 0;
-      const drawKey = `${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${primaryLoaded}`;
+      const cache = getOrCreateCache(cacheKey);
+      const entry = cache.get(frame.pose);
+      let ready = getReadySpriteSource(entry);
 
-      if (force || drawKey !== lastDrawnKey) {
-        lastDrawnKey = drawKey;
+      // Never wipe the canvas blank while waiting for a newly switched sprite pose to finish loading/decoding.
+      if (!ready) {
+        if (entry && entry.img && pendingLoadImg !== entry.img) {
+          detachImageLoad();
+          pendingLoadImg = entry.img;
+          pendingLoadHandler = () => {
+            detachImageLoad();
+            promoteToImageBitmap(entry);
+            drawCurrentFrame(true);
+          };
+          entry.img.addEventListener('load', pendingLoadHandler, { once: true });
+        }
+        if (!hasDrawnOnce) {
+          ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
+        }
+        return;
+      }
+
+      const drawKey = `${cacheKey}:${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:${ready.isBitmap ? 'b' : 'i'}`;
+
+      if (!force && drawKey === lastDrawnKey) return;
+
+      const renderWith = (
+        src: { source: CanvasImageSource; width: number; height: number }
+      ) => {
         ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
-
         ctx.save();
         const shouldFlip = frame.flipXOverride ?? facingLeftRef.current;
         if (shouldFlip) {
           ctx.translate(CANVAS_RES, 0);
           ctx.scale(-1, 1);
         }
-
-        if (primaryImg) {
-          drawCrispMascotFrame(ctx, primaryImg, frame);
-        }
+        drawCrispMascotFrame(ctx, src.source, src.width, src.height, frame);
         ctx.restore();
-      }
+      };
 
-      if (prefersReducedMotion && primaryImg && !primaryLoaded && pendingLoadImg !== primaryImg) {
-        detachImageLoad();
-        pendingLoadImg = primaryImg;
-        pendingLoadHandler = () => {
-          detachImageLoad();
-          drawCurrentFrame(true);
-        };
-        primaryImg.addEventListener('load', pendingLoadHandler, { once: true });
+      try {
+        renderWith(ready);
+        lastDrawnKey = drawKey;
+        hasDrawnOnce = true;
+      } catch {
+        // Recover immediately if an ImageBitmap was evicted or closed by the browser.
+        if (entry && ready.isBitmap) {
+          entry.bitmap = null;
+          ready = getReadySpriteSource(entry);
+          if (ready) {
+            try {
+              renderWith(ready);
+              lastDrawnKey = `${cacheKey}:${frame.frameIndex}:${frame.pose}:${facingLeftRef.current ? 1 : 0}:i`;
+              hasDrawnOnce = true;
+            } catch {
+              // Retry on next frame
+            }
+          }
+        }
       }
     };
 
     if (prefersReducedMotion) {
+      reducedRedrawRef.current = () => drawCurrentFrame(true);
       drawCurrentFrame(true);
       return () => {
         disposed = true;
+        reducedRedrawRef.current = null;
         detachImageLoad();
       };
     }
+
+    reducedRedrawRef.current = null;
+    drawCurrentFrame(true);
 
     const drawLoop = () => {
       if (disposed || (typeof document !== 'undefined' && document.hidden)) {
@@ -235,6 +351,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
         stopLoop();
       } else {
         lastDrawnKey = '';
+        drawCurrentFrame(true);
         startLoop();
       }
     };
@@ -252,7 +369,13 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [frameRef, facingLeft, sizePx, staticPoseKey, prefersReducedMotion]);
+  }, [frameRef, cacheKey, spriteUrls, prefersReducedMotion]);
+
+  useEffect(() => {
+    if (prefersReducedMotion) {
+      reducedRedrawRef.current?.();
+    }
+  }, [facingLeft, staticPoseKey, prefersReducedMotion]);
 
   return (
     <canvas

@@ -5,6 +5,8 @@ import type {
   UserDTO,
   UserRole,
   YearRecapCategory,
+  YearRecapCategoryPartialResultDTO,
+  YearRecapClaimRewardResultDTO,
   YearRecapClubSummaryDTO,
   YearRecapClubSummaryItemDTO,
   YearRecapClubTitleSearchResultDTO,
@@ -13,11 +15,18 @@ import type {
   YearRecapMemberProgressDTO,
   YearRecapOverviewDTO,
   YearRecapRank,
+  YearRecapRecordViewsResultDTO,
+  YearRecapRewardGrantedDTO,
+  YearRecapRewardsStatusDTO,
+  YearRecapRewardType,
   YearRecapYearDTO,
 } from '../../src/types/index.ts';
 import {
   YEAR_RECAP_CATEGORY_ORDER,
+  YEAR_RECAP_FILL_REWARD_COINS,
+  YEAR_RECAP_MAX_RANK,
   YEAR_RECAP_MAX_SLOTS,
+  YEAR_RECAP_VIEW_REWARD_COINS,
 } from '../../src/types/index.ts';
 import { AppError } from '../core/errors.ts';
 import { optimizeRasterImageToWebp } from './imageOptimizationService.ts';
@@ -244,6 +253,300 @@ function createEmptyCategoryCounts(): Record<YearRecapCategory, number> {
     cartoon: 0,
     game: 0,
     reading: 0,
+  };
+}
+
+function createEmptyCategoryBooleans(): Record<YearRecapCategory, boolean> {
+  return {
+    movie: false,
+    series: false,
+    cartoon: false,
+    game: false,
+    reading: false,
+  };
+}
+
+function createEmptyCategoryRankArrays(): Record<YearRecapCategory, YearRecapRank[]> {
+  return {
+    movie: [],
+    series: [],
+    cartoon: [],
+    game: [],
+    reading: [],
+  };
+}
+
+function isCategoryCompleted(filledCount: number, allowPartial: boolean): boolean {
+  return filledCount >= YEAR_RECAP_MAX_RANK || (allowPartial && filledCount >= 1);
+}
+
+function countCompletedCategories(
+  counts: Record<YearRecapCategory, number>,
+  partials: Record<YearRecapCategory, boolean>
+): number {
+  let completed = 0;
+  for (const cat of YEAR_RECAP_CATEGORY_ORDER) {
+    if (isCategoryCompleted(counts[cat] ?? 0, Boolean(partials[cat]))) {
+      completed += 1;
+    }
+  }
+  return completed;
+}
+
+export function parseYearRecapRewardType(raw: unknown): YearRecapRewardType {
+  if (raw === 'fill_all' || raw === 'view_all') {
+    return raw;
+  }
+  throw new AppError(400, 'Некорректный тип награды за итоги года.');
+}
+
+function getCategoryAllowPartial(
+  db: AppDatabase,
+  year: number,
+  userId: number,
+  category: YearRecapCategory
+): boolean {
+  const row = db
+    .prepare(
+      `SELECT allow_partial
+       FROM year_recap_category_settings
+       WHERE year = ? AND user_id = ? AND category = ?`
+    )
+    .get(year, userId, category) as { allow_partial: number } | undefined;
+  return Boolean(row?.allow_partial);
+}
+
+/**
+ * Must be called inside an IMMEDIATE SQLite transaction.
+ * Shifts all filled entries in (year, userId, category) upward into contiguous ranks 1..N
+ * so no gaps remain and only trailing slots (N+1)..5 are empty.
+ */
+function compactCategoryRanksInTx(
+  db: AppDatabase,
+  year: number,
+  userId: number,
+  category: YearRecapCategory
+): boolean {
+  const rows = db
+    .prepare(
+      `SELECT id, rank
+       FROM year_recap_entries
+       WHERE year = ? AND user_id = ? AND category = ?
+       ORDER BY rank ASC`
+    )
+    .all(year, userId, category) as Array<{ id: number; rank: number }>;
+
+  let moved = false;
+  const updateEntryRankStmt = db.prepare(
+    `UPDATE year_recap_entries
+     SET rank = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  );
+  const deleteOrphanViewStmt = db.prepare(
+    `DELETE FROM year_recap_entry_views
+     WHERE year = ? AND target_user_id = ? AND category = ? AND rank = ?`
+  );
+  const shiftViewRankStmt = db.prepare(
+    `UPDATE year_recap_entry_views
+     SET rank = ?
+     WHERE year = ? AND target_user_id = ? AND category = ? AND rank = ?`
+  );
+
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const expectedRank = idx + 1;
+    const row = rows[idx];
+    if (row.rank !== expectedRank) {
+      updateEntryRankStmt.run(expectedRank, row.id);
+      deleteOrphanViewStmt.run(year, userId, category, expectedRank);
+      shiftViewRankStmt.run(expectedRank, year, userId, category, row.rank);
+      moved = true;
+    }
+  }
+
+  return moved;
+}
+
+function computeRewardsStatusForUser(
+  db: AppDatabase,
+  year: number,
+  userId: number,
+  isRevealed: boolean
+): YearRecapRewardsStatusDTO {
+  const myCountRows = db
+    .prepare(
+      `SELECT category, COUNT(*) AS cnt
+       FROM year_recap_entries
+       WHERE year = ? AND user_id = ?
+       GROUP BY category`
+    )
+    .all(year, userId) as Array<{ category: YearRecapCategory; cnt: number }>;
+
+  const myCounts = createEmptyCategoryCounts();
+  for (const row of myCountRows) {
+    myCounts[row.category] = Number(row.cnt) || 0;
+  }
+
+  const myPartialRows = db
+    .prepare(
+      `SELECT category, allow_partial
+       FROM year_recap_category_settings
+       WHERE year = ? AND user_id = ? AND allow_partial = 1`
+    )
+    .all(year, userId) as Array<{ category: YearRecapCategory; allow_partial: number }>;
+
+  const myPartials = createEmptyCategoryBooleans();
+  for (const row of myPartialRows) {
+    myPartials[row.category] = Boolean(row.allow_partial);
+  }
+
+  const completedCategories = countCompletedCategories(myCounts, myPartials);
+  const totalCategories = YEAR_RECAP_CATEGORY_ORDER.length;
+
+  const rewardRows = db
+    .prepare(
+      `SELECT reward_type, claimed_at
+       FROM year_recap_rewards
+       WHERE year = ? AND user_id = ?`
+    )
+    .all(year, userId) as Array<{ reward_type: YearRecapRewardType; claimed_at: string }>;
+
+  const claimedAtByType = new Map<YearRecapRewardType, string>();
+  for (const row of rewardRows) {
+    claimedAtByType.set(row.reward_type, row.claimed_at);
+  }
+
+  const fillClaimedAt = claimedAtByType.get('fill_all') ?? null;
+  const viewClaimedAt = claimedAtByType.get('view_all') ?? null;
+
+  let viewedMembers = 0;
+  let totalOtherMembers = 0;
+  let viewedEntries = 0;
+  let totalOtherEntries = 0;
+
+  if (isRevealed) {
+    const otherEntries = db
+      .prepare(
+        `SELECT e.user_id, e.category, e.rank,
+                CASE WHEN v.viewer_user_id IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
+         FROM year_recap_entries e
+         LEFT JOIN year_recap_entry_views v
+           ON v.year = e.year
+          AND v.viewer_user_id = ?
+          AND v.target_user_id = e.user_id
+          AND v.category = e.category
+          AND v.rank = e.rank
+         WHERE e.year = ? AND e.user_id != ?`
+      )
+      .all(userId, year, userId) as Array<{
+      user_id: number;
+      category: YearRecapCategory;
+      rank: number;
+      is_viewed: number;
+    }>;
+
+    const perMemberStats = new Map<number, { total: number; viewed: number }>();
+    for (const row of otherEntries) {
+      totalOtherEntries += 1;
+      const viewed = row.is_viewed === 1;
+      if (viewed) viewedEntries += 1;
+      const stats = perMemberStats.get(row.user_id) ?? { total: 0, viewed: 0 };
+      stats.total += 1;
+      if (viewed) stats.viewed += 1;
+      perMemberStats.set(row.user_id, stats);
+    }
+
+    totalOtherMembers = perMemberStats.size;
+    for (const stats of perMemberStats.values()) {
+      if (stats.total > 0 && stats.viewed >= stats.total) {
+        viewedMembers += 1;
+      }
+    }
+  }
+
+  return {
+    fill_all: {
+      reward_coins: YEAR_RECAP_FILL_REWARD_COINS,
+      completed_categories: completedCategories,
+      total_categories: totalCategories,
+      eligible: completedCategories >= totalCategories,
+      claimed: fillClaimedAt !== null,
+      claimed_at: fillClaimedAt,
+    },
+    view_all: {
+      reward_coins: YEAR_RECAP_VIEW_REWARD_COINS,
+      is_revealed: isRevealed,
+      viewed_members: viewedMembers,
+      total_other_members: totalOtherMembers,
+      viewed_entries: viewedEntries,
+      total_other_entries: totalOtherEntries,
+      eligible: isRevealed && totalOtherEntries > 0 && viewedEntries >= totalOtherEntries,
+      claimed: viewClaimedAt !== null,
+      claimed_at: viewClaimedAt,
+    },
+  };
+}
+
+/**
+ * Must be called inside an IMMEDIATE SQLite transaction.
+ * Atomically checks eligibility + one-time claim record, credits coins, and records coin_transactions.
+ */
+function tryGrantYearRecapRewardInTx(
+  db: AppDatabase,
+  year: number,
+  userId: number,
+  rewardType: YearRecapRewardType
+): YearRecapRewardGrantedDTO | null {
+  const yearRow = db
+    .prepare('SELECT is_revealed FROM year_recap_years WHERE year = ?')
+    .get(year) as { is_revealed: number } | undefined;
+  if (!yearRow) return null;
+
+  const existing = db
+    .prepare(
+      `SELECT 1 FROM year_recap_rewards
+       WHERE year = ? AND user_id = ? AND reward_type = ?`
+    )
+    .get(year, userId, rewardType);
+  if (existing) return null;
+
+  const status = computeRewardsStatusForUser(db, year, userId, Boolean(yearRow.is_revealed));
+  const isEligible =
+    rewardType === 'fill_all' ? status.fill_all.eligible : status.view_all.eligible;
+  if (!isEligible) return null;
+
+  const amount =
+    rewardType === 'fill_all' ? YEAR_RECAP_FILL_REWARD_COINS : YEAR_RECAP_VIEW_REWARD_COINS;
+  const txReason =
+    rewardType === 'fill_all' ? 'year_recap_fill_reward' : 'year_recap_view_reward';
+
+  try {
+    db.prepare(
+      `INSERT INTO year_recap_rewards (year, user_id, reward_type, coins_awarded)
+       VALUES (?, ?, ?, ?)`
+    ).run(year, userId, rewardType, amount);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('UNIQUE constraint failed')) {
+      return null;
+    }
+    throw err;
+  }
+
+  db.prepare(
+    `INSERT INTO coin_transactions (user_id, amount, reason)
+     VALUES (?, ?, ?)`
+  ).run(userId, amount, txReason);
+
+  db.prepare('UPDATE users SET coins_balance = coins_balance + ? WHERE id = ?').run(amount, userId);
+
+  const updated = db
+    .prepare('SELECT coins_balance FROM users WHERE id = ?')
+    .get(userId) as { coins_balance: number };
+
+  return {
+    reward_type: rewardType,
+    amount,
+    coins_balance: Number(updated.coins_balance),
   };
 }
 
@@ -615,16 +918,78 @@ export function getYearRecapOverview(
   }
 
   // Query all entries for the selected year to compute safe progress counts
-  const allYearEntries = db
+  const loadAllYearEntries = (): EntryRow[] =>
+    db
+      .prepare(
+        `SELECT
+           id, year, user_id, category, rank, club_title_id,
+           title_name, normalized_title, release_year, cover_url, note, updated_at
+         FROM year_recap_entries
+         WHERE year = ?
+         ORDER BY category ASC, rank ASC`
+      )
+      .all(selectedYear.year) as EntryRow[];
+
+  let allYearEntries = loadAllYearEntries();
+
+  // Load partial-category flags ("У меня дед мусульманин") for this year
+  const partialRows = db
     .prepare(
-      `SELECT
-         id, year, user_id, category, rank, club_title_id,
-         title_name, normalized_title, release_year, cover_url, note, updated_at
-       FROM year_recap_entries
-       WHERE year = ?
-       ORDER BY category ASC, rank ASC`
+      `SELECT user_id, category, allow_partial
+       FROM year_recap_category_settings
+       WHERE year = ? AND allow_partial = 1`
     )
-    .all(selectedYear.year) as EntryRow[];
+    .all(selectedYear.year) as Array<{
+    user_id: number;
+    category: YearRecapCategory;
+    allow_partial: number;
+  }>;
+
+  const partialsByUser = new Map<number, Record<YearRecapCategory, boolean>>();
+  for (const row of partialRows) {
+    let map = partialsByUser.get(row.user_id);
+    if (!map) {
+      map = createEmptyCategoryBooleans();
+      partialsByUser.set(row.user_id, map);
+    }
+    map[row.category] = Boolean(row.allow_partial);
+  }
+
+  // Self-heal any pre-existing gapped ranks in categories where allow_partial = 1
+  if (partialRows.length > 0) {
+    const ranksByPartialKey = new Map<string, number[]>();
+    for (const entry of allYearEntries) {
+      if (!partialsByUser.get(entry.user_id)?.[entry.category]) continue;
+      const key = `${entry.user_id}:${entry.category}`;
+      let list = ranksByPartialKey.get(key);
+      if (!list) {
+        list = [];
+        ranksByPartialKey.set(key, list);
+      }
+      list.push(entry.rank);
+    }
+
+    const gappedTargets: Array<{ userId: number; category: YearRecapCategory }> = [];
+    for (const row of partialRows) {
+      const ranks = ranksByPartialKey.get(`${row.user_id}:${row.category}`) ?? [];
+      for (let i = 0; i < ranks.length; i += 1) {
+        if (ranks[i] !== i + 1) {
+          gappedTargets.push({ userId: row.user_id, category: row.category });
+          break;
+        }
+      }
+    }
+
+    if (gappedTargets.length > 0) {
+      const healTx = db.transaction(() => {
+        for (const target of gappedTargets) {
+          compactCategoryRanksInTx(db, selectedYear.year, target.userId, target.category);
+        }
+      });
+      healTx.immediate();
+      allYearEntries = loadAllYearEntries();
+    }
+  }
 
   // Build safe participation progress for every member (never leaks titles!)
   const progressByUser = new Map<number, YearRecapMemberProgressDTO>();
@@ -636,6 +1001,8 @@ export function getYearRecapOverview(
       total_filled: 0,
       max_slots: YEAR_RECAP_MAX_SLOTS,
       category_counts: createEmptyCategoryCounts(),
+      partial_categories: { ...(partialsByUser.get(m.id) ?? createEmptyCategoryBooleans()) },
+      completed_categories_count: 0,
       last_updated_at: null,
     });
   }
@@ -656,6 +1023,8 @@ export function getYearRecapOverview(
         total_filled: 0,
         max_slots: YEAR_RECAP_MAX_SLOTS,
         category_counts: createEmptyCategoryCounts(),
+        partial_categories: { ...(partialsByUser.get(row.user_id) ?? createEmptyCategoryBooleans()) },
+        completed_categories_count: 0,
         last_updated_at: null,
       };
       progressByUser.set(row.user_id, progress);
@@ -667,7 +1036,17 @@ export function getYearRecapOverview(
     }
   }
 
+  for (const progress of progressByUser.values()) {
+    progress.completed_categories_count = countCompletedCategories(
+      progress.category_counts,
+      progress.partial_categories
+    );
+  }
+
   const members = Array.from(progressByUser.values()).sort((a, b) => {
+    if (b.completed_categories_count !== a.completed_categories_count) {
+      return b.completed_categories_count - a.completed_categories_count;
+    }
     if (b.total_filled !== a.total_filled) return b.total_filled - a.total_filled;
     return a.username.localeCompare(b.username, 'ru');
   });
@@ -680,6 +1059,16 @@ export function getYearRecapOverview(
       is_watched: isTitleInWatchedLookup(watchedLookup, entry),
     }));
 
+  const myPartialCategories = {
+    ...(partialsByUser.get(currentUser.id) ?? createEmptyCategoryBooleans()),
+  };
+  const rewards = computeRewardsStatusForUser(
+    db,
+    selectedYear.year,
+    currentUser.id,
+    selectedYear.is_revealed
+  );
+
   // Strict server-side Secret Collection gate:
   // While `is_revealed === false`, NEVER return other members' entries or Club Summary!
   if (!selectedYear.is_revealed) {
@@ -687,14 +1076,18 @@ export function getYearRecapOverview(
       selected_year: selectedYear,
       available_years: availableYears,
       my_entries: myEntries,
+      my_partial_categories: myPartialCategories,
       members,
       can_view_others: false,
       member_entries: null,
+      my_viewed_entries: null,
       club_summary: null,
+      rewards,
     };
   }
 
   const memberEntries: Record<number, YearRecapEntryDTO[]> = {};
+  const existingEntryKeys = new Set<string>();
   for (const m of members) {
     memberEntries[m.user_id] = [];
   }
@@ -703,6 +1096,31 @@ export function getYearRecapOverview(
       memberEntries[row.user_id] = [];
     }
     memberEntries[row.user_id].push(toEntryDTO(row));
+    existingEntryKeys.add(`${row.user_id}:${row.category}:${row.rank}`);
+  }
+
+  const viewRows = db
+    .prepare(
+      `SELECT target_user_id, category, rank
+       FROM year_recap_entry_views
+       WHERE year = ? AND viewer_user_id = ?
+       ORDER BY target_user_id ASC, category ASC, rank ASC`
+    )
+    .all(selectedYear.year, currentUser.id) as Array<{
+    target_user_id: number;
+    category: YearRecapCategory;
+    rank: number;
+  }>;
+
+  const myViewedEntries: Record<number, Record<YearRecapCategory, YearRecapRank[]>> = {};
+  for (const row of viewRows) {
+    if (!existingEntryKeys.has(`${row.target_user_id}:${row.category}:${row.rank}`)) {
+      continue;
+    }
+    if (!myViewedEntries[row.target_user_id]) {
+      myViewedEntries[row.target_user_id] = createEmptyCategoryRankArrays();
+    }
+    myViewedEntries[row.target_user_id][row.category].push(row.rank as YearRecapRank);
   }
 
   const clubSummary = buildClubSummary(selectedYear.year, allYearEntries, usernameById);
@@ -711,10 +1129,13 @@ export function getYearRecapOverview(
     selected_year: selectedYear,
     available_years: availableYears,
     my_entries: myEntries,
+    my_partial_categories: myPartialCategories,
     members,
     can_view_others: true,
     member_entries: memberEntries,
+    my_viewed_entries: myViewedEntries,
     club_summary: clubSummary,
+    rewards,
   };
 }
 
@@ -739,6 +1160,7 @@ export interface UpsertYearRecapEntryInput {
 export interface UpsertYearRecapEntryResult extends YearRecapEntryDTO {
   added_to_watched?: boolean;
   already_in_watched?: boolean;
+  reward_granted?: YearRecapRewardGrantedDTO | null;
 }
 
 function mapRecapCategoryToWatchedCategory(
@@ -949,8 +1371,25 @@ export async function upsertYearRecapEntry(
 
   let addedToWatched = false;
   let alreadyInWatched = false;
+  let rewardGranted: YearRecapRewardGrantedDTO | null = null;
 
   const writeTx = db.transaction(() => {
+    const partialLocked = getCategoryAllowPartial(db, year, currentUser.id, category);
+    if (partialLocked) {
+      const existingAtRank = db
+        .prepare(
+          `SELECT id FROM year_recap_entries
+           WHERE year = ? AND user_id = ? AND category = ? AND rank = ?`
+        )
+        .get(year, currentUser.id, category, rank);
+      if (!existingAtRank) {
+        throw new AppError(
+          400,
+          'Незаполненные места в этой категории заблокированы галочкой «У меня дед мусульманин». Снимите её, чтобы добавить ещё тайтл.'
+        );
+      }
+    }
+
     const duplicateRank = findDuplicateRank();
     if (duplicateRank !== null) {
       throw new AppError(
@@ -1042,6 +1481,8 @@ export async function upsertYearRecapEntry(
         addedToWatched = true;
       }
     }
+
+    rewardGranted = tryGrantYearRecapRewardInTx(db, year, currentUser.id, 'fill_all');
   });
 
   writeTx.immediate();
@@ -1059,6 +1500,7 @@ export async function upsertYearRecapEntry(
   return {
     ...toEntryDTO(saved),
     ...(shouldAddToWatched ? { added_to_watched: addedToWatched, already_in_watched: alreadyInWatched } : {}),
+    reward_granted: rewardGranted,
   };
 }
 
@@ -1068,19 +1510,46 @@ export function deleteYearRecapEntry(
   rawYear: unknown,
   rawCategory: unknown,
   rawRank: unknown
-): { deleted: boolean } {
+): { deleted: boolean; partial_reset: boolean } {
   const year = parseYearRecapYear(rawYear);
   const category = parseYearRecapCategory(rawCategory);
   const rank = parseYearRecapRank(rawRank);
 
-  const result = db
-    .prepare(
-      `DELETE FROM year_recap_entries
-       WHERE year = ? AND user_id = ? AND category = ? AND rank = ?`
-    )
-    .run(year, currentUser.id, category, rank);
+  const deleteTx = db.transaction(() => {
+    const result = db
+      .prepare(
+        `DELETE FROM year_recap_entries
+         WHERE year = ? AND user_id = ? AND category = ? AND rank = ?`
+      )
+      .run(year, currentUser.id, category, rank);
 
-  return { deleted: result.changes > 0 };
+    let partialReset = false;
+    if (result.changes > 0) {
+      const remaining = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM year_recap_entries
+           WHERE year = ? AND user_id = ? AND category = ?`
+        )
+        .get(year, currentUser.id, category) as { cnt: number };
+
+      if ((Number(remaining?.cnt) || 0) === 0) {
+        const resetRes = db
+          .prepare(
+            `DELETE FROM year_recap_category_settings
+             WHERE year = ? AND user_id = ? AND category = ?`
+          )
+          .run(year, currentUser.id, category);
+        partialReset = resetRes.changes > 0;
+      } else if (getCategoryAllowPartial(db, year, currentUser.id, category)) {
+        compactCategoryRanksInTx(db, year, currentUser.id, category);
+      }
+    }
+
+    return { deleted: result.changes > 0, partial_reset: partialReset };
+  });
+
+  return deleteTx.immediate();
 }
 
 export function swapYearRecapRanks(
@@ -1120,6 +1589,14 @@ export function swapYearRecapRanks(
 
       if (!fromRow && !toRow) {
         return;
+      }
+
+      const partialLocked = getCategoryAllowPartial(db, year, currentUser.id, category);
+      if (partialLocked && (!fromRow || !toRow)) {
+        throw new AppError(
+          400,
+          'Нельзя переместить тайтл на заблокированное место. Снимите галочку «У меня дед мусульманин», чтобы разблокировать слоты.'
+        );
       }
 
       if (fromRow) {
@@ -1184,6 +1661,252 @@ export function swapYearRecapRanks(
     .all(year, currentUser.id, category) as EntryRow[];
 
   return rows.map(toEntryDTO);
+}
+
+export function setYearRecapCategoryPartial(
+  db: AppDatabase,
+  currentUser: UserDTO,
+  rawYear: unknown,
+  rawCategory: unknown,
+  rawAllowPartial: unknown
+): YearRecapCategoryPartialResultDTO {
+  const year = parseYearRecapYear(rawYear);
+  const category = parseYearRecapCategory(rawCategory);
+  if (typeof rawAllowPartial !== 'boolean') {
+    throw new AppError(400, 'Флаг неполного списка должен быть логическим значением.');
+  }
+  const allowPartial = rawAllowPartial;
+
+  const yearRow = db
+    .prepare('SELECT year, is_revealed FROM year_recap_years WHERE year = ?')
+    .get(year) as { year: number; is_revealed: number } | undefined;
+  if (!yearRow) {
+    throw new AppError(404, `Итоги за ${year} год не найдены.`);
+  }
+
+  const tx = db.transaction(() => {
+    const countRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM year_recap_entries
+         WHERE year = ? AND user_id = ? AND category = ?`
+      )
+      .get(year, currentUser.id, category) as { cnt: number };
+    const filledCount = Number(countRow?.cnt) || 0;
+
+    if (allowPartial && filledCount < 1) {
+      throw new AppError(
+        400,
+        'Добавьте хотя бы 1 тайтл в эту категорию, прежде чем ставить галочку «У меня дед мусульманин».'
+      );
+    }
+
+    if (allowPartial) {
+      compactCategoryRanksInTx(db, year, currentUser.id, category);
+      db.prepare(
+        `INSERT INTO year_recap_category_settings (year, user_id, category, allow_partial, updated_at)
+         VALUES (?, ?, ?, 1, datetime('now'))
+         ON CONFLICT(year, user_id, category) DO UPDATE SET
+           allow_partial = 1,
+           updated_at = datetime('now')`
+      ).run(year, currentUser.id, category);
+    } else {
+      db.prepare(
+        `DELETE FROM year_recap_category_settings
+         WHERE year = ? AND user_id = ? AND category = ?`
+      ).run(year, currentUser.id, category);
+    }
+
+    const rewardGranted = allowPartial
+      ? tryGrantYearRecapRewardInTx(db, year, currentUser.id, 'fill_all')
+      : null;
+
+    const rewards = computeRewardsStatusForUser(
+      db,
+      year,
+      currentUser.id,
+      Boolean(yearRow.is_revealed)
+    );
+
+    return {
+      year,
+      category,
+      allow_partial: allowPartial,
+      rewards,
+      reward_granted: rewardGranted,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function recordYearRecapViews(
+  db: AppDatabase,
+  currentUser: UserDTO,
+  rawYear: unknown,
+  rawTargetUserId: unknown,
+  rawCategory: unknown,
+  rawRanks: unknown
+): YearRecapRecordViewsResultDTO {
+  const year = parseYearRecapYear(rawYear);
+  const category = parseYearRecapCategory(rawCategory);
+  const targetUserId = Number(rawTargetUserId);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    throw new AppError(400, 'Некорректный идентификатор участника.');
+  }
+
+  if (!Array.isArray(rawRanks) || rawRanks.length === 0 || rawRanks.length > YEAR_RECAP_MAX_RANK) {
+    throw new AppError(400, 'Передайте от 1 до 5 просмотренных мест.');
+  }
+
+  const uniqueRanks = Array.from(new Set(rawRanks.map((r) => parseYearRecapRank(r))));
+
+  const yearRow = db
+    .prepare('SELECT year, is_revealed FROM year_recap_years WHERE year = ?')
+    .get(year) as { year: number; is_revealed: number } | undefined;
+  if (!yearRow) {
+    throw new AppError(404, `Итоги за ${year} год не найдены.`);
+  }
+  if (!yearRow.is_revealed) {
+    throw new AppError(403, 'Итоги этого года ещё не открыты.');
+  }
+
+  const tx = db.transaction(() => {
+    const existingRows = db
+      .prepare(
+        `SELECT rank
+         FROM year_recap_entries
+         WHERE year = ? AND user_id = ? AND category = ?`
+      )
+      .all(year, targetUserId, category) as Array<{ rank: number }>;
+
+    const validRanks = new Set(existingRows.map((r) => r.rank));
+    const insertViewStmt = db.prepare(
+      `INSERT OR IGNORE INTO year_recap_entry_views (
+         year, viewer_user_id, target_user_id, category, rank
+       )
+       VALUES (?, ?, ?, ?, ?)`
+    );
+
+    for (const rank of uniqueRanks) {
+      if (validRanks.has(rank)) {
+        insertViewStmt.run(year, currentUser.id, targetUserId, category, rank);
+      }
+    }
+
+    const rewardGranted =
+      targetUserId !== currentUser.id
+        ? tryGrantYearRecapRewardInTx(db, year, currentUser.id, 'view_all')
+        : null;
+
+    const viewedRows = db
+      .prepare(
+        `SELECT v.rank
+         FROM year_recap_entry_views v
+         INNER JOIN year_recap_entries e
+           ON e.year = v.year
+          AND e.user_id = v.target_user_id
+          AND e.category = v.category
+          AND e.rank = v.rank
+         WHERE v.year = ? AND v.viewer_user_id = ? AND v.target_user_id = ? AND v.category = ?
+         ORDER BY v.rank ASC`
+      )
+      .all(year, currentUser.id, targetUserId, category) as Array<{ rank: number }>;
+
+    const rewards = computeRewardsStatusForUser(db, year, currentUser.id, true);
+
+    return {
+      year,
+      target_user_id: targetUserId,
+      category,
+      viewed_ranks: viewedRows.map((r) => r.rank as YearRecapRank),
+      rewards,
+      reward_granted: rewardGranted,
+    };
+  });
+
+  return tx.immediate();
+}
+
+export function claimYearRecapReward(
+  db: AppDatabase,
+  currentUser: UserDTO,
+  rawYear: unknown,
+  rawRewardType: unknown
+): YearRecapClaimRewardResultDTO {
+  const year = parseYearRecapYear(rawYear);
+  const rewardType = parseYearRecapRewardType(rawRewardType);
+
+  const yearRow = db
+    .prepare('SELECT year, is_revealed FROM year_recap_years WHERE year = ?')
+    .get(year) as { year: number; is_revealed: number } | undefined;
+  if (!yearRow) {
+    throw new AppError(404, `Итоги за ${year} год не найдены.`);
+  }
+
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(
+        `SELECT coins_awarded
+         FROM year_recap_rewards
+         WHERE year = ? AND user_id = ? AND reward_type = ?`
+      )
+      .get(year, currentUser.id, rewardType) as { coins_awarded: number } | undefined;
+
+    if (existing) {
+      const userRow = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(currentUser.id) as { coins_balance: number };
+      const rewards = computeRewardsStatusForUser(
+        db,
+        year,
+        currentUser.id,
+        Boolean(yearRow.is_revealed)
+      );
+      return {
+        granted: false,
+        already_claimed: true,
+        reward_type: rewardType,
+        amount: 0,
+        coins_balance: Number(userRow.coins_balance),
+        rewards,
+      };
+    }
+
+    const granted = tryGrantYearRecapRewardInTx(db, year, currentUser.id, rewardType);
+    if (!granted) {
+      if (rewardType === 'fill_all') {
+        throw new AppError(
+          400,
+          'Сначала заполните все 5 категорий (или включите «У меня дед мусульманин» в неполных категориях с хотя бы 1 тайтлом).'
+        );
+      }
+      if (!yearRow.is_revealed) {
+        throw new AppError(403, 'Итоги этого года ещё не открыты для просмотра.');
+      }
+      throw new AppError(
+        400,
+        'Чтобы получить награду, нужно распаковать все подарки остальных участников клуба.'
+      );
+    }
+
+    const rewards = computeRewardsStatusForUser(
+      db,
+      year,
+      currentUser.id,
+      Boolean(yearRow.is_revealed)
+    );
+    return {
+      granted: true,
+      already_claimed: false,
+      reward_type: rewardType,
+      amount: granted.amount,
+      coins_balance: granted.coins_balance,
+      rewards,
+    };
+  });
+
+  return tx.immediate();
 }
 
 export async function searchClubTitlesForYearRecap(

@@ -3,6 +3,7 @@ import type { LuckyMultiplier } from '../../types';
 import {
   MASCOT_ROPE_DESCEND_BASE_MS,
   MASCOT_SPEED_SCALE,
+  clearMascotCardOccupancy,
   computeAuctionRopeGeometry,
   computeCardSeatedCoords,
   computeParabolicArcPoint,
@@ -15,7 +16,9 @@ import {
   pickNextButtonPressVariant,
   pickNextVisibleCardAnchor,
   quantizeMsTo24Fps,
+  resolveMascotCardEdgeSide,
   scaleMascotDurationMs,
+  setMascotCardOccupancy,
   type AuctionRopeGeometry,
   type MascotButtonPressVariant,
   type MascotCardEdgeSide,
@@ -106,7 +109,7 @@ const INITIAL_ANIM_FRAME: MascotAnimFrame = {
   bodyScaleY: 1,
 };
 
-function queryVisibleLotCards(): VisibleCardCandidate[] {
+export function queryVisibleLotCards(): VisibleCardCandidate[] {
   const nodes = document.querySelectorAll<HTMLElement>('[data-mascot-card-id]');
   const result: VisibleCardCandidate[] = [];
   nodes.forEach((el) => {
@@ -154,7 +157,7 @@ function getRouletteStageCoords(): { x: number; y: number; width: number; left: 
   };
 }
 
-function queryAuctionLaunchAnchor(): AuctionLaunchAnchor | null {
+export function queryAuctionLaunchAnchor(): AuctionLaunchAnchor | null {
   const launchBtn = document.querySelector<HTMLElement>('[data-mascot-anchor="auction-launch-btn"]');
   if (launchBtn) {
     const rect = launchBtn.getBoundingClientRect();
@@ -172,7 +175,7 @@ function queryAuctionLaunchAnchor(): AuctionLaunchAnchor | null {
   return null;
 }
 
-function queryAuctionSectionRect(): DOMRect | null {
+export function queryAuctionSectionRect(): DOMRect | null {
   const el = document.getElementById('auctions');
   if (!el) return null;
   const rect = el.getBoundingClientRect();
@@ -205,7 +208,7 @@ function queryAuctionRopeGeometry(spriteSizePx: number): {
  * Triggers Snezhok's rope descent early — while the very last catalog title card is STILL visible —
  * as soon as the Auctions section enters the viewport from below (or the Launch button is visible).
  */
-function shouldTriggerAuctionRopeDescent(
+export function shouldTriggerAuctionRopeDescent(
   info: {
     lastCard: VisibleCardCandidate;
     launchAnchor: AuctionLaunchAnchor;
@@ -224,7 +227,7 @@ function shouldTriggerAuctionRopeDescent(
   return launchVisible || (auctionsEntering && lastCardReady);
 }
 
-function isAuctionOverlayCoveringPage(): boolean {
+export function isAuctionOverlayCoveringPage(): boolean {
   return Boolean(
     document.querySelector('[data-auction-overlay-open="true"], [data-snezhok-drag-overlay="true"]')
   );
@@ -234,7 +237,7 @@ function isAuctionOverlayCoveringPage(): boolean {
  * Draws a crisp 16-bit pixel-art braided hemp rope segment matching Snezhok & Eldoria's exact palette
  * (#20131C pixel outline + #C99457 / #8F5C30 / #59331B braided core), clipped cleanly to the viewport.
  */
-function drawPixelRopeSegment(
+export function drawPixelRopeSegment(
   ctx: CanvasRenderingContext2D,
   x0: number,
   y0: number,
@@ -303,7 +306,7 @@ function drawPixelRopeSegment(
  * Draws a crisp 16-bit pixel rope tie-off knot + tiny golden brass eyelet at the top (last title card)
  * or bottom (top border of the "Запустить" button).
  */
-function drawPixelRopeKnot(
+export function drawPixelRopeKnot(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -346,15 +349,17 @@ function drawPixelRopeKnot(
   ctx.fillRect(sx - 2 * p, sy + p, p, p);
 }
 
-function getButtonTargetOffset(
+export function getButtonTargetOffset(
   rect: DOMRect,
   variant: MascotButtonPressVariant,
-  spriteSizePx: number
+  spriteSizePx: number,
+  mirrored = false
 ): { x: number; y: number } {
   if (variant === 'one_hand') {
-    // Hop slightly to the right so her extended left/downward finger pokes the button center
+    const dir = mirrored ? -1 : 1;
+    // Offset so the extended poking finger lands right on the button center
     return {
-      x: rect.left + rect.width / 2 + Math.round(spriteSizePx * 0.16),
+      x: rect.left + rect.width / 2 + Math.round(spriteSizePx * 0.16) * dir,
       y: rect.top + Math.round(spriteSizePx * 0.2),
     };
   }
@@ -378,9 +383,9 @@ function getButtonTargetOffset(
 
 /**
  * Crisp 16-bit pixel-art brick wall pillar that rises from the Investment modal bottom ledge
- * directly beneath Snezhok's outstretched leaning hand so she physically leans on bricks!
+ * directly beneath the mascot's outstretched leaning hand so she physically leans on bricks!
  */
-const PixelBrickWallProp: React.FC<{ widthPx: number; heightPx: number }> = ({
+export const PixelBrickWallProp: React.FC<{ widthPx: number; heightPx: number }> = ({
   widthPx,
   heightPx,
 }) => (
@@ -559,6 +564,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         window.cancelAnimationFrame(rafId);
       }
       rafs.clear();
+      clearMascotCardOccupancy('snezhok');
     };
   }, []);
 
@@ -590,6 +596,9 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const updatePhase = useCallback((next: MascotPhase) => {
     phaseRef.current = next;
     layoutDirtyRef.current = true;
+    if (next !== 'perched_card') {
+      clearMascotCardOccupancy('snezhok');
+    }
     setPhase(next);
   }, []);
 
@@ -706,7 +715,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       );
       if (!cardEl) return false;
 
-      const nextSide: MascotCardEdgeSide = animateJump
+      const preferredSide: MascotCardEdgeSide = animateJump
         ? Math.random() < 0.65
           ? seatSideRef.current === 'right'
             ? 'left'
@@ -716,9 +725,11 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
           ? 'right'
           : 'left';
 
+      const nextSide = resolveMascotCardEdgeSide(picked.id, preferredSide, 'snezhok');
       seatSideRef.current = nextSide;
       const nextSeatRatio = pickCardEdgeSeatRatio(nextSide);
       seatRatioRef.current = nextSeatRatio;
+      setMascotCardOccupancy('snezhok', picked.id, nextSide);
 
       const target = computeCardSeatedCoords(
         cardEl.getBoundingClientRect(),
@@ -952,6 +963,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   // Lucky mode toggle perk reaction (50% slower)
   useEffect(() => {
     if (!enabled || !isBetModalOpen) {
+      luckyPerkUntilRef.current = 0;
       prevLuckyModeRef.current = luckyMode;
       return;
     }
@@ -980,6 +992,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
     const target = getButtonTargetOffset(rect, nextVariant, cardSpriteSizeRef.current);
 
+    luckyPerkUntilRef.current = 0;
     stompReturnScheduledRef.current = false;
     updatePhase('button_press');
     launchJump(target.x, target.y, 'button_press', {
@@ -1009,6 +1022,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         prevRouletteSpinSeqRef.current = rouletteState.spinSeq;
         prevRouletteOutcomeKeyRef.current = '';
         outcomeKindRef.current = null;
+        luckyPerkUntilRef.current = 0;
         setActiveReaction(null);
         setActiveMultiplier(null);
         setPitOpen(false);
@@ -1323,6 +1337,8 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
             currentCardIdRef.current = activeJump.targetCardId ?? currentCardIdRef.current;
             const landedRatio = activeJump.targetSeatRatio ?? seatRatioRef.current;
             seatRatioRef.current = landedRatio;
+            seatSideRef.current = getCardSeatFacingLeft(landedRatio) ? 'left' : 'right';
+            setMascotCardOccupancy('snezhok', currentCardIdRef.current, seatSideRef.current);
             updatePhase('perched_card');
             setFacingLeft(getCardSeatFacingLeft(landedRatio));
             spawnBurst(x, y - cardSpriteSizeRef.current * 0.34, 'dust');
@@ -1627,7 +1643,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
         if (ledge) {
           x = ledge.x;
           y = ledge.y;
-        } else {
+        } else if (!isBetModalOpen) {
           shouldShow = false;
         }
       } else if (phaseRef.current === 'button_press') {
@@ -1813,8 +1829,13 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
 
       animFrameRef.current = sampled;
 
-      posRef.current.x = x;
-      posRef.current.y = y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        x = posRef.current.x;
+        y = posRef.current.y;
+      } else {
+        posRef.current.x = x;
+        posRef.current.y = y;
+      }
 
       if (actorWrapRef.current) {
         actorWrapRef.current.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
@@ -1930,7 +1951,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   const isRappelling = phase === 'rope_descend';
   const isLeaningOnAuctionRope = phase === 'auction_rope_lean' && !isJumpingState;
   const isClickablePerch =
-    (isSeatedOnCard || isLeaningOnAuctionRope) && !isBetModalOpen && !isOtherModalOpen;
+    (isSeatedOnCard || isLeaningOnAuctionRope) && !isBetModalOpen && !isOtherModalOpen && visible;
 
   // Slim brick wall pillar (half width, ~9% shorter) so Snezhok's palm rests flat directly on the top cap
   const brickWallWidthPx = Math.round(cardSpriteSizePx * 0.17);
@@ -1941,7 +1962,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       aria-hidden={!isClickablePerch}
       data-mascot-stage="snezhok"
       data-mascot-phase={phase}
-      className="fixed inset-0 z-[60] pointer-events-none overflow-hidden select-none"
+      className="fixed inset-0 z-[60] isolate pointer-events-none overflow-hidden select-none"
     >
       {/* Crisp 16-bit braided pixel rope connecting the very last catalog title card down to above Auctions "Запустить" */}
       <canvas
@@ -1955,8 +1976,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       <div
         ref={brickWallRef}
         data-mascot-prop="brick-wall"
-        style={{ opacity: 0 }}
-        className="fixed top-0 left-0 will-change-transform transition-opacity duration-200 pointer-events-none"
+        className="fixed top-0 left-0 will-change-transform transition-opacity duration-200 pointer-events-none opacity-0"
       >
         <div className="relative -translate-x-full -translate-y-full">
           <PixelBrickWallProp widthPx={brickWallWidthPx} heightPx={brickWallHeightPx} />
@@ -2077,8 +2097,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       {/* Main anchored mascot actor (bottom-center aligned to posRef.x / posRef.y) */}
       <div
         ref={actorWrapRef}
-        style={{ opacity: visible ? 1 : 0 }}
-        className="fixed top-0 left-0 will-change-transform transition-opacity duration-200"
+        className="fixed top-0 left-0 will-change-transform opacity-0"
       >
         <div className="relative -translate-x-1/2 -translate-y-full flex flex-col items-center">
           {/* Cartoon dark pitfall hole directly under enlarged Snezhok on ×0 */}

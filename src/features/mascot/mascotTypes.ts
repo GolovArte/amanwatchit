@@ -134,6 +134,52 @@ export const MASCOT_BUTTON_PRESS_VARIANTS: readonly MascotButtonPressVariant[] =
 
 export type MascotCardEdgeSide = 'left' | 'right';
 
+export type MascotCharacterId = 'snezhok' | 'ugolyok';
+
+const mascotCardOccupancy: Record<
+  MascotCharacterId,
+  { cardId: string | null; side: MascotCardEdgeSide }
+> = {
+  snezhok: { cardId: null, side: 'right' },
+  ugolyok: { cardId: null, side: 'left' },
+};
+
+export function setMascotCardOccupancy(
+  who: MascotCharacterId,
+  cardId: string | null,
+  side: MascotCardEdgeSide
+): void {
+  mascotCardOccupancy[who] = { cardId, side };
+}
+
+export function clearMascotCardOccupancy(who: MascotCharacterId): void {
+  mascotCardOccupancy[who] = { cardId: null, side: mascotCardOccupancy[who].side };
+}
+
+export function getOtherMascotCardOccupancy(who: MascotCharacterId): {
+  cardId: string | null;
+  side: MascotCardEdgeSide;
+} {
+  const other: MascotCharacterId = who === 'snezhok' ? 'ugolyok' : 'snezhok';
+  return mascotCardOccupancy[other];
+}
+
+/**
+ * Ensures Snezhok and Ugolyok never overlap on the exact same corner of the same card.
+ * If the other mascot sits on `cardId` at `preferredSide`, flips to the opposite edge.
+ */
+export function resolveMascotCardEdgeSide(
+  cardId: string,
+  preferredSide: MascotCardEdgeSide,
+  who: MascotCharacterId
+): MascotCardEdgeSide {
+  const other = getOtherMascotCardOccupancy(who);
+  if (other.cardId === cardId && other.side === preferredSide) {
+    return preferredSide === 'right' ? 'left' : 'right';
+  }
+  return preferredSide;
+}
+
 export type MascotPhase =
   | 'perched_card'
   | 'rope_descend'
@@ -402,68 +448,99 @@ export function pickLastCatalogCardAnchor(
   return sorted[0];
 }
 
+/**
+ * Selects the leftmost card on the bottom-most catalog row.
+ * Used as the top tie-off anchor for Ugolyok's rope descent so left and right ropes don't cross awkwardly.
+ */
+export function pickLastRowLeftCardAnchor(
+  candidates: readonly VisibleCardCandidate[]
+): VisibleCardCandidate | null {
+  const valid = candidates.filter((c) => c.width >= 60 && c.height >= 30);
+  if (valid.length === 0) return null;
+
+  const sorted = [...valid].sort((a, b) => {
+    const bottomRowDiff = Math.round(b.bottom / 48) - Math.round(a.bottom / 48);
+    if (bottomRowDiff !== 0) return bottomRowDiff;
+    return a.left - b.left;
+  });
+  return sorted[0];
+}
+
 export interface AuctionRopeGeometry {
   /** Top tie-off anchor on the bottom border of the very last catalog title card */
   ropeTopX: number;
   ropeTopY: number;
-  /** Bottom tie-off knot right above the Auction "Запустить" button (aligned with Snezhok's right palm) */
+  /** Bottom tie-off knot right above the Auction "Запустить" button (aligned with mascot's outstretched palm) */
   ropeBottomX: number;
   ropeBottomY: number;
-  /** Bottom of the rope slide where Snezhok releases & hops over to her leaning stance */
+  /** Bottom of the rope slide where the mascot releases & hops over to her leaning stance */
   descentEndX: number;
   descentEndY: number;
-  /** Snezhok's standing-lean bottom-center anchor right above the "Запустить" button */
+  /** Standing-lean bottom-center anchor beside the "Запустить" button */
   leanX: number;
   leanY: number;
-  /** Exact world coordinate where Snezhok's outstretched right palm rests on the rope */
+  /** Exact world coordinate where the mascot's outstretched palm rests on the button */
   palmContactX: number;
   palmContactY: number;
 }
 
 /**
- * Computes live screen-space geometry connecting the bottom of the very last catalog card
+ * Computes live screen-space geometry connecting the bottom of the anchor catalog card
  * via a braided rope down to the area directly above the Auctions "Запустить" button,
- * and positions Snezhok to stand to the RIGHT of the "Запустить" button leaning her RIGHT palm onto it.
+ * and positions the mascot on either the RIGHT side (Snezhok, default) or LEFT side (Ugolyok)
+ * leaning her outstretched palm onto the top corner of the button.
  */
 export function computeAuctionRopeGeometry(
   lastCardRect: { left: number; right: number; top: number; bottom: number; width: number },
   launchTargetRect: { left: number; right: number; top: number; bottom: number; width: number },
   viewportWidth: number,
   spriteSizePx: number,
-  isExactLaunchButton = true
+  isExactLaunchButton = true,
+  side: MascotCardEdgeSide = 'right'
 ): AuctionRopeGeometry {
   const safeViewport = Math.max(320, viewportWidth);
   const palmOffsetX = spriteSizePx * MASCOT_ROPE_LEAN_PALM_OFFSET_X_RATIO;
   const palmOffsetY = spriteSizePx * MASCOT_ROPE_LEAN_PALM_OFFSET_Y_RATIO;
+  const isLeft = side === 'left';
 
-  // Stand casually to the RIGHT of the "Запустить" button so her outstretched RIGHT palm (viewer's left)
-  // rests flush on the upper-right edge/corner of the button, matching the leaning reference photo!
-  const rawLeanX = isExactLaunchButton
-    ? launchTargetRect.right + Math.round(palmOffsetX)
-    : launchTargetRect.right - Math.max(spriteSizePx * 0.45, 42);
+  const rawLeanX = isLeft
+    ? isExactLaunchButton
+      ? launchTargetRect.left - Math.round(palmOffsetX)
+      : launchTargetRect.left + Math.max(spriteSizePx * 0.45, 42)
+    : isExactLaunchButton
+      ? launchTargetRect.right + Math.round(palmOffsetX)
+      : launchTargetRect.right - Math.max(spriteSizePx * 0.45, 42);
 
-  const minLeanX = Math.round(spriteSizePx * 0.56);
-  const maxLeanX = Math.max(minLeanX, safeViewport - Math.round(spriteSizePx * 0.38));
+  const minLeanX = isLeft
+    ? Math.round(spriteSizePx * 0.38)
+    : Math.round(spriteSizePx * 0.56);
+  const maxLeanX = isLeft
+    ? Math.max(minLeanX, safeViewport - Math.round(spriteSizePx * 0.56))
+    : Math.max(minLeanX, safeViewport - Math.round(spriteSizePx * 0.38));
   const leanX = Math.max(minLeanX, Math.min(maxLeanX, rawLeanX));
 
-  // Align boots so her outstretched right palm (at leanY - palmOffsetY) rests flush on the top edge of the button
+  // Align boots so her outstretched palm (at leanY - palmOffsetY) rests flush on the top edge of the button
   const leanY = Math.round(launchTargetRect.top + palmOffsetY + 2);
 
   // During descent, the rope hangs down from the last catalog card into the area right ABOVE the "Запустить" button
-  const rawRopeBottomX = isExactLaunchButton
-    ? launchTargetRect.left + launchTargetRect.width * 0.78
-    : Math.max(24, leanX - palmOffsetX);
+  const rawRopeBottomX = isLeft
+    ? isExactLaunchButton
+      ? launchTargetRect.left + launchTargetRect.width * 0.22
+      : Math.max(24, leanX + palmOffsetX)
+    : isExactLaunchButton
+      ? launchTargetRect.left + launchTargetRect.width * 0.78
+      : Math.max(24, leanX - palmOffsetX);
   const ropeBottomX = Math.max(20, Math.min(safeViewport - 24, rawRopeBottomX));
   const ropeBottomY = launchTargetRect.top - 10;
 
-  // Tie top of rope onto the bottom edge of the very last catalog title card, aligned cleanly toward the button
+  // Tie top of rope onto the bottom edge of the anchor catalog title card, aligned cleanly toward the button
   const cardMarginX = Math.min(34, Math.max(18, lastCardRect.width * 0.14));
   const minTopX = lastCardRect.left + cardMarginX;
   const maxTopX = Math.max(minTopX, lastCardRect.right - cardMarginX);
   const ropeTopX = Math.max(minTopX, Math.min(maxTopX, ropeBottomX));
   const ropeTopY = lastCardRect.bottom - 1;
 
-  // End of smooth rope slide sits right in the area above the "Запустить" button before she hops to its right side
+  // End of smooth rope slide sits right in the area above the "Запустить" button before she hops to its side
   const descentEndX = ropeBottomX;
   const descentEndY = ropeBottomY - Math.round(spriteSizePx * 0.06);
 
@@ -476,7 +553,7 @@ export function computeAuctionRopeGeometry(
     descentEndY,
     leanX,
     leanY,
-    palmContactX: leanX - palmOffsetX,
+    palmContactX: isLeft ? leanX + palmOffsetX : leanX - palmOffsetX,
     palmContactY: leanY - palmOffsetY,
   };
 }
@@ -580,4 +657,32 @@ export function computeNewsMascotGutterX(
   }
   return Math.round(Math.min(maxRightX, Math.max(minLeftX, midpointX)));
 }
+
+/**
+ * Computes Ugolyok's stopping X coordinate on the left side of the News Feed:
+ * walks from the left screen edge left-to-right until she covers half of the free space
+ * between `0` and the left border of the posts (`postsLeft`).
+ */
+export function computeNewsLeftMascotGutterX(
+  postsLeft: number,
+  viewportWidth: number,
+  spriteSizePx: number
+): number {
+  const safeViewport = Math.max(320, viewportWidth);
+  const clampedPostsLeft = Math.max(0, Math.min(safeViewport, postsLeft));
+  const freeGutter = Math.max(0, clampedPostsLeft);
+  const midpointX = freeGutter * 0.5;
+
+  const minLeftX = Math.max(24, Math.round(spriteSizePx * 0.38));
+  const maxRightX = Math.min(
+    safeViewport - Math.round(spriteSizePx * 0.5),
+    Math.round(safeViewport * 0.45)
+  );
+
+  if (freeGutter >= spriteSizePx * 0.5) {
+    return Math.round(Math.max(minLeftX, midpointX));
+  }
+  return Math.round(Math.max(minLeftX, Math.min(maxRightX, midpointX)));
+}
+
 

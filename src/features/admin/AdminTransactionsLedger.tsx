@@ -14,6 +14,7 @@ type TransactionCategoryTab =
   | 'daily_bonus'
   | 'reviews'
   | 'news_like_reward'
+  | 'year_recap'
   | 'minigame_reward'
   | 'admin_grant'
   | 'bet'
@@ -33,6 +34,11 @@ const CATEGORY_TABS: Array<{
     matches: (r) => r === 'watched_review_reward' || r === 'watched_milestone_bonus',
   },
   { key: 'news_like_reward', label: 'Лайки постов', matches: (r) => r === 'news_like_reward' },
+  {
+    key: 'year_recap',
+    label: 'Итоги года',
+    matches: (r) => r === 'year_recap_fill_reward' || r === 'year_recap_view_reward',
+  },
   { key: 'minigame_reward', label: 'Мини-игры', matches: (r) => r === 'minigame_reward' },
   { key: 'admin_grant', label: 'От админа', matches: (r) => r === 'admin_grant' },
   { key: 'bet', label: 'Ставки', matches: (r) => r === 'bet' },
@@ -83,6 +89,7 @@ export function AdminTransactionsLedger() {
       daily_bonus: 0,
       reviews: 0,
       news_like_reward: 0,
+      year_recap: 0,
       minigame_reward: 0,
       admin_grant: 0,
       bet: 0,
@@ -92,7 +99,9 @@ export function AdminTransactionsLedger() {
     for (const tx of allTransactions) {
       if (tx.reason === 'daily_bonus') counts.daily_bonus += 1;
       else if (tx.reason === 'news_like_reward') counts.news_like_reward += 1;
-      else if (tx.reason === 'watched_review_reward' || tx.reason === 'watched_milestone_bonus') {
+      else if (tx.reason === 'year_recap_fill_reward' || tx.reason === 'year_recap_view_reward') {
+        counts.year_recap += 1;
+      } else if (tx.reason === 'watched_review_reward' || tx.reason === 'watched_milestone_bonus') {
         counts.reviews += 1;
       } else if (tx.reason === 'minigame_reward') counts.minigame_reward += 1;
       else if (tx.reason === 'admin_grant') counts.admin_grant += 1;
