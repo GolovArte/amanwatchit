@@ -370,7 +370,7 @@ export class MangaDexClient {
 
     const params = new URLSearchParams();
     params.set('title', cleanQuery);
-    params.set('limit', '30');
+    params.set('limit', '50');
     params.append('includes[]', 'cover_art');
     params.append('includes[]', 'author');
     params.append('includes[]', 'artist');

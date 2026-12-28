@@ -67,6 +67,21 @@ function getExternalSearchPlaceholder(category: YearRecapCategory): string {
   }
 }
 
+function getExternalSearchLoadingLabel(category: YearRecapCategory): string {
+  switch (category) {
+    case 'movie':
+      return 'Ищем фильмы в базе клуба и TMDB...';
+    case 'series':
+      return 'Ищем сериалы в базе клуба и TMDB...';
+    case 'cartoon':
+      return 'Ищем мультфильмы и аниме в базе клуба и TMDB...';
+    case 'game':
+      return 'Ищем игры в базе клуба и IGDB...';
+    case 'reading':
+      return 'Ищем в базе клуба, MangaDex и Comic Vine...';
+  }
+}
+
 function getSourceLabel(item: YearRecapClubTitleSearchResultDTO): string {
   switch (item.source) {
     case 'watched':
@@ -400,13 +415,13 @@ function SlotEditorModal({
               />
             </div>
 
-            <div className="max-h-56 overflow-y-auto rounded-xl border border-white/10 bg-[#0E0E12] divide-y divide-white/[0.06]">
+            <div className="max-h-72 overflow-y-auto rounded-xl border border-white/10 bg-[#0E0E12] divide-y divide-white/[0.06]">
               {searchQuery.isLoading || searchQuery.isFetching ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-sm text-[#9A968E]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#D4A853]" />
                   <span>
                     {debouncedQuery.length >= 2
-                      ? 'Ищем в базе клуба и внешних базах...'
+                      ? getExternalSearchLoadingLabel(slot.category)
                       : 'Загружаем базу клуба...'}
                   </span>
                 </div>

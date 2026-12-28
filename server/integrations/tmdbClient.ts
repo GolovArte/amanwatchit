@@ -234,13 +234,17 @@ export class TmdbClient {
       : new AppError(502, 'Не удалось получить данные от TMDB.');
   }
 
-  public async searchMulti(query: string): Promise<TmdbSearchResultDTO[]> {
+  private async searchEndpoint(
+    query: string,
+    endpoint: '/search/multi' | '/search/movie' | '/search/tv',
+    forcedMediaType: 'movie' | 'tv' | null
+  ): Promise<TmdbSearchResultDTO[]> {
     const cleanQuery = query.trim().slice(0, MAX_QUERY_LENGTH);
     if (cleanQuery.length < 2) {
       throw new AppError(400, 'Введите минимум 2 символа для поиска.');
     }
 
-    const cacheKey = cleanQuery.toLowerCase();
+    const cacheKey = `${endpoint}:${cleanQuery.toLowerCase()}`;
     const cached = this.searchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value;
@@ -249,7 +253,7 @@ export class TmdbClient {
     const firstPage = await this.requestJson<{
       results?: RawTmdbSearchItem[];
       total_pages?: number;
-    }>('/search/multi', {
+    }>(endpoint, {
       query: cleanQuery,
       language: 'ru-RU',
       include_adult: 'false',
@@ -266,7 +270,7 @@ export class TmdbClient {
     if (totalPages > 1) {
       const extraPages = await Promise.allSettled(
         Array.from({ length: totalPages - 1 }, (_, idx) =>
-          this.requestJson<{ results?: RawTmdbSearchItem[] }>('/search/multi', {
+          this.requestJson<{ results?: RawTmdbSearchItem[] }>(endpoint, {
             query: cleanQuery,
             language: 'ru-RU',
             include_adult: 'false',
@@ -282,38 +286,37 @@ export class TmdbClient {
     }
 
     const seenKeys = new Set<string>();
-    const items = rawResults
-      .filter((item): item is RawTmdbSearchItem & { id: number; media_type: 'movie' | 'tv' } => {
-        if (
-          typeof item.id !== 'number' ||
-          (item.media_type !== 'movie' && item.media_type !== 'tv')
-        ) {
-          return false;
-        }
-        const key = `${item.media_type}:${item.id}`;
-        if (seenKeys.has(key)) return false;
-        seenKeys.add(key);
-        return true;
-      })
-      .slice(0, 50)
-      .map((item): TmdbSearchResultDTO => {
-        const genreIds = Array.isArray(item.genre_ids) ? item.genre_ids : [];
-        const posterPath = sanitizeTmdbImagePath(item.poster_path);
-        const backdropPath = sanitizeTmdbImagePath(item.backdrop_path);
-        return {
-          tmdb_id: item.id,
-          media_type: item.media_type,
-          name: item.title ?? item.name ?? item.original_title ?? item.original_name ?? 'Без названия',
-          original_name: item.original_title ?? item.original_name ?? null,
-          overview: item.overview ? item.overview.trim() : null,
-          poster_url: posterPath ? `${TMDB_IMAGE_BASE}/w500${posterPath}` : null,
-          backdrop_url: backdropPath ? `${TMDB_IMAGE_BASE}/w1280${backdropPath}` : null,
-          release_date: item.release_date ?? item.first_air_date ?? null,
-          tmdb_rating: typeof item.vote_average === 'number' ? Number(item.vote_average.toFixed(1)) : null,
-          genre_ids: genreIds,
-          genres: genreIds.map((id) => TMDB_GENRE_MAP[id]).filter((g): g is string => Boolean(g)),
-        };
+    const items: TmdbSearchResultDTO[] = [];
+    for (const item of rawResults) {
+      if (typeof item.id !== 'number') continue;
+      const resolvedMediaType =
+        forcedMediaType ??
+        (item.media_type === 'movie' || item.media_type === 'tv' ? item.media_type : null);
+      if (!resolvedMediaType) continue;
+
+      const key = `${resolvedMediaType}:${item.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const genreIds = Array.isArray(item.genre_ids) ? item.genre_ids : [];
+      const posterPath = sanitizeTmdbImagePath(item.poster_path);
+      const backdropPath = sanitizeTmdbImagePath(item.backdrop_path);
+      items.push({
+        tmdb_id: item.id,
+        media_type: resolvedMediaType,
+        name: item.title ?? item.name ?? item.original_title ?? item.original_name ?? 'Без названия',
+        original_name: item.original_title ?? item.original_name ?? null,
+        overview: item.overview ? item.overview.trim() : null,
+        poster_url: posterPath ? `${TMDB_IMAGE_BASE}/w500${posterPath}` : null,
+        backdrop_url: backdropPath ? `${TMDB_IMAGE_BASE}/w1280${backdropPath}` : null,
+        release_date: item.release_date ?? item.first_air_date ?? null,
+        tmdb_rating: typeof item.vote_average === 'number' ? Number(item.vote_average.toFixed(1)) : null,
+        genre_ids: genreIds,
+        genres: genreIds.map((id) => TMDB_GENRE_MAP[id]).filter((g): g is string => Boolean(g)),
       });
+
+      if (items.length >= 50) break;
+    }
 
     setBoundedCache(this.searchCache, cacheKey, {
       value: items,
@@ -321,6 +324,18 @@ export class TmdbClient {
     });
 
     return items;
+  }
+
+  public async searchMulti(query: string): Promise<TmdbSearchResultDTO[]> {
+    return this.searchEndpoint(query, '/search/multi', null);
+  }
+
+  public async searchMovies(query: string): Promise<TmdbSearchResultDTO[]> {
+    return this.searchEndpoint(query, '/search/movie', 'movie');
+  }
+
+  public async searchTv(query: string): Promise<TmdbSearchResultDTO[]> {
+    return this.searchEndpoint(query, '/search/tv', 'tv');
   }
 
   public async fetchTitleDetails(

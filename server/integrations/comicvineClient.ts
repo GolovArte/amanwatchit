@@ -353,7 +353,7 @@ export class ComicVineClient {
     const rawItems = await this.requestComicVine<RawComicVineVolume[]>('/search/', {
       resources: 'volume',
       query: cleanQuery,
-      limit: '30',
+      limit: '50',
       field_list: 'id,name,start_year,count_of_issues,publisher,image,deck,description,site_detail_url',
     });
 

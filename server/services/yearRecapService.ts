@@ -196,13 +196,79 @@ function extractReleaseYearFromDate(releaseDate: string | null | undefined): num
   return year >= MIN_RELEASE_YEAR && year <= MAX_RELEASE_YEAR ? year : null;
 }
 
-function mapClubCategoryToRecapCategory(rawCategory: string | null | undefined): YearRecapCategory {
-  const value = String(rawCategory ?? '').toLowerCase();
-  if (value === 'series' || value === 'tv') return 'series';
-  if (value === 'cartoon' || value === 'anime') return 'cartoon';
-  if (value === 'game') return 'game';
-  if (value === 'manga' || value === 'comic' || value === 'reading') return 'reading';
-  return 'movie';
+function hasAnimationGenre(genresRaw: string | string[] | null | undefined): boolean {
+  if (!genresRaw) return false;
+  const text = Array.isArray(genresRaw) ? genresRaw.join(' ') : String(genresRaw);
+  return /мульт|аним|anim/i.test(text);
+}
+
+function isTitleSourceCompatibleWithCategory(
+  category: YearRecapCategory,
+  meta: {
+    media_type?: string | null;
+    tmdb_id?: number | null;
+    igdb_id?: number | null;
+    mangadex_id?: string | null;
+    comicvine_id?: number | null;
+    genres?: string | string[] | null;
+    source?: YearRecapClubTitleSearchResultDTO['source'];
+    tmdb_media_type?: 'movie' | 'tv' | null;
+  },
+  options?: { fromExplicitCategoryTable?: boolean }
+): boolean {
+  const hasTmdb = meta.tmdb_id !== undefined && meta.tmdb_id !== null;
+  const hasIgdb = meta.igdb_id !== undefined && meta.igdb_id !== null;
+  const hasMangaDex = typeof meta.mangadex_id === 'string' && meta.mangadex_id.trim().length > 0;
+  const hasComicVine = meta.comicvine_id !== undefined && meta.comicvine_id !== null;
+  const mediaType = String(meta.media_type ?? '').trim().toLowerCase();
+
+  switch (category) {
+    case 'movie': {
+      if (hasIgdb || hasMangaDex || hasComicVine) return false;
+      if (meta.source && !['watched', 'catalog', 'title', 'tmdb'].includes(meta.source)) return false;
+      if (meta.tmdb_media_type && meta.tmdb_media_type !== 'movie') return false;
+      if (mediaType && mediaType !== 'movie') return false;
+      return true;
+    }
+    case 'series': {
+      if (hasIgdb || hasMangaDex || hasComicVine) return false;
+      if (meta.source && !['watched', 'catalog', 'title', 'tmdb'].includes(meta.source)) return false;
+      if (meta.tmdb_media_type && meta.tmdb_media_type !== 'tv') return false;
+      if (mediaType && mediaType !== 'tv' && mediaType !== 'series') return false;
+      return true;
+    }
+    case 'cartoon': {
+      if (hasIgdb || hasMangaDex || hasComicVine) return false;
+      if (meta.source && !['watched', 'catalog', 'title', 'tmdb'].includes(meta.source)) return false;
+      if (mediaType) {
+        if (mediaType === 'game' || mediaType === 'manga' || mediaType === 'comic' || mediaType === 'reading') {
+          return false;
+        }
+        if (!options?.fromExplicitCategoryTable) {
+          if (mediaType === 'cartoon' || mediaType === 'anime') return true;
+          return (mediaType === 'movie' || mediaType === 'tv' || mediaType === 'series') && hasAnimationGenre(meta.genres);
+        }
+        return ['cartoon', 'anime', 'movie', 'tv', 'series'].includes(mediaType);
+      }
+      return true;
+    }
+    case 'game': {
+      if (hasTmdb || hasMangaDex || hasComicVine) return false;
+      if (meta.source && !['watched', 'catalog', 'title', 'igdb'].includes(meta.source)) return false;
+      if (mediaType && mediaType !== 'game') return false;
+      return true;
+    }
+    case 'reading': {
+      if (hasTmdb || hasIgdb) return false;
+      if (meta.source && !['watched', 'catalog', 'title', 'mangadex', 'comicvine'].includes(meta.source)) {
+        return false;
+      }
+      if (mediaType && mediaType !== 'manga' && mediaType !== 'comic' && mediaType !== 'reading') {
+        return false;
+      }
+      return true;
+    }
+  }
 }
 
 function getMatchingClubCategories(category: YearRecapCategory): string[] {
@@ -217,6 +283,21 @@ function getMatchingClubCategories(category: YearRecapCategory): string[] {
       return ['game'];
     case 'reading':
       return ['manga', 'comic'];
+  }
+}
+
+function getMatchingTitleMediaTypes(category: YearRecapCategory): string[] {
+  switch (category) {
+    case 'movie':
+      return ['movie'];
+    case 'series':
+      return ['tv', 'series'];
+    case 'cartoon':
+      return ['cartoon', 'anime', 'movie', 'tv', 'series'];
+    case 'game':
+      return ['game'];
+    case 'reading':
+      return ['manga', 'comic', 'reading'];
   }
 }
 
@@ -1213,9 +1294,13 @@ export async function upsertYearRecapEntry(
   let clubReleaseYear: number | null = null;
   let clubMediaType: string | null = null;
 
-  const hydrateClubTitle = (titleId: number) => {
+  const hydrateClubTitle = (titleId: number, fromExplicitClubChoice: boolean) => {
     const titleRow = db
-      .prepare('SELECT id, media_type, name, poster_url, release_date FROM titles WHERE id = ?')
+      .prepare(
+        `SELECT id, media_type, name, poster_url, release_date, tmdb_id, igdb_id, mangadex_id, comicvine_id, genres
+         FROM titles
+         WHERE id = ?`
+      )
       .get(titleId) as
       | {
           id: number;
@@ -1223,10 +1308,31 @@ export async function upsertYearRecapEntry(
           name: string;
           poster_url: string | null;
           release_date: string | null;
+          tmdb_id: number | null;
+          igdb_id: number | null;
+          mangadex_id: string | null;
+          comicvine_id: number | null;
+          genres: string | null;
         }
       | undefined;
     if (!titleRow) {
       throw new AppError(404, 'Выбранный тайтл не найден в базе клуба.');
+    }
+    if (
+      !isTitleSourceCompatibleWithCategory(
+        category,
+        {
+          media_type: titleRow.media_type,
+          tmdb_id: titleRow.tmdb_id,
+          igdb_id: titleRow.igdb_id,
+          mangadex_id: titleRow.mangadex_id,
+          comicvine_id: titleRow.comicvine_id,
+          genres: titleRow.genres,
+        },
+        { fromExplicitCategoryTable: fromExplicitClubChoice && category === 'cartoon' }
+      )
+    ) {
+      throw new AppError(400, 'Выбранный тайтл относится к другой базе данных и не подходит для этой категории.');
     }
     clubTitleId = titleRow.id;
     clubMediaType = titleRow.media_type;
@@ -1240,8 +1346,11 @@ export async function upsertYearRecapEntry(
     if (!Number.isInteger(parsedId) || parsedId <= 0) {
       throw new AppError(400, 'Некорректный идентификатор тайтла клуба.');
     }
-    hydrateClubTitle(parsedId);
+    hydrateClubTitle(parsedId, true);
   } else if (typeof input.mangadex_id === 'string' && input.mangadex_id.trim()) {
+    if (category !== 'reading') {
+      throw new AppError(400, 'Тайтлы из MangaDex можно добавлять только в категорию «Манга и комиксы».');
+    }
     if (!metadataClients?.mangadexClient) {
       throw new AppError(503, 'Поиск MangaDex временно недоступен на сервере.');
     }
@@ -1250,12 +1359,15 @@ export async function upsertYearRecapEntry(
       metadataClients.mangadexClient,
       input.mangadex_id.trim()
     );
-    hydrateClubTitle(resolvedId);
+    hydrateClubTitle(resolvedId, false);
   } else if (
     input.comicvine_id !== undefined &&
     input.comicvine_id !== null &&
     input.comicvine_id !== ''
   ) {
+    if (category !== 'reading') {
+      throw new AppError(400, 'Тайтлы из Comic Vine можно добавлять только в категорию «Манга и комиксы».');
+    }
     const parsedComicVineId = Number(input.comicvine_id);
     if (!Number.isInteger(parsedComicVineId) || parsedComicVineId <= 0) {
       throw new AppError(400, 'Некорректный идентификатор Comic Vine.');
@@ -1268,8 +1380,11 @@ export async function upsertYearRecapEntry(
       metadataClients.comicvineClient,
       parsedComicVineId
     );
-    hydrateClubTitle(resolvedId);
+    hydrateClubTitle(resolvedId, false);
   } else if (input.igdb_id !== undefined && input.igdb_id !== null && input.igdb_id !== '') {
+    if (category !== 'game') {
+      throw new AppError(400, 'Тайтлы из IGDB можно добавлять только в категорию «Игры».');
+    }
     const parsedIgdbId = Number(input.igdb_id);
     if (!Number.isInteger(parsedIgdbId) || parsedIgdbId <= 0) {
       throw new AppError(400, 'Некорректный идентификатор IGDB.');
@@ -1278,8 +1393,11 @@ export async function upsertYearRecapEntry(
       throw new AppError(503, 'Поиск IGDB временно недоступен на сервере.');
     }
     const resolvedId = await resolveOrCreateIgdbTitle(db, metadataClients.igdbClient, parsedIgdbId);
-    hydrateClubTitle(resolvedId);
+    hydrateClubTitle(resolvedId, false);
   } else if (input.tmdb_id !== undefined && input.tmdb_id !== null && input.tmdb_id !== '') {
+    if (category !== 'movie' && category !== 'series' && category !== 'cartoon') {
+      throw new AppError(400, 'Тайтлы из TMDB можно добавлять только в видеокатегории (фильмы, сериалы, мультфильмы/аниме).');
+    }
     const parsedTmdbId = Number(input.tmdb_id);
     if (!Number.isInteger(parsedTmdbId) || parsedTmdbId <= 0) {
       throw new AppError(400, 'Некорректный идентификатор TMDB.');
@@ -1287,17 +1405,27 @@ export async function upsertYearRecapEntry(
     if (!metadataClients?.tmdbClient) {
       throw new AppError(503, 'Поиск TMDB временно недоступен на сервере.');
     }
+    if (category === 'movie' && input.tmdb_media_type === 'tv') {
+      throw new AppError(400, 'Сериалы из TMDB нельзя добавлять в категорию «Фильмы».');
+    }
+    if (category === 'series' && input.tmdb_media_type === 'movie') {
+      throw new AppError(400, 'Фильмы из TMDB нельзя добавлять в категорию «Сериалы».');
+    }
     const mediaType: 'movie' | 'tv' =
-      input.tmdb_media_type === 'tv' || (input.tmdb_media_type !== 'movie' && category === 'series')
-        ? 'tv'
-        : 'movie';
+      category === 'movie'
+        ? 'movie'
+        : category === 'series'
+          ? 'tv'
+          : input.tmdb_media_type === 'tv'
+            ? 'tv'
+            : 'movie';
     const resolvedId = await resolveOrCreateTmdbTitle(
       db,
       metadataClients.tmdbClient,
       parsedTmdbId,
       mediaType
     );
-    hydrateClubTitle(resolvedId);
+    hydrateClubTitle(resolvedId, category === 'cartoon');
   }
 
   let titleName = typeof input.title_name === 'string' ? input.title_name.trim() : '';
@@ -1366,7 +1494,7 @@ export async function upsertYearRecapEntry(
       input.comicvine_id
     );
     const createdManualId = resolveOrCreateManualTitle(db, titleName, manualCategory);
-    hydrateClubTitle(createdManualId);
+    hydrateClubTitle(createdManualId, true);
   }
 
   let addedToWatched = false;
@@ -1921,42 +2049,84 @@ export async function searchClubTitlesForYearRecap(
   const queryLower = queryText.toLowerCase();
   const matchingClubCats = getMatchingClubCategories(category);
   const placeholders = matchingClubCats.map(() => '?').join(', ');
+  const matchingMediaTypes = getMatchingTitleMediaTypes(category);
+  const mediaTypePlaceholders = matchingMediaTypes.map(() => '?').join(', ');
 
   const watchedLookup = getUserWatchedLookup(db, currentUser.id);
   const results: YearRecapClubTitleSearchResultDTO[] = [];
+  const overflowLocalResults: YearRecapClubTitleSearchResultDTO[] = [];
   const seenKeys = new Set<string>();
   const seenTmdbIds = new Set<number>();
   const seenIgdbIds = new Set<number>();
   const seenMangaDexIds = new Set<string>();
   const seenComicVineIds = new Set<number>();
-  const MAX_RESULTS = 32;
+  const MAX_RESULTS = 50;
+  const LOCAL_PRIORITY_CAP = queryText.length >= 2 && metadataClients ? 25 : MAX_RESULTS;
 
-  const pushUnique = (item: YearRecapClubTitleSearchResultDTO) => {
+  const isUniqueAndCompatible = (item: YearRecapClubTitleSearchResultDTO): boolean => {
+    if (
+      !isTitleSourceCompatibleWithCategory(
+        category,
+        {
+          tmdb_id: item.tmdb_id,
+          igdb_id: item.igdb_id,
+          mangadex_id: item.mangadex_id,
+          comicvine_id: item.comicvine_id,
+          source: item.source,
+          tmdb_media_type: item.tmdb_media_type,
+        },
+        { fromExplicitCategoryTable: item.source === 'watched' || item.source === 'catalog' }
+      )
+    ) {
+      return false;
+    }
+
     const normKey = `name:${normalizeRecapTitleKey(item.title_name)}`;
     if (item.club_title_id !== null) {
       const idKey = `id:${item.club_title_id}`;
-      if (seenKeys.has(idKey)) return;
-      seenKeys.add(idKey);
+      if (seenKeys.has(idKey)) return false;
     }
-    if (item.tmdb_id && seenTmdbIds.has(item.tmdb_id)) return;
-    if (item.igdb_id && seenIgdbIds.has(item.igdb_id)) return;
-    if (item.mangadex_id && seenMangaDexIds.has(item.mangadex_id.toLowerCase())) return;
-    if (item.comicvine_id && seenComicVineIds.has(item.comicvine_id)) return;
-    if (item.club_title_id === null && seenKeys.has(normKey)) return;
+    if (item.tmdb_id && seenTmdbIds.has(item.tmdb_id)) return false;
+    if (item.igdb_id && seenIgdbIds.has(item.igdb_id)) return false;
+    if (item.mangadex_id && seenMangaDexIds.has(item.mangadex_id.toLowerCase())) return false;
+    if (item.comicvine_id && seenComicVineIds.has(item.comicvine_id)) return false;
+    if (item.club_title_id === null && seenKeys.has(normKey)) return false;
+    return true;
+  };
 
+  const commitItem = (item: YearRecapClubTitleSearchResultDTO, target: YearRecapClubTitleSearchResultDTO[]) => {
+    if (!isUniqueAndCompatible(item)) return;
+    const normKey = `name:${normalizeRecapTitleKey(item.title_name)}`;
+    if (item.club_title_id !== null) {
+      seenKeys.add(`id:${item.club_title_id}`);
+    }
     seenKeys.add(normKey);
     if (item.tmdb_id) seenTmdbIds.add(item.tmdb_id);
     if (item.igdb_id) seenIgdbIds.add(item.igdb_id);
     if (item.mangadex_id) seenMangaDexIds.add(item.mangadex_id.toLowerCase());
     if (item.comicvine_id) seenComicVineIds.add(item.comicvine_id);
 
-    results.push({
+    target.push({
       ...item,
+      category,
       is_watched: isTitleInWatchedLookup(watchedLookup, item),
     });
   };
 
-  // 1. Current user's watched entries first (most relevant to what they experienced!)
+  const pushLocal = (item: YearRecapClubTitleSearchResultDTO) => {
+    if (results.length < LOCAL_PRIORITY_CAP) {
+      commitItem(item, results);
+    } else if (results.length + overflowLocalResults.length < MAX_RESULTS) {
+      commitItem(item, overflowLocalResults);
+    }
+  };
+
+  const pushExternal = (item: YearRecapClubTitleSearchResultDTO) => {
+    if (results.length >= MAX_RESULTS) return;
+    commitItem(item, results);
+  };
+
+  // 1. Current user's watched entries first (strictly matching category & compatible source DB)
   const watchedRows = db
     .prepare(
       `SELECT
@@ -1965,6 +2135,8 @@ export async function searchClubTitlesForYearRecap(
          t.igdb_id,
          t.mangadex_id,
          t.comicvine_id,
+         t.media_type,
+         t.genres,
          COALESCE(t.name, w.custom_name) AS name,
          t.original_name,
          w.category,
@@ -1976,7 +2148,7 @@ export async function searchClubTitlesForYearRecap(
        WHERE w.added_by_user_id = ?
          AND w.category IN (${placeholders})
        ORDER BY w.watched_date DESC, w.id DESC
-       LIMIT 160`
+       LIMIT 1000`
     )
     .all(currentUser.id, ...matchingClubCats) as Array<{
     title_id: number | null;
@@ -1984,6 +2156,8 @@ export async function searchClubTitlesForYearRecap(
     igdb_id: number | null;
     mangadex_id: string | null;
     comicvine_id: number | null;
+    media_type: string | null;
+    genres: string | null;
     name: string | null;
     original_name: string | null;
     category: string;
@@ -1993,8 +2167,26 @@ export async function searchClubTitlesForYearRecap(
   }>;
 
   for (const row of watchedRows) {
+    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
+    if (
+      !isTitleSourceCompatibleWithCategory(
+        category,
+        {
+          media_type: row.media_type,
+          tmdb_id: row.tmdb_id,
+          igdb_id: row.igdb_id,
+          mangadex_id: row.mangadex_id,
+          comicvine_id: row.comicvine_id,
+          genres: row.genres,
+          source: 'watched',
+        },
+        { fromExplicitCategoryTable: true }
+      )
+    ) {
+      continue;
+    }
     if (
       queryLower &&
       !name.toLowerCase().includes(queryLower) &&
@@ -2002,7 +2194,7 @@ export async function searchClubTitlesForYearRecap(
     ) {
       continue;
     }
-    pushUnique({
+    pushLocal({
       club_title_id: row.title_id ?? null,
       title_name: name,
       original_name: row.original_name ?? null,
@@ -2012,14 +2204,17 @@ export async function searchClubTitlesForYearRecap(
       source: 'watched',
       user_rating: row.rating ?? null,
       tmdb_id: row.tmdb_id ?? null,
+      tmdb_media_type:
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
+          ? row.media_type
+          : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
       comicvine_id: row.comicvine_id ?? null,
     });
-    if (results.length >= 16) break;
   }
 
-  // 2. Club catalog items in matching category
+  // 2. Club catalog items in matching category (strictly compatible source DB)
   const catalogRows = db
     .prepare(
       `SELECT DISTINCT
@@ -2028,6 +2223,8 @@ export async function searchClubTitlesForYearRecap(
          t.igdb_id,
          t.mangadex_id,
          t.comicvine_id,
+         t.media_type,
+         t.genres,
          t.name,
          t.original_name,
          c.category,
@@ -2037,7 +2234,7 @@ export async function searchClubTitlesForYearRecap(
        INNER JOIN titles t ON t.id = c.title_id
        WHERE c.category IN (${placeholders})
        ORDER BY c.coins_total DESC, c.id DESC
-       LIMIT 200`
+       LIMIT 1000`
     )
     .all(...matchingClubCats) as Array<{
     title_id: number;
@@ -2045,6 +2242,8 @@ export async function searchClubTitlesForYearRecap(
     igdb_id: number | null;
     mangadex_id: string | null;
     comicvine_id: number | null;
+    media_type: string;
+    genres: string | null;
     name: string;
     original_name: string | null;
     category: string;
@@ -2053,9 +2252,26 @@ export async function searchClubTitlesForYearRecap(
   }>;
 
   for (const row of catalogRows) {
-    if (results.length >= 20) break;
+    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
+    if (
+      !isTitleSourceCompatibleWithCategory(
+        category,
+        {
+          media_type: row.media_type,
+          tmdb_id: row.tmdb_id,
+          igdb_id: row.igdb_id,
+          mangadex_id: row.mangadex_id,
+          comicvine_id: row.comicvine_id,
+          genres: row.genres,
+          source: 'catalog',
+        },
+        { fromExplicitCategoryTable: true }
+      )
+    ) {
+      continue;
+    }
     if (
       queryLower &&
       !name.toLowerCase().includes(queryLower) &&
@@ -2063,7 +2279,7 @@ export async function searchClubTitlesForYearRecap(
     ) {
       continue;
     }
-    pushUnique({
+    pushLocal({
       club_title_id: row.title_id,
       title_name: name,
       original_name: row.original_name ?? null,
@@ -2073,13 +2289,17 @@ export async function searchClubTitlesForYearRecap(
       source: 'catalog',
       user_rating: null,
       tmdb_id: row.tmdb_id ?? null,
+      tmdb_media_type:
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
+          ? row.media_type
+          : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
       comicvine_id: row.comicvine_id ?? null,
     });
   }
 
-  // 3. All titles in club DB
+  // 3. Club titles strictly matching the target category and source database
   const titleRows = db
     .prepare(
       `SELECT
@@ -2091,13 +2311,15 @@ export async function searchClubTitlesForYearRecap(
          name,
          original_name,
          media_type,
+         genres,
          release_date,
          poster_url
        FROM titles
+       WHERE LOWER(media_type) IN (${mediaTypePlaceholders})
        ORDER BY id DESC
-       LIMIT 400`
+       LIMIT 1000`
     )
-    .all() as Array<{
+    .all(...matchingMediaTypes) as Array<{
     title_id: number;
     tmdb_id: number | null;
     igdb_id: number | null;
@@ -2106,16 +2328,30 @@ export async function searchClubTitlesForYearRecap(
     name: string;
     original_name: string | null;
     media_type: string;
+    genres: string | null;
     release_date: string | null;
     poster_url: string | null;
   }>;
 
   for (const row of titleRows) {
-    if (results.length >= (queryText.length >= 2 ? 18 : 24)) break;
+    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
-    const mappedCat = mapClubCategoryToRecapCategory(row.media_type);
-    if (!queryLower && mappedCat !== category) {
+    if (
+      !isTitleSourceCompatibleWithCategory(
+        category,
+        {
+          media_type: row.media_type,
+          tmdb_id: row.tmdb_id,
+          igdb_id: row.igdb_id,
+          mangadex_id: row.mangadex_id,
+          comicvine_id: row.comicvine_id,
+          genres: row.genres,
+          source: 'title',
+        },
+        { fromExplicitCategoryTable: false }
+      )
+    ) {
       continue;
     }
     if (
@@ -2125,23 +2361,27 @@ export async function searchClubTitlesForYearRecap(
     ) {
       continue;
     }
-    pushUnique({
+    pushLocal({
       club_title_id: row.title_id,
       title_name: name,
       original_name: row.original_name ?? null,
-      category: mappedCat,
+      category,
       release_year: extractReleaseYearFromDate(row.release_date),
       cover_url: row.poster_url ?? null,
       source: 'title',
       user_rating: null,
       tmdb_id: row.tmdb_id ?? null,
+      tmdb_media_type:
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
+          ? row.media_type
+          : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
       comicvine_id: row.comicvine_id ?? null,
     });
   }
 
-  // 4. External databases search (TMDB / IGDB / MangaDex / ComicVine) when query has >= 2 chars
+  // 4. External databases search strictly scoped to the matching database for this category
   if (queryText.length >= 2 && metadataClients) {
     const externalItems: YearRecapClubTitleSearchResultDTO[] = [];
 
@@ -2150,30 +2390,35 @@ export async function searchClubTitlesForYearRecap(
       metadataClients.tmdbClient
     ) {
       try {
-        const tmdbResults = await metadataClients.tmdbClient.searchMulti(queryText);
-        const filtered = tmdbResults.filter((item) => {
+        const tmdbClient = metadataClients.tmdbClient;
+        const tmdbResults =
+          category === 'movie' && typeof tmdbClient.searchMovies === 'function'
+            ? await tmdbClient.searchMovies(queryText)
+            : category === 'series' && typeof tmdbClient.searchTv === 'function'
+              ? await tmdbClient.searchTv(queryText)
+              : await tmdbClient.searchMulti(queryText);
+
+        let filtered = tmdbResults.filter((item) => {
           if (category === 'movie') return item.media_type === 'movie';
           if (category === 'series') return item.media_type === 'tv';
-          return true;
+          return item.media_type === 'movie' || item.media_type === 'tv';
         });
-        const sorted =
-          category === 'cartoon'
-            ? [...filtered].sort((a, b) => {
-                const aAnim =
-                  a.genre_ids?.includes(16) ||
-                  a.genres?.some((g) => /мульт|anim/i.test(g))
-                    ? 1
-                    : 0;
-                const bAnim =
-                  b.genre_ids?.includes(16) ||
-                  b.genres?.some((g) => /мульт|anim/i.test(g))
-                    ? 1
-                    : 0;
-                return bAnim - aAnim;
-              })
-            : filtered;
 
-        for (const item of sorted.slice(0, 12)) {
+        if (category === 'cartoon') {
+          const isAnimated = (item: (typeof filtered)[number]) =>
+            Boolean(
+              item.genre_ids?.includes(16) ||
+                item.genres?.some((g) => /мульт|аним|anim/i.test(g))
+            );
+          const hasGenreMetadata = filtered.some(
+            (item) => (item.genre_ids?.length ?? 0) > 0 || (item.genres?.length ?? 0) > 0
+          );
+          if (hasGenreMetadata) {
+            filtered = filtered.filter(isAnimated);
+          }
+        }
+
+        for (const item of filtered.slice(0, MAX_RESULTS)) {
           externalItems.push({
             club_title_id: null,
             title_name: item.name,
@@ -2193,7 +2438,7 @@ export async function searchClubTitlesForYearRecap(
     } else if (category === 'game' && metadataClients.igdbClient) {
       try {
         const igdbResults = await metadataClients.igdbClient.searchGames(queryText);
-        for (const item of igdbResults.slice(0, 12)) {
+        for (const item of igdbResults.slice(0, MAX_RESULTS)) {
           externalItems.push({
             club_title_id: null,
             title_name: item.name,
@@ -2219,43 +2464,58 @@ export async function searchClubTitlesForYearRecap(
           : Promise.resolve([]),
       ]);
 
-      if (mangaRes.status === 'fulfilled') {
-        for (const item of mangaRes.value.slice(0, 8)) {
-          externalItems.push({
-            club_title_id: null,
-            title_name: item.name,
-            original_name: item.original_name ?? null,
-            category: 'reading',
-            release_year: extractReleaseYearFromDate(item.release_date),
-            cover_url: item.poster_url ?? null,
-            source: 'mangadex',
-            user_rating: null,
-            mangadex_id: item.mangadex_id,
-          });
-        }
-      }
+      const mangaItems: YearRecapClubTitleSearchResultDTO[] =
+        mangaRes.status === 'fulfilled'
+          ? mangaRes.value.slice(0, MAX_RESULTS).map((item) => ({
+              club_title_id: null,
+              title_name: item.name,
+              original_name: item.original_name ?? null,
+              category: 'reading',
+              release_year: extractReleaseYearFromDate(item.release_date),
+              cover_url: item.poster_url ?? null,
+              source: 'mangadex',
+              user_rating: null,
+              mangadex_id: item.mangadex_id,
+            }))
+          : [];
 
-      if (comicRes.status === 'fulfilled') {
-        for (const item of comicRes.value.slice(0, 6)) {
-          externalItems.push({
-            club_title_id: null,
-            title_name: item.name,
-            original_name: item.original_name ?? null,
-            category: 'reading',
-            release_year: extractReleaseYearFromDate(item.release_date),
-            cover_url: item.poster_url ?? null,
-            source: 'comicvine',
-            user_rating: null,
-            comicvine_id: item.comicvine_id,
-          });
+      const comicItems: YearRecapClubTitleSearchResultDTO[] =
+        comicRes.status === 'fulfilled'
+          ? comicRes.value.slice(0, MAX_RESULTS).map((item) => ({
+              club_title_id: null,
+              title_name: item.name,
+              original_name: item.original_name ?? null,
+              category: 'reading',
+              release_year: extractReleaseYearFromDate(item.release_date),
+              cover_url: item.poster_url ?? null,
+              source: 'comicvine',
+              user_rating: null,
+              comicvine_id: item.comicvine_id,
+            }))
+          : [];
+
+      // Interleave MangaDex and Comic Vine so both appear fairly, while letting either fill up to 50
+      const maxPairs = Math.max(mangaItems.length, comicItems.length);
+      for (let i = 0; i < maxPairs && externalItems.length < MAX_RESULTS; i += 1) {
+        if (i < mangaItems.length) {
+          externalItems.push(mangaItems[i]);
+        }
+        if (externalItems.length < MAX_RESULTS && i < comicItems.length) {
+          externalItems.push(comicItems[i]);
         }
       }
     }
 
     for (const item of externalItems) {
       if (results.length >= MAX_RESULTS) break;
-      pushUnique(item);
+      pushExternal(item);
     }
+  }
+
+  // Backfill any remaining slots up to 50 with overflow local club matches
+  for (const item of overflowLocalResults) {
+    if (results.length >= MAX_RESULTS) break;
+    results.push(item);
   }
 
   return results;
