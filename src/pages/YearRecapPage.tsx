@@ -330,23 +330,23 @@ export function YearRecapPage() {
     return overview.my_viewed_entries[selectedMember.user_id]?.[viewerCategory] ?? [];
   }, [overview, selectedMember, viewerCategory]);
 
-  const recordViewsMutate = recordViewsMutation.mutate;
+  const recordViewsMutateAsync = recordViewsMutation.mutateAsync;
   const currentUserId = user?.id ?? null;
 
   const handleEntriesViewed = useCallback(
-    (ranks: YearRecapRank[]) => {
+    async (ranks: YearRecapRank[]): Promise<void> => {
       if (!selectedMemberId || !currentUserId || !isRevealed) {
         return;
       }
       if (ranks.length === 0) return;
-      recordViewsMutate({
+      await recordViewsMutateAsync({
         year: activeYear,
         target_user_id: selectedMemberId,
         category: viewerCategory,
         ranks,
       });
     },
-    [selectedMemberId, currentUserId, isRevealed, activeYear, viewerCategory, recordViewsMutate]
+    [selectedMemberId, currentUserId, isRevealed, activeYear, viewerCategory, recordViewsMutateAsync]
   );
 
   const handleJumpToMemberFromSummary = (memberId: number, category: YearRecapCategory) => {

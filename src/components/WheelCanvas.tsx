@@ -174,7 +174,7 @@ interface WheelCanvasProps {
   spinButtonLabel?: string;
   spinTelemetryRef?: RefObject<WheelSpinTelemetry>;
   wheelOverlay?: ReactNode;
-  onAnimationStateChange?: (animating: boolean) => void;
+  onAnimationStateChange?: (animating: boolean, completedResultKey?: string | null) => void;
   onWinnerModalClose?: () => void;
 }
 
@@ -356,6 +356,7 @@ export function WheelCanvas({
   const pointerTitleElRef = useRef<HTMLParagraphElement | null>(null);
   const activePointerTitleRef = useRef<string>('');
   const isSpinningRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
   const landedRotationBySpinKeyRef = useRef<Map<string, number>>(new Map());
   const offscreenWheelRef = useRef<{
     canvas: HTMLCanvasElement;
@@ -618,18 +619,23 @@ export function WheelCanvas({
   }, [drawWheel]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       isSpinningRef.current = false;
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
       }
     };
   }, []);
 
   const runSpinAnimation = useCallback(
     (result: SpinStepResultDTO, openModalAtEnd: boolean) => {
+      if (!isMountedRef.current) return;
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
       }
 
       const resultKey = getSpinResultKey(result);
@@ -660,7 +666,7 @@ export function WheelCanvas({
         }
         setCompletedSpinKey(resultKey);
         setIsAnimating(false);
-        onAnimationStateChange?.(false);
+        onAnimationStateChange?.(false, resultKey);
         drawWheel(targetRotation);
         if (isFinalSpinResult(result)) {
           playWheelVictorySound(isSoundMutedRef.current);
@@ -699,6 +705,7 @@ export function WheelCanvas({
       const finishSpin = () => {
         animFrameRef.current = null;
         isSpinningRef.current = false;
+        if (!isMountedRef.current) return;
         setPointerDeflection(0);
         rotationRef.current = finalLandRotation;
         if (resultKey) {
@@ -715,7 +722,7 @@ export function WheelCanvas({
         }
         setCompletedSpinKey(resultKey);
         setIsAnimating(false);
-        onAnimationStateChange?.(false);
+        onAnimationStateChange?.(false, resultKey);
         drawWheel(finalLandRotation);
         if (pointerTitleElRef.current) {
           pointerTitleElRef.current.textContent = activePointerTitleRef.current;
@@ -752,6 +759,11 @@ export function WheelCanvas({
       playWheelSpinStartSound(isSoundMutedRef.current);
 
       const step = (now: number) => {
+        if (!isMountedRef.current) {
+          animFrameRef.current = null;
+          isSpinningRef.current = false;
+          return;
+        }
         const elapsed = now - startTime;
 
         if (!fakeOut || elapsed <= phaseADurationMs) {
@@ -936,9 +948,11 @@ export function WheelCanvas({
     unlockWheelAudio();
     try {
       const result = await onSpin();
+      if (!isMountedRef.current) return;
       setActiveLocalSpin(result);
       runSpinAnimation(result, !suppressOutcomeModal);
     } catch {
+      if (!isMountedRef.current) return;
       isSpinningRef.current = false;
       setIsAnimating(false);
       setActiveLocalSpin(null);
@@ -963,7 +977,10 @@ export function WheelCanvas({
   const eliminatedSector = effectiveSpin?.result_payload?.eliminated ?? null;
 
   return (
-    <div className="w-full min-w-0 flex flex-col items-center">
+    <div
+      data-wheel-spinning={isAnimating ? 'true' : undefined}
+      className="w-full min-w-0 flex flex-col items-center"
+    >
       {/* Live pointer indicator */}
       <div className={`mb-3 h-6 w-full ${maxWidthClassName} min-w-0 flex items-center justify-center px-2`}>
         <p

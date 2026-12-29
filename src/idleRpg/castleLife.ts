@@ -972,17 +972,68 @@ export const UGOLYOK_BLACKJACK_QUIPS: Readonly<Record<BlackjackSnezhokMood, read
 export const UGOLYOK_BLACKJACK_QUIP_AUDIO_URLS: Readonly<
   Record<BlackjackSnezhokMood, readonly (string | null)[]>
 > = {
-  idle: [null, null, null, null, null],
-  deal: [null, null, null, null, null],
-  hit: [null, null, null, null],
-  double: [null, null, null],
-  stand: [null, null, null],
-  blackjack: [null, null, null],
-  win: [null, null, null, null],
-  dealer_bust: [null, null, null],
-  bust: [null, null, null],
-  lose: [null, null, null, null],
-  push: [null, null, null],
+  idle: [
+    '/assets/audio/castle_ugolyok/bj_idle_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_idle_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_idle_03.ogg',
+    '/assets/audio/castle_ugolyok/bj_idle_04.ogg',
+    '/assets/audio/castle_ugolyok/bj_idle_05.ogg',
+  ],
+  deal: [
+    '/assets/audio/castle_ugolyok/bj_deal_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_deal_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_deal_03.ogg',
+    '/assets/audio/castle_ugolyok/bj_deal_04.ogg',
+    '/assets/audio/castle_ugolyok/bj_deal_05.ogg',
+  ],
+  hit: [
+    '/assets/audio/castle_ugolyok/bj_hit_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_hit_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_hit_03.ogg',
+    '/assets/audio/castle_ugolyok/bj_hit_04.ogg',
+  ],
+  double: [
+    '/assets/audio/castle_ugolyok/bj_double_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_double_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_double_03.ogg',
+  ],
+  stand: [
+    '/assets/audio/castle_ugolyok/bj_stand_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_stand_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_stand_03.ogg',
+  ],
+  blackjack: [
+    '/assets/audio/castle_ugolyok/bj_blackjack_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_blackjack_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_blackjack_03.ogg',
+  ],
+  win: [
+    '/assets/audio/castle_ugolyok/bj_win_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_win_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_win_03.ogg',
+    '/assets/audio/castle_ugolyok/bj_win_04.ogg',
+  ],
+  dealer_bust: [
+    '/assets/audio/castle_ugolyok/bj_dealer_bust_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_dealer_bust_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_dealer_bust_03.ogg',
+  ],
+  bust: [
+    '/assets/audio/castle_ugolyok/bj_bust_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_bust_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_bust_03.ogg',
+  ],
+  lose: [
+    '/assets/audio/castle_ugolyok/bj_lose_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_lose_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_lose_03.ogg',
+    '/assets/audio/castle_ugolyok/bj_lose_04.ogg',
+  ],
+  push: [
+    '/assets/audio/castle_ugolyok/bj_push_01.ogg',
+    '/assets/audio/castle_ugolyok/bj_push_02.ogg',
+    '/assets/audio/castle_ugolyok/bj_push_03.ogg',
+  ],
 };
 
 export function getSnezhokBlackjackQuipAudioUrl(

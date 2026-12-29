@@ -86,18 +86,99 @@ function preloadNewYearSnezhokSprites(): void {
   );
 }
 
-function getReadySource(
-  pose: NewYearSnezhokPose
-): { source: CanvasImageSource; width: number; height: number } | null {
+function getReadySource(pose: NewYearSnezhokPose): {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  entry: CachedSprite;
+  usedBitmap: boolean;
+} | null {
   const entry = spriteCache.get(pose);
   if (!entry) return null;
   if (entry.bitmap && entry.bitmap.width > 0 && entry.bitmap.height > 0) {
-    return { source: entry.bitmap, width: entry.bitmap.width, height: entry.bitmap.height };
+    return {
+      source: entry.bitmap,
+      width: entry.bitmap.width,
+      height: entry.bitmap.height,
+      entry,
+      usedBitmap: true,
+    };
   }
   if (entry.img.complete && entry.img.naturalWidth > 0 && entry.img.naturalHeight > 0) {
-    return { source: entry.img, width: entry.img.naturalWidth, height: entry.img.naturalHeight };
+    return {
+      source: entry.img,
+      width: entry.img.naturalWidth,
+      height: entry.img.naturalHeight,
+      entry,
+      usedBitmap: false,
+    };
   }
   return null;
+}
+
+function drawNewYearSnezhokSource(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  pose: NewYearSnezhokPose,
+  facingLeft: boolean,
+  legSwingDeg: number,
+  upperTiltDeg: number
+): void {
+  ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
+  ctx.save();
+  try {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (facingLeft) {
+      ctx.translate(CANVAS_RES, 0);
+      ctx.scale(-1, 1);
+    }
+
+    const isSitting = pose === 'sit_a' || pose === 'sit_b';
+    if (isSitting && (Math.abs(legSwingDeg) > 0.05 || Math.abs(upperTiltDeg) > 0.05)) {
+      const splitY = Math.round(CANVAS_RES * SEAT_ANCHOR_RATIO);
+      const pivotX = CANVAS_RES * 0.52;
+
+      // 1. Dangling legs pivoted smoothly at the hips
+      ctx.save();
+      try {
+        ctx.translate(pivotX, splitY);
+        ctx.rotate((legSwingDeg * Math.PI) / 180);
+        ctx.translate(-pivotX, -splitY);
+        ctx.drawImage(
+          source,
+          0,
+          splitY - 2,
+          width,
+          height - (splitY - 2),
+          0,
+          splitY - 2,
+          CANVAS_RES,
+          CANVAS_RES - (splitY - 2)
+        );
+      } finally {
+        ctx.restore();
+      }
+
+      // 2. Solid upper body + winter coat + resting palms
+      ctx.save();
+      try {
+        ctx.translate(pivotX, splitY);
+        ctx.rotate((upperTiltDeg * Math.PI) / 180);
+        ctx.translate(-pivotX, -splitY);
+        ctx.drawImage(source, 0, 0, width, splitY + 4, 0, 0, CANVAS_RES, splitY + 4);
+      } finally {
+        ctx.restore();
+      }
+    } else {
+      ctx.drawImage(source, 0, 0, CANVAS_RES, CANVAS_RES);
+    }
+  } finally {
+    ctx.restore();
+  }
 }
 
 function drawNewYearSnezhokFrame(
@@ -110,62 +191,42 @@ function drawNewYearSnezhokFrame(
   const ready = getReadySource(pose);
   if (!ready) return false;
 
-  ctx.clearRect(0, 0, CANVAS_RES, CANVAS_RES);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  if (facingLeft) {
-    ctx.translate(CANVAS_RES, 0);
-    ctx.scale(-1, 1);
-  }
-
-  const isSitting = pose === 'sit_a' || pose === 'sit_b';
-  if (isSitting && (Math.abs(legSwingDeg) > 0.05 || Math.abs(upperTiltDeg) > 0.05)) {
-    const splitY = Math.round(CANVAS_RES * SEAT_ANCHOR_RATIO);
-    const pivotX = CANVAS_RES * 0.52;
-
-    // 1. Dangling legs pivoted smoothly at the hips
-    ctx.save();
-    ctx.translate(pivotX, splitY);
-    ctx.rotate((legSwingDeg * Math.PI) / 180);
-    ctx.translate(-pivotX, -splitY);
-    ctx.drawImage(
+  try {
+    drawNewYearSnezhokSource(
+      ctx,
       ready.source,
-      0,
-      splitY - 2,
       ready.width,
-      ready.height - (splitY - 2),
-      0,
-      splitY - 2,
-      CANVAS_RES,
-      CANVAS_RES - (splitY - 2)
+      ready.height,
+      pose,
+      facingLeft,
+      legSwingDeg,
+      upperTiltDeg
     );
-    ctx.restore();
-
-    // 2. Solid upper body + winter coat + resting palms
-    ctx.save();
-    ctx.translate(pivotX, splitY);
-    ctx.rotate((upperTiltDeg * Math.PI) / 180);
-    ctx.translate(-pivotX, -splitY);
-    ctx.drawImage(
-      ready.source,
-      0,
-      0,
-      ready.width,
-      splitY + 4,
-      0,
-      0,
-      CANVAS_RES,
-      splitY + 4
-    );
-    ctx.restore();
-  } else {
-    ctx.drawImage(ready.source, 0, 0, CANVAS_RES, CANVAS_RES);
+    return true;
+  } catch {
+    if (ready.usedBitmap) {
+      ready.entry.bitmap = null;
+      const fallback = getReadySource(pose);
+      if (fallback) {
+        try {
+          drawNewYearSnezhokSource(
+            ctx,
+            fallback.source,
+            fallback.width,
+            fallback.height,
+            pose,
+            facingLeft,
+            legSwingDeg,
+            upperTiltDeg
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
-
-  ctx.restore();
-  return true;
 }
 
 interface AnchorCoords {
@@ -427,6 +488,8 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
     prevCategoryRef.current = activeCategory;
 
     const now = performance.now();
+    let cancelled = false;
+    let rafId = 0;
 
     if (
       phaseRef.current === 'fled_hidden' ||
@@ -437,7 +500,8 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         return;
       }
       fledFromCategoryRef.current = null;
-      window.requestAnimationFrame(() => {
+      rafId = window.requestAnimationFrame(() => {
+        if (cancelled) return;
         const target = queryCategoryAnchor(activeCategory);
         if (!target) {
           phaseRef.current = 'sitting_category';
@@ -460,11 +524,15 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         };
         phaseRef.current = 'jumping';
       });
-      return;
+      return () => {
+        cancelled = true;
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
     }
 
     if (phaseRef.current === 'sitting_category' || phaseRef.current === 'jumping') {
-      window.requestAnimationFrame(() => {
+      rafId = window.requestAnimationFrame(() => {
+        if (cancelled) return;
         const target = queryCategoryAnchor(activeCategory);
         if (!target) return;
         const fromX = posRef.current.initialized ? posRef.current.x : target.x;
@@ -489,6 +557,10 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         };
         phaseRef.current = 'jumping';
       });
+      return () => {
+        cancelled = true;
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
     }
   }, [activeCategory, enabled, prefersReducedMotion]);
 
@@ -511,7 +583,9 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
       return;
     }
 
-    window.requestAnimationFrame(() => {
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
       const target = queryCategoryAnchor(activeCategoryRef.current);
       if (target) {
         posRef.current = { x: target.x, y: target.y, initialized: true };
@@ -519,6 +593,10 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         jumpRef.current = null;
       }
     });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [activeTab, enabled]);
 
   // React to "Выбрать" / edit SlotEditorModal opening & closing
@@ -532,6 +610,9 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
       phaseRef.current === 'fleeing' ||
       phaseRef.current === 'fear_shock';
 
+    let cancelled = false;
+    let rafId = 0;
+
     if (isModalOpen) {
       // If she fled because of "У меня дед мусульманин", she returns ONLY when the user unchecked it and opens the add-title modal!
       if (isFledState) {
@@ -544,11 +625,12 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
       const returningFromFled = isFledState;
       let attempts = 0;
       const tryJumpToModal = () => {
+        if (cancelled) return;
         const modalAnchor = queryModalAnchor();
         if (!modalAnchor) {
           attempts += 1;
           if (attempts < 10) {
-            window.requestAnimationFrame(tryJumpToModal);
+            rafId = window.requestAnimationFrame(tryJumpToModal);
           }
           return;
         }
@@ -587,13 +669,14 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         };
         phaseRef.current = 'jumping';
       };
-      window.requestAnimationFrame(tryJumpToModal);
+      rafId = window.requestAnimationFrame(tryJumpToModal);
     } else {
       if (isFledState) {
         return;
       }
       // Modal closed -> leap from current spot (modal rim or typewriter) straight onto the active category tab!
-      window.requestAnimationFrame(() => {
+      rafId = window.requestAnimationFrame(() => {
+        if (cancelled) return;
         const catAnchor = queryCategoryAnchor(activeCategoryRef.current);
         if (!catAnchor) {
           phaseRef.current = 'sitting_category';
@@ -623,6 +706,11 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         phaseRef.current = 'jumping';
       });
     }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
   }, [isModalOpen, enabled, prefersReducedMotion]);
 
   // React to selecting a title in SlotEditorModal -> leap onto the clicked title row, bounce off, land at typewriter!
@@ -1036,12 +1124,35 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
         }
       }
 
+      if (!document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const startLoop = () => {
+      if (disposed || document.hidden || rafId !== 0) return;
+      lastTickMs = performance.now();
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    startLoop();
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
     };
   }, [enabled, prefersReducedMotion]);

@@ -1,5 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { CornerDownRight, Heart, Loader2, MessageSquare, Send, Trash2, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
@@ -53,8 +58,26 @@ function updatePostCommentsCount(
   postId: number,
   commentsCount: number
 ) {
-  queryClient.setQueriesData<NewsPostDTO[]>({ queryKey: ['news-posts'] }, (prev) =>
-    prev ? prev.map((p) => (p.id === postId ? { ...p, comments_count: commentsCount } : p)) : prev
+  queryClient.setQueriesData<InfiniteData<NewsPostDTO[]> | NewsPostDTO[]>(
+    { queryKey: ['news-posts'] },
+    (prev) => {
+      if (!prev) return prev;
+      if (Array.isArray(prev)) {
+        return prev.map((p) => (p.id === postId ? { ...p, comments_count: commentsCount } : p));
+      }
+      if ('pages' in prev && Array.isArray(prev.pages)) {
+        return {
+          ...prev,
+          pages: prev.pages.map((page) =>
+            page.map((p) => (p.id === postId ? { ...p, comments_count: commentsCount } : p))
+          ),
+        };
+      }
+      return prev;
+    }
+  );
+  queryClient.setQueryData<NewsPostDTO>(['news-post', postId], (prev) =>
+    prev ? { ...prev, comments_count: commentsCount } : prev
   );
 }
 

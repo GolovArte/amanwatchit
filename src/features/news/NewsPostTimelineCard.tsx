@@ -44,6 +44,7 @@ interface NewsPostTimelineCardProps {
   isTogglingCollapse?: boolean;
   hasUnreadCommentNotif?: boolean;
   forceOpenComments?: boolean;
+  onDeepLinkExpanded?: (postId: number) => void;
   onCommentsOpened?: (postId: number) => void;
   onToggleLike: (postId: number) => void;
   onTogglePin: (post: NewsPostDTO) => void;
@@ -441,6 +442,7 @@ export function NewsPostTimelineCard({
   isTogglingCollapse = false,
   hasUnreadCommentNotif = false,
   forceOpenComments = false,
+  onDeepLinkExpanded,
   onCommentsOpened,
   onToggleLike,
   onTogglePin,
@@ -499,6 +501,12 @@ export function NewsPostTimelineCard({
     (post.image_urls.length > 0 ? `Медиа: ${post.image_urls.length} шт.` : 'Закреплённая публикация');
 
   useEffect(() => {
+    if (!post.collapsed_by_me && deepLinkUncollapsed) {
+      setDeepLinkUncollapsed(false);
+    }
+  }, [post.collapsed_by_me, deepLinkUncollapsed]);
+
+  useEffect(() => {
     if (forceOpenComments) {
       setCommentsOpen(true);
       if (post.is_pinned && post.collapsed_by_me && !uncollapseTriggeredRef.current) {
@@ -506,6 +514,7 @@ export function NewsPostTimelineCard({
         setDeepLinkUncollapsed(true);
         onToggleCollapse?.(post);
       }
+      onDeepLinkExpanded?.(post.id);
     } else {
       uncollapseTriggeredRef.current = false;
       setDeepLinkUncollapsed(false);
@@ -612,7 +621,10 @@ export function NewsPostTimelineCard({
                 <button
                   type="button"
                   disabled={isTogglingCollapse}
-                  onClick={() => onToggleCollapse(post)}
+                  onClick={() => {
+                    setDeepLinkUncollapsed(false);
+                    onToggleCollapse(post);
+                  }}
                   aria-expanded={!isCollapsed}
                   title={isCollapsed ? 'Развернуть закреплённый пост' : 'Свернуть закреплённый пост'}
                   aria-label={

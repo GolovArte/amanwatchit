@@ -697,8 +697,11 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
 
   let zones: LocationZoneDefinition[] | undefined;
   if (Array.isArray(src.zones) && src.zones.length > 0) {
+    if (src.zones.length > 32) {
+      throw new AppError(400, 'Слишком много зон в локации (максимум 32).');
+    }
     zones = [];
-    for (const zRaw of src.zones.slice(0, 12)) {
+    for (const zRaw of src.zones) {
       if (!zRaw || typeof zRaw !== 'object') continue;
       const z = zRaw as Record<string, unknown>;
       const zid = assertEntityId(z.id, 'zone.id');
@@ -1621,7 +1624,13 @@ export function getEldoriaWorldRegistry(db: AppDatabase): EldoriaWorldRegistry {
               zList.splice(existingIdx, 1);
             }
           }
-        } else if (!targetLoc.scrollableWorld && !targetLoc.zones.some((z) => z.npcIds.includes(npc.id))) {
+        } else if (
+          !targetLoc.scrollableWorld &&
+          !targetLoc.isPrivateHome &&
+          npc.id !== 'maid_snezhok' &&
+          npc.id !== 'maid_ugolyok' &&
+          !targetLoc.zones.some((z) => z.npcIds.includes(npc.id))
+        ) {
           (targetLoc.zones[0].npcIds as string[]).push(npc.id);
         }
       }

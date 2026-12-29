@@ -23,13 +23,17 @@ import type {
   TavernPatronDTO,
   TavernPatronsResponseDTO,
 } from '../../../src/types/idleRpg.ts';
+import { RPG_TALISMAN_IDS } from '../../../src/idleRpg/talismans.ts';
 import {
+  type HeroRow,
   type StoredQuestProgress,
   parseQuestProgress,
   appendLog,
   listRawInventory,
   getEquippedTemplates,
+  resolveHeroFatigueState,
 } from './core.ts';
+import { getIdleRpgFatigueSettings } from './settings.ts';
 
 interface NpcPlacementRow {
   user_id: number;
@@ -432,7 +436,7 @@ export function syncAutoAcceptedQuestsInTx(
   heroLocationId: string,
   logs: RpgLogEntryDTO[],
   nowMs: number
-): { logs: RpgLogEntryDTO[]; activatedCount: number } {
+): { logs: RpgLogEntryDTO[]; activatedCount: number; equippedAllTalismans: boolean } {
   const existingRows = db
     .prepare(`SELECT quest_id, status FROM idle_rpg_quests WHERE user_id = ?`)
     .all(userId) as Array<{ quest_id: string; status: string }>;
@@ -443,6 +447,7 @@ export function syncAutoAcceptedQuestsInTx(
 
   let nextLogs = logs;
   let activatedCount = 0;
+  let equippedAllTalismans = false;
 
   for (const qDef of world.quests) {
     if (!qDef.autoAcceptNextQuestId) continue;
@@ -481,9 +486,54 @@ export function syncAutoAcceptedQuestsInTx(
         nowMs
       );
     }
+
+    const initialStage = nextQuest.stages[nextQuest.initialStageId];
+    if (initialStage?.npcMovesOnEnter?.length) {
+      nextLogs = applyQuestNpcMovesInTx(
+        db,
+        userId,
+        world,
+        initialStage.npcMovesOnEnter,
+        nextQuest.id,
+        nextLogs,
+        nowMs
+      );
+    }
+
+    if (nextQuest.equipsAllTalismansOnAccept) {
+      equippedAllTalismans = true;
+      const allTalismans = [...RPG_TALISMAN_IDS];
+      const heroRow = db
+        .prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?')
+        .get(userId) as HeroRow | undefined;
+      nextLogs = appendLog(
+        nextLogs,
+        'buff',
+        'Все 12 Печатей Зверей сняты с Хранилища! Вы обрели колоссальную мощь Двенадцати Зверей перед схваткой с Пепельным Императором Шэнем!'
+      );
+      if (heroRow) {
+        const settings = getIdleRpgFatigueSettings(db);
+        const inventory = listRawInventory(db, userId, world);
+        const beforeState = resolveHeroFatigueState(heroRow, inventory, settings, nowMs);
+        const boostedState = resolveHeroFatigueState(
+          heroRow,
+          inventory,
+          settings,
+          nowMs,
+          heroRow.level,
+          allTalismans
+        );
+        const nextFatigue = Math.min(beforeState.currentFatigue, boostedState.stats.maxFatigue);
+        db.prepare(
+          `UPDATE idle_rpg_heroes
+           SET held_talismans_json = ?, hp = ?, fatigue = ?, updated_at = datetime('now')
+           WHERE user_id = ?`
+        ).run(JSON.stringify(allTalismans), boostedState.stats.maxHp, nextFatigue, userId);
+      }
+    }
   }
 
-  return { logs: nextLogs, activatedCount };
+  return { logs: nextLogs, activatedCount, equippedAllTalismans };
 }
 
 

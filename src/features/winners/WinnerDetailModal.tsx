@@ -102,6 +102,8 @@ export function WinnerDetailModal({
           {...detailBackdropClose}
         >
           <motion.div
+            data-quest-clue-surface={`modal:winner-detail:${entry.winner.spin_id}`}
+            data-quest-clue-label="Карточка победителя аукциона"
             initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}

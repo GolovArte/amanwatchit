@@ -425,6 +425,21 @@ function SlotEditorModal({
                       : 'Загружаем базу клуба...'}
                   </span>
                 </div>
+              ) : searchQuery.isError ? (
+                <div className="px-4 py-6 text-center space-y-2.5">
+                  <p className="text-sm text-[#FCA5A5]">
+                    {searchQuery.error instanceof ApiError
+                      ? searchQuery.error.detail
+                      : 'Не удалось выполнить поиск. Попробуйте ещё раз.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => searchQuery.refetch()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 hover:bg-[#D4A853]/20 text-xs font-medium text-[#F5D27B] transition-colors cursor-pointer"
+                  >
+                    Повторить поиск
+                  </button>
+                </div>
               ) : (searchQuery.data?.length ?? 0) === 0 ? (
                 <div className="px-4 py-6 text-center space-y-1.5">
                   <p className="text-sm text-[#9A968E]">

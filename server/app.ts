@@ -43,6 +43,7 @@ import {
   getSessionContextByToken,
   hasAnyAdmin,
   isEnvAdminConfigured,
+  isNonexistentUserAuthError,
   listUsersForAdmin,
   loginUser,
   registerUser,
@@ -84,6 +85,7 @@ import {
   createTitleRequest,
   getLuckyBetStats,
   getTitleById,
+  getUserTotalCatalogStaked,
   listCatalogItemBets,
   listCatalogItems,
   listSiteCatalogTitles,
@@ -286,6 +288,16 @@ import {
   getOnlinePresence,
   recordUserActivity,
 } from './services/visitStatsService.ts';
+import {
+  claimNyQuestClueSpawn,
+  getNyQuestAdminOverview,
+  getNyQuestStateForUser,
+  requestNyQuestClueSpawn,
+  resetNyQuestForUser,
+  solveNyQuest,
+  startNewNyQuestCycle,
+  updateNyQuestConfig,
+} from './services/nyQuestService.ts';
 import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
 
 export interface AuthenticatedRequest extends Request {
@@ -314,9 +326,9 @@ function parsePositiveIntParam(raw: string | string[] | undefined, label: string
   return num;
 }
 
-function resolveTrustProxySetting(): boolean | number | string {
+export function resolveTrustProxySetting(): boolean | number | string {
   const raw = process.env.TRUST_PROXY?.trim();
-  if (!raw) return 1;
+  if (!raw) return 'loopback';
   const lower = raw.toLowerCase();
   if (lower === 'false' || lower === '0') return false;
   if (lower === 'true') return true;
@@ -479,9 +491,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   app.disable('x-powered-by');
   app.set('trust proxy', resolveTrustProxySetting());
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (process.env.NODE_ENV === 'production' && (req.secure || req.protocol === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
   app.use(express.json({ limit: '1mb' }));
@@ -522,6 +537,23 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     message: 'Превышен лимит поисковых запросов. Подождите немного.',
   });
 
+  const yearRecapEntryRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 40,
+    message: 'Слишком много сохранений в Итогах года. Подождите немного.',
+  });
+
+  const catalogBetRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком много ставок за минуту. Подождите немного.',
+    keyGenerator: (req) => {
+      const authReq = req as AuthenticatedRequest;
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      return authReq.currentUser?.id ? `user:${authReq.currentUser.id}:${ip}` : `ip:${ip}`;
+    },
+  });
+
   const newsPostRateLimiter = createRateLimiter({
     windowMs: 5 * 60 * 1000,
     maxRequests: 25,
@@ -556,6 +588,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     windowMs: 60 * 1000,
     maxRequests: 30,
     message: 'Слишком много отправок прогресса Сектора 13. Подождите минуту.',
+  });
+
+  const minigameCheckpointRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Слишком частая отправка контрольных точек. Подождите немного.',
   });
 
   const rpgSkirmishRateLimiter = createRateLimiter({
@@ -712,12 +750,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   // Real-time Server-Sent Events stream (deploy version sync + live notifications)
   router.get('/events', (req: AuthenticatedRequest, res) => {
-    if (req.currentUser) {
-      recordUserActivity(db, req.currentUser.id, Date.now(), true);
+    const sseUser =
+      req.currentUser && req.currentUser.terms_accepted !== false ? req.currentUser : null;
+    if (sseUser) {
+      recordUserActivity(db, sseUser.id, Date.now(), true);
     }
-    realtimeHub.attachClient(req, res, req.currentUser?.id ?? null, {
-      tokenHash: req.sessionTokenHash ?? null,
-      expiresAtMs: req.sessionExpiresAtMs ?? null,
+    realtimeHub.attachClient(req, res, sseUser?.id ?? null, {
+      tokenHash: sseUser ? (req.sessionTokenHash ?? null) : null,
+      expiresAtMs: sseUser ? (req.sessionExpiresAtMs ?? null) : null,
     });
   });
 
@@ -778,7 +818,8 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   router.post('/auth/login', loginRateLimiter, (req, res, next) => {
     const rawUsername = String(req.body?.username ?? '');
-    const lockState = loginFailureGuard.checkLocked(rawUsername);
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const lockState = loginFailureGuard.checkLocked(rawUsername, clientIp);
     if (lockState.locked) {
       res.setHeader('Retry-After', String(lockState.retryAfterSec));
       res.status(429).json({
@@ -789,13 +830,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const { password } = req.body ?? {};
       const { user, token } = loginUser(db, rawUsername, String(password ?? ''));
-      loginFailureGuard.reset(rawUsername);
+      loginFailureGuard.reset(rawUsername, clientIp);
       recordUserActivity(db, user.id, Date.now(), true);
       setSessionCookie(res, token, req);
       res.json(user);
     } catch (err) {
-      if (isAppError(err) && err.statusCode === 401) {
-        loginFailureGuard.recordFailure(rawUsername);
+      if (isAppError(err) && err.statusCode === 401 && !isNonexistentUserAuthError(err)) {
+        loginFailureGuard.recordFailure(rawUsername, clientIp);
       }
       next(err);
     }
@@ -860,7 +901,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   router.get('/me/bets', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json(listUserBets(db, req.currentUser!.id));
+    const bets = listUserBets(db, req.currentUser!.id);
+    if (req.query.include_summary === '1' || req.query.include_summary === 'true') {
+      res.json({
+        bets,
+        total_staked: getUserTotalCatalogStaked(db, req.currentUser!.id),
+      });
+      return;
+    }
+    res.json(bets);
   });
 
   // TMDB Metadata proxy (stateless server-side proxy keeping TMDB credentials strictly on server)
@@ -1119,17 +1168,22 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/catalog/:itemId/bet', requireAuth, (req: AuthenticatedRequest, res, next) => {
-    try {
-      const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
-      const result = placeCatalogBet(db, req.currentUser!.id, itemId, req.body?.amount, {
-        lucky: req.body?.lucky === true,
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      next(err);
+  router.post(
+    '/catalog/:itemId/bet',
+    requireAuth,
+    catalogBetRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const itemId = parsePositiveIntParam(req.params.itemId, 'item_id');
+        const result = placeCatalogBet(db, req.currentUser!.id, itemId, req.body?.amount, {
+          lucky: req.body?.lucky === true,
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   router.get('/catalog/:itemId/bets', requireAuth, (req, res, next) => {
     try {
@@ -1695,6 +1749,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         premium_active: req.body?.premium_active,
         can_post_news: req.body?.can_post_news,
         passive_bonus_require_prev_day_visit: req.body?.passive_bonus_require_prev_day_visit,
+        is_active: req.body?.is_active,
       });
       if (!updated.is_active) {
         realtimeHub.disconnectUser(userId);
@@ -1759,6 +1814,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.post(
     '/minigames/:gameId/sessions/:token/checkpoint',
     requireAuth,
+    minigameCheckpointRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
         const gameId = Array.isArray(req.params.gameId) ? req.params.gameId[0] : req.params.gameId;
@@ -1815,7 +1871,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     sector13ProgressRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
-        res.json(recordSector13GateResult(db, req.currentUser!.id, req.body ?? {}));
+        res.json(
+          recordSector13GateResult(db, req.currentUser!.id, req.body ?? {}, {
+            username: req.currentUser!.username,
+            clientIp: getClientIp(req),
+          })
+        );
       } catch (err) {
         next(err);
       }
@@ -1828,7 +1889,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     sector13ProgressRateLimiter,
     (req: AuthenticatedRequest, res, next) => {
       try {
-        res.json(recordSector13EndlessResult(db, req.currentUser!.id, req.body ?? {}));
+        res.json(
+          recordSector13EndlessResult(db, req.currentUser!.id, req.body ?? {}, {
+            username: req.currentUser!.username,
+            clientIp: getClientIp(req),
+          })
+        );
       } catch (err) {
         next(err);
       }
@@ -2859,7 +2925,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     (req: AuthenticatedRequest, res, next) => {
       try {
         res.json(
-          rerollCastleDicePokerRound(db, req.currentUser!.id, req.body?.reroll_indices)
+          rerollCastleDicePokerRound(
+            db,
+            req.currentUser!.id,
+            req.body?.reroll_indices,
+            Date.now(),
+            req.body?.host
+          )
         );
       } catch (err) {
         next(err);
@@ -3196,9 +3268,13 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     try {
       const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
       const limit = Number.isFinite(rawLimit) ? rawLimit : 100;
+      let beforeId: number | null = null;
+      if (typeof req.query.before_id === 'string' && req.query.before_id.trim() !== '') {
+        beforeId = parsePositiveIntParam(req.query.before_id, 'before_id');
+      }
       const totalCount = countNewsPosts(db);
       res.setHeader('X-Total-Count', String(totalCount));
-      res.json(listNewsPosts(db, limit, req.currentUser!.id));
+      res.json(listNewsPosts(db, limit, req.currentUser!.id, beforeId));
     } catch (err) {
       next(err);
     }
@@ -3252,7 +3328,15 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   router.delete('/news/:postId', requireAuth, (req: AuthenticatedRequest, res, next) => {
     try {
       const postId = parsePositiveIntParam(req.params.postId, 'post_id');
-      res.json(deleteNewsPost(db, req.currentUser!, postId));
+      const { deleted, notified_user_ids } = deleteNewsPost(db, req.currentUser!, postId);
+      if (notified_user_ids.length > 0) {
+        realtimeHub.notifyUsers(notified_user_ids, {
+          scope: 'news_comments',
+          action: 'deleted',
+          post_id: postId,
+        });
+      }
+      res.json({ deleted });
     } catch (err) {
       next(err);
     }
@@ -3342,7 +3426,20 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       try {
         const postId = parsePositiveIntParam(req.params.postId, 'post_id');
         const commentId = parsePositiveIntParam(req.params.commentId, 'comment_id');
-        res.json(deleteNewsPostComment(db, req.currentUser!, postId, commentId));
+        const { deleted, comments_count, notified_user_ids } = deleteNewsPostComment(
+          db,
+          req.currentUser!,
+          postId,
+          commentId
+        );
+        if (notified_user_ids.length > 0) {
+          realtimeHub.notifyUsers(notified_user_ids, {
+            scope: 'news_comments',
+            action: 'deleted',
+            post_id: postId,
+          });
+        }
+        res.json({ deleted, comments_count });
       } catch (err) {
         next(err);
       }
@@ -3480,7 +3577,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.put('/year-recap/entry', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.put('/year-recap/entry', requireAuth, yearRecapEntryRateLimiter, async (req: AuthenticatedRequest, res, next) => {
     try {
       const saved = await upsertYearRecapEntry(
         db,
@@ -3739,6 +3836,138 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
           trigger: 'manual',
         });
         res.status(result.started ? 202 : 200).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // -------------------------------------------------------------------------
+  // New Year Quest ("Пропажа Снежка") & Mascot Arrangement Presets
+  // -------------------------------------------------------------------------
+  const nyQuestActionRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Слишком частые запросы к новогоднему квесту. Попробуйте через пару секунд.',
+  });
+
+  router.get('/ny-quest/state', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getNyQuestStateForUser(db, req.currentUser!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/ny-quest/spawn',
+    requireAuth,
+    nyQuestActionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = requestNyQuestClueSpawn(db, req.currentUser!.id, {
+          surface_id: req.body?.surface_id,
+          surface_label: req.body?.surface_label,
+          source_type: req.body?.source_type,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/ny-quest/claim',
+    requireAuth,
+    nyQuestActionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = claimNyQuestClueSpawn(db, req.currentUser!.id, req.body?.token);
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/ny-quest/solve',
+    requireAuth,
+    nyQuestActionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = solveNyQuest(db, req.currentUser!.id, req.body?.hypothesis_id);
+        if (result.solved && !result.already_completed) {
+          realtimeHub.notifyUsers([req.currentUser!.id], {
+            scope: 'ny_quest',
+            action: 'updated',
+          });
+        }
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/admin/ny-quest', requireAdmin, (_req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getNyQuestAdminOverview(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/ny-quest', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const updated = updateNyQuestConfig(db, req.currentUser!, {
+        active_preset: req.body?.active_preset,
+        home_preset: req.body?.home_preset,
+        required_clues: req.body?.required_clues,
+        daily_clue_limit: req.body?.daily_clue_limit,
+        reward_coins: req.body?.reward_coins,
+      });
+      realtimeHub.notifyAllAuthenticated({
+        scope: 'ny_quest',
+        action: 'updated',
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/ny-quest/reset-user/:userId',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const targetUserId = parsePositiveIntParam(req.params.userId, 'userId');
+        const clearBadge = req.body?.clear_badge === true;
+        const updated = resetNyQuestForUser(db, targetUserId, { clearBadge });
+        realtimeHub.notifyUsers([targetUserId], {
+          scope: 'ny_quest',
+          action: 'updated',
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/ny-quest/new-cycle',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = startNewNyQuestCycle(db, req.currentUser!);
+        realtimeHub.notifyAllAuthenticated({
+          scope: 'ny_quest',
+          action: 'updated',
+        });
+        res.json(updated);
       } catch (err) {
         next(err);
       }

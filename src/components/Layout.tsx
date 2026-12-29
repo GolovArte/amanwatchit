@@ -1,10 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Coins, LogOut, Menu, Sparkles, X } from 'lucide-react';
+import { Award, Coins, LogOut, Menu, Snowflake, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useSiteTheme } from '../hooks/useSiteTheme';
+import { useNyQuest } from '../features/nyQuest/NyQuestProvider';
 import {
   NewYearAmbientBackdrop,
   NewYearHeaderGarland,
@@ -14,7 +15,7 @@ import {
 } from './NewYearDecorations';
 import { AdminOnlineBadge } from './AdminOnlineBadge';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
-import { USER_ROLE_LABELS } from '../types';
+import { NY_QUEST_BADGE_META, USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
   id: number;
@@ -90,6 +91,7 @@ export function useToast(): ToastContextValue {
 export function Layout() {
   const { user, logout } = useAuth();
   const { newYearThemeEnabled } = useSiteTheme();
+  const { canAccessRescuePage, completed: nyQuestCompleted, hasBadge: hasNyQuestBadge } = useNyQuest();
   const navigate = useNavigate();
   const location = useLocation();
   const isEldoriaRoute = location.pathname === '/rpg' || location.pathname.startsWith('/rpg/');
@@ -162,12 +164,23 @@ export function Layout() {
     label: string;
     mobileLabel?: string;
     isFestive?: boolean;
+    isQuestRescue?: boolean;
   }> = [
     { to: '/catalog', label: 'Главное' },
     { to: '/news', label: 'Новости' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
     { to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true },
+    ...(canAccessRescuePage
+      ? [
+          {
+            to: '/quest/snezhok',
+            label: nyQuestCompleted ? 'Дело Снежка' : 'Спасти Снежка',
+            mobileLabel: nyQuestCompleted ? 'Дело Снежка' : 'Спасти Снежка',
+            isQuestRescue: true,
+          },
+        ]
+      : []),
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
@@ -229,7 +242,13 @@ export function Layout() {
                               ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5F3EE] shadow-[0_0_16px_rgba(212,168,83,0.5)]'
                               : 'border-[#D4A853]/85 bg-[#D4A853]/12 text-[#F5F3EE] shadow-[0_0_14px_rgba(212,168,83,0.42)] hover:border-[#E5BC6B] hover:bg-[#D4A853]/18'
                           }`
-                        : `inline-flex items-center gap-1 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                        : item.isQuestRescue
+                          ? `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all whitespace-nowrap shrink-0 ${
+                              isActive
+                                ? 'border-[#7DD3FC] bg-[#7DD3FC]/18 text-[#F5F3EE] shadow-[0_0_16px_rgba(125,211,252,0.45)]'
+                                : 'border-[#7DD3FC]/70 bg-[#7DD3FC]/10 text-[#BAE6FD] hover:border-[#BAE6FD] hover:text-[#F5F3EE]'
+                            }`
+                          : `inline-flex items-center gap-1 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                             isActive
                               ? 'text-[#F5F3EE] border-[#D4A853]'
                               : item.isFestive
@@ -239,6 +258,7 @@ export function Layout() {
                     }
                   >
                     {item.isFestive && <Sparkles className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />}
+                    {item.isQuestRescue && <Snowflake className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />}
                     <span>{item.label}</span>
                     {showNewsAlert && (
                       <span
@@ -260,6 +280,15 @@ export function Layout() {
             {user ? (
               <>
                 <AdminOnlineBadge isAdmin={user.role === 'admin'} />
+                {hasNyQuestBadge && (
+                  <Link
+                    to="/quest/snezhok"
+                    title={`Новогодний значок: ${NY_QUEST_BADGE_META.title}`}
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[#D4A853]/55 bg-[#D4A853]/12 text-[#D4A853] hover:bg-[#D4A853]/22 transition-colors shrink-0"
+                  >
+                    <Award className="w-4 h-4" />
+                  </Link>
+                )}
                 <Link
                   to="/den#profile"
                   className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"
@@ -329,6 +358,7 @@ export function Layout() {
                 >
                   <span className="inline-flex items-center gap-2">
                     {item.isFestive && <Sparkles className="w-4 h-4 text-[#D4A853] shrink-0" />}
+                    {item.isQuestRescue && <Snowflake className="w-4 h-4 text-[#7DD3FC] shrink-0" />}
                     <span>{item.mobileLabel ?? item.label}</span>
                   </span>
                   {showNewsAlert && (

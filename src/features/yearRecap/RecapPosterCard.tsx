@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, Film, Gamepad2, Sparkles, Tv } from 'lucide-react';
 import type { YearRecapCategory } from '../../types';
 import { YEAR_RECAP_CATEGORY_SHORT_LABELS } from '../../types';
@@ -103,6 +103,9 @@ export function RecapPosterCard({
   compact = false,
 }: PosterCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverUrl]);
   const showImage = Boolean(coverUrl) && !imgFailed;
 
   return (

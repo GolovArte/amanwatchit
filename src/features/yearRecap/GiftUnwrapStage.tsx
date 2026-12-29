@@ -16,7 +16,7 @@ interface Props {
   festiveMotionEnabled: boolean;
   isPreviewMode?: boolean;
   serverViewedRanks?: YearRecapRank[];
-  onEntriesViewed?: (ranks: YearRecapRank[]) => void;
+  onEntriesViewed?: (ranks: YearRecapRank[]) => Promise<void> | void;
   onBurst: (clientX: number, clientY: number, intensity?: 'soft' | 'grand') => void;
   onGrandFinale: () => void;
 }
@@ -913,10 +913,24 @@ export function GiftUnwrapStage({
       if (isPreviewMode || !onEntriesViewedRef.current) return;
       const unseen = ranks.filter((r) => !reportedRanksRef.current.has(r));
       if (unseen.length === 0) return;
+      const callScopeKey = reportedScopeKeyRef.current;
       for (const r of unseen) {
         reportedRanksRef.current.add(r);
       }
-      onEntriesViewedRef.current(unseen);
+      Promise.resolve(onEntriesViewedRef.current(unseen)).catch(() => {
+        if (reportedScopeKeyRef.current !== callScopeKey) return;
+        for (const r of unseen) {
+          reportedRanksRef.current.delete(r);
+        }
+        setLocalOpenedRanks((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const r of unseen) {
+            if (next.delete(r)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+      });
     },
     [isPreviewMode]
   );

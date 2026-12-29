@@ -153,6 +153,7 @@ import {
   CASTLE_UGOLYOK_NPC_ID,
   getSnezhokRoomCommentAudioUrl,
   getSnezhokRoomCommentKey,
+  getUgolyokRoomCommentAudioUrl,
   hasUnplayedSnezhokRoomComment,
   normalizeCastleRoomKey,
   pickCastleCompanionStatus,
@@ -165,6 +166,7 @@ import {
   type CastleGameHost,
   type CastleRoomKey,
 } from '../../idleRpg/castleLife';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 import {
   buildFixedSkirmishWaves,
   buildRandomSkirmishWaves,
@@ -549,14 +551,25 @@ export function IdleRpgPage() {
   const [displayedZoneId, setDisplayedZoneId] = useState<string | null>(null);
   const [panoramaLocked, setPanoramaLocked] = useState<boolean>(false);
   const [activeAmbientNpc, setActiveAmbientNpc] = useState<LocationAmbientNpc | null>(null);
+  const {
+    snezhokMissing,
+    isLoading: nyQuestLoading,
+    questState: nyQuestState,
+  } = useNyQuest();
+  const isSnezhokCastleVoiceBlocked = snezhokMissing || nyQuestLoading || !nyQuestState;
   const [castleGameView, setCastleGameView] = useState<null | 'hub' | CastleSnezhokGameId>(null);
   const [castleGameHost, setCastleGameHost] = useState<CastleGameHost>(() =>
     readPreferredCastleGameHost()
   );
-  const handleChangeCastleGameHost = useCallback((next: CastleGameHost) => {
-    setCastleGameHost(next);
-    writePreferredCastleGameHost(next);
-  }, []);
+  const effectiveCastleGameHost: CastleGameHost = snezhokMissing ? 'ugolyok' : castleGameHost;
+  const handleChangeCastleGameHost = useCallback(
+    (next: CastleGameHost) => {
+      if (snezhokMissing && next === 'snezhok') return;
+      setCastleGameHost(next);
+      writePreferredCastleGameHost(next);
+    },
+    [snezhokMissing]
+  );
   const isCastleGameOpen = castleGameView !== null;
   const [keyholeMinigameOpen, setKeyholeMinigameOpen] = useState<boolean>(false);
   const [observatoryFlybyOpen, setObservatoryFlybyOpen] = useState<boolean>(false);
@@ -648,6 +661,9 @@ export function IdleRpgPage() {
 
   const playNpcGreetingVoice = useCallback(
     (npcId: string, greetingAudioUrl?: string | null) => {
+      if (isSnezhokCastleVoiceBlocked && npcId === CASTLE_MAID_NPC_ID) {
+        return;
+      }
       stopDialogueAudio();
       const storageKey = 'eldoria_greeted_npcs_session_v1';
       let greetedIds: string[] = [];
@@ -681,7 +697,7 @@ export function IdleRpgPage() {
         playNpcDialogueOpenSfx(getNpcVoiceTone(npcId));
       }
     },
-    []
+    [isSnezhokCastleVoiceBlocked]
   );
 
   useEffect(() => {
@@ -3108,8 +3124,11 @@ export function IdleRpgPage() {
   );
 
   const locationNpcs = useMemo(
-    () => world.npcs.filter((n) => n.locationId === currentLocation.id),
-    [currentLocation.id, world.npcs]
+    () =>
+      world.npcs.filter(
+        (n) => n.locationId === currentLocation.id && !(snezhokMissing && n.id === CASTLE_MAID_NPC_ID)
+      ),
+    [currentLocation.id, snezhokMissing, world.npcs]
   );
 
   const companions = useMemo(() => state?.companions ?? [], [state?.companions]);
@@ -3164,7 +3183,7 @@ export function IdleRpgPage() {
     }
 
     // Snezhok & Ugolyok serve exclusively inside the player's castle and walk through every room
-    if (isInPlayerCastle && !companionNpcIdSet.has(CASTLE_MAID_NPC_ID)) {
+    if (!snezhokMissing && isInPlayerCastle && !companionNpcIdSet.has(CASTLE_MAID_NPC_ID)) {
       const snezhok = world.npcMap[CASTLE_MAID_NPC_ID];
       if (snezhok && !list.some((n) => n.id === CASTLE_MAID_NPC_ID)) {
         list = [...list, snezhok];
@@ -3175,6 +3194,9 @@ export function IdleRpgPage() {
       if (ugolyok && !list.some((n) => n.id === CASTLE_UGOLYOK_NPC_ID)) {
         list = [...list, ugolyok];
       }
+    }
+    if (snezhokMissing) {
+      list = list.filter((n) => n.id !== CASTLE_MAID_NPC_ID);
     }
 
     return list;
@@ -3187,6 +3209,7 @@ export function IdleRpgPage() {
     currentLocation.id,
     companionNpcIdSet,
     isInPlayerCastle,
+    snezhokMissing,
   ]);
 
   // Close Castle Games & Castle Management modal if player leaves castle or enters skirmish
@@ -3361,10 +3384,16 @@ export function IdleRpgPage() {
 
   const snezhokRoomCommentAudioUrl = useMemo(
     () =>
-      isInPlayerCastle
+      isInPlayerCastle && !isSnezhokCastleVoiceBlocked
         ? getSnezhokRoomCommentAudioUrl(castleRoomKey, snezhokRoomComment)
         : null,
-    [isInPlayerCastle, castleRoomKey, snezhokRoomComment]
+    [isInPlayerCastle, isSnezhokCastleVoiceBlocked, castleRoomKey, snezhokRoomComment]
+  );
+
+  const ugolyokRoomCommentAudioUrl = useMemo(
+    () =>
+      isInPlayerCastle ? getUgolyokRoomCommentAudioUrl(castleRoomKey, ugolyokRoomComment) : null,
+    [isInPlayerCastle, castleRoomKey, ugolyokRoomComment]
   );
 
   // Fallback trigger if hero enters player_castle via a non-travelMutation path (skipped on initial mount/refresh)
@@ -3416,6 +3445,8 @@ export function IdleRpgPage() {
 
   const isCastleAmbientVoiceAllowed =
     isInPlayerCastle &&
+    castleDockMaid === 'snezhok' &&
+    !isSnezhokCastleVoiceBlocked &&
     !castleTransitionActive &&
     !castleWelcomeOpen &&
     !isCastleGameOpen &&
@@ -3599,6 +3630,7 @@ export function IdleRpgPage() {
   }, [isInPlayerCastle, companions, castleCompanionRooms, castleRoomKey]);
 
   const handleCycleSnezhokComment = useCallback(() => {
+    if (isSnezhokCastleVoiceBlocked) return;
     if (ambientSnezhokRotateTimerRef.current !== null) {
       window.clearTimeout(ambientSnezhokRotateTimerRef.current);
       ambientSnezhokRotateTimerRef.current = null;
@@ -3625,16 +3657,33 @@ export function IdleRpgPage() {
         }
       }
     }
-  }, [castleRoomKey, snezhokRoomComment, isCastleAmbientVoiceAllowed, markSnezhokRoomLinePlayed]);
+  }, [
+    isSnezhokCastleVoiceBlocked,
+    castleRoomKey,
+    snezhokRoomComment,
+    isCastleAmbientVoiceAllowed,
+    markSnezhokRoomLinePlayed,
+  ]);
 
   const handleCycleUgolyokComment = useCallback(() => {
+    if (ambientSnezhokRotateTimerRef.current !== null) {
+      window.clearTimeout(ambientSnezhokRotateTimerRef.current);
+      ambientSnezhokRotateTimerRef.current = null;
+    }
+    ambientSnezhokAudioUrlRef.current = null;
+    stopDialogueAudio();
     const nextComment = pickUgolyokRoomComment(castleRoomKey, ugolyokRoomComment, false);
     setUgolyokDialogueMode('comment');
     setUgolyokRoomComment(nextComment);
+    const nextAudio = getUgolyokRoomCommentAudioUrl(castleRoomKey, nextComment);
+    if (nextAudio) {
+      playCustomAudioTrack(nextAudio);
+    }
   }, [castleRoomKey, ugolyokRoomComment]);
 
   const handleStartSnezhokDialogue = useCallback(
     (npc: (typeof world.npcs)[number]) => {
+      if (isSnezhokCastleVoiceBlocked) return;
       if (ambientSnezhokRotateTimerRef.current !== null) {
         window.clearTimeout(ambientSnezhokRotateTimerRef.current);
         ambientSnezhokRotateTimerRef.current = null;
@@ -3665,7 +3714,7 @@ export function IdleRpgPage() {
         }
       );
     },
-    [beginNpcTransitPause, commitActiveTransitPause, talkMutation]
+    [beginNpcTransitPause, commitActiveTransitPause, isSnezhokCastleVoiceBlocked, talkMutation]
   );
 
   const handleStartUgolyokDialogue = useCallback(
@@ -3689,6 +3738,10 @@ export function IdleRpgPage() {
           onSuccess: () => {
             setStageDialogueNpcId(npc.id);
             setStageQuestId(null);
+            const dialogueAudio = npc.greetingAudioUrl?.trim();
+            if (dialogueAudio) {
+              playCustomAudioTrack(dialogueAudio);
+            }
           },
           onError: () => {
             commitActiveTransitPause();
@@ -4790,11 +4843,13 @@ export function IdleRpgPage() {
           if (npcId === CASTLE_MAID_NPC_ID && isInPlayerCastle) {
             ambientSnezhokAudioUrlRef.current = null;
             stopDialogueAudio();
-            setCastleDockMaid('snezhok');
-            setSnezhokDialogueMode('greeting');
-            const dialogueAudio = targetNpc?.greetingAudioUrl?.trim();
-            if (dialogueAudio) {
-              playCustomAudioTrack(dialogueAudio);
+            if (!isSnezhokCastleVoiceBlocked) {
+              setCastleDockMaid('snezhok');
+              setSnezhokDialogueMode('greeting');
+              const dialogueAudio = targetNpc?.greetingAudioUrl?.trim();
+              if (dialogueAudio) {
+                playCustomAudioTrack(dialogueAudio);
+              }
             }
           } else if (npcId === CASTLE_UGOLYOK_NPC_ID && isInPlayerCastle) {
             ambientSnezhokAudioUrlRef.current = null;
@@ -4807,7 +4862,13 @@ export function IdleRpgPage() {
         }
       }
     },
-    [locationZones, world.npcMap, playNpcGreetingVoice, isInPlayerCastle]
+    [
+      locationZones,
+      world.npcMap,
+      playNpcGreetingVoice,
+      isInPlayerCastle,
+      isSnezhokCastleVoiceBlocked,
+    ]
   );
 
   const activeNpc = useMemo(() => {
@@ -5556,7 +5617,7 @@ export function IdleRpgPage() {
           <CastleGamesHubOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
-            gameHost={castleGameHost}
+            gameHost={effectiveCastleGameHost}
             onChangeGameHost={handleChangeCastleGameHost}
             onSelectGame={(gameId) => setCastleGameView(gameId)}
             onExit={() => setCastleGameView(null)}
@@ -5565,7 +5626,7 @@ export function IdleRpgPage() {
           <CastleBlackjackOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
-            gameHost={castleGameHost}
+            gameHost={effectiveCastleGameHost}
             onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
@@ -5575,7 +5636,7 @@ export function IdleRpgPage() {
           <CastleRunicSlotsOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
-            gameHost={castleGameHost}
+            gameHost={effectiveCastleGameHost}
             onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
@@ -5585,7 +5646,7 @@ export function IdleRpgPage() {
           <CastleDicePokerOverlay
             heroDisplayName={heroDisplayName}
             heroGold={hero.gold}
-            gameHost={castleGameHost}
+            gameHost={effectiveCastleGameHost}
             onChangeGameHost={handleChangeCastleGameHost}
             onSyncIdleState={handleSyncBlackjackIdleState}
             onBackToHub={() => setCastleGameView('hub')}
@@ -6045,9 +6106,10 @@ export function IdleRpgPage() {
             stageBackdropLayout.needsOrnamentalFrame &&
             stageBackdropLayout.bottomFramePx > 0 &&
             (() => {
-              const snezhokNpc = world.npcMap[CASTLE_MAID_NPC_ID];
+              const snezhokNpc = snezhokMissing ? null : world.npcMap[CASTLE_MAID_NPC_ID];
               const ugolyokNpc = world.npcMap[CASTLE_UGOLYOK_NPC_ID];
-              const showUgolyok = castleDockMaid === 'ugolyok' && Boolean(ugolyokNpc);
+              const showUgolyok =
+                (snezhokMissing || castleDockMaid === 'ugolyok') && Boolean(ugolyokNpc);
               const activeMaidNpc = showUgolyok ? ugolyokNpc : snezhokNpc;
               if (!activeMaidNpc) return null;
               const activeComment = showUgolyok
@@ -6100,7 +6162,15 @@ export function IdleRpgPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setCastleDockMaid('ugolyok')}
+                            onClick={() => {
+                              if (ambientSnezhokRotateTimerRef.current !== null) {
+                                window.clearTimeout(ambientSnezhokRotateTimerRef.current);
+                                ambientSnezhokRotateTimerRef.current = null;
+                              }
+                              ambientSnezhokAudioUrlRef.current = null;
+                              stopDialogueAudio();
+                              setCastleDockMaid('ugolyok');
+                            }}
                             className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
                               showUgolyok
                                 ? 'bg-[#9F1239]/50 text-[#FFE4E6]'
@@ -6564,6 +6634,11 @@ export function IdleRpgPage() {
               onCycleSnezhokComment={isInPlayerCastle ? handleCycleSnezhokComment : undefined}
               ugolyokRoomGreeting={
                 isInPlayerCastle && ugolyokDialogueMode === 'comment' ? ugolyokRoomComment : null
+              }
+              ugolyokRoomGreetingAudioUrl={
+                isInPlayerCastle && ugolyokDialogueMode === 'comment'
+                  ? ugolyokRoomCommentAudioUrl
+                  : null
               }
               onCycleUgolyokComment={isInPlayerCastle ? handleCycleUgolyokComment : undefined}
               onOpenCastleBlackjack={isInPlayerCastle ? handleOpenCastleGamesHub : undefined}
@@ -7128,7 +7203,7 @@ export function IdleRpgPage() {
                 >
                   <Dice5 className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
                   <span>
-                    {castleGameHost === 'ugolyok' ? 'Игры с Угольком' : 'Игры со Снежком'}
+                    {effectiveCastleGameHost === 'ugolyok' ? 'Игры с Угольком' : 'Игры со Снежком'}
                   </span>
                 </button>
               )}

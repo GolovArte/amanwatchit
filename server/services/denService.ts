@@ -22,6 +22,7 @@ const VALID_ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/i;
 const VALID_DEN_IMAGE_ID_RE = /^[a-f0-9]{32,64}$/;
 export const DEN_CUSTOM_IMAGE_PREFIX = '/api/v1/den/images/';
 const MAX_DEN_CUSTOM_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_DEN_CUSTOM_IMAGES_PER_USER = 50;
 const MAX_WALL_PLACEMENTS_PER_SEGMENT = 40;
 
 const DEN_MAX_WALL_SEGMENTS_KEY = 'den_max_wall_segments';
@@ -186,10 +187,51 @@ function validateFrameStyle(raw: unknown): DenFrameStyle {
   return raw as DenFrameStyle;
 }
 
+function extractDenCustomImageId(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || !rawUrl.startsWith(DEN_CUSTOM_IMAGE_PREFIX)) {
+    return null;
+  }
+  const id = rawUrl.slice(DEN_CUSTOM_IMAGE_PREFIX.length).trim();
+  return VALID_DEN_IMAGE_ID_RE.test(id) ? id : null;
+}
+
+/**
+ * Deletes `den_custom_images` rows that are no longer referenced by any `den_wall_placements` row.
+ */
+function cleanupUnusedDenCustomImages(
+  db: AppDatabase,
+  candidateUrls: ReadonlyArray<string | null | undefined>
+): number {
+  const uniqueIds = new Set<string>();
+  for (const url of candidateUrls) {
+    const id = extractDenCustomImageId(url);
+    if (id) uniqueIds.add(id);
+  }
+  if (uniqueIds.size === 0) return 0;
+
+  let deleted = 0;
+  const countRefStmt = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM den_wall_placements WHERE custom_image_url = ?'
+  );
+  const deleteImgStmt = db.prepare('DELETE FROM den_custom_images WHERE id = ?');
+
+  for (const id of uniqueIds) {
+    const canonicalUrl = `${DEN_CUSTOM_IMAGE_PREFIX}${id}`;
+    const refRow = countRefStmt.get(canonicalUrl) as { cnt: number } | undefined;
+    if ((refRow?.cnt ?? 0) === 0) {
+      const info = deleteImgStmt.run(id);
+      deleted += Number(info.changes) || 0;
+    }
+  }
+  return deleted;
+}
+
 function validateCustomImageUrl(
   db: AppDatabase,
+  userId: number,
   rawUrl: unknown,
-  supportsCustomImage: boolean
+  supportsCustomImage: boolean,
+  currentPlacementImageUrl: string | null = null
 ): string | null {
   if (rawUrl === undefined || rawUrl === null) {
     return null;
@@ -211,13 +253,23 @@ function validateCustomImageUrl(
   if (!VALID_DEN_IMAGE_ID_RE.test(imageId)) {
     throw new AppError(400, 'Некорректный идентификатор загруженного изображения.');
   }
+  const canonicalUrl = `${DEN_CUSTOM_IMAGE_PREFIX}${imageId}`;
   const exists = db
-    .prepare('SELECT id FROM den_custom_images WHERE id = ?')
-    .get(imageId) as { id: string } | undefined;
+    .prepare('SELECT id, uploaded_by_user_id FROM den_custom_images WHERE id = ?')
+    .get(imageId) as { id: string; uploaded_by_user_id: number | null } | undefined;
   if (!exists) {
     throw new AppError(404, 'Загруженное изображение не найдено. Пожалуйста, загрузите его заново.');
   }
-  return `${DEN_CUSTOM_IMAGE_PREFIX}${imageId}`;
+  const isOwner = exists.uploaded_by_user_id === userId;
+  const isKeepingOwnExistingPlacement =
+    currentPlacementImageUrl !== null && currentPlacementImageUrl === canonicalUrl;
+  if (!isOwner && !isKeepingOwnExistingPlacement) {
+    throw new AppError(
+      403,
+      'Нельзя использовать изображение, загруженное другим пользователем. Загрузите свой файл.'
+    );
+  }
+  return canonicalUrl;
 }
 
 export async function saveUploadedDenImage(
@@ -254,11 +306,52 @@ export async function saveUploadedDenImage(
   }
 
   const optimized = await optimizeRasterImageToWebp(rawBuffer);
-  const id = crypto.createHash('sha256').update(optimized.data).digest('hex').slice(0, 40);
-  db.prepare(
-    `INSERT OR IGNORE INTO den_custom_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
-     VALUES (?, ?, ?, ?, ?, 1)`
-  ).run(id, userId, optimized.contentType, optimized.data, optimized.sizeBytes);
+  // Scope the content hash per uploader so each user owns and manages their own Den uploads independently
+  const id = crypto
+    .createHash('sha256')
+    .update(`${userId}:`)
+    .update(optimized.data)
+    .digest('hex')
+    .slice(0, 40);
+
+  const tx = db.transaction(() => {
+    const existingOwn = db
+      .prepare('SELECT id FROM den_custom_images WHERE id = ?')
+      .get(id) as { id: string } | undefined;
+
+    if (!existingOwn) {
+      let currentCountRow = db
+        .prepare('SELECT COUNT(*) AS cnt FROM den_custom_images WHERE uploaded_by_user_id = ?')
+        .get(userId) as { cnt: number };
+
+      if ((currentCountRow?.cnt ?? 0) >= MAX_DEN_CUSTOM_IMAGES_PER_USER) {
+        // Reclaim unreferenced draft uploads for this user before rejecting on quota
+        const userUploadRows = db
+          .prepare('SELECT id FROM den_custom_images WHERE uploaded_by_user_id = ?')
+          .all(userId) as Array<{ id: string }>;
+        cleanupUnusedDenCustomImages(
+          db,
+          userUploadRows.map((row) => `${DEN_CUSTOM_IMAGE_PREFIX}${row.id}`)
+        );
+        currentCountRow = db
+          .prepare('SELECT COUNT(*) AS cnt FROM den_custom_images WHERE uploaded_by_user_id = ?')
+          .get(userId) as { cnt: number };
+      }
+
+      if ((currentCountRow?.cnt ?? 0) >= MAX_DEN_CUSTOM_IMAGES_PER_USER) {
+        throw new AppError(
+          429,
+          `Достигнут лимит пользовательских изображений Берлоги (${MAX_DEN_CUSTOM_IMAGES_PER_USER}). Удалите или замените старые картины.`
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO den_custom_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
+         VALUES (?, ?, ?, ?, ?, 1)`
+      ).run(id, userId, optimized.contentType, optimized.data, optimized.sizeBytes);
+    }
+  });
+  tx.immediate();
 
   return {
     id,
@@ -312,7 +405,23 @@ function mapPlacementRow(row: RawPlacementRow): DenWallPlacementDTO {
  * with `wall_mountable = 1` and do not exceed `user_inventory.quantity`.
  */
 function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
+  const removedCustomImageUrls: Array<string | null> = [];
+
   // Remove items that are no longer collectible or no longer wall-mountable
+  const invalidPlacementRows = db
+    .prepare(
+      `SELECT custom_image_url
+       FROM den_wall_placements
+       WHERE user_id = ?
+         AND item_id NOT IN (
+           SELECT id FROM shop_items WHERE category = 'collectible' AND wall_mountable = 1
+         )`
+    )
+    .all(userId) as Array<{ custom_image_url: string | null }>;
+  for (const row of invalidPlacementRows) {
+    if (row.custom_image_url) removedCustomImageUrls.push(row.custom_image_url);
+  }
+
   db.prepare(
     `DELETE FROM den_wall_placements
      WHERE user_id = ?
@@ -338,12 +447,12 @@ function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
   // Prune placements beyond owned quantity (removing newest placements first)
   const existingPlacements = db
     .prepare(
-      `SELECT id, item_id
+      `SELECT id, item_id, custom_image_url
        FROM den_wall_placements
        WHERE user_id = ?
        ORDER BY id ASC`
     )
-    .all(userId) as Array<{ id: number; item_id: string }>;
+    .all(userId) as Array<{ id: number; item_id: string; custom_image_url: string | null }>;
 
   const keptCountByItem = new Map<string, number>();
   const toDeleteIds: number[] = [];
@@ -355,6 +464,9 @@ function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
       keptCountByItem.set(placement.item_id, kept + 1);
     } else {
       toDeleteIds.push(placement.id);
+      if (placement.custom_image_url) {
+        removedCustomImageUrls.push(placement.custom_image_url);
+      }
     }
   }
 
@@ -364,6 +476,49 @@ function reconcileUserDenPlacements(db: AppDatabase, userId: number): void {
       delStmt.run(id, userId);
     }
   }
+
+  if (removedCustomImageUrls.length > 0) {
+    cleanupUnusedDenCustomImages(db, removedCustomImageUrls);
+  }
+
+  if (invalidPlacementRows.length > 0 || toDeleteIds.length > 0) {
+    compactUserDenZIndices(db, userId);
+  }
+}
+
+function compactUserDenZIndices(
+  db: AppDatabase,
+  userId: number,
+  frontPlacementId?: number
+): void {
+  const rows = db
+    .prepare(
+      `SELECT id, z_index
+       FROM den_wall_placements
+       WHERE user_id = ?
+       ORDER BY z_index ASC, id ASC`
+    )
+    .all(userId) as Array<{ id: number; z_index: number }>;
+
+  if (rows.length === 0) return;
+
+  const ordered =
+    frontPlacementId !== undefined
+      ? [
+          ...rows.filter((r) => r.id !== frontPlacementId),
+          ...rows.filter((r) => r.id === frontPlacementId),
+        ]
+      : rows;
+
+  const updateStmt = db.prepare(
+    'UPDATE den_wall_placements SET z_index = ? WHERE id = ? AND user_id = ?'
+  );
+  ordered.forEach((row, index) => {
+    const targetZ = index + 1;
+    if (row.z_index !== targetZ) {
+      updateStmt.run(targetZ, row.id, userId);
+    }
+  });
 }
 
 function readDenRpgHero(db: AppDatabase, userId: number): DenRpgHeroDTO | null {
@@ -612,6 +767,7 @@ export function addDenWallPlacement(
 
     const customImageUrl = validateCustomImageUrl(
       db,
+      userId,
       payload.custom_image_url,
       Boolean(item.custom_wall_image)
     );
@@ -689,6 +845,10 @@ export function addDenWallPlacement(
       `INSERT INTO den_wall_placements (user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, custom_image_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(userId, itemId, xPercent, yPercent, widthPercent, frameStyle, nextZ, customImageUrl);
+
+    if (nextZ > totalPlaced + 1) {
+      compactUserDenZIndices(db, userId);
+    }
 
     return readDenState(db, userId);
   });
@@ -769,16 +929,14 @@ export function updateDenWallPlacement(
         : (existing.frame_style as DenFrameStyle);
     const nextCustomImageUrl =
       updates.custom_image_url !== undefined
-        ? validateCustomImageUrl(db, updates.custom_image_url, Boolean(existing.custom_wall_image))
+        ? validateCustomImageUrl(
+            db,
+            userId,
+            updates.custom_image_url,
+            Boolean(existing.custom_wall_image),
+            existing.custom_image_url
+          )
         : existing.custom_image_url;
-
-    let nextZ = existing.z_index;
-    if (updates.bring_to_front === true) {
-      const maxZRow = db
-        .prepare('SELECT COALESCE(MAX(z_index), 0) AS max_z FROM den_wall_placements WHERE user_id = ?')
-        .get(userId) as { max_z: number };
-      nextZ = (maxZRow?.max_z ?? 0) + 1;
-    }
 
     db.prepare(
       `UPDATE den_wall_placements
@@ -790,7 +948,15 @@ export function updateDenWallPlacement(
            custom_image_url = ?,
            updated_at = datetime('now')
        WHERE id = ? AND user_id = ?`
-    ).run(nextX, nextY, nextWidth, nextFrame, nextZ, nextCustomImageUrl, placementId, userId);
+    ).run(nextX, nextY, nextWidth, nextFrame, existing.z_index, nextCustomImageUrl, placementId, userId);
+
+    if (updates.bring_to_front === true) {
+      compactUserDenZIndices(db, userId, placementId);
+    }
+
+    if (existing.custom_image_url && existing.custom_image_url !== nextCustomImageUrl) {
+      cleanupUnusedDenCustomImages(db, [existing.custom_image_url]);
+    }
 
     return readDenState(db, userId);
   });
@@ -808,15 +974,25 @@ export function removeDenWallPlacement(
   }
 
   const tx = db.transaction(() => {
-    const result = db
-      .prepare('DELETE FROM den_wall_placements WHERE id = ? AND user_id = ?')
-      .run(placementId, userId);
+    const existing = db
+      .prepare('SELECT custom_image_url FROM den_wall_placements WHERE id = ? AND user_id = ?')
+      .get(placementId, userId) as { custom_image_url: string | null } | undefined;
 
-    if (result.changes === 0) {
+    if (!existing) {
       throw new AppError(404, 'Картина не найдена на стене.');
     }
 
+    db.prepare('DELETE FROM den_wall_placements WHERE id = ? AND user_id = ?').run(
+      placementId,
+      userId
+    );
+
+    if (existing.custom_image_url) {
+      cleanupUnusedDenCustomImages(db, [existing.custom_image_url]);
+    }
+
     reconcileUserDenPlacements(db, userId);
+    compactUserDenZIndices(db, userId);
     return readDenState(db, userId);
   });
 

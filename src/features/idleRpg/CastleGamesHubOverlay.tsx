@@ -39,6 +39,12 @@ const HUB_GREETING_AUDIO_URLS: readonly string[] = [
   '/assets/audio/castle_snezhok/hub_greeting_03.ogg',
 ];
 
+const UGOLYOK_HUB_GREETING_AUDIO_URLS: readonly string[] = [
+  '/assets/audio/castle_ugolyok/hub_greeting_01.ogg',
+  '/assets/audio/castle_ugolyok/hub_greeting_02.ogg',
+  '/assets/audio/castle_ugolyok/hub_greeting_03.ogg',
+];
+
 interface GameMenuItem {
   id: CastleSnezhokGameId;
   title: string;
@@ -83,7 +89,7 @@ function buildCastleGamesList(host: CastleGameHost): readonly GameMenuItem[] {
       description: isUgolyok
         ? 'Дуэль на пяти костях против Уголька: первый бросок, выбор костей на переброс и вскрытие комбинаций от пары до Покера.'
         : 'Дуэль на пяти костях против Снежка: первый бросок, выбор костей на переброс и вскрытие комбинаций от пары до Покера.',
-      meta: '5 костей · 2 броска · До ×3 · 10–2 000 з.',
+      meta: '5 костей · 2 броска · До ×2.4 · 10–2 000 з.',
       imageUrl: CASTLE_DICE_POKER_BACKDROP,
       fallbackGradient: 'from-[#3F1620] via-[#1E0F14] to-[#0D0A0C]',
       ctaLabel: 'Бросить кости',
@@ -124,14 +130,14 @@ export const CastleGamesHubOverlay: React.FC<CastleGamesHubOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onExit]);
 
-  // Play Snezhok's voiced parlor greeting when Snezhok is active; keep silent for Ugolyok until voiced
+  // Play active host's voiced parlor greeting (both Snezhok and Ugolyok)
   useEffect(() => {
-    if (isUgolyok) {
+    const activeAudioUrls = isUgolyok ? UGOLYOK_HUB_GREETING_AUDIO_URLS : HUB_GREETING_AUDIO_URLS;
+    const audioUrl = activeAudioUrls[greetingIndex % activeAudioUrls.length];
+    if (!audioUrl) {
       stopDialogueAudio();
       return;
     }
-    const audioUrl = HUB_GREETING_AUDIO_URLS[greetingIndex % HUB_GREETING_AUDIO_URLS.length];
-    if (!audioUrl) return;
     playCustomAudioTrack(audioUrl);
     return () => {
       stopDialogueAudio();

@@ -13,6 +13,7 @@ import {
 } from './mascotAnimator';
 import { SnezhokMascotCanvas, preloadMascotSpritesFor } from './SnezhokMascotCanvas';
 import { useMascotEnabled } from './useMascotEnabled';
+import { UgolyokCryingOverlay } from './UgolyokCryingOverlay';
 
 export interface SnezhokNewsMascotStageProps {
   /** Whether the News posts feed is active and not occluded by a modal/lightbox */
@@ -25,6 +26,10 @@ export interface SnezhokNewsMascotStageProps {
   cacheKey?: string;
   /** Sprite URL dictionary for the mascot character */
   spriteUrls?: Record<MascotSpritePose, string>;
+  /** When true, displays crying tears and sad New Year quest speech bubbles (used for Ugolyok) */
+  cryingMode?: boolean;
+  /** Quest progress shown in crying speech bubbles */
+  questProgress?: { collected: number; required: number };
 }
 
 interface BroomDustParticle {
@@ -53,6 +58,8 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   edge = 'right',
   cacheKey = 'snezhok',
   spriteUrls = MASCOT_SPRITE_URLS,
+  cryingMode = false,
+  questProgress,
 }) => {
   const isLeftEdge = edge === 'left';
   const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
@@ -258,10 +265,11 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
     let hiddenAtMs: number | null = null;
     let lastDrawnFrameIndex = -1;
 
+    const edgeSign = isLeftEdge ? -1 : 1;
     const applyTransform = (x: number, y: number, frame: MascotAnimFrame) => {
       const node = actorRef.current;
       if (!node) return;
-      node.style.transform = `translate3d(${(x + frame.bodyOffsetX).toFixed(1)}px, ${(y + frame.bodyOffsetY).toFixed(1)}px, 0) translate3d(-50%, -100%, 0) rotate(${frame.bodyRotateDeg.toFixed(2)}deg) scale(${frame.bodyScaleX.toFixed(3)}, ${frame.bodyScaleY.toFixed(3)})`;
+      node.style.transform = `translate3d(${(x + frame.bodyOffsetX * edgeSign).toFixed(1)}px, ${(y + frame.bodyOffsetY).toFixed(1)}px, 0) translate3d(-50%, -100%, 0) rotate(${(frame.bodyRotateDeg * edgeSign).toFixed(2)}deg) scale(${frame.bodyScaleX.toFixed(3)}, ${frame.bodyScaleY.toFixed(3)})`;
     };
 
     // Place initial frame immediately before first paint so she enters smoothly from off-screen right
@@ -369,6 +377,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   }, [
     enabled,
     active,
+    isLeftEdge,
     prefersReducedMotion,
     spriteSizePx,
     measureLayout,
@@ -380,6 +389,7 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
   // Keep position snapped cleanly when window resizes or feed scale switches after she's already stopped
   useEffect(() => {
     if (!enabled || !active) return;
+    const edgeSign = isLeftEdge ? -1 : 1;
     const syncStaticPos = () => {
       measureLayout();
       const node = actorRef.current;
@@ -387,12 +397,12 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
       const frame = animFrameRef.current;
       if (frame.pose === 'gaze_shock' || frame.pose === 'gaze_normal' || frame.pose === 'sweep_1' || frame.pose === 'sweep_2') {
         const { stopX, centerY } = layoutRef.current;
-        node.style.transform = `translate3d(${(stopX + frame.bodyOffsetX).toFixed(1)}px, ${(centerY + frame.bodyOffsetY).toFixed(1)}px, 0) translate3d(-50%, -100%, 0) rotate(${frame.bodyRotateDeg.toFixed(2)}deg) scale(${frame.bodyScaleX.toFixed(3)}, ${frame.bodyScaleY.toFixed(3)})`;
+        node.style.transform = `translate3d(${(stopX + frame.bodyOffsetX * edgeSign).toFixed(1)}px, ${(centerY + frame.bodyOffsetY).toFixed(1)}px, 0) translate3d(-50%, -100%, 0) rotate(${(frame.bodyRotateDeg * edgeSign).toFixed(2)}deg) scale(${frame.bodyScaleX.toFixed(3)}, ${frame.bodyScaleY.toFixed(3)})`;
       }
     };
     const timer = window.setTimeout(syncStaticPos, Math.round(MASCOT_FRAME_MS * 2));
     return () => window.clearTimeout(timer);
-  }, [enabled, active, layoutVersion, measureLayout]);
+  }, [enabled, active, isLeftEdge, layoutVersion, measureLayout]);
 
   if (!enabled || !active) return null;
 
@@ -495,6 +505,15 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
           cacheKey={cacheKey}
           spriteUrls={spriteUrls}
         />
+
+        {cryingMode && (
+          <UgolyokCryingOverlay
+            variant="news"
+            collectedCount={questProgress?.collected ?? 0}
+            requiredClues={questProgress?.required ?? 7}
+            bubbleAlign={isLeftEdge ? 'left' : 'right'}
+          />
+        )}
       </div>
     </div>
   );

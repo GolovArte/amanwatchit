@@ -1,5 +1,6 @@
 import { ArrowLeftRight, Check, Coins, Gift, Plus, X } from 'lucide-react';
 import { ITEM_TRADE_STATUS_LABELS, type ItemTradeDTO } from '../../types';
+import { parseUtcDate } from '../../utils/dateFormat';
 import { ShopItemThumb } from './ShopActionModals';
 
 function TradeItemChip({
@@ -115,12 +116,17 @@ function TradeRowCard({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums text-[#68655F]">
-            {new Date(`${trade.created_at}Z`).toLocaleString('ru-RU', {
-              day: '2-digit',
-              month: '2-digit',
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
+            {(() => {
+              const parsed = parseUtcDate(trade.created_at);
+              return parsed
+                ? parsed.toLocaleString('ru-RU', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '—';
+            })()}
           </span>
         </p>
 

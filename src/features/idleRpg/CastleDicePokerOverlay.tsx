@@ -56,6 +56,8 @@ import {
   SnezhokDicePortrait,
 } from './SnezhokDicePortrait';
 import { CastleGameHostToggle } from './CastleGameHostToggle';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
+import type { NyQuestClueDTO } from '../../types';
 import {
   DicePoker3DTable,
   type DicePoker3DTableHandle,
@@ -138,6 +140,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
   onBackToHub,
   onExit,
 }) => {
+  const { notifyEldoriaClueAwarded } = useNyQuest();
   const isUgolyok = gameHost === 'ugolyok';
   const gameHostRef = useRef<CastleGameHost>(gameHost);
   gameHostRef.current = gameHost;
@@ -171,6 +174,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
     round: CastleDicePokerRoundDTO;
     state: IdleRpgStateDTO;
     isResolution: boolean;
+    questClueAwarded?: NyQuestClueDTO | null;
   } | null>(null);
 
   const onSyncIdleStateRef = useRef(onSyncIdleState);
@@ -366,11 +370,14 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
       } else if (pending.round.outcome === 'lose') {
         playBlackjackLoseSfx();
       }
+      if (pending.questClueAwarded) {
+        notifyEldoriaClueAwarded(pending.questClueAwarded);
+      }
     } else {
       setOutcomeRevealed(false);
       pushQuip('roll1');
     }
-  }, [pushQuip]);
+  }, [notifyEldoriaClueAwarded, pushQuip]);
 
   const handleStartRound = useCallback(
     async (throwHint?: ManualThrowHint, fromManualCup = false) => {
@@ -437,7 +444,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
       pushQuip('rerolling');
 
       try {
-        const res = await api.rerollCastleDicePoker(selectedReroll);
+        const res = await api.rerollCastleDicePoker(selectedReroll, gameHost);
         if (!isMountedRef.current) {
           onSyncIdleStateRef.current(res.state);
           return;
@@ -446,6 +453,7 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
           round: res.round,
           state: res.state,
           isResolution: true,
+          questClueAwarded: res.quest_clue_awarded ?? null,
         };
         clearRollFallbackTimer();
         if (table3DRef.current) {
@@ -717,7 +725,9 @@ export const CastleDicePokerOverlay: React.FC<CastleDicePokerOverlayProps> = ({
             title={
               isRerollPhase
                 ? 'Сначала завершите второй бросок'
-                : 'Выбрать другую игру со Снежком'
+                : gameHost === 'ugolyok'
+                  ? 'Выбрать другую игру с Угольком'
+                  : 'Выбрать другую игру со Снежком'
             }
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/15 bg-[#141118] hover:bg-[#1E1A24] hover:border-[#D4A853]/55 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >

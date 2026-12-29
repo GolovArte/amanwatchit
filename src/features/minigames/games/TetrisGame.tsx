@@ -368,6 +368,7 @@ export function TetrisGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -379,14 +380,15 @@ export function TetrisGame({
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [liveScore, setLiveScore] = useState(0);
   useEffect(() => {
-    if (liveScore > 0) {
+    if (phase === 'PLAYING' && liveScore > 0) {
       onReportProgress?.(liveScore);
     }
-  }, [liveScore, onReportProgress]);
+  }, [phase, liveScore, onReportProgress]);
   const [liveLines, setLiveLines] = useState(0);
   const [liveLevel, setLiveLevel] = useState(1);
   const [muted, setMuted] = useState(false);
   const [submittingRun, setSubmittingRun] = useState(false);
+  const submittingRef = useRef(false);
   const [lastResult, setLastResult] = useState<MiniGameRunResultDTO | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [endedByUser, setEndedByUser] = useState(false);
@@ -454,10 +456,11 @@ export function TetrisGame({
       durationMs: number,
       sessionPromise: Promise<SessionTokenResult> | null
     ) => {
+      submittingRef.current = true;
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = await resolveSessionToken(sessionPromise, onStartSession);
+        const token = await resolveSessionToken(sessionPromise);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -471,10 +474,11 @@ export function TetrisGame({
             : 'Не удалось сохранить результат. Попробуйте сыграть ещё раз.'
         );
       } finally {
+        submittingRef.current = false;
         setSubmittingRun(false);
       }
     },
-    [onStartSession, onSubmitRun]
+    [onSubmitRun]
   );
 
   const canPlace = (
@@ -521,10 +525,19 @@ export function TetrisGame({
       if (!sim.runSubmitted) {
         sim.runSubmitted = true;
         const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-        void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+        if ((manual && durationMs < 2000) || (durationMs < 2000 && sim.score <= 0)) {
+          sim.sessionPromise = null;
+          onCancelSession?.();
+          setLastResult(null);
+          setSubmitError(null);
+          submittingRef.current = false;
+          setSubmittingRun(false);
+        } else {
+          void finalizeRun(sim.score, durationMs, sim.sessionPromise);
+        }
       }
     },
-    [finalizeRun]
+    [finalizeRun, onCancelSession]
   );
 
   const finishRunEarly = useCallback(() => {
@@ -781,7 +794,7 @@ export function TetrisGame({
   }, []);
 
   const startNewRun = useCallback(() => {
-    if (!configRef.current.enabled) return;
+    if (!configRef.current.enabled || submittingRef.current) return;
     const sim = simRef.current;
     sim.phase = 'PLAYING';
     sim.board = createEmptyBoard();
@@ -808,8 +821,6 @@ export function TetrisGame({
     sim.gameOverAtMs = 0;
     sim.runSubmitted = false;
 
-    sim.sessionPromise = captureSessionPromise(onStartSession());
-
     setLastResult(null);
     setSubmitError(null);
     setEndedByUser(false);
@@ -817,6 +828,8 @@ export function TetrisGame({
     setLiveLines(0);
     setLiveLevel(1);
     setPhase('PLAYING');
+
+    sim.sessionPromise = captureSessionPromise(onStartSession());
     spawnPiece();
   }, [onStartSession, spawnPiece]);
 
@@ -1522,8 +1535,9 @@ export function TetrisGame({
 
             <button
               type="button"
+              disabled={submittingRun}
               onClick={startNewRun}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" />
               <span>Играть снова</span>

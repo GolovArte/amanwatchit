@@ -631,9 +631,15 @@ function tryGrantYearRecapRewardInTx(
   };
 }
 
+function makeTmdbCompositeKey(mediaType: string | null | undefined, tmdbId: number): string {
+  const normalized = String(mediaType ?? '').trim().toLowerCase();
+  const keyType = normalized === 'tv' || normalized === 'series' ? 'tv' : 'movie';
+  return `${keyType}:${tmdbId}`;
+}
+
 interface UserWatchedLookup {
   titleIds: Set<number>;
-  tmdbIds: Set<number>;
+  tmdbIds: Set<string>;
   igdbIds: Set<number>;
   mangaDexIds: Set<string>;
   comicVineIds: Set<number>;
@@ -647,6 +653,7 @@ function getUserWatchedLookup(db: AppDatabase, userId: number): UserWatchedLooku
          w.title_id,
          w.custom_name,
          t.name,
+         t.media_type,
          t.tmdb_id,
          t.igdb_id,
          t.mangadex_id,
@@ -660,6 +667,7 @@ function getUserWatchedLookup(db: AppDatabase, userId: number): UserWatchedLooku
     title_id: number | null;
     custom_name: string | null;
     name: string | null;
+    media_type: string | null;
     tmdb_id: number | null;
     igdb_id: number | null;
     mangadex_id: string | null;
@@ -680,7 +688,7 @@ function getUserWatchedLookup(db: AppDatabase, userId: number): UserWatchedLooku
       lookup.titleIds.add(row.title_id);
     }
     if (row.tmdb_id !== null && row.tmdb_id !== undefined) {
-      lookup.tmdbIds.add(row.tmdb_id);
+      lookup.tmdbIds.add(makeTmdbCompositeKey(row.media_type, row.tmdb_id));
     }
     if (row.igdb_id !== null && row.igdb_id !== undefined) {
       lookup.igdbIds.add(row.igdb_id);
@@ -705,6 +713,8 @@ function isTitleInWatchedLookup(
   candidate: {
     club_title_id?: number | null;
     tmdb_id?: number | null;
+    tmdb_media_type?: 'movie' | 'tv' | null;
+    media_type?: string | null;
     igdb_id?: number | null;
     mangadex_id?: string | null;
     comicvine_id?: number | null;
@@ -714,7 +724,12 @@ function isTitleInWatchedLookup(
   if (candidate.club_title_id != null && lookup.titleIds.has(candidate.club_title_id)) {
     return true;
   }
-  if (candidate.tmdb_id != null && lookup.tmdbIds.has(candidate.tmdb_id)) {
+  if (
+    candidate.tmdb_id != null &&
+    lookup.tmdbIds.has(
+      makeTmdbCompositeKey(candidate.tmdb_media_type ?? candidate.media_type, candidate.tmdb_id)
+    )
+  ) {
     return true;
   }
   if (candidate.igdb_id != null && lookup.igdbIds.has(candidate.igdb_id)) {
@@ -1288,6 +1303,141 @@ export async function upsertYearRecapEntry(
     throw new AppError(404, `Итоги за ${year} год не найдены.`);
   }
 
+  // 1. Validate permissions/partial-lock and all scalar inputs BEFORE any external API calls or DB inserts
+  const preCheckPartialLocked = getCategoryAllowPartial(db, year, currentUser.id, category);
+  if (preCheckPartialLocked) {
+    const existingAtRank = db
+      .prepare(
+        `SELECT id FROM year_recap_entries
+         WHERE year = ? AND user_id = ? AND category = ? AND rank = ?`
+      )
+      .get(year, currentUser.id, category, rank);
+    if (!existingAtRank) {
+      throw new AppError(
+        400,
+        'Незаполненные места в этой категории заблокированы галочкой «У меня дед мусульманин». Снимите её, чтобы добавить ещё тайтл.'
+      );
+    }
+  }
+
+  const rawTitleName = typeof input.title_name === 'string' ? input.title_name.trim() : '';
+  if (rawTitleName.length > MAX_TITLE_NAME_LENGTH) {
+    throw new AppError(400, `Название не должно превышать ${MAX_TITLE_NAME_LENGTH} символов.`);
+  }
+
+  const explicitReleaseYear =
+    input.release_year !== undefined && input.release_year !== null && input.release_year !== ''
+      ? parseReleaseYear(input.release_year)
+      : null;
+
+  const hasExplicitCoverUrl = input.cover_url !== undefined;
+  const explicitCoverUrl = hasExplicitCoverUrl ? parseSafeCoverUrl(input.cover_url) : null;
+  const note = parseNote(input.note);
+  const shouldAddToWatched = input.add_to_watched === true;
+  const watchedRating = shouldAddToWatched ? parseOptionalWatchedRating(input.watched_rating) : null;
+
+  const hasClubTitleId =
+    input.club_title_id !== undefined && input.club_title_id !== null && input.club_title_id !== '';
+  const hasMangaDexId = typeof input.mangadex_id === 'string' && input.mangadex_id.trim().length > 0;
+  const hasComicVineId =
+    input.comicvine_id !== undefined && input.comicvine_id !== null && input.comicvine_id !== '';
+  const hasIgdbId =
+    input.igdb_id !== undefined && input.igdb_id !== null && input.igdb_id !== '';
+  const hasTmdbId =
+    input.tmdb_id !== undefined && input.tmdb_id !== null && input.tmdb_id !== '';
+
+  if (!hasClubTitleId && !hasMangaDexId && !hasComicVineId && !hasIgdbId && !hasTmdbId && !rawTitleName) {
+    throw new AppError(400, 'Укажите название тайтла.');
+  }
+
+  let parsedClubTitleId: number | null = null;
+  let parsedMangaDexId: string | null = null;
+  let parsedComicVineId: number | null = null;
+  let parsedIgdbId: number | null = null;
+  let parsedTmdbId: number | null = null;
+  let resolvedTmdbMediaType: 'movie' | 'tv' | null = null;
+
+  if (hasClubTitleId) {
+    parsedClubTitleId = Number(input.club_title_id);
+    if (!Number.isInteger(parsedClubTitleId) || parsedClubTitleId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор тайтла клуба.');
+    }
+  } else if (hasMangaDexId) {
+    if (category !== 'reading') {
+      throw new AppError(400, 'Тайтлы из MangaDex можно добавлять только в категорию «Манга и комиксы».');
+    }
+    if (!metadataClients?.mangadexClient) {
+      throw new AppError(503, 'Поиск MangaDex временно недоступен на сервере.');
+    }
+    parsedMangaDexId = (input.mangadex_id as string).trim();
+  } else if (hasComicVineId) {
+    if (category !== 'reading') {
+      throw new AppError(400, 'Тайтлы из Comic Vine можно добавлять только в категорию «Манга и комиксы».');
+    }
+    parsedComicVineId = Number(input.comicvine_id);
+    if (!Number.isInteger(parsedComicVineId) || parsedComicVineId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор Comic Vine.');
+    }
+    if (!metadataClients?.comicvineClient) {
+      throw new AppError(503, 'Поиск Comic Vine временно недоступен на сервере.');
+    }
+  } else if (hasIgdbId) {
+    if (category !== 'game') {
+      throw new AppError(400, 'Тайтлы из IGDB можно добавлять только в категорию «Игры».');
+    }
+    parsedIgdbId = Number(input.igdb_id);
+    if (!Number.isInteger(parsedIgdbId) || parsedIgdbId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор IGDB.');
+    }
+    if (!metadataClients?.igdbClient) {
+      throw new AppError(503, 'Поиск IGDB временно недоступен на сервере.');
+    }
+  } else if (hasTmdbId) {
+    if (category !== 'movie' && category !== 'series' && category !== 'cartoon') {
+      throw new AppError(400, 'Тайтлы из TMDB можно добавлять только в видеокатегории (фильмы, сериалы, мультфильмы/аниме).');
+    }
+    parsedTmdbId = Number(input.tmdb_id);
+    if (!Number.isInteger(parsedTmdbId) || parsedTmdbId <= 0) {
+      throw new AppError(400, 'Некорректный идентификатор TMDB.');
+    }
+    if (!metadataClients?.tmdbClient) {
+      throw new AppError(503, 'Поиск TMDB временно недоступен на сервере.');
+    }
+    if (category === 'movie' && input.tmdb_media_type === 'tv') {
+      throw new AppError(400, 'Сериалы из TMDB нельзя добавлять в категорию «Фильмы».');
+    }
+    if (category === 'series' && input.tmdb_media_type === 'movie') {
+      throw new AppError(400, 'Фильмы из TMDB нельзя добавлять в категорию «Сериалы».');
+    }
+    resolvedTmdbMediaType =
+      category === 'movie'
+        ? 'movie'
+        : category === 'series'
+          ? 'tv'
+          : input.tmdb_media_type === 'tv'
+            ? 'tv'
+            : 'movie';
+  }
+
+  // Pre-check duplicate rank before making external network calls
+  if (rawTitleName) {
+    const preNormalizedTitle = normalizeRecapTitleKey(rawTitleName) || rawTitleName.toLowerCase();
+    const existingByName = db
+      .prepare(
+        `SELECT rank FROM year_recap_entries
+         WHERE year = ? AND user_id = ? AND category = ? AND rank != ?
+           AND normalized_title = ?
+         LIMIT 1`
+      )
+      .get(year, currentUser.id, category, rank, preNormalizedTitle) as { rank: number } | undefined;
+    if (existingByName) {
+      throw new AppError(
+        409,
+        `Этот тайтл уже добавлен на ${existingByName.rank} место в этой категории.`
+      );
+    }
+  }
+
   let clubTitleId: number | null = null;
   let clubTitleName: string | null = null;
   let clubCoverUrl: string | null = null;
@@ -1341,94 +1491,40 @@ export async function upsertYearRecapEntry(
     clubReleaseYear = extractReleaseYearFromDate(titleRow.release_date);
   };
 
-  if (input.club_title_id !== undefined && input.club_title_id !== null && input.club_title_id !== '') {
-    const parsedId = Number(input.club_title_id);
-    if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      throw new AppError(400, 'Некорректный идентификатор тайтла клуба.');
-    }
-    hydrateClubTitle(parsedId, true);
-  } else if (typeof input.mangadex_id === 'string' && input.mangadex_id.trim()) {
-    if (category !== 'reading') {
-      throw new AppError(400, 'Тайтлы из MangaDex можно добавлять только в категорию «Манга и комиксы».');
-    }
-    if (!metadataClients?.mangadexClient) {
-      throw new AppError(503, 'Поиск MangaDex временно недоступен на сервере.');
-    }
+  if (parsedClubTitleId !== null) {
+    hydrateClubTitle(parsedClubTitleId, true);
+  } else if (parsedMangaDexId !== null) {
     const resolvedId = await resolveOrCreateMangaDexTitle(
       db,
-      metadataClients.mangadexClient,
-      input.mangadex_id.trim()
+      metadataClients!.mangadexClient!,
+      parsedMangaDexId
     );
     hydrateClubTitle(resolvedId, false);
-  } else if (
-    input.comicvine_id !== undefined &&
-    input.comicvine_id !== null &&
-    input.comicvine_id !== ''
-  ) {
-    if (category !== 'reading') {
-      throw new AppError(400, 'Тайтлы из Comic Vine можно добавлять только в категорию «Манга и комиксы».');
-    }
-    const parsedComicVineId = Number(input.comicvine_id);
-    if (!Number.isInteger(parsedComicVineId) || parsedComicVineId <= 0) {
-      throw new AppError(400, 'Некорректный идентификатор Comic Vine.');
-    }
-    if (!metadataClients?.comicvineClient) {
-      throw new AppError(503, 'Поиск Comic Vine временно недоступен на сервере.');
-    }
+  } else if (parsedComicVineId !== null) {
     const resolvedId = await resolveOrCreateComicVineTitle(
       db,
-      metadataClients.comicvineClient,
+      metadataClients!.comicvineClient!,
       parsedComicVineId
     );
     hydrateClubTitle(resolvedId, false);
-  } else if (input.igdb_id !== undefined && input.igdb_id !== null && input.igdb_id !== '') {
-    if (category !== 'game') {
-      throw new AppError(400, 'Тайтлы из IGDB можно добавлять только в категорию «Игры».');
-    }
-    const parsedIgdbId = Number(input.igdb_id);
-    if (!Number.isInteger(parsedIgdbId) || parsedIgdbId <= 0) {
-      throw new AppError(400, 'Некорректный идентификатор IGDB.');
-    }
-    if (!metadataClients?.igdbClient) {
-      throw new AppError(503, 'Поиск IGDB временно недоступен на сервере.');
-    }
-    const resolvedId = await resolveOrCreateIgdbTitle(db, metadataClients.igdbClient, parsedIgdbId);
+  } else if (parsedIgdbId !== null) {
+    const resolvedId = await resolveOrCreateIgdbTitle(
+      db,
+      metadataClients!.igdbClient!,
+      parsedIgdbId
+    );
     hydrateClubTitle(resolvedId, false);
-  } else if (input.tmdb_id !== undefined && input.tmdb_id !== null && input.tmdb_id !== '') {
-    if (category !== 'movie' && category !== 'series' && category !== 'cartoon') {
-      throw new AppError(400, 'Тайтлы из TMDB можно добавлять только в видеокатегории (фильмы, сериалы, мультфильмы/аниме).');
-    }
-    const parsedTmdbId = Number(input.tmdb_id);
-    if (!Number.isInteger(parsedTmdbId) || parsedTmdbId <= 0) {
-      throw new AppError(400, 'Некорректный идентификатор TMDB.');
-    }
-    if (!metadataClients?.tmdbClient) {
-      throw new AppError(503, 'Поиск TMDB временно недоступен на сервере.');
-    }
-    if (category === 'movie' && input.tmdb_media_type === 'tv') {
-      throw new AppError(400, 'Сериалы из TMDB нельзя добавлять в категорию «Фильмы».');
-    }
-    if (category === 'series' && input.tmdb_media_type === 'movie') {
-      throw new AppError(400, 'Фильмы из TMDB нельзя добавлять в категорию «Сериалы».');
-    }
-    const mediaType: 'movie' | 'tv' =
-      category === 'movie'
-        ? 'movie'
-        : category === 'series'
-          ? 'tv'
-          : input.tmdb_media_type === 'tv'
-            ? 'tv'
-            : 'movie';
+  } else if (parsedTmdbId !== null && resolvedTmdbMediaType !== null) {
     const resolvedId = await resolveOrCreateTmdbTitle(
       db,
-      metadataClients.tmdbClient,
+      metadataClients!.tmdbClient!,
       parsedTmdbId,
-      mediaType
+      resolvedTmdbMediaType
     );
     hydrateClubTitle(resolvedId, category === 'cartoon');
   }
 
-  let titleName = typeof input.title_name === 'string' ? input.title_name.trim() : '';
+  let titleName = rawTitleName;
   if (!titleName && clubTitleName) {
     titleName = String(clubTitleName).trim();
   }
@@ -1439,22 +1535,14 @@ export async function upsertYearRecapEntry(
     throw new AppError(400, `Название не должно превышать ${MAX_TITLE_NAME_LENGTH} символов.`);
   }
 
-  const releaseYear =
-    input.release_year !== undefined && input.release_year !== null && input.release_year !== ''
-      ? parseReleaseYear(input.release_year)
-      : clubReleaseYear;
+  const releaseYear = explicitReleaseYear !== null ? explicitReleaseYear : clubReleaseYear;
+  const coverUrl = hasExplicitCoverUrl
+    ? explicitCoverUrl
+    : clubCoverUrl
+      ? parseSafeCoverUrl(clubCoverUrl)
+      : null;
 
-  const coverUrl =
-    input.cover_url !== undefined
-      ? parseSafeCoverUrl(input.cover_url)
-      : clubCoverUrl
-        ? parseSafeCoverUrl(clubCoverUrl)
-        : null;
-
-  const note = parseNote(input.note);
   const normalizedTitle = normalizeRecapTitleKey(titleName) || titleName.toLowerCase();
-  const shouldAddToWatched = input.add_to_watched === true;
-  const watchedRating = shouldAddToWatched ? parseOptionalWatchedRating(input.watched_rating) : null;
 
   const findDuplicateRank = (): number | null => {
     const row = (
@@ -1487,16 +1575,6 @@ export async function upsertYearRecapEntry(
     );
   }
 
-  if (shouldAddToWatched && clubTitleId === null) {
-    const manualCategory = mapRecapCategoryToWatchedCategory(
-      category,
-      null,
-      input.comicvine_id
-    );
-    const createdManualId = resolveOrCreateManualTitle(db, titleName, manualCategory);
-    hydrateClubTitle(createdManualId, true);
-  }
-
   let addedToWatched = false;
   let alreadyInWatched = false;
   let rewardGranted: YearRecapRewardGrantedDTO | null = null;
@@ -1524,6 +1602,16 @@ export async function upsertYearRecapEntry(
         409,
         `Этот тайтл уже добавлен на ${duplicateRank} место в этой категории.`
       );
+    }
+
+    if (shouldAddToWatched && clubTitleId === null) {
+      const manualCategory = mapRecapCategoryToWatchedCategory(
+        category,
+        null,
+        input.comicvine_id
+      );
+      const createdManualId = resolveOrCreateManualTitle(db, titleName, manualCategory);
+      hydrateClubTitle(createdManualId, true);
     }
 
     db.prepare(
@@ -1653,6 +1741,11 @@ export function deleteYearRecapEntry(
 
     let partialReset = false;
     if (result.changes > 0) {
+      db.prepare(
+        `DELETE FROM year_recap_entry_views
+         WHERE year = ? AND target_user_id = ? AND category = ? AND rank = ?`
+      ).run(year, currentUser.id, category, rank);
+
       const remaining = db
         .prepare(
           `SELECT COUNT(*) AS cnt
@@ -1771,6 +1864,43 @@ export function swapYearRecapRanks(
           toRow.cover_url,
           toRow.note
         );
+      }
+
+      const viewRows = db
+        .prepare(
+          `SELECT viewer_user_id, rank, viewed_at
+           FROM year_recap_entry_views
+           WHERE year = ? AND target_user_id = ? AND category = ? AND rank IN (?, ?)`
+        )
+        .all(year, currentUser.id, category, fromRank, toRank) as Array<{
+        viewer_user_id: number;
+        rank: number;
+        viewed_at: string;
+      }>;
+
+      if (viewRows.length > 0) {
+        db.prepare(
+          `DELETE FROM year_recap_entry_views
+           WHERE year = ? AND target_user_id = ? AND category = ? AND rank IN (?, ?)`
+        ).run(year, currentUser.id, category, fromRank, toRank);
+
+        const insertViewStmt = db.prepare(
+          `INSERT OR IGNORE INTO year_recap_entry_views (
+             year, viewer_user_id, target_user_id, category, rank, viewed_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?)`
+        );
+        for (const viewRow of viewRows) {
+          const swappedRank = viewRow.rank === fromRank ? toRank : fromRank;
+          insertViewStmt.run(
+            year,
+            viewRow.viewer_user_id,
+            currentUser.id,
+            category,
+            swappedRank,
+            viewRow.viewed_at
+          );
+        }
       }
     });
 
@@ -2056,12 +2186,20 @@ export async function searchClubTitlesForYearRecap(
   const results: YearRecapClubTitleSearchResultDTO[] = [];
   const overflowLocalResults: YearRecapClubTitleSearchResultDTO[] = [];
   const seenKeys = new Set<string>();
-  const seenTmdbIds = new Set<number>();
+  const seenNameKeys = new Set<string>();
+  const seenTmdbIds = new Set<string>();
   const seenIgdbIds = new Set<number>();
   const seenMangaDexIds = new Set<string>();
   const seenComicVineIds = new Set<number>();
   const MAX_RESULTS = 50;
   const LOCAL_PRIORITY_CAP = queryText.length >= 2 && metadataClients ? 25 : MAX_RESULTS;
+  const localLimitClause = queryText ? '' : 'LIMIT 1000';
+
+  const hasExternalId = (item: YearRecapClubTitleSearchResultDTO): boolean =>
+    Boolean(item.tmdb_id || item.igdb_id || item.mangadex_id || item.comicvine_id);
+
+  const makeNameDedupKey = (item: YearRecapClubTitleSearchResultDTO): string =>
+    `name:${normalizeRecapTitleKey(item.title_name)}:${item.release_year ?? ''}`;
 
   const isUniqueAndCompatible = (item: YearRecapClubTitleSearchResultDTO): boolean => {
     if (
@@ -2081,27 +2219,36 @@ export async function searchClubTitlesForYearRecap(
       return false;
     }
 
-    const normKey = `name:${normalizeRecapTitleKey(item.title_name)}`;
     if (item.club_title_id !== null) {
       const idKey = `id:${item.club_title_id}`;
       if (seenKeys.has(idKey)) return false;
     }
-    if (item.tmdb_id && seenTmdbIds.has(item.tmdb_id)) return false;
+    if (
+      item.tmdb_id &&
+      seenTmdbIds.has(
+        makeTmdbCompositeKey(item.tmdb_media_type ?? (category === 'series' ? 'tv' : 'movie'), item.tmdb_id)
+      )
+    ) {
+      return false;
+    }
     if (item.igdb_id && seenIgdbIds.has(item.igdb_id)) return false;
     if (item.mangadex_id && seenMangaDexIds.has(item.mangadex_id.toLowerCase())) return false;
     if (item.comicvine_id && seenComicVineIds.has(item.comicvine_id)) return false;
-    if (item.club_title_id === null && seenKeys.has(normKey)) return false;
+    if (!hasExternalId(item) && seenNameKeys.has(makeNameDedupKey(item))) return false;
     return true;
   };
 
   const commitItem = (item: YearRecapClubTitleSearchResultDTO, target: YearRecapClubTitleSearchResultDTO[]) => {
     if (!isUniqueAndCompatible(item)) return;
-    const normKey = `name:${normalizeRecapTitleKey(item.title_name)}`;
     if (item.club_title_id !== null) {
       seenKeys.add(`id:${item.club_title_id}`);
     }
-    seenKeys.add(normKey);
-    if (item.tmdb_id) seenTmdbIds.add(item.tmdb_id);
+    seenNameKeys.add(makeNameDedupKey(item));
+    if (item.tmdb_id) {
+      seenTmdbIds.add(
+        makeTmdbCompositeKey(item.tmdb_media_type ?? (category === 'series' ? 'tv' : 'movie'), item.tmdb_id)
+      );
+    }
     if (item.igdb_id) seenIgdbIds.add(item.igdb_id);
     if (item.mangadex_id) seenMangaDexIds.add(item.mangadex_id.toLowerCase());
     if (item.comicvine_id) seenComicVineIds.add(item.comicvine_id);
@@ -2116,8 +2263,8 @@ export async function searchClubTitlesForYearRecap(
   const pushLocal = (item: YearRecapClubTitleSearchResultDTO) => {
     if (results.length < LOCAL_PRIORITY_CAP) {
       commitItem(item, results);
-    } else if (results.length + overflowLocalResults.length < MAX_RESULTS) {
-      commitItem(item, overflowLocalResults);
+    } else if (overflowLocalResults.length < MAX_RESULTS) {
+      overflowLocalResults.push(item);
     }
   };
 
@@ -2125,6 +2272,9 @@ export async function searchClubTitlesForYearRecap(
     if (results.length >= MAX_RESULTS) return;
     commitItem(item, results);
   };
+
+  const isLocalBufferFull = (): boolean =>
+    results.length >= LOCAL_PRIORITY_CAP && overflowLocalResults.length >= MAX_RESULTS;
 
   // 1. Current user's watched entries first (strictly matching category & compatible source DB)
   const watchedRows = db
@@ -2148,7 +2298,7 @@ export async function searchClubTitlesForYearRecap(
        WHERE w.added_by_user_id = ?
          AND w.category IN (${placeholders})
        ORDER BY w.watched_date DESC, w.id DESC
-       LIMIT 1000`
+       ${localLimitClause}`
     )
     .all(currentUser.id, ...matchingClubCats) as Array<{
     title_id: number | null;
@@ -2167,7 +2317,7 @@ export async function searchClubTitlesForYearRecap(
   }>;
 
   for (const row of watchedRows) {
-    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
+    if (isLocalBufferFull()) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
     if (
@@ -2205,8 +2355,10 @@ export async function searchClubTitlesForYearRecap(
       user_rating: row.rating ?? null,
       tmdb_id: row.tmdb_id ?? null,
       tmdb_media_type:
-        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
-          ? row.media_type
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv' || row.media_type === 'series')
+          ? row.media_type === 'movie'
+            ? 'movie'
+            : 'tv'
           : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
@@ -2234,7 +2386,7 @@ export async function searchClubTitlesForYearRecap(
        INNER JOIN titles t ON t.id = c.title_id
        WHERE c.category IN (${placeholders})
        ORDER BY c.coins_total DESC, c.id DESC
-       LIMIT 1000`
+       ${localLimitClause}`
     )
     .all(...matchingClubCats) as Array<{
     title_id: number;
@@ -2252,7 +2404,7 @@ export async function searchClubTitlesForYearRecap(
   }>;
 
   for (const row of catalogRows) {
-    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
+    if (isLocalBufferFull()) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
     if (
@@ -2290,8 +2442,10 @@ export async function searchClubTitlesForYearRecap(
       user_rating: null,
       tmdb_id: row.tmdb_id ?? null,
       tmdb_media_type:
-        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
-          ? row.media_type
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv' || row.media_type === 'series')
+          ? row.media_type === 'movie'
+            ? 'movie'
+            : 'tv'
           : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
@@ -2317,7 +2471,7 @@ export async function searchClubTitlesForYearRecap(
        FROM titles
        WHERE LOWER(media_type) IN (${mediaTypePlaceholders})
        ORDER BY id DESC
-       LIMIT 1000`
+       ${localLimitClause}`
     )
     .all(...matchingMediaTypes) as Array<{
     title_id: number;
@@ -2334,7 +2488,7 @@ export async function searchClubTitlesForYearRecap(
   }>;
 
   for (const row of titleRows) {
-    if (results.length + overflowLocalResults.length >= MAX_RESULTS) break;
+    if (isLocalBufferFull()) break;
     const name = (row.name ?? '').trim();
     if (!name) continue;
     if (
@@ -2372,8 +2526,10 @@ export async function searchClubTitlesForYearRecap(
       user_rating: null,
       tmdb_id: row.tmdb_id ?? null,
       tmdb_media_type:
-        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv')
-          ? row.media_type
+        row.tmdb_id && (row.media_type === 'movie' || row.media_type === 'tv' || row.media_type === 'series')
+          ? row.media_type === 'movie'
+            ? 'movie'
+            : 'tv'
           : null,
       igdb_id: row.igdb_id ?? null,
       mangadex_id: row.mangadex_id ?? null,
@@ -2515,7 +2671,7 @@ export async function searchClubTitlesForYearRecap(
   // Backfill any remaining slots up to 50 with overflow local club matches
   for (const item of overflowLocalResults) {
     if (results.length >= MAX_RESULTS) break;
-    results.push(item);
+    commitItem(item, results);
   }
 
   return results;
@@ -2537,8 +2693,8 @@ export async function saveYearRecapCoverImage(
   const id = crypto.createHash('sha256').update(optimized.data).digest('hex');
 
   db.prepare(
-    `INSERT INTO year_recap_images (id, uploaded_by_user_id, content_type, data, size_bytes)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO year_recap_images (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized)
+     VALUES (?, ?, ?, ?, ?, 1)
      ON CONFLICT(id) DO NOTHING`
   ).run(id, currentUser.id, optimized.contentType, optimized.data, optimized.sizeBytes);
 

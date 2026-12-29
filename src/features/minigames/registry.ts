@@ -34,10 +34,11 @@ export function captureSessionPromise(
 }
 
 export async function resolveSessionToken(
-  pending: Promise<SessionTokenResult> | null,
-  fallbackStart: () => Promise<string>
+  pending: Promise<SessionTokenResult> | null
 ): Promise<string> {
-  if (!pending) return fallbackStart();
+  if (!pending) {
+    throw new Error('Игровая сессия не была запущена. Начните новую партию.');
+  }
   const result = await pending;
   if (!result.ok) throw result.error;
   return result.token;

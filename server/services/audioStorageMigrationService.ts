@@ -564,13 +564,22 @@ export function startAudioOptimizationJob(
         saveUncompressibleDiskAudioMap(db, uncompressibleMap);
       }
 
-      // Gently VACUUM SQLite if DB audio rows shrank noticeably
+      // Never run blocking synchronous VACUUM automatically on server startup.
+      // Only run full VACUUM when explicitly requested by an administrator.
       if (db.open && savedDbBytes > 0) {
-        ctx.status.phase = 'vacuuming';
-        await sleep(0);
-        if (db.open) {
-          runDatabaseVacuum(db);
-          ctx.status.vacuum_ran = true;
+        if (options.trigger === 'manual') {
+          ctx.status.phase = 'vacuuming';
+          await sleep(0);
+          if (db.open) {
+            runDatabaseVacuum(db);
+            ctx.status.vacuum_ran = true;
+          }
+        } else {
+          try {
+            db.pragma('incremental_vacuum(128)');
+          } catch {
+            // Ignore if auto_vacuum is not set to incremental
+          }
         }
       }
     } catch (err) {

@@ -13,16 +13,23 @@ import {
   tryAcquireMediaMaintenanceLock,
 } from './mediaMaintenanceLock.ts';
 
-type ImageTableName = 'news_images' | 'shop_cached_images' | 'den_custom_images';
+type ImageTableName =
+  | 'news_images'
+  | 'shop_cached_images'
+  | 'den_custom_images'
+  | 'year_recap_images';
+
+type ImageSectionKey = 'news' | 'shop' | 'den' | 'year_recap';
 
 const IMAGE_TABLES: ReadonlyArray<{
-  key: 'news' | 'shop' | 'den';
+  key: ImageSectionKey;
   table: ImageTableName;
   label: string;
 }> = [
   { key: 'news', table: 'news_images', label: 'Новости' },
   { key: 'shop', table: 'shop_cached_images', label: 'Магазин' },
   { key: 'den', table: 'den_custom_images', label: 'Берлога' },
+  { key: 'year_recap', table: 'year_recap_images', label: 'Итоги года' },
 ];
 
 const DEFAULT_DELAY_MS_BETWEEN_IMAGES = 40;
@@ -30,6 +37,7 @@ const DEFAULT_ORPHAN_GRACE_PERIOD_HOURS = 24;
 const NEWS_MEDIA_URL_ID_RE = /\/api\/v1\/news\/images\/([a-f0-9]{16,64})(?:\.mp4)?/gi;
 const DEN_IMAGE_URL_ID_RE = /\/api\/v1\/den\/images\/([a-f0-9]{16,64})/gi;
 const SHOP_IMAGE_URL_ID_RE = /\/api\/v1\/shop\/images\/([a-f0-9]{16,64})/gi;
+const YEAR_RECAP_IMAGE_URL_ID_RE = /\/api\/v1\/year-recap\/images\/([a-f0-9]{64})/gi;
 
 interface RunnerContext {
   status: ImageOptimizationJobStatusDTO;
@@ -117,7 +125,7 @@ function readDbSizeMetrics(db: AppDatabase): {
 function readSectionStats(
   db: AppDatabase,
   table: ImageTableName,
-  key: 'news' | 'shop' | 'den',
+  key: ImageSectionKey,
   label: string
 ): ImageStorageSectionStatsDTO {
   const row = db
@@ -209,6 +217,7 @@ export interface OrphanMediaCleanupResult {
   news_deleted: number;
   den_deleted: number;
   shop_deleted: number;
+  year_recap_deleted: number;
   freed_bytes: number;
 }
 
@@ -223,8 +232,9 @@ function collectRegexIds(text: string | null | undefined, regex: RegExp, target:
 
 /**
  * Safely deletes unreferenced BLOBs older than `gracePeriodHours` (default 24h)
- * from `news_images`, `den_custom_images`, and `shop_cached_images` after checking
- * every active reference in posts, Den walls, shop items, and site settings.
+ * from `news_images`, `den_custom_images`, `shop_cached_images`, and `year_recap_images`
+ * after checking every active reference in posts, Den walls, shop items, site settings,
+ * and Year Recap entries.
  */
 export function cleanupOrphanMediaBlobs(
   db: AppDatabase,
@@ -237,6 +247,7 @@ export function cleanupOrphanMediaBlobs(
     news_deleted: 0,
     den_deleted: 0,
     shop_deleted: 0,
+    year_recap_deleted: 0,
     freed_bytes: 0,
   };
 
@@ -317,6 +328,31 @@ export function cleanupOrphanMediaBlobs(
         const info = deleteShopStmt.run(row.id);
         if (info.changes > 0) {
           result.shop_deleted += 1;
+          result.freed_bytes += Number(row.size_bytes) || 0;
+        }
+      }
+    }
+
+    // 4. year_recap_images referenced in year_recap_entries.cover_url
+    const referencedYearRecapIds = new Set<string>();
+    const yearRecapRows = db
+      .prepare('SELECT cover_url FROM year_recap_entries WHERE cover_url IS NOT NULL')
+      .all() as Array<{ cover_url: string | null }>;
+    for (const row of yearRecapRows) {
+      collectRegexIds(row.cover_url, YEAR_RECAP_IMAGE_URL_ID_RE, referencedYearRecapIds);
+    }
+
+    const oldYearRecapRows = db
+      .prepare(
+        `SELECT id, size_bytes FROM year_recap_images WHERE created_at <= datetime('now', ?)`
+      )
+      .all(cutoffModifier) as Array<{ id: string; size_bytes: number }>;
+    const deleteYearRecapStmt = db.prepare('DELETE FROM year_recap_images WHERE id = ?');
+    for (const row of oldYearRecapRows) {
+      if (!referencedYearRecapIds.has(row.id.toLowerCase())) {
+        const info = deleteYearRecapStmt.run(row.id);
+        if (info.changes > 0) {
+          result.year_recap_deleted += 1;
           result.freed_bytes += Number(row.size_bytes) || 0;
         }
       }
@@ -546,7 +582,11 @@ export function scheduleStartupImageOptimization(
     if (!db.open) return;
     try {
       const cleanup = cleanupOrphanMediaBlobs(db);
-      const totalDeleted = cleanup.news_deleted + cleanup.den_deleted + cleanup.shop_deleted;
+      const totalDeleted =
+        cleanup.news_deleted +
+        cleanup.den_deleted +
+        cleanup.shop_deleted +
+        cleanup.year_recap_deleted;
       if (totalDeleted > 0) {
         const freedKb = (cleanup.freed_bytes / 1024).toFixed(1);
         console.log(

@@ -51,6 +51,7 @@ import {
   SnezhokDealerPortrait,
 } from './SnezhokDealerPortrait';
 import { CastleGameHostToggle } from './CastleGameHostToggle';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 
 interface CastleBlackjackOverlayProps {
   heroDisplayName: string;
@@ -251,6 +252,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
   onBackToHub,
   onExit,
 }) => {
+  const { notifyEldoriaClueAwarded } = useNyQuest();
   const isUgolyok = gameHost === 'ugolyok';
   const gameHostRef = useRef<CastleGameHost>(gameHost);
   gameHostRef.current = gameHost;
@@ -359,7 +361,7 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     });
   }, []);
 
-  // Play voiced blackjack quip for active host (Snezhok voiced; Ugolyok silent until voiced)
+  // Play voiced blackjack quip for active host (both Snezhok and Ugolyok are voiced)
   useEffect(() => {
     const audioUrl = getCastleBlackjackQuipAudioUrl(
       gameHost,
@@ -393,12 +395,6 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
     prevGameHostRef.current = gameHost;
     stopDialogueAudio();
     quipHistoryRef.current = createBlackjackQuipHistory();
-    setDealerQuipState((prev) => ({
-      mood: 'idle',
-      text: pickCastleBlackjackQuip(gameHost, 'idle', null, quipHistoryRef.current),
-      isWelcome: true,
-      seq: prev.seq + 1,
-    }));
     if (hasStartedBetMusicRef.current) {
       startBlackjackBetMusicSequence({
         host: gameHost,
@@ -408,6 +404,12 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
         },
       });
     }
+    setDealerQuipState((prev) => ({
+      mood: 'idle',
+      text: pickCastleBlackjackQuip(gameHost, 'idle', null, quipHistoryRef.current),
+      isWelcome: !hasStartedBetMusicRef.current,
+      seq: prev.seq + 1,
+    }));
   }, [gameHost]);
 
   const setNextQuip = useCallback((mood: BlackjackSnezhokMood, isWelcome = false) => {
@@ -627,6 +629,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
       if (res.hand.status === 'resolved') {
         // Immediate natural blackjack or dealer blackjack — delay gold sync until reveal completes
         runResolvedSequence(res.hand, res.state, true);
+        if (res.quest_clue_awarded) {
+          schedule(() => notifyEldoriaClueAwarded(res.quest_clue_awarded), 900);
+        }
       } else {
         onSyncIdleState(res.state);
         setNextQuip('deal');
@@ -683,6 +688,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
             setNextQuip('double');
           }
           runResolvedSequence(res.hand, res.state, false);
+          if (res.quest_clue_awarded) {
+            schedule(() => notifyEldoriaClueAwarded(res.quest_clue_awarded), 950);
+          }
         } else {
           onSyncIdleState(res.state);
           setNextQuip(action === 'double' ? 'double' : 'hit');
@@ -906,7 +914,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
               title={
                 isPlayerTurn
                   ? 'Сначала завершите текущую раздачу'
-                  : 'Выбрать другую игру со Снежком'
+                  : gameHost === 'ugolyok'
+                    ? 'Выбрать другую игру с Угольком'
+                    : 'Выбрать другую игру со Снежком'
               }
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/15 bg-[#121116]/85 hover:bg-[#1E1C24] hover:border-[#D4A853]/55 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -1244,7 +1254,9 @@ export const CastleBlackjackOverlay: React.FC<CastleBlackjackOverlayProps> = ({
                   {loadingInitial
                     ? 'Загрузка стола...'
                     : isRevealingDealer
-                      ? 'Снежок открывает карты...'
+                      ? gameHost === 'ugolyok'
+                        ? 'Уголёк открывает карты...'
+                        : 'Снежок открывает карты...'
                       : effectiveGold < minBet
                         ? `Нужно от ${minBet} з.`
                         : hand?.status === 'resolved'

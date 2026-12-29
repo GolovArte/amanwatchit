@@ -684,6 +684,7 @@ export function SubwayDinoGame({
   }>({ shield: 0, magnet: 0, multiplier: 0 });
   const [muted, setMuted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [lastResult, setLastResult] = useState<MiniGameRunResultDTO | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [localBest, setLocalBest] = useState(progress.best_score);
@@ -773,10 +774,11 @@ export function SubwayDinoGame({
         return;
       }
 
+      submittingRef.current = true;
       setIsSubmitting(true);
       setRunError(null);
       try {
-        const token = await resolveSessionToken(sessionPromise, onStartSession);
+        const token = await resolveSessionToken(sessionPromise);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -787,10 +789,11 @@ export function SubwayDinoGame({
       } catch (err) {
         setRunError(err instanceof Error ? err.message : 'Не удалось сохранить результат забега.');
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
     },
-    [onCancelSession, onStartSession, onSubmitRun]
+    [onCancelSession, onSubmitRun]
   );
 
   const handleFinishEarly = useCallback(() => {
@@ -1080,7 +1083,7 @@ export function SubwayDinoGame({
   );
 
   const startNewRun = useCallback(() => {
-    if (!configRef.current.enabled) return;
+    if (!configRef.current.enabled || submittingRef.current) return;
     const fresh = createInitialWorld();
     fresh.phase = 'PLAYING';
     fresh.runStartMs = performance.now();
@@ -1090,8 +1093,6 @@ export function SubwayDinoGame({
     spawnWave(fresh, fresh.nextSpawnZ);
     spawnWave(fresh, fresh.nextSpawnZ);
 
-    fresh.sessionPromise = captureSessionPromise(onStartSession());
-
     worldRef.current = fresh;
     lastFrameMsRef.current = performance.now();
     setLastResult(null);
@@ -1100,6 +1101,8 @@ export function SubwayDinoGame({
     setHudCoins(0);
     setHudPowerups({ shield: 0, magnet: 0, multiplier: 0 });
     setPhase('PLAYING');
+
+    fresh.sessionPromise = captureSessionPromise(onStartSession());
   }, [onStartSession, spawnCoinLine, spawnWave]);
 
   const shiftLane = useCallback((delta: -1 | 1) => {

@@ -167,6 +167,7 @@ interface InventoryJoinedRow extends ShopItemRow {
   inventory_id: number;
   quantity: number;
   locked_quantity: number;
+  trade_cooldown_quantity?: number;
   acquired_at: string;
   inventory_updated_at: string;
 }
@@ -312,6 +313,33 @@ function validateAndNormalizeEffectConfig(
   }
   if (targetRow.category !== 'pepega') {
     throw new AppError(400, 'Целевой предмет для этой механики должен относиться к категории «Пепега».');
+  }
+
+  if (typedEffect === 'passive_copy_item_income') {
+    const visited = new Set<string>();
+    if (selfItemId) {
+      visited.add(selfItemId);
+    }
+    const nextStmt = db.prepare(
+      'SELECT effect_type, effect_payload FROM shop_items WHERE id = ?'
+    );
+    let currentId: string | null = targetItemId;
+    while (currentId) {
+      if (visited.has(currentId)) {
+        throw new AppError(
+          400,
+          'Нельзя создавать циклические ссылки копирования пассивного дохода между пепегами.'
+        );
+      }
+      visited.add(currentId);
+      const nextRow = nextStmt.get(currentId) as
+        | { effect_type: string; effect_payload: string }
+        | undefined;
+      if (!nextRow || nextRow.effect_type !== 'passive_copy_item_income') {
+        break;
+      }
+      currentId = getEffectTargetItemId(parseEffectPayload(nextRow.effect_payload));
+    }
   }
 
   return {
@@ -744,6 +772,7 @@ export function listShopItemsForUser(db: AppDatabase, userId: number): ShopItemD
 }
 
 export function listUserInventory(db: AppDatabase, userId: number): UserInventoryItemDTO[] {
+  const dateKey = getTodayDateKey();
   const rows = db
     .prepare(
       `SELECT
@@ -756,15 +785,20 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
              AND it.offered_item_id = ui.item_id
              AND it.status = 'pending'
          ), 0) AS locked_quantity,
+         COALESCE(cd.locked_quantity, 0) AS trade_cooldown_quantity,
          ui.acquired_at,
          ui.updated_at AS inventory_updated_at,
          ${SHOP_ITEM_COLUMNS}
        FROM user_inventory ui
        JOIN shop_items si ON si.id = ui.item_id
+       LEFT JOIN inventory_trade_passive_cooldown cd
+         ON cd.user_id = ui.user_id
+        AND cd.item_id = ui.item_id
+        AND cd.date_key = ?
        WHERE ui.user_id = ? AND ui.quantity > 0
        ORDER BY ui.updated_at DESC, ui.id DESC`
     )
-    .all(userId) as InventoryJoinedRow[];
+    .all(dateKey, userId) as InventoryJoinedRow[];
 
   const itemNameById = loadShopItemNameMap(db);
   return rows.map((row) => ({
@@ -772,6 +806,7 @@ export function listUserInventory(db: AppDatabase, userId: number): UserInventor
     item_id: row.id,
     quantity: row.quantity,
     locked_quantity: row.locked_quantity ?? 0,
+    trade_cooldown_quantity: Math.min(row.quantity, row.trade_cooldown_quantity ?? 0),
     acquired_at: row.acquired_at,
     updated_at: row.inventory_updated_at,
     item: mapRowToDefinition(row, itemNameById),
@@ -1036,7 +1071,7 @@ export function purchaseShopItem(
         updatedDef,
         updatedInv.quantity,
         updatedAcquiredQty,
-        updatedUser.coins_balance
+        Math.max(0, updatedUser.coins_balance - lockedOutgoingCoins)
       ),
       inventory_item: inventoryItem,
       coins_balance: updatedUser.coins_balance,
@@ -1824,7 +1859,7 @@ export function createItemTrade(
     throw new AppError(400, 'Нельзя указывать е-баллы с обеих сторон обмена одновременно.');
   }
 
-  if (!offeredItemId && offeredCoins > 0 && !requestedItemId) {
+  if (offeredCoins > 0 && !requestedItemId) {
     throw new AppError(
       400,
       'Чтобы обменять е-баллы, выберите предмет участника, который хотите получить взамен.'
@@ -2007,6 +2042,13 @@ export function acceptItemTrade(db: AppDatabase, recipientId: number, tradeId: n
     }
     if (trade.status !== 'pending') {
       throw new AppError(400, 'Этот обмен уже завершён или отменён.');
+    }
+
+    const senderStatus = db
+      .prepare('SELECT id, is_active FROM users WHERE id = ?')
+      .get(trade.sender_id) as { id: number; is_active: number } | undefined;
+    if (!senderStatus || senderStatus.is_active !== 1) {
+      throw new AppError(400, 'Аккаунт отправителя деактивирован. Принять этот обмен нельзя.');
     }
 
     const offeredCoins = trade.offered_coins ?? 0;
@@ -3352,6 +3394,9 @@ export function updateCraftRecipeForAdmin(
     }
 
     if (nextIsActive === 1) {
+      if (updates.ingredients === undefined) {
+        normalizeAndValidateCraftIngredients(db, nextIngredients);
+      }
       const nextSig = buildCraftIngredientsSignature(nextIngredients);
       const others = db
         .prepare('SELECT id, ingredients_json FROM shop_craft_recipes WHERE is_active = 1 AND id != ?')

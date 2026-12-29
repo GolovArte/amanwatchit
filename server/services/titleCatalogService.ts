@@ -471,8 +471,8 @@ export async function resolveOrCreateTmdbTitle(
   cleanWhyWatch: string | null = null
 ): Promise<number> {
   const existingTitle = db
-    .prepare('SELECT id FROM titles WHERE tmdb_id = ?')
-    .get(tmdbId) as { id: number } | undefined;
+    .prepare('SELECT id FROM titles WHERE tmdb_id = ? AND media_type = ?')
+    .get(tmdbId, mediaType) as { id: number } | undefined;
 
   if (existingTitle) {
     return existingTitle.id;
@@ -481,8 +481,8 @@ export async function resolveOrCreateTmdbTitle(
   const details = await tmdbClient.fetchTitleDetails(tmdbId, mediaType);
   const insertTx = db.transaction(() => {
     const again = db
-      .prepare('SELECT id FROM titles WHERE tmdb_id = ?')
-      .get(details.tmdb_id) as { id: number } | undefined;
+      .prepare('SELECT id FROM titles WHERE tmdb_id = ? AND media_type = ?')
+      .get(details.tmdb_id, details.media_type) as { id: number } | undefined;
     if (again) return again.id;
 
     const info = db
@@ -682,13 +682,32 @@ export function resolveOrCreateManualTitle(
   const payloadStr =
     seasons && seasons.length > 0 ? JSON.stringify({ seasons }) : '{}';
 
+  const isCompatibleManualMediaType = (
+    existingMediaType: string | null | undefined,
+    targetMediaType: string
+  ): boolean => {
+    const existing = String(existingMediaType ?? '').trim().toLowerCase();
+    const target = targetMediaType.trim().toLowerCase();
+    if (!existing) return false;
+    if (target === 'movie') return existing === 'movie';
+    if (target === 'series' || target === 'tv') return existing === 'tv' || existing === 'series';
+    if (target === 'cartoon' || target === 'anime') {
+      return existing === 'cartoon' || existing === 'anime';
+    }
+    if (target === 'game') return existing === 'game';
+    if (target === 'manga') return existing === 'manga';
+    if (target === 'comic') return existing === 'comic';
+    return existing === target;
+  };
+
   const tx = db.transaction(() => {
     const allTitleRows = db
       .prepare(
-        'SELECT id, tmdb_id, igdb_id, mangadex_id, comicvine_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL OR igdb_id IS NOT NULL OR mangadex_id IS NOT NULL OR comicvine_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
+        'SELECT id, media_type, tmdb_id, igdb_id, mangadex_id, comicvine_id, name, original_name, raw_payload FROM titles ORDER BY CASE WHEN tmdb_id IS NOT NULL OR igdb_id IS NOT NULL OR mangadex_id IS NOT NULL OR comicvine_id IS NOT NULL THEN 0 ELSE 1 END, id ASC'
       )
       .all() as Array<{
       id: number;
+      media_type: string;
       tmdb_id: number | null;
       igdb_id: number | null;
       mangadex_id: string | null;
@@ -699,8 +718,9 @@ export function resolveOrCreateManualTitle(
     }>;
     const existingByName = allTitleRows.find(
       (r) =>
-        r.name.trim().toLowerCase() === normalizedName ||
-        (r.original_name !== null && r.original_name.trim().toLowerCase() === normalizedName)
+        isCompatibleManualMediaType(r.media_type, cleanMediaType) &&
+        (r.name.trim().toLowerCase() === normalizedName ||
+          (r.original_name !== null && r.original_name.trim().toLowerCase() === normalizedName))
     );
 
     if (existingByName) {
@@ -877,7 +897,7 @@ export async function createTitleRequest(
     db,
     tmdbClient,
     payload,
-    cleanWhyWatch,
+    null,
     igdbClient,
     mangadexClient,
     comicvineClient
@@ -898,13 +918,6 @@ export async function createTitleRequest(
       throw new AppError(409, 'Заявка на этот тайтл уже ожидает рассмотрения.');
     }
 
-    // Update why_watch (and manual media_type if provided) when proposing an existing/re-proposed title
-    if (cleanWhyWatch !== null) {
-      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
-        cleanWhyWatch,
-        titleId
-      );
-    }
     if (
       !payload.title_id &&
       !payload.tmdb_id &&
@@ -921,10 +934,10 @@ export async function createTitleRequest(
 
     const info = db
       .prepare(
-        `INSERT INTO title_requests (title_id, proposed_by_user_id, status)
-         VALUES (?, ?, 'pending')`
+        `INSERT INTO title_requests (title_id, proposed_by_user_id, status, proposed_why_watch)
+         VALUES (?, ?, 'pending', ?)`
       )
-      .run(titleId, userId);
+      .run(titleId, userId, cleanWhyWatch);
 
     return Number(info.lastInsertRowid);
   });
@@ -1018,10 +1031,9 @@ export async function addTitleDirectlyToCatalog(
     }
 
     if (cleanWhyWatch !== null) {
-      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
-        cleanWhyWatch,
-        titleId
-      );
+      db.prepare(
+        "UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ? AND (why_watch IS NULL OR TRIM(why_watch) = '')"
+      ).run(cleanWhyWatch, titleId);
     }
     if (
       !payload.title_id &&
@@ -1095,7 +1107,7 @@ function getRequestById(db: AppDatabase, requestId: number): TitleRequestDTO {
   const row = db
     .prepare(
       `SELECT
-         r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+         r.id, r.title_id, r.proposed_by_user_id, r.status, r.proposed_why_watch, r.created_at,
          u.username AS proposed_by_username
        FROM title_requests r
        JOIN users u ON u.id = r.proposed_by_user_id
@@ -1107,6 +1119,7 @@ function getRequestById(db: AppDatabase, requestId: number): TitleRequestDTO {
         title_id: number;
         proposed_by_user_id: number;
         status: RequestStatus;
+        proposed_why_watch: string | null;
         created_at: string;
         proposed_by_username: string;
       }
@@ -1116,9 +1129,20 @@ function getRequestById(db: AppDatabase, requestId: number): TitleRequestDTO {
     throw new AppError(404, 'Заявка не найдена.');
   }
 
+  const baseTitle = getTitleById(db, row.title_id);
+  const effectiveTitle =
+    row.status === 'pending' && row.proposed_why_watch
+      ? { ...baseTitle, why_watch: row.proposed_why_watch }
+      : baseTitle;
+
   return {
-    ...row,
-    title: getTitleById(db, row.title_id),
+    id: row.id,
+    title_id: row.title_id,
+    proposed_by_user_id: row.proposed_by_user_id,
+    status: row.status,
+    created_at: row.created_at,
+    proposed_by_username: row.proposed_by_username,
+    title: effectiveTitle,
   };
 }
 
@@ -1131,7 +1155,7 @@ export function listTitleRequests(db: AppDatabase, status?: string): TitleReques
       ? db
           .prepare(
             `SELECT
-               r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+               r.id, r.title_id, r.proposed_by_user_id, r.status, r.proposed_why_watch, r.created_at,
                u.username AS proposed_by_username
              FROM title_requests r
              JOIN users u ON u.id = r.proposed_by_user_id
@@ -1142,7 +1166,7 @@ export function listTitleRequests(db: AppDatabase, status?: string): TitleReques
       : db
           .prepare(
             `SELECT
-               r.id, r.title_id, r.proposed_by_user_id, r.status, r.created_at,
+               r.id, r.title_id, r.proposed_by_user_id, r.status, r.proposed_why_watch, r.created_at,
                u.username AS proposed_by_username
              FROM title_requests r
              JOIN users u ON u.id = r.proposed_by_user_id
@@ -1156,6 +1180,7 @@ export function listTitleRequests(db: AppDatabase, status?: string): TitleReques
     title_id: number;
     proposed_by_user_id: number;
     status: RequestStatus;
+    proposed_why_watch: string | null;
     created_at: string;
     proposed_by_username: string;
   }>;
@@ -1169,10 +1194,22 @@ export function listTitleRequests(db: AppDatabase, status?: string): TitleReques
     rows.map((r) => r.title_id)
   );
 
-  return rows.map((row) => ({
-    ...row,
-    title: titlesById.get(row.title_id) ?? getTitleById(db, row.title_id),
-  }));
+  return rows.map((row) => {
+    const baseTitle = titlesById.get(row.title_id) ?? getTitleById(db, row.title_id);
+    const effectiveTitle =
+      row.status === 'pending' && row.proposed_why_watch
+        ? { ...baseTitle, why_watch: row.proposed_why_watch }
+        : baseTitle;
+    return {
+      id: row.id,
+      title_id: row.title_id,
+      proposed_by_user_id: row.proposed_by_user_id,
+      status: row.status,
+      created_at: row.created_at,
+      proposed_by_username: row.proposed_by_username,
+      title: effectiveTitle,
+    };
+  });
 }
 
 /**
@@ -1187,9 +1224,17 @@ export function approveTitleRequest(
 
   const tx = db.transaction(() => {
     const req = db
-      .prepare('SELECT id, title_id, proposed_by_user_id, status FROM title_requests WHERE id = ?')
+      .prepare(
+        'SELECT id, title_id, proposed_by_user_id, status, proposed_why_watch FROM title_requests WHERE id = ?'
+      )
       .get(requestId) as
-      | { id: number; title_id: number; proposed_by_user_id: number; status: RequestStatus }
+      | {
+          id: number;
+          title_id: number;
+          proposed_by_user_id: number;
+          status: RequestStatus;
+          proposed_why_watch: string | null;
+        }
       | undefined;
 
     if (!req) {
@@ -1207,6 +1252,12 @@ export function approveTitleRequest(
     }
 
     db.prepare("UPDATE title_requests SET status = 'approved' WHERE id = ?").run(requestId);
+    if (req.proposed_why_watch && req.proposed_why_watch.trim().length > 0) {
+      db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
+        req.proposed_why_watch.trim().slice(0, 1000),
+        req.title_id
+      );
+    }
 
     // Reuse an archived lot ONLY if it never won and has 0 coins.
     // Previously won rounds remain archived & immutable; returning winners start a fresh 0-coin lot.
@@ -1533,6 +1584,24 @@ export function updateCatalogItem(
     const nextCategory =
       updates.category !== undefined ? assertValidCategory(updates.category) : existing.category;
 
+    if (nextCategory !== existing.category) {
+      const activeAuction = db
+        .prepare(
+          `SELECT a.name
+           FROM auction_lots al
+           JOIN auctions a ON a.id = al.auction_id
+           WHERE al.catalog_item_id = ? AND al.is_active = 1 AND a.status = 'active'
+           LIMIT 1`
+        )
+        .get(itemId) as { name: string } | undefined;
+      if (activeAuction) {
+        throw new AppError(
+          409,
+          `Нельзя менять категорию лота, пока он участвует в запущенном аукционе «${activeAuction.name}».`
+        );
+      }
+    }
+
     let nextStatus = existing.status;
     if (updates.status !== undefined) {
       if (updates.status !== 'active' && updates.status !== 'archived') {
@@ -1580,6 +1649,13 @@ export function updateCatalogItem(
         nextStatus,
         itemId
       );
+    }
+    if (nextStatus === 'archived') {
+      db.prepare(
+        `DELETE FROM auction_lots
+         WHERE catalog_item_id = ?
+           AND auction_id IN (SELECT id FROM auctions WHERE status = 'draft')`
+      ).run(itemId);
     }
     if (cleanWhyWatch !== undefined) {
       db.prepare("UPDATE titles SET why_watch = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -1712,8 +1788,11 @@ export function placeCatalogBet(
       const ticket = rollRandomInt(0, LUCKY_TOTAL_WEIGHT);
       multiplier = pickWeightedLuckyMultiplier(ticket);
     }
-    // Always round to a whole integer so lot weights never have a fractional part
-    const effectiveAmount = Math.max(0, Math.round(stakedAmount * multiplier));
+    // Always produce a whole integer; floor sub-1 multipliers so ×0.5/×0.75 genuinely reduce 1–2 coin bets
+    const effectiveAmount = Math.max(
+      0,
+      multiplier < 1 ? Math.floor(stakedAmount * multiplier) : Math.round(stakedAmount * multiplier)
+    );
 
     const debitRes = db
       .prepare('UPDATE users SET coins_balance = coins_balance - ? WHERE id = ? AND coins_balance >= ?')
@@ -2001,4 +2080,15 @@ export function getLuckyBetStats(db: AppDatabase): LuckyBetStatsDTO {
     total_effective: Number(totalsRow.total_effective ?? 0),
     multipliers,
   };
+}
+
+export function getUserTotalCatalogStaked(db: AppDatabase, userId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(COALESCE(staked_amount, amount)), 0) AS total_staked
+       FROM lot_bets
+       WHERE user_id = ?`
+    )
+    .get(userId) as { total_staked: number } | undefined;
+  return Number(row?.total_staked ?? 0);
 }

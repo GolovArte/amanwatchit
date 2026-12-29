@@ -1728,41 +1728,55 @@ export function WatchedPage() {
     sort_order: WatchedCollectionSortOrder;
     entry_ids: number[];
   }) => {
-    if (payload.id) {
-      await updateCollectionMutation.mutateAsync({
-        collectionId: payload.id,
-        payload: {
+    try {
+      if (payload.id) {
+        await updateCollectionMutation.mutateAsync({
+          collectionId: payload.id,
+          payload: {
+            name: payload.name,
+            rating: payload.rating,
+            notes: payload.notes,
+            sort_order: payload.sort_order,
+            entry_ids: payload.entry_ids,
+          },
+        });
+      } else {
+        await createCollectionMutation.mutateAsync({
           name: payload.name,
+          media_domain: mediaDomain,
           rating: payload.rating,
           notes: payload.notes,
           sort_order: payload.sort_order,
           entry_ids: payload.entry_ids,
-        },
-      });
-    } else {
-      await createCollectionMutation.mutateAsync({
-        name: payload.name,
-        media_domain: mediaDomain,
-        rating: payload.rating,
-        notes: payload.notes,
-        sort_order: payload.sort_order,
-        entry_ids: payload.entry_ids,
-      });
+        });
+      }
+    } catch {
+      // Error toast is handled by mutation onError
     }
   };
 
   const handleQuickSaveCollectionReview = useCallback(
     async (collectionId: number, payload: { rating: number | null; notes: string | null }) => {
-      await updateCollectionMutation.mutateAsync({
-        collectionId,
-        payload,
-      });
+      try {
+        await updateCollectionMutation.mutateAsync({
+          collectionId,
+          payload,
+        });
+        return true;
+      } catch {
+        // Error toast is handled by mutation onError
+        return false;
+      }
     },
     [updateCollectionMutation]
   );
 
   const handleDeleteCollection = async (collectionId: number) => {
-    await deleteCollectionMutation.mutateAsync(collectionId);
+    try {
+      await deleteCollectionMutation.mutateAsync(collectionId);
+    } catch {
+      // Error toast is handled by mutation onError
+    }
   };
 
   const promoteLotMutation = useMutation({
@@ -5030,6 +5044,8 @@ export function WatchedPage() {
           {...detailBackdropClose}
         >
           <div
+            data-quest-clue-surface={`modal:watched-detail:${selectedEntry.id}`}
+            data-quest-clue-label="Карточка просмотренного тайтла"
             className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >

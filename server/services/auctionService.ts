@@ -847,9 +847,9 @@ export function addAuctionLot(
     }
 
     const item = db
-      .prepare('SELECT id, status, coins_total, category FROM catalog_items WHERE id = ?')
+      .prepare('SELECT id, title_id, status, coins_total, category FROM catalog_items WHERE id = ?')
       .get(catalogItemId) as
-      | { id: number; status: string; coins_total: number; category: TitleCategory }
+      | { id: number; title_id: number; status: string; coins_total: number; category: TitleCategory }
       | undefined;
 
     if (!item) {
@@ -874,6 +874,23 @@ export function addAuctionLot(
             ? 'Участие манги и комиксов отключено в этом аукционе. Включите чекбокс «Манга и комиксы», чтобы добавить этот лот.'
             : 'Участие видео отключено в этом аукционе. Включите чекбокс «Видео», чтобы добавить этот лот.';
       throw new AppError(400, errorMessage);
+    }
+
+    const duplicateTitleLot = db
+      .prepare(
+        `SELECT al.id
+         FROM auction_lots al
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         WHERE al.auction_id = ?
+           AND al.is_active = 1
+           AND al.catalog_item_id != ?
+           AND ci.title_id = ?
+         LIMIT 1`
+      )
+      .get(auctionId, catalogItemId, item.title_id) as { id: number } | undefined;
+
+    if (duplicateTitleLot) {
+      throw new AppError(409, 'Этот тайтл уже добавлен в данный аукцион.');
     }
 
     const existing = db
@@ -913,9 +930,15 @@ export function addAllMandatoryLots(db: AppDatabase, auctionId: number): Auction
 
     const explicitCategories = parseCategories(auction.categories);
     const includedRows = db
-      .prepare('SELECT catalog_item_id FROM auction_lots WHERE auction_id = ? AND is_active = 1')
-      .all(auctionId) as Array<{ catalog_item_id: number }>;
+      .prepare(
+        `SELECT al.catalog_item_id, ci.title_id
+         FROM auction_lots al
+         JOIN catalog_items ci ON ci.id = al.catalog_item_id
+         WHERE al.auction_id = ? AND al.is_active = 1`
+      )
+      .all(auctionId) as Array<{ catalog_item_id: number; title_id: number }>;
     const includedSet = new Set(includedRows.map((r) => r.catalog_item_id));
+    const includedTitleIds = new Set(includedRows.map((r) => r.title_id));
     const mandatoryInfo = getMandatoryMinimumAnalysis(db, explicitCategories, includedSet);
     const missing = mandatoryInfo.missingMandatoryIds;
 
@@ -924,7 +947,7 @@ export function addAllMandatoryLots(db: AppDatabase, auctionId: number): Auction
     }
 
     const selectItemStmt = db.prepare(
-      'SELECT id, status, coins_total, category FROM catalog_items WHERE id = ?'
+      'SELECT id, title_id, status, coins_total, category FROM catalog_items WHERE id = ?'
     );
     const selectExistingLotStmt = db.prepare(
       'SELECT id FROM auction_lots WHERE auction_id = ? AND catalog_item_id = ?'
@@ -941,9 +964,10 @@ export function addAllMandatoryLots(db: AppDatabase, auctionId: number): Auction
 
     for (const itemId of missing) {
       const item = selectItemStmt.get(itemId) as
-        | { id: number; status: string; coins_total: number; category: TitleCategory }
+        | { id: number; title_id: number; status: string; coins_total: number; category: TitleCategory }
         | undefined;
       if (!item || item.status !== 'active') continue;
+      if (includedTitleIds.has(item.title_id)) continue;
       if (hasCatalogItemWonAuction(db, itemId)) continue;
       if (!isCategoryAllowedInAuction(item.category, explicitCategories)) continue;
 
@@ -953,6 +977,7 @@ export function addAllMandatoryLots(db: AppDatabase, auctionId: number): Auction
       } else {
         insertLotStmt.run(auctionId, itemId, item.coins_total);
       }
+      includedTitleIds.add(item.title_id);
     }
   });
 
@@ -1147,7 +1172,7 @@ function startAuctionInTx(db: AppDatabase, auctionId: number): void {
 
   const lots = db
     .prepare(
-      `SELECT al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight, ci.category
+      `SELECT al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight, ci.category, ci.status, ci.title_id
        FROM auction_lots al
        JOIN catalog_items ci ON ci.id = al.catalog_item_id
        WHERE al.auction_id = ? AND al.is_active = 1`
@@ -1158,6 +1183,8 @@ function startAuctionInTx(db: AppDatabase, auctionId: number): void {
     coins_total: number;
     admin_bonus_weight: number;
     category: TitleCategory;
+    status: string;
+    title_id: number;
   }>;
 
   if (lots.length === 0) {
@@ -1189,7 +1216,18 @@ function startAuctionInTx(db: AppDatabase, auctionId: number): void {
   }
 
   const explicitCategories = parseCategories(auction.categories);
+  const seenTitleIds = new Set<number>();
   for (const lot of lots) {
+    if (lot.status !== 'active') {
+      throw new AppError(
+        400,
+        'В списке лотов есть архивная позиция каталога. Уберите её перед запуском.'
+      );
+    }
+    if (seenTitleIds.has(lot.title_id)) {
+      throw new AppError(409, 'В аукционе не может быть двух лотов с одним и тем же тайтлом.');
+    }
+    seenTitleIds.add(lot.title_id);
     if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
       throw new AppError(
         400,
@@ -1284,7 +1322,7 @@ function spinAuctionInTx(
         `SELECT
            al.id, al.catalog_item_id, al.coins_total, al.admin_bonus_weight,
            al.elimination_order,
-           ci.title_id, ci.category,
+           ci.title_id, ci.category, ci.status,
            t.name AS title_name, t.poster_url
          FROM auction_lots al
          JOIN catalog_items ci ON ci.id = al.catalog_item_id
@@ -1300,16 +1338,23 @@ function spinAuctionInTx(
       elimination_order: number | null;
       title_id: number;
       category: TitleCategory;
+      status: string;
       title_name: string;
       poster_url: string | null;
     }>;
 
-    // Check category rules for already-fixed auction lots before spin.
+    // Check category & active status rules for already-fixed auction lots before spin.
     // Mandatory invested-lots inclusion is enforced at startAuction so external catalog bets
     // placed while the auction is active cannot deadlock an already-running wheel.
     const explicitCategories = parseCategories(auction.categories);
 
     for (const lot of allLotRows) {
+      if (lot.status !== 'active') {
+        throw new AppError(
+          400,
+          'Невозможно запустить колесо: среди лотов есть архивная позиция каталога.'
+        );
+      }
       if (hasCatalogItemWonAuction(db, lot.catalog_item_id)) {
         throw new AppError(
           400,

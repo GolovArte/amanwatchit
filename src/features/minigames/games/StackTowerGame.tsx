@@ -389,6 +389,7 @@ export function StackTowerGame({
   const [perfectCombo, setPerfectCombo] = useState(0);
   const [muted, setMuted] = useState(false);
   const [submittingRun, setSubmittingRun] = useState(false);
+  const submittingRef = useRef(false);
   const [lastResult, setLastResult] = useState<MiniGameRunResultDTO | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -450,10 +451,11 @@ export function StackTowerGame({
         maxCombo: number;
       }
     ) => {
+      submittingRef.current = true;
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = await resolveSessionToken(sessionPromise, onStartSession);
+        const token = await resolveSessionToken(sessionPromise);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -474,14 +476,15 @@ export function StackTowerGame({
             : 'Не удалось сохранить результат. Попробуйте сыграть ещё раз.'
         );
       } finally {
+        submittingRef.current = false;
         setSubmittingRun(false);
       }
     },
-    [onStartSession, onSubmitRun]
+    [onSubmitRun]
   );
 
   const startNewRun = useCallback(() => {
-    if (!configRef.current.enabled) return;
+    if (!configRef.current.enabled || submittingRef.current) return;
     const sim = simRef.current;
     const base = createInitialBaseSlab();
     sim.phase = 'PLAYING';
@@ -503,13 +506,13 @@ export function StackTowerGame({
     sim.gameOverAtMs = 0;
     sim.runSubmitted = false;
 
-    sim.sessionPromise = captureSessionPromise(onStartSession());
-
     setLastResult(null);
     setSubmitError(null);
     setLiveScore(0);
     setPerfectCombo(0);
     setPhase('PLAYING');
+
+    sim.sessionPromise = captureSessionPromise(onStartSession());
   }, [onStartSession]);
 
   const dropActiveSlab = useCallback(() => {
@@ -1092,8 +1095,9 @@ export function StackTowerGame({
 
             <button
               type="button"
+              disabled={submittingRun}
               onClick={startNewRun}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" />
               <span>Играть снова</span>
@@ -1109,7 +1113,7 @@ export function StackTowerGame({
         {/* Dedicated large mobile-friendly touch button (>= 48px) */}
         <button
           type="button"
-          disabled={!config.enabled}
+          disabled={!config.enabled || submittingRun}
           onPointerDown={(e) => {
             e.preventDefault();
             dropActiveSlab();

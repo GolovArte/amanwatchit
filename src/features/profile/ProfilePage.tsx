@@ -1,11 +1,14 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Dices, Snowflake } from 'lucide-react';
+import { Award, Dices, Snowflake } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
-import { TRANSACTION_REASON_LABELS, USER_ROLE_LABELS } from '../../types';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
+import { NY_QUEST_BADGE_META, TRANSACTION_REASON_LABELS, USER_ROLE_LABELS } from '../../types';
+import { formatUtcDate, formatUtcDateTime } from '../../utils/dateFormat';
 
 const PROFILE_PAGE_BG_URL = '/assets/aistudio/images__6__1d249de6.jpg';
 
@@ -18,6 +21,14 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
     isPersonalUpdating,
     setPersonalNewYearThemeEnabled,
   } = useSiteTheme();
+  const {
+    hasBadge: hasNyQuestBadge,
+    questState: nyQuestState,
+    questActiveForUser,
+    collectedCount,
+    requiredClues,
+    canAccessRescuePage,
+  } = useNyQuest();
   const [tab, setTab] = useState<'transactions' | 'bets'>('transactions');
 
   const handleTogglePersonalNewYearTheme = async () => {
@@ -47,13 +58,14 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
 
   const betsQuery = useQuery({
     queryKey: ['my-bets'],
-    queryFn: api.getMyBets,
+    queryFn: api.getMyBetsWithSummary,
   });
 
   const transactions = txQuery.data ?? [];
-  const bets = betsQuery.data ?? [];
+  const bets = betsQuery.data?.bets ?? [];
 
-  const totalSpent = bets.reduce((sum, b) => sum + b.amount, 0);
+  const totalSpent = betsQuery.data?.total_staked ?? 0;
+  const dailyCoinsAmount = user?.daily_coins_amount ?? setupStatus?.daily_coins_amount ?? 10;
 
   const content = (
     <>
@@ -81,7 +93,7 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
             </span>{' '}
             · В клубе с{' '}
             <span className="font-mono tabular-nums">
-              {user ? new Date(`${user.created_at}Z`).toLocaleDateString('ru-RU') : '—'}
+              {user ? formatUtcDate(user.created_at) : '—'}
             </span>
           </p>
           {embedded ? (
@@ -105,14 +117,14 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
           <div>
             <p className="text-xs text-[#9A968E]">Вложено в каталог</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F3EE]">
-              {totalSpent.toLocaleString('ru-RU')}
+              {betsQuery.isError ? '—' : totalSpent.toLocaleString('ru-RU')}
             </p>
           </div>
           <div>
             <p className="text-xs text-[#9A968E]">Бонус сегодня</p>
             <p className="mt-1 text-sm font-semibold text-[#22C55E]">
               {user?.daily_bonus_claimed_today
-                ? `Начислен (+${setupStatus?.daily_coins_amount ?? 10})`
+                ? `Начислен (+${dailyCoinsAmount})`
                 : 'Ожидает начисления'}
             </p>
           </div>
@@ -186,6 +198,67 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
         </div>
       </section>
 
+      {/* Commemorative New Year Quest Badge / Active Quest Progress */}
+      {hasNyQuestBadge ? (
+        <section className="rounded-xl border border-[#D4A853]/35 bg-[#141419]/92 p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <img
+              src={NY_QUEST_BADGE_META.imageUrl}
+              alt={NY_QUEST_BADGE_META.title}
+              className="w-14 h-14 rounded-xl border border-[#D4A853]/50 object-cover shrink-0 shadow-[0_6px_18px_rgba(212,168,83,0.22)]"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#D4A853]">
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span>Новогодний значок</span>
+              </div>
+              <h3 className="text-sm sm:text-base font-semibold text-[#F5F3EE] mt-0.5">
+                {NY_QUEST_BADGE_META.title}
+              </h3>
+              <p className="text-xs text-[#9A968E] mt-0.5 leading-relaxed">
+                {NY_QUEST_BADGE_META.description}
+                {nyQuestState?.badge_awarded_at && (
+                  <>
+                    {' '}
+                    · Получен {formatUtcDate(nyQuestState.badge_awarded_at)}
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/quest/snezhok"
+            className="shrink-0 px-3.5 py-2 rounded-lg border border-white/12 bg-white/[0.03] hover:border-[#D4A853]/50 text-xs font-medium text-[#F5F3EE] transition-colors"
+          >
+            Открыть досье
+          </Link>
+        </section>
+      ) : questActiveForUser ? (
+        <section className="rounded-xl border border-[#7DD3FC]/30 bg-[#101521]/90 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg border border-[#7DD3FC]/40 bg-[#7DD3FC]/12 flex items-center justify-center text-[#7DD3FC] shrink-0">
+              <Snowflake className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[#F5F3EE]">
+                Новогодний квест: Пропажа Снежка
+              </h3>
+              <p className="text-xs text-[#A8A49C] mt-0.5">
+                Собрано улик: <span className="font-mono tabular-nums text-[#7DD3FC]">{collectedCount} / {requiredClues}</span> · Ищи зацепки на сайте, в открытых окнах и играх Уголька в Элдории.
+              </p>
+            </div>
+          </div>
+          {canAccessRescuePage && (
+            <Link
+              to="/quest/snezhok"
+              className="px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2B968] text-[#0B0B0E] text-xs font-semibold transition-colors"
+            >
+              Спасти Снежка
+            </Link>
+          )}
+        </section>
+      ) : null}
+
       {/* Tabs */}
       <div className="inline-flex items-center p-1 rounded-lg bg-[#141419] border border-white/[0.08]">
         <button
@@ -216,6 +289,21 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
         <section className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]/90 backdrop-blur-[2px]">
           {txQuery.isLoading ? (
             <div className="p-8 text-sm text-[#9A968E]">Загрузка истории операций...</div>
+          ) : txQuery.isError ? (
+            <div className="p-8 text-center space-y-3">
+              <p className="text-sm text-red-300">
+                {txQuery.error instanceof ApiError
+                  ? txQuery.error.detail
+                  : 'Не удалось загрузить историю операций.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void txQuery.refetch()}
+                className="px-3.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:border-[#D4A853]/50 text-xs font-medium text-[#F5F3EE] transition-colors cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
           ) : transactions.length === 0 ? (
             <div className="p-8 text-sm text-[#9A968E] text-center">Операций пока нет.</div>
           ) : (
@@ -257,7 +345,7 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
                       {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                      {new Date(`${tx.created_at}Z`).toLocaleString('ru-RU')}
+                      {formatUtcDateTime(tx.created_at)}
                     </td>
                   </tr>
                 ))}
@@ -269,6 +357,21 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
         <section className="overflow-x-auto rounded-xl border border-white/[0.08] bg-[#141419]/90 backdrop-blur-[2px]">
           {betsQuery.isLoading ? (
             <div className="p-8 text-sm text-[#9A968E]">Загрузка ставок...</div>
+          ) : betsQuery.isError ? (
+            <div className="p-8 text-center space-y-3">
+              <p className="text-sm text-red-300">
+                {betsQuery.error instanceof ApiError
+                  ? betsQuery.error.detail
+                  : 'Не удалось загрузить историю ставок.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void betsQuery.refetch()}
+                className="px-3.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:border-[#D4A853]/50 text-xs font-medium text-[#F5F3EE] transition-colors cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
           ) : bets.length === 0 ? (
             <div className="p-8 text-sm text-[#9A968E] text-center">
               Вы ещё не делали ставок в каталоге.
@@ -329,7 +432,7 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-[#9A968E] whitespace-nowrap">
-                        {new Date(`${b.created_at}Z`).toLocaleString('ru-RU')}
+                        {formatUtcDateTime(b.created_at)}
                       </td>
                     </tr>
                   );

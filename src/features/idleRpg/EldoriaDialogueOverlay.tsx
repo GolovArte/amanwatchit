@@ -128,6 +128,7 @@ export interface EldoriaDialogueOverlayProps {
   snezhokRoomGreetingAudioUrl?: string | null;
   onCycleSnezhokComment?: () => void;
   ugolyokRoomGreeting?: string | null;
+  ugolyokRoomGreetingAudioUrl?: string | null;
   onCycleUgolyokComment?: () => void;
   onOpenCastleBlackjack?: (preferredHost?: CastleGameHost) => void;
   onOpenCastleConstruction?: () => void;
@@ -548,6 +549,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
   snezhokRoomGreetingAudioUrl,
   onCycleSnezhokComment,
   ugolyokRoomGreeting,
+  ugolyokRoomGreetingAudioUrl,
   onCycleUgolyokComment,
   onOpenCastleBlackjack,
   onOpenCastleConstruction,
@@ -1154,7 +1156,7 @@ export const EldoriaDialogueOverlay: React.FC<EldoriaDialogueOverlayProps> = ({
       : isSnezhok
         ? snezhokRoomGreetingAudioUrl?.trim() || stageDialogueNpc.greetingAudioUrl?.trim() || null
         : isUgolyok
-          ? null
+          ? ugolyokRoomGreetingAudioUrl?.trim() || stageDialogueNpc.greetingAudioUrl?.trim() || null
           : stageDialogueNpc.greetingAudioUrl?.trim() || null;
     const isGreetingPlaying = Boolean(greetingAudioUrl && activeAudioUrl === greetingAudioUrl);
 

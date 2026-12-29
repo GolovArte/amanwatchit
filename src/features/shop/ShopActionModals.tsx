@@ -436,23 +436,31 @@ export function CreateTradeModal({
     setRequestedQty((q) => Math.min(Math.max(1, q), maxRequestedQty));
   }, [maxRequestedQty]);
 
-  const parsedOfferedCoins = includeOfferedCoins ? parseInt(offeredCoinsInput, 10) : 0;
-  const effectiveOfferedCoins =
-    includeOfferedCoins && Number.isInteger(parsedOfferedCoins) && parsedOfferedCoins > 0
-      ? parsedOfferedCoins
-      : 0;
+  const parseStrictPositiveInt = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const num = Number(trimmed);
+    return Number.isSafeInteger(num) && num > 0 ? num : null;
+  };
 
-  const parsedRequestedCoins = includeRequestedCoins ? parseInt(requestedCoinsInput, 10) : 0;
+  const parsedOfferedCoins = includeOfferedCoins ? parseStrictPositiveInt(offeredCoinsInput) : null;
+  const effectiveOfferedCoins = includeOfferedCoins && parsedOfferedCoins !== null ? parsedOfferedCoins : 0;
+
+  const parsedRequestedCoins = includeRequestedCoins
+    ? parseStrictPositiveInt(requestedCoinsInput)
+    : null;
   const effectiveRequestedCoins =
-    includeRequestedCoins && Number.isInteger(parsedRequestedCoins) && parsedRequestedCoins > 0
-      ? parsedRequestedCoins
-      : 0;
+    includeRequestedCoins && parsedRequestedCoins !== null ? parsedRequestedCoins : 0;
 
   const offeredCoinsTooHigh = includeOfferedCoins && effectiveOfferedCoins > availableCoins;
   const offeredCoinsInvalid =
-    includeOfferedCoins && (effectiveOfferedCoins <= 0 || effectiveOfferedCoins > 1_000_000);
+    includeOfferedCoins &&
+    (parsedOfferedCoins === null || effectiveOfferedCoins <= 0 || effectiveOfferedCoins > 1_000_000);
   const requestedCoinsInvalid =
-    includeRequestedCoins && (effectiveRequestedCoins <= 0 || effectiveRequestedCoins > 1_000_000);
+    includeRequestedCoins &&
+    (parsedRequestedCoins === null ||
+      effectiveRequestedCoins <= 0 ||
+      effectiveRequestedCoins > 1_000_000);
 
   const missingRequestedItem = includeRequestedItem && !selectedRequested;
   const isIdenticalNoOp =

@@ -361,6 +361,8 @@ export function AddToWatchedModal({
       {...backdropClose}
     >
       <div
+        data-quest-clue-surface="modal:add-to-watched"
+        data-quest-clue-label="Форма добавления в «Просмотрено»"
         className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl border border-white/12 bg-[#141419] overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >

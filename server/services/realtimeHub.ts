@@ -2,8 +2,15 @@ import type { Request, Response } from 'express';
 import { getCurrentAppVersion, type AppVersionInfo } from './versionService.ts';
 
 export interface NotificationPushPayload {
-  scope: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'year_recap' | 'all';
-  action: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
+  scope:
+    | 'shop'
+    | 'trades'
+    | 'news_comments'
+    | 'inventory_grants'
+    | 'year_recap'
+    | 'ny_quest'
+    | 'all';
+  action: 'published' | 'cleared' | 'created' | 'updated' | 'seen' | 'deleted';
   announcement_id?: number;
   trade_id?: number;
   post_id?: number;
@@ -30,6 +37,7 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const VERSION_WATCH_INTERVAL_MS = 5_000;
 const MAX_CONNECTED_CLIENTS = 2000;
 const MAX_CONNECTIONS_PER_IP = 20;
+export const MAX_SSE_WRITABLE_BYTES = 64 * 1024;
 
 /**
  * Lightweight Server-Sent Events (SSE) hub broadcasting deploy version changes
@@ -191,8 +199,22 @@ export class RealtimeHub {
     };
     this.clients.set(id, client);
 
+    res.on?.('error', () => {
+      this.disconnectClient(id);
+    });
+
+    req.on('close', () => {
+      this.clients.delete(id);
+      if (this.clients.size === 0) {
+        this.stopTimers();
+      }
+    });
+
     // Suggest quick auto-reconnect after deploy restarts
     this.safeWrite(client, 'retry: 2500\n\n');
+    if (!this.clients.has(id)) {
+      return;
+    }
 
     const currentVersion = this.getVersion();
     if (this.lastKnownVersion !== null && this.lastKnownVersion !== currentVersion.version) {
@@ -202,14 +224,9 @@ export class RealtimeHub {
       this.sendEventToClient(client, 'version', currentVersion);
     }
 
-    this.ensureTimersRunning();
-
-    req.on('close', () => {
-      this.clients.delete(id);
-      if (this.clients.size === 0) {
-        this.stopTimers();
-      }
-    });
+    if (this.clients.size > 0) {
+      this.ensureTimersRunning();
+    }
   }
 
   public disconnectSession(tokenHash: string): number {
@@ -297,10 +314,20 @@ export class RealtimeHub {
     const client = this.clients.get(id);
     if (!client) return;
     this.clients.delete(id);
+    const overBackpressure =
+      typeof client.res.writableLength === 'number' &&
+      client.res.writableLength > MAX_SSE_WRITABLE_BYTES;
     try {
       client.res.end();
     } catch {
       // ignore
+    }
+    if (overBackpressure && typeof client.res.destroy === 'function') {
+      try {
+        client.res.destroy();
+      } catch {
+        // ignore
+      }
     }
     if (this.clients.size === 0) {
       this.stopTimers();
@@ -309,13 +336,27 @@ export class RealtimeHub {
 
   private safeWrite(client: SseClient, chunk: string): void {
     if (client.res.writableEnded || client.res.destroyed) {
-      this.clients.delete(client.id);
+      this.disconnectClient(client.id);
+      return;
+    }
+    if (
+      typeof client.res.writableLength === 'number' &&
+      client.res.writableLength > MAX_SSE_WRITABLE_BYTES
+    ) {
+      this.disconnectClient(client.id);
       return;
     }
     try {
-      client.res.write(chunk);
+      const ok = client.res.write(chunk);
+      if (
+        ok === false ||
+        (typeof client.res.writableLength === 'number' &&
+          client.res.writableLength > MAX_SSE_WRITABLE_BYTES)
+      ) {
+        this.disconnectClient(client.id);
+      }
     } catch {
-      this.clients.delete(client.id);
+      this.disconnectClient(client.id);
     }
   }
 

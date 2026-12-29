@@ -182,13 +182,14 @@ export const UgolyokGiftModal: React.FC<UgolyokGiftModalProps> = ({
     if (!readyToOpenLid) return;
     setLidOpened(true);
     setRevealStage('tumbling');
-    playGiftOpenRevealSound();
-    spawnSparks(0, -40, 22);
 
     if (!unlockedNotifiedRef.current) {
       unlockedNotifiedRef.current = true;
       onUnlockPersisted();
     }
+
+    playGiftOpenRevealSound();
+    spawnSparks(0, -40, 22);
 
     if (prefersReducedMotion) {
       setRevealStage('celebrating');

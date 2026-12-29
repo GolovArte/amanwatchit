@@ -39,6 +39,7 @@ import {
 } from './SnezhokMascotStage';
 import { useMascotEnabled } from './useMascotEnabled';
 import { UGOLYOK_V2_MASCOT_SPRITE_URLS } from '../dev/ugolyokAssets';
+import { UgolyokCryingOverlay } from './UgolyokCryingOverlay';
 
 export interface UgolyokMascotStageProps {
   /** Whether the Investment modal is currently open on the Home page. */
@@ -55,6 +56,10 @@ export interface UgolyokMascotStageProps {
   rouletteActive: boolean;
   /** Dependency token that changes when catalog cards re-filter / re-sort / expand. */
   layoutVersion: string;
+  /** True during the New Year quest when Snezhok is missing and Ugolyok cries for help. */
+  cryingMode?: boolean;
+  /** Clue progress displayed inside Ugolyok's crying speech bubbles. */
+  questProgress?: { collected: number; required: number };
 }
 
 interface BurstEffect {
@@ -231,6 +236,8 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
   regularBetSuccessSeq,
   rouletteActive,
   layoutVersion,
+  cryingMode = false,
+  questProgress,
 }) => {
   const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
 
@@ -274,6 +281,10 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
   const prevRegularSuccessSeqRef = useRef<number>(0);
   const rouletteActiveRef = useRef<boolean>(rouletteActive);
   rouletteActiveRef.current = rouletteActive;
+  const isBetModalOpenRef = useRef<boolean>(isBetModalOpen);
+  isBetModalOpenRef.current = isBetModalOpen;
+  const isOtherModalOpenRef = useRef<boolean>(isOtherModalOpen);
+  isOtherModalOpenRef.current = isOtherModalOpen;
   const lastBurstIdRef = useRef<number>(0);
   const timeoutIdsRef = useRef<Set<number>>(new Set());
   const ropeCanvasDirtyRef = useRef<boolean>(false);
@@ -749,13 +760,27 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
     spawnBurst(posRef.current.x, posRef.current.y - 42, 'confetti');
   }, [enabled, regularBetSuccessSeq, spawnBurst]);
 
+  // Cancel any in-flight button press animation immediately when the roulette takes over
+  useEffect(() => {
+    if (!enabled || !rouletteActive) return;
+    stompReturnScheduledRef.current = false;
+    stompHoldUntilRef.current = 0;
+    if (jumpRef.current?.targetKind === 'button_press') {
+      jumpRef.current = null;
+      setIsJumpingState(false);
+    }
+    if (phaseRef.current === 'button_press') {
+      updatePhase('modal_lean');
+    }
+  }, [enabled, rouletteActive, updatePhase]);
+
   const handleMascotClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
       if (
         !enabled ||
-        isBetModalOpen ||
-        isOtherModalOpen ||
+        isBetModalOpenRef.current ||
+        isOtherModalOpenRef.current ||
         (phaseRef.current !== 'perched_card' && phaseRef.current !== 'auction_rope_lean')
       ) {
         return;
@@ -769,13 +794,17 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
 
       if (phaseRef.current === 'perched_card') {
         scheduleTimeout(() => {
-          if (phaseRef.current === 'perched_card' && !isBetModalOpen && !isOtherModalOpen) {
+          if (
+            phaseRef.current === 'perched_card' &&
+            !isBetModalOpenRef.current &&
+            !isOtherModalOpenRef.current
+          ) {
             perchOnVisibleCard(true, true);
           }
         }, Math.round(bounceDuration * 0.72));
       }
     },
-    [enabled, isBetModalOpen, isOtherModalOpen, perchOnVisibleCard, scheduleTimeout, spawnBurst]
+    [enabled, perchOnVisibleCard, scheduleTimeout, spawnBurst]
   );
 
   // Main unified 24 FPS animation sampler + live DOM anchor tracking loop
@@ -786,6 +815,13 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
     let disposed = false;
     let lastNow = performance.now();
     let lastOffscreenCheckMs = 0;
+    let offscreenRetryTimer: number | null = null;
+    const clearOffscreenRetryTimer = () => {
+      if (offscreenRetryTimer !== null) {
+        window.clearTimeout(offscreenRetryTimer);
+        offscreenRetryTimer = null;
+      }
+    };
 
     const tick = (now: number) => {
       if (disposed || (typeof document !== 'undefined' && document.hidden)) {
@@ -937,34 +973,39 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
             setFacingLeft(true);
             spawnBurst(x, y, 'dust');
           } else if (activeJump.targetKind === 'button_press') {
-            const holdMs = scaleMascotDurationMs(170);
-            stompHoldStartRef.current = steppedNow;
-            stompHoldUntilRef.current = steppedNow + holdMs;
-            stompReturnScheduledRef.current = true;
-            setFacingLeft(true);
-            const btn = activeJump.buttonElement;
-            const btnRect = btn?.getBoundingClientRect();
-            const isSwitch = btn?.getAttribute('role') === 'switch';
-            const burstX = btnRect
-              ? isSwitch
-                ? btnRect.right - 34
-                : btnRect.left + btnRect.width / 2
-              : x;
-            const burstY = btnRect ? btnRect.top + (isSwitch ? btnRect.height * 0.5 : 4) : y - 4;
-            spawnBurst(burstX, burstY, 'button_stomp');
+            if (rouletteActiveRef.current) {
+              stompReturnScheduledRef.current = false;
+              updatePhase('modal_lean');
+            } else {
+              const holdMs = scaleMascotDurationMs(170);
+              stompHoldStartRef.current = steppedNow;
+              stompHoldUntilRef.current = steppedNow + holdMs;
+              stompReturnScheduledRef.current = true;
+              setFacingLeft(true);
+              const btn = activeJump.buttonElement;
+              const btnRect = btn?.getBoundingClientRect();
+              const isSwitch = btn?.getAttribute('role') === 'switch';
+              const burstX = btnRect
+                ? isSwitch
+                  ? btnRect.right - 34
+                  : btnRect.left + btnRect.width / 2
+                : x;
+              const burstY = btnRect ? btnRect.top + (isSwitch ? btnRect.height * 0.5 : 4) : y - 4;
+              spawnBurst(burstX, burstY, 'button_stomp');
 
-            if (btn && !reducedMotionRef.current) {
-              try {
-                btn.animate(
-                  [
-                    { transform: 'translateY(0px) scale(1)' },
-                    { transform: 'translateY(3.5px) scale(0.95, 0.92)' },
-                    { transform: 'translateY(0px) scale(1)' },
-                  ],
-                  { duration: scaleMascotDurationMs(220), easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-                );
-              } catch {
-                // Ignore Web Animations API fallback
+              if (btn && !reducedMotionRef.current) {
+                try {
+                  btn.animate(
+                    [
+                      { transform: 'translateY(0px) scale(1)' },
+                      { transform: 'translateY(3.5px) scale(0.95, 0.92)' },
+                      { transform: 'translateY(0px) scale(1)' },
+                    ],
+                    { duration: scaleMascotDurationMs(220), easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+                  );
+                } catch {
+                  // Ignore Web Animations API fallback
+                }
               }
             }
           }
@@ -1138,6 +1179,12 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
               if (auctionInfo && shouldTriggerAuctionRopeDescent(auctionInfo, vh)) {
                 startedRopeDescent = startRopeDescentToAuctions(steppedNow);
               }
+            } else if (reducedMotionRef.current && offscreenRetryTimer === null) {
+              offscreenRetryTimer = window.setTimeout(() => {
+                offscreenRetryTimer = null;
+                layoutDirtyRef.current = true;
+                scheduleSingleFrame();
+              }, Math.max(20, 110 - elapsedSinceOffscreenCheck));
             }
 
             if (!startedRopeDescent) {
@@ -1168,8 +1215,17 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
                       shouldShow = false;
                       layoutDirtyRef.current = false;
                     }
-                  } else if (rect.bottom < 64 || rect.top > vh - 40) {
-                    shouldShow = false;
+                  } else {
+                    if (reducedMotionRef.current && offscreenRetryTimer === null) {
+                      offscreenRetryTimer = window.setTimeout(() => {
+                        offscreenRetryTimer = null;
+                        layoutDirtyRef.current = true;
+                        scheduleSingleFrame();
+                      }, Math.max(20, 250 - (now - lastOffscreenCheckMs)));
+                    }
+                    if (rect.bottom < 64 || rect.top > vh - 40) {
+                      shouldShow = false;
+                    }
                   }
                 } else {
                   // Guard against Snezhok landing on the exact same corner dynamically
@@ -1381,6 +1437,7 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
       if (actorWrapRef.current) {
         actorWrapRef.current.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
         actorWrapRef.current.style.opacity = shouldShow ? '1' : '0';
+        actorWrapRef.current.style.visibility = shouldShow ? 'visible' : 'hidden';
       }
 
       if (spriteInnerRef.current) {
@@ -1407,6 +1464,7 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
     reducedMotionKickRef.current = scheduleSingleFrame;
 
     const stopLoop = () => {
+      clearOffscreenRetryTimer();
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -1464,7 +1522,7 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
   useEffect(() => {
     if (!enabled || !prefersReducedMotion) return;
     reducedMotionKickRef.current?.();
-  }, [enabled, prefersReducedMotion, phase, isJumpingState, facingLeft]);
+  }, [enabled, prefersReducedMotion, phase, isJumpingState, facingLeft, rouletteActive]);
 
   if (!enabled) return null;
 
@@ -1603,7 +1661,7 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
       {/* Main anchored Ugolyok v2 actor (bottom-center aligned to posRef.x / posRef.y) */}
       <div
         ref={actorWrapRef}
-        className="fixed top-0 left-0 will-change-transform opacity-0"
+        className="fixed top-0 left-0 will-change-transform opacity-0 invisible"
       >
         <div className="relative -translate-x-1/2 -translate-y-full flex flex-col items-center">
           <div
@@ -1628,11 +1686,13 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
               <button
                 type="button"
                 onClick={handleMascotClick}
-                title="Уголёк"
+                title={cryingMode ? 'Уголёк скучает по Снежку' : 'Уголёк'}
                 aria-label={
-                  isLeaningOnAuctionRope
-                    ? 'Уголёк опирается рукой на кнопку запуска аукциона'
-                    : 'Уголёк — нажмите, чтобы она перепрыгнула на другую карточку'
+                  cryingMode
+                    ? 'Уголёк плачет из-за пропажи Снежка — помогите найти улики'
+                    : isLeaningOnAuctionRope
+                      ? 'Уголёк опирается рукой на кнопку запуска аукциона'
+                      : 'Уголёк — нажмите, чтобы она перепрыгнула на другую карточку'
                 }
                 className="relative pointer-events-auto cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] rounded-full transition-transform hover:scale-105 active:scale-95"
               >
@@ -1644,6 +1704,13 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
                   cacheKey={CACHE_KEY}
                   spriteUrls={UGOLYOK_V2_MASCOT_SPRITE_URLS}
                 />
+                {cryingMode && (
+                  <UgolyokCryingOverlay
+                    variant="catalog"
+                    collectedCount={questProgress?.collected ?? 0}
+                    requiredClues={questProgress?.required ?? 7}
+                  />
+                )}
               </button>
             ) : (
               <div className="relative pointer-events-none">
@@ -1655,6 +1722,13 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
                   cacheKey={CACHE_KEY}
                   spriteUrls={UGOLYOK_V2_MASCOT_SPRITE_URLS}
                 />
+                {cryingMode && (
+                  <UgolyokCryingOverlay
+                    variant="catalog"
+                    collectedCount={questProgress?.collected ?? 0}
+                    requiredClues={questProgress?.required ?? 7}
+                  />
+                )}
               </div>
             )}
           </div>

@@ -251,6 +251,7 @@ export function Doom1993Game({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -280,15 +281,16 @@ export function Doom1993Game({
   const musicOnRef = useRef<boolean>(true);
   const musicStepRef = useRef<number>(0);
   const musicIntervalRef = useRef<number | null>(null);
+  const startingRef = useRef<boolean>(false);
   const submittingRef = useRef<boolean>(false);
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [hudScore, setHudScore] = useState(0);
   useEffect(() => {
-    if (hudScore > 0) {
+    if (phase === 'PLAYING' && hudScore > 0) {
       onReportProgress?.(hudScore);
     }
-  }, [hudScore, onReportProgress]);
+  }, [phase, hudScore, onReportProgress]);
   const [hudKills, setHudKills] = useState(0);
   const [hudLevel, setHudLevel] = useState('E1M1');
   const [hudWeapon, setHudWeapon] = useState<WeaponId>(2);
@@ -592,62 +594,91 @@ export function Doom1993Game({
     };
   }, [phase]);
 
-  // Track pointer lock changes cleanly
+  // Track pointer lock changes cleanly and release audio/pointer-lock on unmount
   useEffect(() => {
     const onLockChange = () => {
       setPointerLocked(document.pointerLockElement === canvasRef.current);
     };
     document.addEventListener('pointerlockchange', onLockChange);
-    return () => document.removeEventListener('pointerlockchange', onLockChange);
+    return () => {
+      document.removeEventListener('pointerlockchange', onLockChange);
+      if (document.pointerLockElement === canvasRef.current) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // ignore
+        }
+      }
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (ctx) {
+        void ctx.close().catch(() => {});
+      }
+    };
   }, []);
 
-  const finalizeRun = useCallback(async () => {
-    const w = worldRef.current;
-    if (w.phase !== 'PLAYING' || submittingRef.current) return;
-    w.phase = 'GAME_OVER';
-    setPhase('GAME_OVER');
+  const finalizeRun = useCallback(
+    async (isManualEarly = false) => {
+      const w = worldRef.current;
+      if (w.phase !== 'PLAYING' || submittingRef.current) return;
+      w.phase = 'GAME_OVER';
+      setPhase('GAME_OVER');
+      touchCtrlRef.current = { forward: false, back: false, left: false, right: false, fire: false };
+      keysRef.current.clear();
+      mouseFireRef.current = false;
+      dragLookRef.current.active = false;
 
-    if (document.pointerLockElement === canvasRef.current) {
-      try {
-        document.exitPointerLock();
-      } catch {
-        // ignore
+      if (document.pointerLockElement === canvasRef.current) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // ignore
+        }
       }
-    }
 
-    const finalScore = Math.max(0, Math.floor(w.score));
-    const durationMs = Math.max(500, Math.round(performance.now() - w.runStartMs));
-    const token = w.sessionToken;
-    w.sessionToken = null;
+      const finalScore = Math.max(0, Math.floor(w.score));
+      const rawDurationMs = Math.max(0, Math.round(performance.now() - w.runStartMs));
+      const durationMs = Math.max(500, rawDurationMs);
+      const token = w.sessionToken;
+      w.sessionToken = null;
 
-    setHudScore(finalScore);
-    setHudKills(w.totalKills);
-    setLocalBest((prev) => Math.max(prev, finalScore));
+      setHudScore(finalScore);
+      setHudKills(w.totalKills);
+      setLocalBest((prev) => Math.max(prev, finalScore));
 
-    if (!token) return;
+      if (!token) return;
 
-    submittingRef.current = true;
-    setIsSubmitting(true);
-    setRunError(null);
-    try {
-      const result = await onSubmitRun({
-        session_token: token,
-        score: finalScore,
-        duration_ms: durationMs,
-      });
-      setLastResult(result);
-      setLocalBest((prev) => Math.max(prev, result.best_score));
-    } catch (err) {
-      setRunError(err instanceof Error ? err.message : 'Не удалось сохранить результат.');
-    } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
-    }
-  }, [onSubmitRun]);
+      if (isManualEarly && rawDurationMs < 2000) {
+        setLastResult(null);
+        setRunError(null);
+        onCancelSession?.();
+        return;
+      }
+
+      submittingRef.current = true;
+      setIsSubmitting(true);
+      setRunError(null);
+      try {
+        const result = await onSubmitRun({
+          session_token: token,
+          score: finalScore,
+          duration_ms: durationMs,
+        });
+        setLastResult(result);
+        setLocalBest((prev) => Math.max(prev, result.best_score));
+      } catch (err) {
+        setRunError(err instanceof Error ? err.message : 'Не удалось сохранить результат.');
+      } finally {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
+    },
+    [onCancelSession, onSubmitRun]
+  );
 
   const handleFinishEarly = useCallback(() => {
     if (worldRef.current.phase !== 'PLAYING') return;
-    void finalizeRun();
+    void finalizeRun(true);
   }, [finalizeRun]);
 
   const selectWeapon = useCallback((weaponId: WeaponId) => {
@@ -741,11 +772,17 @@ export function Doom1993Game({
   );
 
   const startGame = useCallback(async () => {
-    if (!config.enabled || isStarting || submittingRef.current) return;
+    if (!config.enabled || startingRef.current || submittingRef.current) return;
     ensureAudioCtx();
+    startingRef.current = true;
     setIsStarting(true);
     setRunError(null);
     setLastResult(null);
+    setHudScore(0);
+    touchCtrlRef.current = { forward: false, back: false, left: false, right: false, fire: false };
+    keysRef.current.clear();
+    mouseFireRef.current = false;
+    dragLookRef.current.active = false;
     try {
       const token = await onStartSession();
       const fresh = createInitialWorld();
@@ -764,9 +801,10 @@ export function Doom1993Game({
     } catch (err) {
       setRunError(err instanceof Error ? err.message : 'Не удалось запустить игру.');
     } finally {
+      startingRef.current = false;
       setIsStarting(false);
     }
-  }, [config.enabled, ensureAudioCtx, isStarting, onStartSession]);
+  }, [config.enabled, ensureAudioCtx, onStartSession]);
 
   // Keyboard & mouse-look handlers
   useEffect(() => {
@@ -827,6 +865,7 @@ export function Doom1993Game({
       keysRef.current.clear();
       mouseFireRef.current = false;
       dragLookRef.current.active = false;
+      touchCtrlRef.current = { forward: false, back: false, left: false, right: false, fire: false };
     };
 
     const onVisibilityChange = () => {
@@ -2039,6 +2078,9 @@ export function Doom1993Game({
             onPointerLeave={() => {
               touchCtrlRef.current.left = false;
             }}
+            onPointerCancel={() => {
+              touchCtrlRef.current.left = false;
+            }}
             aria-label="Поворот влево"
             className="w-10 h-10 rounded-lg border border-white/12 bg-[#141419] text-[#F5F3EE] active:bg-[#D4A853]/20 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
           >
@@ -2054,6 +2096,9 @@ export function Doom1993Game({
               touchCtrlRef.current.forward = false;
             }}
             onPointerLeave={() => {
+              touchCtrlRef.current.forward = false;
+            }}
+            onPointerCancel={() => {
               touchCtrlRef.current.forward = false;
             }}
             aria-label="Вперёд"
@@ -2073,6 +2118,9 @@ export function Doom1993Game({
             onPointerLeave={() => {
               touchCtrlRef.current.back = false;
             }}
+            onPointerCancel={() => {
+              touchCtrlRef.current.back = false;
+            }}
             aria-label="Назад"
             className="w-10 h-10 rounded-lg border border-white/12 bg-[#141419] text-[#F5F3EE] active:bg-[#D4A853]/20 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
           >
@@ -2088,6 +2136,9 @@ export function Doom1993Game({
               touchCtrlRef.current.right = false;
             }}
             onPointerLeave={() => {
+              touchCtrlRef.current.right = false;
+            }}
+            onPointerCancel={() => {
               touchCtrlRef.current.right = false;
             }}
             aria-label="Поворот вправо"
@@ -2115,6 +2166,9 @@ export function Doom1993Game({
               touchCtrlRef.current.fire = false;
             }}
             onPointerLeave={() => {
+              touchCtrlRef.current.fire = false;
+            }}
+            onPointerCancel={() => {
               touchCtrlRef.current.fire = false;
             }}
             className="h-10 px-3.5 rounded-lg border border-[#EF4444]/50 bg-[#DC2626]/25 text-xs font-semibold text-[#FCA5A5] active:bg-[#DC2626]/45 disabled:opacity-35 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"

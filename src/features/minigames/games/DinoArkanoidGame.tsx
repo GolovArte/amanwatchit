@@ -417,6 +417,7 @@ export function DinoArkanoidGame({
   progress,
   cosmetics,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -443,6 +444,9 @@ export function DinoArkanoidGame({
 
   const sessionTokenRef = useRef<string | null>(null);
   const startedAtRef = useRef<number>(0);
+  const gameOverAtRef = useRef<number>(0);
+  const startingRef = useRef<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const submittedRef = useRef<boolean>(false);
   const phaseRef = useRef<GamePhase>('TITLE_MENU');
   const keysRef = useRef({ left: false, right: false });
@@ -531,9 +535,11 @@ export function DinoArkanoidGame({
   }, [currentTargetSpeed]);
 
   const finishRun = useCallback(
-    async (finalScore: number) => {
-      if (submittedRef.current) return;
+    async (finalScore: number, isManualEarly = false) => {
+      if (submittedRef.current || submittingRef.current) return;
       submittedRef.current = true;
+      gameOverAtRef.current = performance.now();
+      keysRef.current = { left: false, right: false };
       phaseRef.current = 'GAME_OVER';
       setPhase('GAME_OVER');
 
@@ -541,7 +547,16 @@ export function DinoArkanoidGame({
       sessionTokenRef.current = null;
       if (!token) return;
 
-      const durationMs = Math.max(400, Math.round(performance.now() - startedAtRef.current));
+      const rawDurationMs = Math.max(0, Math.round(performance.now() - startedAtRef.current));
+      if (isManualEarly && rawDurationMs < 2000) {
+        setLastResult(null);
+        setSubmitError(null);
+        onCancelSession?.();
+        return;
+      }
+
+      const durationMs = Math.max(400, rawDurationMs);
+      submittingRef.current = true;
       setIsSubmitting(true);
       setSubmitError(null);
       try {
@@ -554,10 +569,11 @@ export function DinoArkanoidGame({
       } catch {
         setSubmitError('Не удалось сохранить результат. Попробуйте ещё раз.');
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
     },
-    [onSubmitRun]
+    [onCancelSession, onSubmitRun]
   );
 
   const resetGame = useCallback(() => {
@@ -591,31 +607,43 @@ export function DinoArkanoidGame({
   }, [spawnStuckBall]);
 
   const startNewRun = useCallback(async () => {
-    if (isStarting || !config.enabled) return;
+    if (startingRef.current || submittingRef.current || !config.enabled) return;
+    startingRef.current = true;
     setIsStarting(true);
     setSubmitError(null);
+    keysRef.current = { left: false, right: false };
+    resetGame();
     try {
       const token = await onStartSession();
       sessionTokenRef.current = token;
       submittedRef.current = false;
       startedAtRef.current = performance.now();
-      resetGame();
       phaseRef.current = 'PLAYING';
       setPhase('PLAYING');
     } catch {
       // Toast handled by parent
     } finally {
+      startingRef.current = false;
       setIsStarting(false);
     }
-  }, [config.enabled, isStarting, onStartSession, resetGame]);
+  }, [config.enabled, onStartSession, resetGame]);
 
   const handleEarlyFinish = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
-    void finishRun(simRef.current.score);
+    void finishRun(simRef.current.score, true);
   }, [finishRun]);
 
-  // Keyboard controls
+  // Keyboard controls & focus-loss key reset
   useEffect(() => {
+    const clearKeys = () => {
+      keysRef.current.left = false;
+      keysRef.current.right = false;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearKeys();
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -635,11 +663,23 @@ export function DinoArkanoidGame({
         if (phaseRef.current === 'PLAYING') {
           e.preventDefault();
           launchStuckBalls();
-        } else if (!e.repeat && (phaseRef.current === 'TITLE_MENU' || phaseRef.current === 'GAME_OVER')) {
-          e.preventDefault();
-          void startNewRun();
+        } else if (!e.repeat && !startingRef.current && !submittingRef.current) {
+          if (
+            phaseRef.current === 'TITLE_MENU' ||
+            (phaseRef.current === 'GAME_OVER' && performance.now() - gameOverAtRef.current > 500)
+          ) {
+            e.preventDefault();
+            void startNewRun();
+          }
         }
-      } else if (!e.repeat && e.code === 'KeyR' && phaseRef.current === 'GAME_OVER') {
+      } else if (
+        !e.repeat &&
+        e.code === 'KeyR' &&
+        phaseRef.current === 'GAME_OVER' &&
+        !startingRef.current &&
+        !submittingRef.current &&
+        performance.now() - gameOverAtRef.current > 500
+      ) {
         e.preventDefault();
         void startNewRun();
       }
@@ -652,9 +692,13 @@ export function DinoArkanoidGame({
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearKeys);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearKeys);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [launchStuckBalls, startNewRun]);
 
@@ -1886,7 +1930,7 @@ export function DinoArkanoidGame({
 
               <button
                 type="button"
-                disabled={isStarting || !config.enabled}
+                disabled={isStarting || isSubmitting || !config.enabled}
                 onClick={() => void startNewRun()}
                 className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#D4A853] hover:bg-[#E0B96A] disabled:opacity-50 text-[#0B0B0E] font-semibold text-sm transition-colors cursor-pointer"
               >
@@ -1926,7 +1970,12 @@ export function DinoArkanoidGame({
             e.preventDefault();
             if (phase === 'PLAYING') {
               launchStuckBalls();
-            } else {
+            } else if (
+              !startingRef.current &&
+              !submittingRef.current &&
+              (phaseRef.current === 'TITLE_MENU' ||
+                performance.now() - gameOverAtRef.current > 500)
+            ) {
               void startNewRun();
             }
           }}

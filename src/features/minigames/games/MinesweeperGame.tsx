@@ -123,9 +123,12 @@ export function MinesweeperGame({
   const moodTimeoutRef = useRef<number | null>(null);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
   const moveCounterRef = useRef<number>(0);
+  const submittingRef = useRef<boolean>(false);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [runResult, setRunResult] = useState<MiniGameRunResultDTO | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sessionStartError, setSessionStartError] = useState<string | null>(null);
 
   const clearMoodTimer = useCallback(() => {
     if (moodTimeoutRef.current !== null) {
@@ -150,6 +153,7 @@ export function MinesweeperGame({
   // Reset board whenever difficulty changes or user restarts
   const startNewGame = useCallback(
     (nextDifficultyId?: MinesweeperDifficultyId) => {
+      if (submittingRef.current) return;
       clearMoodTimer();
       sessionGenerationRef.current += 1;
       onCancelSession?.();
@@ -165,6 +169,8 @@ export function MinesweeperGame({
       setBoardShake(false);
       setPressedCells(new Set());
       setRunResult(null);
+      setSubmitError(null);
+      setSessionStartError(null);
       setSubmitting(false);
       setDinoMood('idle');
       setDinoMessage('Кликни по любой клетке — первый ход всегда безопасен!');
@@ -245,32 +251,44 @@ export function MinesweeperGame({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleToggleMute, isDesktopViewport, phase, startNewGame]);
 
-  const ensureSessionStarted = useCallback(() => {
-    if (sessionTokenRef.current) {
-      return Promise.resolve(sessionTokenRef.current);
-    }
-    if (sessionPromiseRef.current) {
-      return sessionPromiseRef.current;
-    }
-    const generation = sessionGenerationRef.current;
-    const promise = onStartSession()
-      .then((token) => {
-        if (generation !== sessionGenerationRef.current) {
+  const ensureSessionStarted = useCallback(
+    (currentScore: number) => {
+      if (sessionTokenRef.current) {
+        return Promise.resolve(sessionTokenRef.current);
+      }
+      if (sessionPromiseRef.current) {
+        return sessionPromiseRef.current;
+      }
+      // Never start a fresh session once score has already been accrued
+      if (currentScore > 0) {
+        return Promise.resolve(null);
+      }
+      setSessionStartError(null);
+      const generation = sessionGenerationRef.current;
+      const promise = onStartSession()
+        .then((token) => {
+          if (generation !== sessionGenerationRef.current) {
+            return null;
+          }
+          sessionTokenRef.current = token;
+          sessionStartedAtRef.current = Date.now();
+          setSessionStartError(null);
+          return token;
+        })
+        .catch(() => {
+          if (generation === sessionGenerationRef.current) {
+            sessionPromiseRef.current = null;
+            setSessionStartError(
+              'Не удалось открыть игровую сессию. Повторите попытку до набора очков или начните новую партию.'
+            );
+          }
           return null;
-        }
-        sessionTokenRef.current = token;
-        sessionStartedAtRef.current = Date.now();
-        return token;
-      })
-      .catch(() => {
-        if (generation === sessionGenerationRef.current) {
-          sessionPromiseRef.current = null;
-        }
-        return null;
-      });
-    sessionPromiseRef.current = promise;
-    return promise;
-  }, [onStartSession]);
+        });
+      sessionPromiseRef.current = promise;
+      return promise;
+    },
+    [onStartSession]
+  );
 
   const finalizeAndSubmitRun = useCallback(
     async (finalScore: number, durationMs: number) => {
@@ -278,23 +296,37 @@ export function MinesweeperGame({
       submittedRef.current = true;
       if (!config.enabled || finalScore <= 0) return;
 
+      submittingRef.current = true;
       setSubmitting(true);
+      setSubmitError(null);
       try {
-        const token = await ensureSessionStarted();
-        if (!token) return;
+        const token =
+          sessionTokenRef.current ??
+          (sessionPromiseRef.current ? await sessionPromiseRef.current : null);
+        if (!token) {
+          setSubmitError(
+            'Игровая сессия не была открыта на старте партии — результат не сохранён.'
+          );
+          return;
+        }
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
           duration_ms: Math.max(0, Math.floor(durationMs)),
         });
         setRunResult(result);
-      } catch {
-        // Error toast already handled by parent onSubmitRun
+      } catch (err) {
+        setSubmitError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Не удалось сохранить результат партии.'
+        );
       } finally {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [config.enabled, ensureSessionStarted, onSubmitRun]
+    [config.enabled, onSubmitRun]
   );
 
   const handleBoardOutcome = useCallback(
@@ -432,7 +464,7 @@ export function MinesweeperGame({
       setPhase('PLAYING');
       setElapsedSec(0);
       if (config.enabled) {
-        void ensureSessionStarted();
+        void ensureSessionStarted(0);
       }
     }
 
@@ -567,8 +599,9 @@ export function MinesweeperGame({
               <button
                 key={id}
                 type="button"
+                disabled={submitting}
                 onClick={() => startNewGame(id)}
-                className={`px-2 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer text-center ${
+                className={`px-2 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer disabled:opacity-45 text-center ${
                   active
                     ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                     : 'text-[#9A968E] hover:text-[#F5F3EE]'
@@ -628,10 +661,11 @@ export function MinesweeperGame({
           <div className="flex items-center gap-1.5 pl-2 border-l border-white/[0.08] shrink-0">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => startNewGame()}
               title="Новая партия (R)"
               aria-label="Новая партия"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-white/12 bg-[#191B24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-white/12 bg-[#191B24] text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Заново</span>
@@ -639,6 +673,24 @@ export function MinesweeperGame({
           </div>
         </div>
       </div>
+
+      {sessionStartError && phase === 'PLAYING' && (
+        <div
+          role="alert"
+          className="px-5 py-2.5 border-b border-[#F59E0B]/30 bg-[#F59E0B]/10 text-xs text-[#FDE68A] flex items-center justify-between gap-3"
+        >
+          <span>{sessionStartError}</span>
+          {score === 0 && (
+            <button
+              type="button"
+              onClick={() => void ensureSessionStarted(0)}
+              className="px-2.5 py-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#FEF3C7] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              Повторить
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Dino Spectator Gallery Bar */}
       <div className="px-5 py-3.5 border-b border-white/[0.08] bg-gradient-to-r from-[#141720]/90 via-[#12131A]/90 to-[#141620]/90 flex items-center justify-between gap-6">
@@ -662,20 +714,27 @@ export function MinesweeperGame({
                 >
                   {phase === 'WON' ? 'Поле разминировано!' : 'Подрыв на мине'}
                 </p>
-                <p className="text-xs text-[#9A968E] font-mono tabular-nums mt-0.5">
+                <p
+                  className={`text-xs font-mono tabular-nums mt-0.5 ${
+                    submitError ? 'text-[#FCA5A5] font-sans' : 'text-[#9A968E]'
+                  }`}
+                >
                   {submitting
                     ? 'Сохраняем результат...'
-                    : runResult
-                      ? `Счёт: ${runResult.score.toLocaleString('ru-RU')} · +${runResult.coins_awarded} Е${
-                          runResult.is_new_best ? ' · Новый рекорд!' : ''
-                        }`
-                      : `Счёт: ${score.toLocaleString('ru-RU')} · Открыто ${progressPercent}%`}
+                    : submitError
+                      ? submitError
+                      : runResult
+                        ? `Счёт: ${runResult.score.toLocaleString('ru-RU')} · +${runResult.coins_awarded} Е${
+                            runResult.is_new_best ? ' · Новый рекорд!' : ''
+                          }`
+                        : `Счёт: ${score.toLocaleString('ru-RU')} · Открыто ${progressPercent}%`}
                 </p>
               </div>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => startNewGame()}
-                className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Играть снова
               </button>

@@ -553,6 +553,17 @@ export function completeQuestSkirmish(
       quest.skirmishChallenge!.victoryNotice ??
         `Победа в стычке «${quest.skirmishChallenge!.title}»! Вернитесь к NPC, чтобы завершить задание «${quest.title}».`
     );
+    if (progress.skirmish_pending_choice_npc_moves?.length) {
+      nextLogs = applyQuestNpcMovesInTx(
+        db,
+        userId,
+        world,
+        progress.skirmish_pending_choice_npc_moves,
+        quest.id,
+        nextLogs,
+        nowMs
+      );
+    }
     if (pendingNextStageId) {
       const nextStageDef = quest.stages[pendingNextStageId];
       if (nextStageDef?.npcMovesOnEnter?.length) {
@@ -769,29 +780,31 @@ export function resolveQuestChoice(
     let logs = parseLog(hero.log_json);
     let completion: QuestCompletionRewardDTO | null = null;
 
+    const hasNextStage = Boolean(nextStageId && quest.stages[nextStageId]);
+    const shouldDeferForSkirmish = Boolean(
+      hasNextStage &&
+        passed &&
+        choice.triggersSkirmishOnSuccess &&
+        quest.skirmishChallenge &&
+        !progress.skirmish_completed
+    );
+
+    const teleportLocationId =
+      passed &&
+      choice.teleportHeroLocationIdOnSuccess &&
+      world.getLocationByIdStrict(choice.teleportHeroLocationIdOnSuccess)
+        ? choice.teleportHeroLocationIdOnSuccess
+        : hero.location_id;
+
     const choiceNpcMoves = passed ? choice.npcMovesOnSuccess : choice.npcMovesOnFailure;
-    if (choiceNpcMoves?.length) {
+    if (choiceNpcMoves?.length && !shouldDeferForSkirmish) {
       logs = applyQuestNpcMovesInTx(db, userId, world, choiceNpcMoves, quest.id, logs, nowMs);
     }
 
     let issuedSkirmishToken: string | null = null;
     let issuedSkirmishStartedAtMs: number | null = null;
 
-    if (nextStageId && quest.stages[nextStageId]) {
-      const shouldDeferForSkirmish = Boolean(
-        passed &&
-          choice.triggersSkirmishOnSuccess &&
-          quest.skirmishChallenge &&
-          !progress.skirmish_completed
-      );
-
-      const teleportLocationId =
-        passed &&
-        choice.teleportHeroLocationIdOnSuccess &&
-        world.getLocationByIdStrict(choice.teleportHeroLocationIdOnSuccess)
-          ? choice.teleportHeroLocationIdOnSuccess
-          : hero.location_id;
-
+    if (hasNextStage && nextStageId) {
       if (shouldDeferForSkirmish) {
         // Keep stage_id on the pre-battle stage and issue a server-verified skirmish token.
         // The actual transition to nextStageId happens only inside completeQuestSkirmish on verified victory.
@@ -808,6 +821,7 @@ export function resolveQuestChoice(
           skirmish_pending_choice_outcome_json: JSON.stringify(outcome),
           skirmish_pending_teleport_location_id:
             teleportLocationId !== hero.location_id ? teleportLocationId : null,
+          ...(choiceNpcMoves?.length ? { skirmish_pending_choice_npc_moves: choiceNpcMoves } : {}),
         };
         db.prepare(
           `UPDATE idle_rpg_quests
@@ -1174,7 +1188,7 @@ export function resolveQuestChoice(
         db,
         userId,
         world,
-        hero.location_id,
+        teleportLocationId,
         logs,
         nowMs
       );
@@ -1189,6 +1203,20 @@ export function resolveQuestChoice(
       const finalRpgItemsAwarded = quest.postCompleteHeroReset?.clearUnequippedInventory
         ? []
         : rpgItemsAwarded;
+
+      if (autoNext.equippedAllTalismans) {
+        nextHeldTalismans = [...RPG_TALISMAN_IDS];
+        const boostedComputed = computeHeroStats(
+          finalLevel,
+          getEquippedTemplates(inventory),
+          activeBackstoryId,
+          nextHeldTalismans,
+          settings.base_fatigue,
+          beforeState.buffBonus
+        );
+        finalHp = boostedComputed.stats.maxHp;
+        finalFatigue = Math.min(finalFatigue, boostedComputed.stats.maxFatigue);
+      }
 
       if (quest.postCompleteHeroReset) {
         const resetCfg = quest.postCompleteHeroReset;
@@ -1228,6 +1256,8 @@ export function resolveQuestChoice(
          SET level = ?, xp = ?, hp = ?, fatigue = ?, fatigue_buffs_json = ?, gold = ?,
              quests_completed_count = quests_completed_count + 1,
              held_talismans_json = ?, vaulted_talismans_json = ?,
+             location_id = ?,
+             castle_visited = CASE WHEN ? = 'player_castle' THEN 1 ELSE castle_visited END,
              log_json = ?, updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
@@ -1239,6 +1269,8 @@ export function resolveQuestChoice(
         finalGoldValue,
         JSON.stringify(nextHeldTalismans),
         JSON.stringify(nextVaultedTalismans),
+        teleportLocationId,
+        teleportLocationId,
         JSON.stringify(logs),
         userId
       );

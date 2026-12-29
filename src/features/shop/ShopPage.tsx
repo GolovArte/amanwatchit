@@ -30,6 +30,7 @@ import {
   getSubwayDinoColorOption,
   isCosmeticEffect,
   isCosmeticItemActive,
+  isPepegaPassiveEffect,
   SHOP_CATEGORY_DISPLAY_ORDER,
   SHOP_CATEGORY_SECTION_LABELS,
   SHOP_ITEM_CATEGORY_LABELS,
@@ -988,7 +989,23 @@ function InventorySlotGrid({
                     );
                   }
                   const liveRow = breakdownByItemId.get(entry.item_id);
-                  const liveBonus = liveRow?.subtotal ?? entry.item.daily_passive_bonus * entry.quantity;
+                  const tradeCooldownQty = entry.trade_cooldown_quantity ?? 0;
+                  const eligibleQty = Math.max(0, entry.quantity - tradeCooldownQty);
+                  const hasPassivePotential =
+                    entry.item.daily_passive_bonus > 0 ||
+                    isPepegaPassiveEffect(entry.item.effect_type);
+                  if (eligibleQty === 0 && hasPassivePotential) {
+                    return (
+                      <span
+                        title="Предмет получен сегодня в обмене — пассивный доход станет доступен завтра"
+                        className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#D4A853]/35 font-mono text-[10px] font-semibold text-[#D4A853] leading-none"
+                      >
+                        КД
+                      </span>
+                    );
+                  }
+                  const liveBonus =
+                    liveRow?.subtotal ?? entry.item.daily_passive_bonus * eligibleQty;
                   if (liveBonus > 0) {
                     return (
                       <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B0B0E]/85 border border-[#22C55E]/30 font-mono text-[10px] font-semibold tabular-nums text-[#22C55E] leading-none">
@@ -1115,20 +1132,46 @@ function InventorySlotGrid({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#9A968E]">Пассивный доход</span>
                   {(() => {
+                    const selectedCooldownQty = selectedEntry.trade_cooldown_quantity ?? 0;
+                    const selectedEligibleQty = Math.max(
+                      0,
+                      selectedEntry.quantity - selectedCooldownQty
+                    );
+                    const hasPassivePotential =
+                      selectedEntry.item.daily_passive_bonus > 0 ||
+                      isPepegaPassiveEffect(selectedEntry.item.effect_type);
+                    if (selectedEligibleQty === 0 && hasPassivePotential) {
+                      return (
+                        <span className="font-mono font-medium tabular-nums text-[#D4A853] text-right">
+                          0 Е/день{' '}
+                          <span className="font-sans font-normal text-[#9A968E]">
+                            (кулдаун обмена сегодня)
+                          </span>
+                        </span>
+                      );
+                    }
                     const liveSubtotal =
                       selectedBreakdown?.subtotal ??
-                      selectedEntry.item.daily_passive_bonus * selectedEntry.quantity;
+                      selectedEntry.item.daily_passive_bonus * selectedEligibleQty;
                     if (liveSubtotal > 0) {
                       return (
                         <span className="font-mono font-semibold tabular-nums text-[#22C55E] text-right">
                           +{liveSubtotal.toLocaleString('ru-RU')} Е/день
-                          {selectedEntry.item.effect_type === 'none' &&
+                          {selectedCooldownQty > 0 ? (
+                            <span className="font-normal text-[#9A968E]">
+                              {' '}
+                              ({selectedEligibleQty} из {selectedEntry.quantity} шт.,{' '}
+                              {selectedCooldownQty} на КД)
+                            </span>
+                          ) : (
+                            selectedEntry.item.effect_type === 'none' &&
                             selectedEntry.quantity > 1 && (
                               <span className="font-normal text-[#9A968E]">
                                 {' '}
                                 ({selectedEntry.item.daily_passive_bonus}/шт.)
                               </span>
-                            )}
+                            )
+                          )}
                         </span>
                       );
                     }
@@ -1468,6 +1511,12 @@ export function ShopPage() {
   const markedTradeIdRef = useRef<number | null>(null);
   const markedInventoryGrantNotifIdRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    markedShopAnnouncementIdRef.current = null;
+    markedTradeIdRef.current = null;
+    markedInventoryGrantNotifIdRef.current = null;
+  }, [user?.id]);
+
   const activeShopAnnouncementId = notificationsQuery.data?.shop_notification.active
     ? (notificationsQuery.data.shop_notification.announcement?.id ?? null)
     : null;
@@ -1579,6 +1628,8 @@ export function ShopPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-shop-craft-recipes'] });
     queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
     queryClient.invalidateQueries({ queryKey: ['minigame-cosmetics'] });
+    queryClient.invalidateQueries({ queryKey: ['den-state'] });
+    queryClient.invalidateQueries({ queryKey: ['den-players'] });
   };
 
   const purchaseMutation = useMutation({

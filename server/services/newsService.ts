@@ -307,6 +307,14 @@ function validateCensoredImageUrls(rawCensored: unknown, allowedImageUrls: strin
     throw new AppError(400, 'Список скрытых изображений должен быть массивом.');
   }
   const allowedSet = new Set(allowedImageUrls);
+  const allowedById = new Map<string, string>();
+  for (const url of allowedImageUrls) {
+    if (!url.startsWith(NEWS_IMAGE_PREFIX)) continue;
+    const match = VALID_NEWS_MEDIA_SEGMENT_RE.exec(url.slice(NEWS_IMAGE_PREFIX.length));
+    if (match) {
+      allowedById.set(match[1], url);
+    }
+  }
   const result: string[] = [];
   const seen = new Set<string>();
   for (const item of rawCensored) {
@@ -314,12 +322,19 @@ function validateCensoredImageUrls(rawCensored: unknown, allowedImageUrls: strin
       throw new AppError(400, 'Некорректная ссылка на скрытое изображение.');
     }
     const trimmed = item.trim();
-    if (!allowedSet.has(trimmed)) {
+    let canonical = allowedSet.has(trimmed) ? trimmed : null;
+    if (!canonical && trimmed.startsWith(NEWS_IMAGE_PREFIX)) {
+      const match = VALID_NEWS_MEDIA_SEGMENT_RE.exec(trimmed.slice(NEWS_IMAGE_PREFIX.length));
+      if (match) {
+        canonical = allowedById.get(match[1]) ?? null;
+      }
+    }
+    if (!canonical) {
       continue;
     }
-    if (!seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      result.push(canonical);
     }
   }
   return result;
@@ -563,33 +578,65 @@ export function countNewsPosts(db: AppDatabase): number {
 export function listNewsPosts(
   db: AppDatabase,
   limit = 100,
-  viewerUserId: number | null = null
+  viewerUserId: number | null = null,
+  beforeId: number | null = null
 ): NewsPostDTO[] {
   const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
-  const rows = db
-    .prepare(
-      `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
-              p.title, p.body, p.image_urls_json, p.censored_image_urls_json, p.is_pinned, p.created_at, p.updated_at,
-              (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
-              (SELECT COUNT(*) FROM news_post_comments c WHERE c.post_id = p.id) AS comments_count,
-              CASE
-                WHEN ? IS NOT NULL AND EXISTS(
-                  SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
-                ) THEN 1
-                ELSE 0
-              END AS liked_by_me,
-              CASE
-                WHEN ? IS NOT NULL AND p.is_pinned = 1 AND EXISTS(
-                  SELECT 1 FROM news_post_collapsed pc WHERE pc.post_id = p.id AND pc.user_id = ?
-                ) THEN 1
-                ELSE 0
-              END AS collapsed_by_me
-       FROM news_posts p
-       INNER JOIN users u ON u.id = p.author_id
-       ORDER BY p.is_pinned DESC, p.id DESC
-       LIMIT ?`
-    )
-    .all(viewerUserId, viewerUserId, viewerUserId, viewerUserId, safeLimit) as NewsPostRow[];
+  if (beforeId !== null && (!Number.isInteger(beforeId) || beforeId <= 0)) {
+    throw new AppError(400, 'Параметр before_id должен быть положительным целым числом.');
+  }
+
+  const rows =
+    beforeId !== null
+      ? (db
+          .prepare(
+            `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
+                    p.title, p.body, p.image_urls_json, p.censored_image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+                    (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
+                    (SELECT COUNT(*) FROM news_post_comments c WHERE c.post_id = p.id) AS comments_count,
+                    CASE
+                      WHEN ? IS NOT NULL AND EXISTS(
+                        SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
+                      ) THEN 1
+                      ELSE 0
+                    END AS liked_by_me,
+                    CASE
+                      WHEN ? IS NOT NULL AND p.is_pinned = 1 AND EXISTS(
+                        SELECT 1 FROM news_post_collapsed pc WHERE pc.post_id = p.id AND pc.user_id = ?
+                      ) THEN 1
+                      ELSE 0
+                    END AS collapsed_by_me
+             FROM news_posts p
+             INNER JOIN users u ON u.id = p.author_id
+             WHERE p.is_pinned = 0 AND p.id < ?
+             ORDER BY p.id DESC
+             LIMIT ?`
+          )
+          .all(viewerUserId, viewerUserId, viewerUserId, viewerUserId, beforeId, safeLimit) as NewsPostRow[])
+      : (db
+          .prepare(
+            `SELECT p.id, p.author_id, u.username AS author_username, u.role AS author_role,
+                    p.title, p.body, p.image_urls_json, p.censored_image_urls_json, p.is_pinned, p.created_at, p.updated_at,
+                    (SELECT COUNT(*) FROM news_post_likes l WHERE l.post_id = p.id) AS likes_count,
+                    (SELECT COUNT(*) FROM news_post_comments c WHERE c.post_id = p.id) AS comments_count,
+                    CASE
+                      WHEN ? IS NOT NULL AND EXISTS(
+                        SELECT 1 FROM news_post_likes l WHERE l.post_id = p.id AND l.user_id = ?
+                      ) THEN 1
+                      ELSE 0
+                    END AS liked_by_me,
+                    CASE
+                      WHEN ? IS NOT NULL AND p.is_pinned = 1 AND EXISTS(
+                        SELECT 1 FROM news_post_collapsed pc WHERE pc.post_id = p.id AND pc.user_id = ?
+                      ) THEN 1
+                      ELSE 0
+                    END AS collapsed_by_me
+             FROM news_posts p
+             INNER JOIN users u ON u.id = p.author_id
+             ORDER BY p.is_pinned DESC, p.id DESC
+             LIMIT ?`
+          )
+          .all(viewerUserId, viewerUserId, viewerUserId, viewerUserId, safeLimit) as NewsPostRow[]);
 
   const viewersByPost = loadViewerUsernamesByPostIds(
     db,
@@ -757,18 +804,37 @@ export function updateNewsPost(
   return toNewsPostDTO(updated, viewers);
 }
 
-export function deleteNewsPost(db: AppDatabase, actor: UserDTO, postId: number): { deleted: true } {
-  const existing = getNewsPostRowById(db, postId, actor.id);
-  if (!existing) {
-    throw new AppError(404, 'Новость не найдена.');
-  }
+export function deleteNewsPost(
+  db: AppDatabase,
+  actor: UserDTO,
+  postId: number
+): { deleted: true; notified_user_ids: number[] } {
+  const tx = db.transaction(() => {
+    const existing = getNewsPostRowById(db, postId, actor.id);
+    if (!existing) {
+      throw new AppError(404, 'Новость не найдена.');
+    }
 
-  if (actor.role !== 'admin' && existing.author_id !== actor.id) {
-    throw new AppError(403, 'Недостаточно прав для удаления этой новости.');
-  }
+    if (actor.role !== 'admin' && existing.author_id !== actor.id) {
+      throw new AppError(403, 'Недостаточно прав для удаления этой новости.');
+    }
 
-  db.prepare('DELETE FROM news_posts WHERE id = ?').run(postId);
-  return { deleted: true };
+    const recipientRows = db
+      .prepare(
+        `SELECT DISTINCT recipient_user_id
+         FROM news_comment_notifications
+         WHERE post_id = ? AND is_read = 0`
+      )
+      .all(postId) as Array<{ recipient_user_id: number }>;
+
+    db.prepare('DELETE FROM news_posts WHERE id = ?').run(postId);
+    return {
+      deleted: true as const,
+      notified_user_ids: recipientRows.map((row) => row.recipient_user_id),
+    };
+  });
+
+  return tx.immediate();
 }
 
 /**
@@ -824,20 +890,44 @@ export function toggleNewsPostLike(
           .get(postId, actor.id) as { ok: number } | undefined;
 
         if (!alreadyRewarded) {
-          let grantAmount = settings.coins_per_like;
-          if (settings.daily_like_reward_cap > 0) {
+          const now = new Date();
+          const todayStartUtc = `${now.toISOString().slice(0, 10)} 00:00:00`;
+          const tomorrowStartUtc = `${new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
+          )
+            .toISOString()
+            .slice(0, 10)} 00:00:00`;
+
+          // Anti-abuse: if a rewarded post from this author liked by this user was already deleted today,
+          // block further like rewards for this (author, liker) pair today even when daily_like_reward_cap = 0.
+          const deletedRewardedTodayRow = db
+            .prepare(
+              `SELECT COUNT(*) AS cnt
+               FROM news_post_like_rewards
+               WHERE author_id = ? AND liker_user_id = ? AND post_id IS NULL
+                 AND created_at >= ? AND created_at < ?`
+            )
+            .get(postRow.author_id, actor.id, todayStartUtc, tomorrowStartUtc) as
+            | { cnt: number }
+            | undefined;
+
+          let grantAmount =
+            (deletedRewardedTodayRow?.cnt ?? 0) > 0 ? 0 : settings.coins_per_like;
+
+          if (grantAmount > 0 && settings.daily_like_reward_cap > 0) {
             const todayEarnedRow = db
               .prepare(
                 `SELECT COALESCE(SUM(amount), 0) AS earned_today
                  FROM coin_transactions
-                 WHERE user_id = ? AND reason = 'news_like_reward' AND date(created_at) = date('now')`
+                 WHERE user_id = ? AND reason = 'news_like_reward'
+                   AND created_at >= ? AND created_at < ?`
               )
-              .get(postRow.author_id) as { earned_today: number };
+              .get(postRow.author_id, todayStartUtc, tomorrowStartUtc) as { earned_today: number };
             const remainingDailyAllowance = Math.max(
               0,
               settings.daily_like_reward_cap - (todayEarnedRow?.earned_today ?? 0)
             );
-            grantAmount = Math.min(settings.coins_per_like, remainingDailyAllowance);
+            grantAmount = Math.min(grantAmount, remainingDailyAllowance);
           }
 
           if (grantAmount > 0) {
@@ -1257,7 +1347,7 @@ export function deleteNewsPostComment(
   actor: UserDTO,
   postId: number,
   commentId: number
-): { deleted: true; comments_count: number } {
+): { deleted: true; comments_count: number; notified_user_ids: number[] } {
   const tx = db.transaction(() => {
     const existing = db
       .prepare('SELECT id, post_id, author_id FROM news_post_comments WHERE id = ? AND post_id = ?')
@@ -1271,6 +1361,21 @@ export function deleteNewsPostComment(
       throw new AppError(403, 'Недостаточно прав для удаления этого комментария.');
     }
 
+    const recipientRows = db
+      .prepare(
+        `WITH RECURSIVE subtree(id) AS (
+           SELECT id FROM news_post_comments WHERE id = ? AND post_id = ?
+           UNION ALL
+           SELECT c.id FROM news_post_comments c
+           INNER JOIN subtree s ON c.parent_comment_id = s.id
+         )
+         SELECT DISTINCT n.recipient_user_id
+         FROM news_comment_notifications n
+         INNER JOIN subtree s ON n.comment_id = s.id
+         WHERE n.is_read = 0`
+      )
+      .all(commentId, postId) as Array<{ recipient_user_id: number }>;
+
     db.prepare('DELETE FROM news_post_comments WHERE id = ? AND post_id = ?').run(commentId, postId);
 
     const countRow = db
@@ -1280,6 +1385,7 @@ export function deleteNewsPostComment(
     return {
       deleted: true as const,
       comments_count: Number(countRow?.cnt) || 0,
+      notified_user_ids: recipientRows.map((row) => row.recipient_user_id),
     };
   });
 

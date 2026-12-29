@@ -9,8 +9,15 @@ interface VersionPayload {
 }
 
 interface NotificationEventPayload {
-  scope?: 'shop' | 'trades' | 'news_comments' | 'inventory_grants' | 'year_recap' | 'all';
-  action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen';
+  scope?:
+    | 'shop'
+    | 'trades'
+    | 'news_comments'
+    | 'inventory_grants'
+    | 'year_recap'
+    | 'ny_quest'
+    | 'all';
+  action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen' | 'deleted';
   announcement_id?: number;
   trade_id?: number;
   post_id?: number;
@@ -64,8 +71,12 @@ function clearReloadGuard(): void {
 function hasPotentialUnsavedFormWork(): boolean {
   if (typeof document === 'undefined') return false;
   try {
-    // Any open modal/dialog or contenteditable editor with text
-    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
+    // Any open modal/dialog, active wheel/roulette spin, or contenteditable editor with text
+    if (
+      document.querySelector(
+        '[role="dialog"], [aria-modal="true"], [data-mascot-anchor="roulette-track"], [data-wheel-spinning="true"]'
+      )
+    ) {
       return true;
     }
     const editables = document.querySelectorAll<HTMLElement>('[contenteditable="true"]');
@@ -98,12 +109,15 @@ function hasPotentialUnsavedFormWork(): boolean {
  *    a manual page refresh.
  */
 export function AppLiveSync() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const queryClient = useQueryClient();
+  const refreshUserRef = useRef(refreshUser);
+  refreshUserRef.current = refreshUser;
 
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number>(AUTO_RELOAD_COUNTDOWN_SEC);
   const [autoReloadPaused, setAutoReloadPaused] = useState<boolean>(false);
+  const [dismissedBanner, setDismissedBanner] = useState<boolean>(false);
 
   const baselineVersionRef = useRef<string | null>(
     CLIENT_BUILD_VERSION !== 'dev' ? CLIENT_BUILD_VERSION : null
@@ -146,14 +160,18 @@ export function AppLiveSync() {
       // Guard against reload loops if an upstream proxy serves stale HTML temporarily
       if (wasRecentlyReloadedFor(serverVersion)) {
         setAutoReloadPaused(true);
+        setDismissedBanner(false);
         setPendingVersion(serverVersion);
         return;
       }
 
-      // Background tabs refresh immediately only when no unsaved forms/editors/modals are open
+      const hasUnsavedWork = hasPotentialUnsavedFormWork();
+
+      // Background tabs refresh immediately only when no unsaved forms/editors/modals/spins are open
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        if (hasPotentialUnsavedFormWork()) {
+        if (hasUnsavedWork) {
           setAutoReloadPaused(true);
+          setDismissedBanner(false);
           setPendingVersion(serverVersion);
           return;
         }
@@ -161,7 +179,15 @@ export function AppLiveSync() {
         return;
       }
 
+      if (hasUnsavedWork) {
+        setAutoReloadPaused(true);
+        setDismissedBanner(false);
+        setPendingVersion(serverVersion);
+        return;
+      }
+
       setAutoReloadPaused(false);
+      setDismissedBanner(false);
       setCountdown(AUTO_RELOAD_COUNTDOWN_SEC);
       setPendingVersion(serverVersion);
     },
@@ -173,6 +199,11 @@ export function AppLiveSync() {
     if (!pendingVersion || autoReloadPaused) return;
 
     if (countdown <= 0) {
+      if (hasPotentialUnsavedFormWork()) {
+        setAutoReloadPaused(true);
+        setDismissedBanner(false);
+        return;
+      }
       performReload(pendingVersion);
       return;
     }
@@ -312,10 +343,20 @@ export function AppLiveSync() {
       if (payload.scope === 'trades' || payload.scope === 'all') {
         void queryClient.invalidateQueries({ queryKey: ['shop-trades'] });
         void queryClient.invalidateQueries({ queryKey: ['shop-inventory'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-passive-bonus'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-items'] });
+        void queryClient.invalidateQueries({ queryKey: ['shop-trade-partners'] });
+        void queryClient.invalidateQueries({ queryKey: ['minigame-cosmetics'] });
+        void queryClient.invalidateQueries({ queryKey: ['den-state'] });
+        void queryClient.invalidateQueries({ queryKey: ['den-players'] });
+        if (payload.scope === 'trades' && payload.action === 'updated') {
+          void refreshUserRef.current();
+        }
       }
       if (payload.scope === 'news_comments' || payload.scope === 'all') {
         void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
         if (typeof payload.post_id === 'number') {
+          void queryClient.invalidateQueries({ queryKey: ['news-post', payload.post_id] });
           void queryClient.invalidateQueries({ queryKey: ['news-post-comments', payload.post_id] });
         }
       }
@@ -338,6 +379,13 @@ export function AppLiveSync() {
               },
             })
           );
+        }
+      }
+      if (payload.scope === 'ny_quest' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['ny-quest-state'] });
+        void queryClient.invalidateQueries({ queryKey: ['admin-ny-quest'] });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ny-quest:updated'));
         }
       }
     };
@@ -437,7 +485,7 @@ export function AppLiveSync() {
     };
   }, [checkServerVersion, queryClient, loggedInUserId]);
 
-  if (!pendingVersion) {
+  if (!pendingVersion || dismissedBanner) {
     return null;
   }
 
@@ -458,18 +506,30 @@ export function AppLiveSync() {
             </p>
             <p className="mt-0.5 text-xs text-[#9A968E] leading-relaxed">
               {autoReloadPaused
-                ? 'Нажмите кнопку ниже, чтобы загрузить актуальную версию.'
+                ? 'Нажмите «Обновить сейчас», когда закончите текущее действие.'
                 : `Страница автоматически обновится через ${Math.max(1, countdown)} сек…`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => performReload(pendingVersion)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Обновить сейчас</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => performReload(pendingVersion)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Обновить сейчас</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoReloadPaused(true);
+                setDismissedBanner(true);
+              }}
+              className="inline-flex items-center px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-[#D4D0C8] hover:text-[#F5F3EE] text-xs font-medium transition-colors cursor-pointer"
+            >
+              Позже
+            </button>
+          </div>
         </div>
       </div>
     </div>

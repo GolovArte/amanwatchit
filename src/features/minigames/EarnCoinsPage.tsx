@@ -9,6 +9,14 @@ import { getMiniGamePlugin } from './registry';
 
 const EARN_PAGE_BG_URL = '/assets/aistudio/HYOLqJPbYAA85Cl_da0b63d0.jpg';
 
+// Games whose local run timer starts AFTER `await onStartSession()` resolves,
+// so any 429 retry wait inside handleStartSession is NOT part of their client duration_ms.
+const GAMES_STARTING_TIMER_AFTER_SESSION = new Set([
+  'flappy_dino',
+  'doom',
+  'sector13_match3',
+]);
+
 function formatCoinsWord(n: number): string {
   const abs = Math.abs(n) % 100;
   const last = abs % 10;
@@ -65,6 +73,10 @@ export function EarnCoinsPage() {
     [games, selectedGameId]
   );
 
+  const activeGameId = selectedGame?.config.game_id ?? '';
+  const selectedGameIdRef = useRef<string>(activeGameId);
+  selectedGameIdRef.current = activeGameId;
+
   const totalEarnedToday = useMemo(
     () => games.reduce((sum, g) => sum + g.user_progress.earned_today, 0),
     [games]
@@ -77,7 +89,11 @@ export function EarnCoinsPage() {
     latestEventsCount: number;
     lastSentAtMs: number;
     lastSentScore: number;
+    intervalMs: number;
+    inFlight: boolean;
+    pendingFlush: boolean;
     timerId: number | null;
+    coalesceTimerId: number | null;
   } | null>(null);
   const sessionRetryOffsetMsRef = useRef<Map<string, number>>(new Map());
   const sessionGenRef = useRef<number>(0);
@@ -92,6 +108,9 @@ export function EarnCoinsPage() {
     const current = activeSessionRef.current;
     if (current?.timerId !== null && current?.timerId !== undefined) {
       window.clearInterval(current.timerId);
+    }
+    if (current?.coalesceTimerId !== null && current?.coalesceTimerId !== undefined) {
+      window.clearTimeout(current.coalesceTimerId);
     }
     activeSessionRef.current = null;
     pendingProgressRef.current = null;
@@ -118,24 +137,69 @@ export function EarnCoinsPage() {
   const dispatchCheckpoint = useCallback(() => {
     const active = activeSessionRef.current;
     if (!active) return;
+
+    if (active.inFlight) {
+      active.pendingFlush = true;
+      return;
+    }
+
+    if (active.coalesceTimerId !== null) {
+      window.clearTimeout(active.coalesceTimerId);
+      active.coalesceTimerId = null;
+    }
+
+    const sessionToken = active.token;
+    const gameId = active.gameId;
+    const scoreToSend = active.latestScore;
+    const eventsToSend = active.latestEventsCount;
+
+    active.inFlight = true;
+    active.pendingFlush = false;
     active.lastSentAtMs = Date.now();
-    active.lastSentScore = active.latestScore;
+    active.lastSentScore = scoreToSend;
+
     void api
-      .sendMiniGameCheckpoint(active.gameId, active.token, {
-        score: active.latestScore,
-        events_count: active.latestEventsCount,
+      .sendMiniGameCheckpoint(gameId, sessionToken, {
+        score: scoreToSend,
+        events_count: eventsToSend,
       })
-      .catch(() => {
-        // Transient network hiccups shouldn't interrupt active gameplay
+      .catch((err) => {
+        if (
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 409 || err.status === 429)
+        ) {
+          if (activeSessionRef.current?.token === sessionToken) {
+            stopActiveCheckpointLoop();
+          }
+        }
+      })
+      .finally(() => {
+        const current = activeSessionRef.current;
+        if (!current || current.token !== sessionToken) return;
+        current.inFlight = false;
+        if (current.pendingFlush && current.latestScore !== current.lastSentScore) {
+          current.pendingFlush = false;
+          const waitMs = Math.max(0, 950 - (Date.now() - current.lastSentAtMs));
+          if (waitMs <= 0) {
+            dispatchCheckpoint();
+          } else if (current.coalesceTimerId === null) {
+            current.coalesceTimerId = window.setTimeout(() => {
+              const latest = activeSessionRef.current;
+              if (!latest || latest.token !== sessionToken) return;
+              latest.coalesceTimerId = null;
+              dispatchCheckpoint();
+            }, waitMs);
+          }
+        }
       });
-  }, []);
+  }, [stopActiveCheckpointLoop]);
 
   // Send an immediate checkpoint when returning from a backgrounded tab
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.hidden) return;
       const active = activeSessionRef.current;
-      if (!active) return;
+      if (!active || active.inFlight) return;
       if (Date.now() - active.lastSentAtMs >= 1000) {
         dispatchCheckpoint();
       }
@@ -149,9 +213,9 @@ export function EarnCoinsPage() {
       const safeScore = Number.isFinite(score) && score > 0 ? Math.floor(score) : 0;
       const active = activeSessionRef.current;
       if (!active) {
-        if (selectedGame && safeScore > 0) {
+        const gameId = selectedGameIdRef.current;
+        if (gameId && safeScore > 0) {
           const prev = pendingProgressRef.current;
-          const gameId = selectedGame.config.game_id;
           const safeEvents =
             eventsCount !== undefined && Number.isFinite(eventsCount) && eventsCount > 0
               ? Math.floor(eventsCount)
@@ -176,20 +240,23 @@ export function EarnCoinsPage() {
       active.latestScore = safeScore;
       active.latestEventsCount = Math.max(active.latestEventsCount, safeEvents);
 
-      if (active.latestScore !== active.lastSentScore && Date.now() - active.lastSentAtMs >= 4500) {
+      if (
+        active.latestScore !== active.lastSentScore &&
+        Date.now() - active.lastSentAtMs >= Math.max(2500, active.intervalMs - 500)
+      ) {
         dispatchCheckpoint();
       }
     },
-    [dispatchCheckpoint, selectedGame]
+    [dispatchCheckpoint]
   );
 
   const handleStartSession = useCallback(async () => {
-    if (!selectedGame) {
+    const gameId = selectedGameIdRef.current;
+    if (!gameId) {
       throw new Error('Мини-игра не выбрана.');
     }
     const gen = ++sessionGenRef.current;
     stopActiveCheckpointLoop();
-    const gameId = selectedGame.config.game_id;
 
     const requestStart = async () => {
       const session = await api.startMiniGameSession(gameId);
@@ -223,7 +290,7 @@ export function EarnCoinsPage() {
         session = await requestStart();
       }
 
-      if (retryOffsetMs > 0) {
+      if (retryOffsetMs > 0 && !GAMES_STARTING_TIMER_AFTER_SESSION.has(gameId)) {
         sessionRetryOffsetMsRef.current.set(session.session_token, retryOffsetMs);
         if (sessionRetryOffsetMsRef.current.size > 20) {
           const oldestKey = sessionRetryOffsetMsRef.current.keys().next().value;
@@ -237,13 +304,16 @@ export function EarnCoinsPage() {
 
       const intervalMs = Math.max(
         4000,
-        Math.min(8000, Number(session.checkpoint_interval_ms) || 6000)
+        Math.min(8000, Number(session.checkpoint_interval_ms) || 4500)
       );
       const pending =
         pendingProgressRef.current?.gameId === gameId ? pendingProgressRef.current : null;
       pendingProgressRef.current = null;
 
       const timerId = window.setInterval(() => {
+        const cur = activeSessionRef.current;
+        if (!cur || cur.inFlight) return;
+        if (Date.now() - cur.lastSentAtMs < cur.intervalMs - 500) return;
         dispatchCheckpoint();
       }, intervalMs);
 
@@ -254,7 +324,11 @@ export function EarnCoinsPage() {
         latestEventsCount: pending?.eventsCount ?? 0,
         lastSentAtMs: Date.now(),
         lastSentScore: 0,
+        intervalMs,
+        inFlight: false,
+        pendingFlush: false,
         timerId,
+        coalesceTimerId: null,
       };
       return session.session_token;
     } catch (err) {
@@ -265,7 +339,7 @@ export function EarnCoinsPage() {
       }
       throw err;
     }
-  }, [selectedGame, notify, stopActiveCheckpointLoop, dispatchCheckpoint]);
+  }, [notify, stopActiveCheckpointLoop, dispatchCheckpoint]);
 
   const handleSubmitRun = useCallback(
     async (payload: {
@@ -274,11 +348,14 @@ export function EarnCoinsPage() {
       duration_ms: number;
       telemetry?: MiniGameRunTelemetry;
     }): Promise<MiniGameRunResultDTO> => {
-      if (!selectedGame) {
+      const gameId = selectedGameIdRef.current;
+      if (!gameId) {
         throw new Error('Мини-игра не выбрана.');
       }
       stopActiveCheckpointLoop();
-      const retryOffsetMs = sessionRetryOffsetMsRef.current.get(payload.session_token) ?? 0;
+      const retryOffsetMs = GAMES_STARTING_TIMER_AFTER_SESSION.has(gameId)
+        ? 0
+        : (sessionRetryOffsetMsRef.current.get(payload.session_token) ?? 0);
       sessionRetryOffsetMsRef.current.delete(payload.session_token);
 
       let adjustedPayload = payload;
@@ -313,7 +390,7 @@ export function EarnCoinsPage() {
       }
 
       try {
-        const result = await api.submitMiniGameRun(selectedGame.config.game_id, adjustedPayload);
+        const result = await api.submitMiniGameRun(gameId, adjustedPayload);
         updateBalanceLocal(result.coins_balance);
         queryClient.invalidateQueries({ queryKey: ['minigames'] });
         queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
@@ -334,7 +411,7 @@ export function EarnCoinsPage() {
         throw err;
       }
     },
-    [selectedGame, updateBalanceLocal, queryClient, notify, stopActiveCheckpointLoop]
+    [updateBalanceLocal, queryClient, notify, stopActiveCheckpointLoop]
   );
 
   const activePlugin = selectedGame ? getMiniGamePlugin(selectedGame.config.game_id) : undefined;

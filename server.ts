@@ -12,12 +12,14 @@ import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
 import {
+  cleanupOrphanMediaBlobs,
   getImageStorageStats,
   startImageOptimizationJob,
   waitForImageOptimizationJob,
 } from './server/services/imageStorageMigrationService.ts';
 import {
   checkFfmpegOpusAvailable,
+  getFallbackAudioContentType,
   resolveFallbackOpusPath,
 } from './server/services/audioOptimizationService.ts';
 import {
@@ -73,6 +75,19 @@ async function startServer() {
     void (async () => {
       if (!db.open) return;
       try {
+        const cleanup = cleanupOrphanMediaBlobs(db);
+        const totalDeleted =
+          cleanup.news_deleted +
+          cleanup.den_deleted +
+          cleanup.shop_deleted +
+          cleanup.year_recap_deleted;
+        if (totalDeleted > 0) {
+          const freedKb = (cleanup.freed_bytes / 1024).toFixed(1);
+          console.log(
+            `[ImageOptimizer] Удалено неиспользуемых медиафайлов старше 24ч: ${totalDeleted} (${freedKb} КБ).`
+          );
+        }
+
         const imgStats = getImageStorageStats(db);
         if (imgStats.pending_images > 0) {
           console.log(
@@ -134,12 +149,12 @@ async function startServer() {
         }
         publicStatic(req, res, () => {
           if (req.method === 'GET' || req.method === 'HEAD') {
-            const fallbackOgg = resolveFallbackOpusPath(publicAssetsDir, req.path);
-            if (fallbackOgg) {
-              res.setHeader('Content-Type', 'audio/ogg');
+            const fallbackAudio = resolveFallbackOpusPath(publicAssetsDir, req.path);
+            if (fallbackAudio) {
+              res.setHeader('Content-Type', getFallbackAudioContentType(fallbackAudio));
               res.setHeader('X-Content-Type-Options', 'nosniff');
               res.setHeader('Cache-Control', 'public, max-age=3600');
-              res.sendFile(fallbackOgg);
+              res.sendFile(fallbackAudio);
               return;
             }
           }
@@ -196,12 +211,12 @@ async function startServer() {
       if (fs.existsSync(publicAssetsDir)) {
         app.use('/assets', (req, res, next) => {
           if (req.method === 'GET' || req.method === 'HEAD') {
-            const fallbackOgg = resolveFallbackOpusPath(publicAssetsDir, req.path);
-            if (fallbackOgg) {
-              res.setHeader('Content-Type', 'audio/ogg');
+            const fallbackAudio = resolveFallbackOpusPath(publicAssetsDir, req.path);
+            if (fallbackAudio) {
+              res.setHeader('Content-Type', getFallbackAudioContentType(fallbackAudio));
               res.setHeader('X-Content-Type-Options', 'nosniff');
               res.setHeader('Cache-Control', 'public, max-age=604800');
-              res.sendFile(fallbackOgg);
+              res.sendFile(fallbackAudio);
               return;
             }
           }

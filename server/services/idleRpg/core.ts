@@ -18,6 +18,7 @@ import {
   type IdleRpgFatigueSettingsDTO,
   type QuestDefinition,
   type QuestEffectiveSiteRewardDTO,
+  type QuestNpcMoveAction,
   type RpgActiveCombatDTO,
   type RpgBackstoryId,
   type RpgCompanionDTO,
@@ -221,6 +222,7 @@ export interface StoredQuestProgress {
   skirmish_pending_next_stage_id?: string | null;
   skirmish_pending_choice_outcome_json?: string | null;
   skirmish_pending_teleport_location_id?: string | null;
+  skirmish_pending_choice_npc_moves?: readonly QuestNpcMoveAction[] | null;
 }
 
 export function parseQuestProgress(raw: string | null | undefined): StoredQuestProgress {
@@ -265,6 +267,14 @@ export function parseQuestProgress(raw: string | null | undefined): StoredQuestP
       parsed.skirmish_pending_teleport_location_id.length > 0
         ? parsed.skirmish_pending_teleport_location_id
         : null;
+    const pendingChoiceNpcMoves =
+      Array.isArray(parsed.skirmish_pending_choice_npc_moves) &&
+      parsed.skirmish_pending_choice_npc_moves.length > 0
+        ? parsed.skirmish_pending_choice_npc_moves.filter(
+            (m): m is QuestNpcMoveAction =>
+              Boolean(m && typeof m === 'object' && typeof m.npcId === 'string' && m.npcId.length > 0)
+          )
+        : null;
     return {
       visited_location_ids: Array.from(new Set(visited)),
       talked_npc_ids: Array.from(new Set(talked)),
@@ -275,6 +285,9 @@ export function parseQuestProgress(raw: string | null | undefined): StoredQuestP
       ...(pendingNextStageId ? { skirmish_pending_next_stage_id: pendingNextStageId } : {}),
       ...(pendingOutcomeJson ? { skirmish_pending_choice_outcome_json: pendingOutcomeJson } : {}),
       ...(pendingTeleportLocId ? { skirmish_pending_teleport_location_id: pendingTeleportLocId } : {}),
+      ...(pendingChoiceNpcMoves && pendingChoiceNpcMoves.length > 0
+        ? { skirmish_pending_choice_npc_moves: pendingChoiceNpcMoves }
+        : {}),
     };
   } catch {
     return {

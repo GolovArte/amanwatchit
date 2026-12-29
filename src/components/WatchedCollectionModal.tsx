@@ -184,14 +184,18 @@ export function WatchedCollectionModal({
       return;
     }
     setValidationError(null);
-    await onSave({
-      id: mode === 'edit' ? initialCollection?.id : undefined,
-      name: trimmedName,
-      rating,
-      notes: notes.trim() ? notes.trim() : null,
-      sort_order: sortOrder,
-      entry_ids: allowedIds,
-    });
+    try {
+      await onSave({
+        id: mode === 'edit' ? initialCollection?.id : undefined,
+        name: trimmedName,
+        rating,
+        notes: notes.trim() ? notes.trim() : null,
+        sort_order: sortOrder,
+        entry_ids: allowedIds,
+      });
+    } catch {
+      // Error feedback is handled by parent mutation onError
+    }
   };
 
   const displayRating = hoverRating ?? rating ?? 0;
@@ -524,7 +528,11 @@ export function WatchedCollectionModal({
                   <button
                     type="button"
                     disabled={isDeleting}
-                    onClick={() => onDelete(initialCollection.id)}
+                    onClick={() => {
+                      void Promise.resolve(onDelete(initialCollection.id)).catch(() => {
+                        // Error feedback is handled by parent mutation onError
+                      });
+                    }}
                     className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold hover:bg-[#DC2626] transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isDeleting ? 'Удаляем...' : 'Да, удалить'}

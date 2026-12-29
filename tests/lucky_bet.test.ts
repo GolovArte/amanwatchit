@@ -88,9 +88,9 @@ describe('Динамические кнопки ставок и режим «У�
       const ticket = ticketCursor;
       ticketCursor += entry.weight;
 
-      // Нечётная сумма 15 проверяет округление для ×0.5 (7.5 -> 8) и ×0.75 (11.25 -> 11)
+      // Нечётная сумма 15 проверяет округление вниз для ×0.5 (7.5 -> 7) и ×0.75 (11.25 -> 11)
       const staked = 15;
-      const expectedFinal = Math.round(staked * mult);
+      const expectedFinal = mult < 1 ? Math.floor(staked * mult) : Math.round(staked * mult);
 
       const res = placeCatalogBet(db, userRow.id, itemId, staked, {
         lucky: true,
@@ -138,11 +138,36 @@ describe('Динамические кнопки ставок и режим «У�
 
     const reduced75 = itemBets.find((b) => b.is_lucky && b.luck_multiplier === 0.75);
     expect(reduced75?.staked_amount).toBe(15);
-    expect(reduced75?.amount).toBe(11); // Math.round(15 * 0.75 = 11.25) = 11
+    expect(reduced75?.amount).toBe(11); // Math.floor(15 * 0.75 = 11.25) = 11
 
     const reduced50 = itemBets.find((b) => b.is_lucky && b.luck_multiplier === 0.5);
     expect(reduced50?.staked_amount).toBe(15);
-    expect(reduced50?.amount).toBe(8); // Math.round(15 * 0.5 = 7.5) = 8
+    expect(reduced50?.amount).toBe(7); // Math.floor(15 * 0.5 = 7.5) = 7
+
+    // Ставки на 1 и 2 монеты с множителями ×0.5 и ×0.75 реально уменьшают вес (Math.floor)
+    const ticketFor = (targetMult: number) => {
+      let cursor = 0;
+      for (const entry of LUCKY_MULTIPLIER_WEIGHTS) {
+        if (entry.multiplier === targetMult) return cursor;
+        cursor += entry.weight;
+      }
+      throw new Error(`Unknown multiplier ${targetMult}`);
+    };
+    const oneCoinHalf = placeCatalogBet(db, userRow.id, itemId, 1, {
+      lucky: true,
+      randomIntFn: () => ticketFor(0.5),
+    });
+    expect(oneCoinHalf.lucky_roll?.final_amount).toBe(0);
+    const oneCoin75 = placeCatalogBet(db, userRow.id, itemId, 1, {
+      lucky: true,
+      randomIntFn: () => ticketFor(0.75),
+    });
+    expect(oneCoin75.lucky_roll?.final_amount).toBe(0);
+    const twoCoins75 = placeCatalogBet(db, userRow.id, itemId, 2, {
+      lucky: true,
+      randomIntFn: () => ticketFor(0.75),
+    });
+    expect(twoCoins75.lucky_roll?.final_amount).toBe(1);
   });
 
   it('POST /api/v1/catalog/:itemId/bet с lucky: true возвращает lucky_roll из 7 множителей и сохраняет историю', async () => {
@@ -176,12 +201,13 @@ describe('Динамические кнопки ставок и режим «У�
       const mult = res.body.lucky_roll.multiplier as number;
       expect(LUCKY_MULTIPLIERS).toContain(mult);
       expect(mult).not.toBe(0.25);
+      const expectedFinal = mult < 1 ? Math.floor(11 * mult) : Math.round(11 * mult);
       expect(res.body.lucky_roll.staked_amount).toBe(11);
-      expect(res.body.lucky_roll.final_amount).toBe(Math.round(11 * mult));
+      expect(res.body.lucky_roll.final_amount).toBe(expectedFinal);
       expect(Number.isInteger(res.body.catalog_item.coins_total)).toBe(true);
 
       runningBalance -= 11;
-      runningTotal += Math.round(11 * mult);
+      runningTotal += expectedFinal;
       expect(res.body.coins_balance).toBe(runningBalance);
       expect(res.body.catalog_item.coins_total).toBe(runningTotal);
     }
@@ -197,7 +223,11 @@ describe('Динамические кнопки ставок и режим «У�
       expect(bet.is_lucky).toBe(true);
       expect(bet.staked_amount).toBe(11);
       expect(LUCKY_MULTIPLIERS).toContain(bet.luck_multiplier);
-      expect(bet.amount).toBe(Math.round(11 * bet.luck_multiplier));
+      const expectedBetFinal =
+        bet.luck_multiplier < 1
+          ? Math.floor(11 * bet.luck_multiplier)
+          : Math.round(11 * bet.luck_multiplier);
+      expect(bet.amount).toBe(expectedBetFinal);
     }
   });
 });

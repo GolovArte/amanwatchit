@@ -11,8 +11,12 @@ export interface MiniGameAntiCheatRule {
   max_session_age_ms: number;
   /** Maximum plausible average score gain per second across a run. */
   max_plausible_score_per_second: number;
-  /** Minimal score grace buffer applied ONLY after min_duration_ms is met. */
+  /** Minimal score grace buffer applied ONLY after min_duration_ms is met (and after checkpoints for bursty games). */
   plausible_score_grace: number;
+  /** Optional tighter score/sec cap applied during the opening window (before checkpoints / <= checkpoint_required_after_ms). */
+  early_max_score_per_second?: number;
+  /** Optional tighter startup grace buffer applied during the opening window (separate from cascade/burst grace). */
+  startup_score_grace?: number;
   /** Per-interval burst buffer for combo cascades / wave clears between checkpoints. */
   interval_burst_grace: number;
   /** Realistic upper score cap for a single legitimate session. */
@@ -29,7 +33,7 @@ export interface MiniGameAntiCheatRule {
   allow_final_score_drop_ratio?: number;
 }
 
-export const DEFAULT_CHECKPOINT_INTERVAL_MS = 6_000;
+export const DEFAULT_CHECKPOINT_INTERVAL_MS = 4_500;
 
 /** Rate-limit & repeat-offender cooldown thresholds (server-only). */
 export const MINIGAME_RATE_LIMITS = {
@@ -98,13 +102,16 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
   },
   tetris: {
     // High-level Tetris clears award 800 * level + combo * 50 * level (e.g. 8,000+ pts per clear at lvl 10+).
-    min_duration_ms: 2_000,
+    // Opening 6s at lvl 1 is capped tightly to prevent 3-6s max-coin farming without checkpoints.
+    min_duration_ms: 3_500,
     max_session_age_ms: 45 * 60_000,
     max_plausible_score_per_second: 1_600,
     plausible_score_grace: 900,
+    early_max_score_per_second: 500,
+    startup_score_grace: 400,
     interval_burst_grace: 18_000,
     max_score_cap: 500_000,
-    checkpoint_required_after_ms: 10_000,
+    checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
@@ -137,13 +144,16 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
   },
   minesweeper: {
     // Fast wins add up to +1,260 victory/speed bonus on Expert; hitting a mine keeps 50% of score.
+    // Opening 6s stays below 15-coin cap (1,800 pts) while allowing fast Beginner wins (~650-850 pts).
     min_duration_ms: 1_500,
     max_session_age_ms: 45 * 60_000,
     max_plausible_score_per_second: 320,
     plausible_score_grace: 650,
+    early_max_score_per_second: 150,
+    startup_score_grace: 420,
     interval_burst_grace: 2_200,
     max_score_cap: 20_000,
-    checkpoint_required_after_ms: 12_000,
+    checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
@@ -177,13 +187,15 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
   },
   dino_memory: {
     // Hard 6x4 perfect streak awards up to +1,000 accuracy/speed bonus on final match; hints deduct 60-100 pts.
-    min_duration_ms: 2_000,
+    min_duration_ms: 3_500,
     max_session_age_ms: 30 * 60_000,
     max_plausible_score_per_second: 420,
     plausible_score_grace: 1_100,
+    early_max_score_per_second: 250,
+    startup_score_grace: 450,
     interval_burst_grace: 2_800,
     max_score_cap: 15_000,
-    checkpoint_required_after_ms: 12_000,
+    checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 600,
@@ -201,14 +213,17 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     allow_score_decrease_tolerance: 0,
   },
   sector13_match3: {
-    // High-scoring match-3: Frenzy x5 + radius-4 diamond bombs (41 cells) + lightning/totem chains + remainingSec * 65 time bonus.
-    min_duration_ms: 3_000,
+    // High-scoring match-3: Frenzy x5 + radius-4 diamond bombs + upgraded totems + remainingSec * 65 time bonus.
+    // Opening 6s without checkpoints is tightly bounded to block instant 15-coin farming (18,000 pts).
+    min_duration_ms: 4_000,
     max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 4_500,
-    plausible_score_grace: 15_000,
-    interval_burst_grace: 55_000,
+    max_plausible_score_per_second: 5_500,
+    plausible_score_grace: 18_000,
+    early_max_score_per_second: 1_200,
+    startup_score_grace: 1_200,
+    interval_burst_grace: 75_000,
     max_score_cap: 1_000_000,
-    checkpoint_required_after_ms: 12_000,
+    checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
     allow_score_decrease_tolerance: 0,
@@ -244,8 +259,9 @@ export function validateDurationAndCaps(params: {
   score: number;
   serverElapsedMs: number;
   clientDurationMs: number | null;
+  hasCheckpoints?: boolean;
 }): AntiCheatResult {
-  const { gameId, rule, score, serverElapsedMs, clientDurationMs } = params;
+  const { gameId, rule, score, serverElapsedMs, clientDurationMs, hasCheckpoints = true } = params;
 
   if (serverElapsedMs < 0) {
     return {
@@ -272,14 +288,15 @@ export function validateDurationAndCaps(params: {
   }
 
   if (score > 0 && serverElapsedMs < rule.min_duration_ms) {
-    const isMinesweeperEarlyLoss = gameId === 'minesweeper' && score <= 300;
+    // Beginner Minesweeper lucky clears (~650-850 pts) or early mine hits (< 1.5s) are soft-rejected without a strike
+    const isMinesweeperEarlyFinish = gameId === 'minesweeper' && score <= 900;
     const isSubwayEarlyLoss = gameId === 'subway' && score <= 150;
     const isStackEarlyLoss = (gameId === 'stack' || gameId === 'stack_tower') && score <= 5;
-    const isSoftEarlyLoss = isMinesweeperEarlyLoss || isSubwayEarlyLoss || isStackEarlyLoss;
+    const isSoftEarlyLoss = isMinesweeperEarlyFinish || isSubwayEarlyLoss || isStackEarlyLoss;
     return {
       ok: false,
       reason: `duration_too_short:${serverElapsedMs}ms<${rule.min_duration_ms}ms`,
-      userMessage: isMinesweeperEarlyLoss
+      userMessage: isMinesweeperEarlyFinish
         ? 'Партия в Сапёре завершилась слишком быстро для начисления очков. Попробуйте ещё раз!'
         : 'Забег завершился слишком быстро для начисления очков. Сыграйте полноценную партию.',
       ...(isSoftEarlyLoss ? { softReject: true } : {}),
@@ -307,8 +324,14 @@ export function validateDurationAndCaps(params: {
 
   if (score > 0) {
     const elapsedSec = Math.max(0.001, serverElapsedMs / 1000);
-    const maxPlausibleScore =
-      Math.ceil(elapsedSec * rule.max_plausible_score_per_second) + rule.plausible_score_grace;
+    const inOpeningWindow = !hasCheckpoints || serverElapsedMs <= rule.checkpoint_required_after_ms;
+    const effectiveRate = inOpeningWindow
+      ? (rule.early_max_score_per_second ?? rule.max_plausible_score_per_second)
+      : rule.max_plausible_score_per_second;
+    const effectiveGrace = inOpeningWindow
+      ? (rule.startup_score_grace ?? rule.plausible_score_grace)
+      : rule.plausible_score_grace;
+    const maxPlausibleScore = Math.ceil(elapsedSec * effectiveRate) + effectiveGrace;
     if (score > maxPlausibleScore) {
       return {
         ok: false,
@@ -336,6 +359,7 @@ export function validateCheckpointUpdate(params: {
       ok: false,
       reason: 'checkpoint_session_expired',
       userMessage: 'Игровая сессия устарела.',
+      softReject: true,
     };
   }
 
@@ -359,11 +383,26 @@ export function validateCheckpointUpdate(params: {
     };
   }
 
+  const gapMs = Math.max(0, nowMs - prevTimeMs);
   const deltaScore = Math.max(0, score - prevScore);
   if (deltaScore > 0) {
-    const dtSec = Math.max(1, (nowMs - prevTimeMs) / 1000);
-    const maxIntervalDelta =
-      Math.ceil(dtSec * rule.max_plausible_score_per_second * 1.5) + rule.interval_burst_grace;
+    if (gapMs > rule.max_checkpoint_gap_ms) {
+      return {
+        ok: false,
+        reason: `checkpoint_gap_exceeded:gap=${gapMs}ms,delta=+${deltaScore}`,
+        userMessage: 'Слишком большой неподтверждённый интервал между контрольными точками.',
+      };
+    }
+    const cappedGapMs = Math.min(gapMs, rule.max_checkpoint_gap_ms);
+    const dtSec = Math.max(1, cappedGapMs / 1000);
+    const inOpeningWindow = elapsedMs <= rule.checkpoint_required_after_ms;
+    const effectiveRate = inOpeningWindow
+      ? (rule.early_max_score_per_second ?? rule.max_plausible_score_per_second)
+      : rule.max_plausible_score_per_second;
+    const effectiveBurst = inOpeningWindow
+      ? (rule.startup_score_grace ?? rule.interval_burst_grace)
+      : rule.interval_burst_grace;
+    const maxIntervalDelta = Math.ceil(dtSec * effectiveRate * 1.5) + effectiveBurst;
     if (deltaScore > maxIntervalDelta) {
       return {
         ok: false,
@@ -446,21 +485,19 @@ export function validateRunCheckpointsProgression(params: {
       activeElapsedMs += gapMs;
     }
 
-    // Block sleeping for a long stretch with 0 checkpoints and then dumping a large score at the end
-    if (
-      seg.isFinal &&
-      gapMs > rule.max_checkpoint_gap_ms &&
-      deltaScore > rule.interval_burst_grace + rule.max_plausible_score_per_second * 6
-    ) {
-      return {
-        ok: false,
-        reason: `final_checkpoint_gap_too_large:gap=${gapMs}ms,delta=+${deltaScore}`,
-        userMessage: 'Слишком большой неподтверждённый интервал перед завершением игры.',
-      };
-    }
-
     if (deltaScore > 0) {
-      const dtSec = Math.max(1, gapMs / 1000);
+      if (gapMs > rule.max_checkpoint_gap_ms) {
+        return {
+          ok: false,
+          reason: seg.isFinal
+            ? `final_checkpoint_gap_too_large:gap=${gapMs}ms,delta=+${deltaScore}`
+            : `checkpoint_gap_too_large:gap=${gapMs}ms,delta=+${deltaScore}`,
+          userMessage: 'Слишком большой неподтверждённый интервал набора очков.',
+        };
+      }
+
+      const cappedGapMs = Math.min(gapMs, rule.max_checkpoint_gap_ms);
+      const dtSec = Math.max(1, cappedGapMs / 1000);
       const maxIntervalDelta =
         Math.ceil(dtSec * rule.max_plausible_score_per_second * 1.5) + rule.interval_burst_grace;
       if (deltaScore > maxIntervalDelta) {
@@ -476,16 +513,25 @@ export function validateRunCheckpointsProgression(params: {
     prevTimeMs = seg.timeMs;
   }
 
-  // On longer active sessions (> 30s), verify minimum checkpoint cadence to block "sleep then spoof"
+  // On longer active sessions (> 30s), verify checkpoint cadence using unique time buckets from started_at_ms
   if (activeElapsedMs > 30_000) {
     const expectedMinCheckpoints = Math.max(
       1,
       Math.floor((activeElapsedMs - rule.checkpoint_required_after_ms) / rule.max_checkpoint_gap_ms)
     );
-    if (checkpoints.length < expectedMinCheckpoints) {
+    const bucketSizeMs = Math.max(
+      DEFAULT_CHECKPOINT_INTERVAL_MS,
+      Math.floor(rule.max_checkpoint_gap_ms / 2)
+    );
+    const uniqueBuckets = new Set<number>();
+    for (const cp of checkpoints) {
+      const offsetMs = Math.max(0, cp.received_at_ms - sessionStartedAtMs);
+      uniqueBuckets.add(Math.floor(offsetMs / bucketSizeMs));
+    }
+    if (uniqueBuckets.size < expectedMinCheckpoints) {
       return {
         ok: false,
-        reason: `insufficient_checkpoints:${checkpoints.length}<${expectedMinCheckpoints}(elapsed=${elapsedMs}ms,active=${activeElapsedMs}ms)`,
+        reason: `insufficient_checkpoints:buckets=${uniqueBuckets.size}<${expectedMinCheckpoints}(elapsed=${elapsedMs}ms,active=${activeElapsedMs}ms)`,
         userMessage: 'Недостаточно подтверждённых этапов забега. Попробуйте сыграть заново.',
       };
     }
@@ -662,9 +708,9 @@ export function validateZumaTelemetry(params: {
     };
   }
 
-  // Zuma shot cooldown is 0.18s (~5.5 shots/sec max physical ceiling). Allow 7.5/sec + 4 grace.
+  // Zuma shot cooldown is 0.18s (~5.56 shots/sec max physical ceiling). Allow 8.0/sec + 4 grace.
   const elapsedSec = Math.max(1, serverElapsedMs / 1000);
-  const maxPossibleShots = Math.ceil(elapsedSec * 7.5) + 4;
+  const maxPossibleShots = Math.ceil(elapsedSec * 8.0) + 4;
   if (shotsFired > maxPossibleShots) {
     return {
       ok: false,

@@ -253,12 +253,12 @@ export function DinoMemoryGame({
 }: MiniGameComponentProps) {
   const [difficulty, setDifficulty] = useState<MemoryDifficultyId>('medium');
   const [game, setGame] = useState<MemoryGameState>(() => createMemoryGame('medium'));
+  const [phase, setPhase] = useState<MemoryPhase>('READY');
   useEffect(() => {
-    if (game.score > 0) {
+    if (phase === 'PLAYING' && game.score > 0) {
       onReportProgress?.(game.score, game.moves);
     }
-  }, [game.score, game.moves, onReportProgress]);
-  const [phase, setPhase] = useState<MemoryPhase>('READY');
+  }, [phase, game.score, game.moves, onReportProgress]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(() => loadMemoryMuted());
   const [hintPair, setHintPair] = useState<[number, number] | null>(null);
@@ -268,11 +268,13 @@ export function DinoMemoryGame({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [runResult, setRunResult] = useState<MiniGameRunResultDTO | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sessionStartError, setSessionStartError] = useState<string | null>(null);
   const [finalBreakdown, setFinalBreakdown] = useState<MemoryScoreBreakdown | null>(null);
 
   const sessionPromiseRef = useRef<Promise<SessionTokenResult> | null>(null);
   const startedAtMsRef = useRef<number | null>(null);
   const submittedRef = useRef<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const mismatchTimerRef = useRef<number | null>(null);
   const hintTimerRef = useRef<number | null>(null);
   const matchPopTimerRef = useRef<number | null>(null);
@@ -326,21 +328,31 @@ export function DinoMemoryGame({
     }
   }, []);
 
-  const ensureSessionStarted = useCallback(() => {
-    if (!config.enabled) return;
-    if (startedAtMsRef.current === null) {
-      startedAtMsRef.current = Date.now();
-    }
-    if (!sessionPromiseRef.current) {
-      const wrapped = captureSessionPromise(onStartSession());
-      sessionPromiseRef.current = wrapped;
-      void wrapped.then((res) => {
-        if (!res.ok && sessionPromiseRef.current === wrapped) {
-          sessionPromiseRef.current = null;
-        }
-      });
-    }
-  }, [config.enabled, onStartSession]);
+  const ensureSessionStarted = useCallback(
+    (currentScore: number) => {
+      if (!config.enabled) return;
+      if (startedAtMsRef.current === null) {
+        startedAtMsRef.current = Date.now();
+      }
+      if (!sessionPromiseRef.current && currentScore === 0) {
+        setSessionStartError(null);
+        const wrapped = captureSessionPromise(onStartSession());
+        sessionPromiseRef.current = wrapped;
+        void wrapped.then((res) => {
+          if (sessionPromiseRef.current !== wrapped) return;
+          if (!res.ok) {
+            sessionPromiseRef.current = null;
+            setSessionStartError(
+              'Не удалось открыть игровую сессию. Нажмите «Повторить» до набора очков или начните новую игру.'
+            );
+          } else {
+            setSessionStartError(null);
+          }
+        });
+      }
+    },
+    [config.enabled, onStartSession]
+  );
 
   const submitVictoryRun = useCallback(
     async (breakdown: MemoryScoreBreakdown) => {
@@ -350,11 +362,12 @@ export function DinoMemoryGame({
       setPhase('WON');
 
       if (!config.enabled || breakdown.totalScore <= 0) return;
+      submittingRef.current = true;
       setIsSubmitting(true);
       setSubmitError(null);
 
       try {
-        const sessionToken = await resolveSessionToken(sessionPromiseRef.current, onStartSession);
+        const sessionToken = await resolveSessionToken(sessionPromiseRef.current);
         const durationMs =
           startedAtMsRef.current !== null ? Math.max(1000, Date.now() - startedAtMsRef.current) : 1000;
         const result = await onSubmitRun({
@@ -370,14 +383,16 @@ export function DinoMemoryGame({
             : 'Не удалось сохранить результат. Попробуйте сыграть ещё раз.'
         );
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
     },
-    [config.enabled, onStartSession, onSubmitRun]
+    [config.enabled, onSubmitRun]
   );
 
   const startFreshDeal = useCallback(
     (nextDifficulty: MemoryDifficultyId) => {
+      if (submittingRef.current) return;
       clearPendingTimers();
       onCancelSession?.();
       setDifficulty(nextDifficulty);
@@ -389,6 +404,7 @@ export function DinoMemoryGame({
       setLastDiscoveredId(null);
       setRunResult(null);
       setSubmitError(null);
+      setSessionStartError(null);
       setIsSubmitting(false);
       setFinalBreakdown(null);
       sessionPromiseRef.current = null;
@@ -414,7 +430,7 @@ export function DinoMemoryGame({
     if (!pair) return;
 
     if (phase === 'READY') {
-      ensureSessionStarted();
+      ensureSessionStarted(game.score);
       setPhase('PLAYING');
     }
 
@@ -440,7 +456,7 @@ export function DinoMemoryGame({
       if (game.openIndices.includes(index)) return;
 
       if (phase === 'READY') {
-        ensureSessionStarted();
+        ensureSessionStarted(game.score);
         setPhase('PLAYING');
       }
 
@@ -591,8 +607,9 @@ export function DinoMemoryGame({
               <button
                 key={diffId}
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => startFreshDeal(diffId)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
                   active
                     ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
                     : 'text-[#B5B0A6] hover:text-[#F5F3EE] hover:bg-white/[0.06]'
@@ -623,8 +640,9 @@ export function DinoMemoryGame({
 
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => startFreshDeal(difficulty)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#141419]/80 text-xs font-medium text-[#F5F3EE] hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#141419]/80 text-xs font-medium text-[#F5F3EE] hover:bg-white/[0.08] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>Новая игра</span>
@@ -721,6 +739,40 @@ export function DinoMemoryGame({
           {!config.enabled && (
             <div className="mb-4 rounded-lg border border-[#EF4444]/30 bg-[#1D1214]/70 px-4 py-2.5 text-xs text-[#FCA5A5]">
               Эта мини-игра временно отключена администратором.
+            </div>
+          )}
+          {sessionStartError && phase === 'PLAYING' && (
+            <div
+              role="alert"
+              className="mb-4 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-2.5 text-xs text-[#FDE68A] flex items-center justify-between gap-3"
+            >
+              <span>{sessionStartError}</span>
+              {game.score === 0 && (
+                <button
+                  type="button"
+                  onClick={() => ensureSessionStarted(0)}
+                  className="px-2.5 py-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#FEF3C7] font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Повторить
+                </button>
+              )}
+            </div>
+          )}
+          {sessionStartError && phase === 'PLAYING' && (
+            <div
+              role="alert"
+              className="mb-4 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-2.5 text-xs text-[#FDE68A] flex items-center justify-between gap-3"
+            >
+              <span>{sessionStartError}</span>
+              {game.score === 0 && (
+                <button
+                  type="button"
+                  onClick={() => ensureSessionStarted(0)}
+                  className="px-2.5 py-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#FEF3C7] font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Повторить
+                </button>
+              )}
             </div>
           )}
 
@@ -873,18 +925,20 @@ export function DinoMemoryGame({
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => startFreshDeal(difficulty)}
-                  className="flex-1 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="flex-1 px-4 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Сыграть ещё
                 </button>
                 {difficulty !== 'hard' && (
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={() =>
                       startFreshDeal(difficulty === 'easy' ? 'medium' : 'hard')
                     }
-                    className="px-4 py-2.5 rounded-lg border border-white/[0.15] hover:bg-white/[0.08] text-[#F5F3EE] text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+                    className="px-4 py-2.5 rounded-lg border border-white/[0.15] hover:bg-white/[0.08] disabled:opacity-45 text-[#F5F3EE] text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Сложнее ({difficulty === 'easy' ? '4×4' : '6×4'})
                   </button>

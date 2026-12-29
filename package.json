@@ -14,6 +14,7 @@
     "seed:admin": "tsx server/db/seed.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/react-query": "^5.108.5",
     "@types/better-sqlite3": "^9.6.0",

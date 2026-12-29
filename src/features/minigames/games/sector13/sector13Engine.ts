@@ -685,29 +685,36 @@ export function resolveMatchesOnBoard(
       cell.iceHp = Math.max(0, cell.iceHp - 1);
     }
 
+    let lockedCrystalCollected = false;
     if (cell.locked) {
       cell.locked = false;
+      const blastClearsTile = triggeredBomb || triggeredLightning || triggeredCross;
       // Breaking a chain also collects its embedded crystal immediately for snappy feel
       if (cell.tile?.hasCrystal) {
         cell.tile.hasCrystal = false;
         crystalsCollected += 1;
-        clearedCells.push({
-          row: coord.row,
-          col: coord.col,
-          color: cell.tile.color,
-          hadCrystal: true,
-        });
+        lockedCrystalCollected = true;
+        if (!blastClearsTile) {
+          clearedCells.push({
+            row: coord.row,
+            col: coord.col,
+            color: cell.tile.color,
+            hadCrystal: true,
+          });
+        }
       }
       // If blasted by a bomb/lightning/cross, also clear the tile underneath
-      if (!triggeredBomb && !triggeredLightning && !triggeredCross) {
+      if (!blastClearsTile) {
         continue;
       }
     }
 
     const existingTile = cell.tile;
     if (existingTile) {
-      const hadCrystal = existingTile.hasCrystal;
-      if (hadCrystal) crystalsCollected += 1;
+      const hadCrystal = lockedCrystalCollected || existingTile.hasCrystal;
+      if (!lockedCrystalCollected && existingTile.hasCrystal) {
+        crystalsCollected += 1;
+      }
       clearedCells.push({
         row: coord.row,
         col: coord.col,

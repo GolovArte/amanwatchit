@@ -1390,7 +1390,7 @@ export function restAtPeacefulLocation(
     }
 
     const settings = getIdleRpgFatigueSettings(db);
-    const inventory = listRawInventory(db, userId);
+    const inventory = listRawInventory(db, userId, world);
     const { stats, currentFatigue } = resolveHeroFatigueState(hero, inventory, settings, nowMs);
 
     if (currentFatigue <= 0 && hero.hp >= stats.maxHp) {

@@ -53,6 +53,7 @@ import type {
 import type { SnezhokDealerAnimState } from './SnezhokDealerPortrait';
 import { SnezhokFullBodyPortrait } from './SnezhokFullBodyPortrait';
 import { CastleGameHostToggle } from './CastleGameHostToggle';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 import {
   RunicSlots3DMachine,
   type RunicSlots3DMachineHandle,
@@ -144,6 +145,7 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
   onBackToHub,
   onExit,
 }) => {
+  const { notifyEldoriaClueAwarded } = useNyQuest();
   const isUgolyok = gameHost === 'ugolyok';
   const gameHostRef = useRef<CastleGameHost>(gameHost);
   gameHostRef.current = gameHost;
@@ -395,6 +397,10 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
           if (pendingStateRef.current) {
             onSyncIdleStateRef.current(pendingStateRef.current);
             pendingStateRef.current = null;
+          }
+
+          if (res.quest_clue_awarded) {
+            notifyEldoriaClueAwarded(res.quest_clue_awarded);
           }
 
           pushQuip(mapSlotOutcomeToMood(res.spin.outcome));
@@ -671,7 +677,11 @@ export const CastleRunicSlotsOverlay: React.FC<CastleRunicSlotsOverlayProps> = (
             type="button"
             disabled={isSpinning}
             onClick={onBackToHub}
-            title="Выбрать другую игру со Снежком"
+            title={
+              gameHost === 'ugolyok'
+                ? 'Выбрать другую игру с Угольком'
+                : 'Выбрать другую игру со Снежком'
+            }
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/15 bg-[#141118] hover:bg-[#1E1C24] hover:border-[#D4A853]/55 disabled:opacity-40 text-xs font-medium text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LayoutGrid className="w-3.5 h-3.5 shrink-0" />

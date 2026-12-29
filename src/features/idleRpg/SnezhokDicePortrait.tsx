@@ -619,7 +619,7 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
       lipSyncFrameRef.current = null;
       applyTimelineFrameRef.current?.();
     };
-  }, [quipTrigger, prefersReducedMotion]);
+  }, [frameUrlMap, quipTrigger, prefersReducedMotion]);
 
   // Imperative frame timeline loop: updates WebGL texture & data attribute directly (zero setState per frame)
   useEffect(() => {
@@ -705,6 +705,7 @@ export const SnezhokDicePortrait = memo(function SnezhokDicePortrait({
     config.settleToIdle,
     config.staticFrame,
     effectiveState,
+    frameUrlMap,
     prefersReducedMotion,
     state,
   ]);

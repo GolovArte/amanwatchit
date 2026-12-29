@@ -422,13 +422,27 @@ describe('Хроники Элдории (Pixel Fantasy Idle RPG)', () => {
       .send({ quest_id: 'missing_grove_caravan' })
       .expect(409);
 
-    // Rest in peaceful citadel restores full HP
+    // Rest in peaceful citadel starts sleep, and waking after sleep completes restores full HP
+    db.prepare('UPDATE idle_rpg_heroes SET hp = 10 WHERE user_id = ?').run(userId);
     const restRes = await agent
       .post('/api/v1/idle-rpg/rest')
       .set('X-Requested-With', 'XMLHttpRequest')
       .send({})
       .expect(200);
-    expect(restRes.body.hero.hp).toBe(restRes.body.hero.max_hp);
+    expect(restRes.body.hero.is_sleeping).toBe(true);
+    expect(restRes.body.hero.hp).toBeLessThan(restRes.body.hero.max_hp);
+
+    db.prepare('UPDATE idle_rpg_heroes SET sleep_ends_at_ms = ? WHERE user_id = ?').run(
+      Date.now() - 1000,
+      userId
+    );
+    const wakeRes = await agent
+      .post('/api/v1/idle-rpg/wake')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({})
+      .expect(200);
+    expect(wakeRes.body.hero.is_sleeping).toBe(false);
+    expect(wakeRes.body.hero.hp).toBe(wakeRes.body.hero.max_hp);
   });
 
   it('строго соблюдает дневной лимит начисления е-баллов за квесты', async () => {

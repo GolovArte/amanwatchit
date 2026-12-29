@@ -40,6 +40,7 @@ import { AdminShopAnnouncementCard } from './AdminShopAnnouncementCard';
 import { AdminTransactionsLedger } from './AdminTransactionsLedger';
 import { AdminVisitStatsPanel } from './AdminVisitStatsPanel';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
+import { AdminNewYearQuestPanel } from './AdminNewYearQuestPanel';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
 import {
@@ -1286,6 +1287,9 @@ export function AdminPage() {
                 </div>
               </div>
             </div>
+
+            {/* New Year Quest ("Пропажа Снежка") & Mascot Arrangement Presets */}
+            <AdminNewYearQuestPanel />
 
             {/* Auction Launch Effect */}
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">

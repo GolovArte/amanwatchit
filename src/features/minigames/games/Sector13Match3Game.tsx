@@ -315,6 +315,8 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
   const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const runStartedAtRef = useRef<number>(0);
   const runSubmittedRef = useRef<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+  const activeTimersRef = useRef<Set<number>>(new Set());
   const lastInteractionAtRef = useRef<number>(Date.now());
   const lowTimeWarnedRef = useRef<boolean>(false);
   const almostDoneWarnedRef = useRef<boolean>(false);
@@ -403,13 +405,45 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
     setFrenzyMultiplier(mult);
   }, [pickBanter]);
 
-  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const clearActiveTimers = useCallback(() => {
+    for (const id of activeTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    activeTimersRef.current.clear();
+  }, []);
+
+  const scheduleTimeout = useCallback((fn: () => void, ms: number): number => {
+    const id = window.setTimeout(() => {
+      activeTimersRef.current.delete(id);
+      fn();
+    }, ms);
+    activeTimersRef.current.add(id);
+    return id;
+  }, []);
+
+  const delay = useCallback(
+    (ms: number) =>
+      new Promise<void>((resolve) => {
+        scheduleTimeout(resolve, ms);
+      }),
+    [scheduleTimeout]
+  );
+
+  // Cancel any in-flight cascade loop or flashing totem timer on unmount
+  useEffect(() => {
+    return () => {
+      runEpochRef.current += 1;
+      clearActiveTimers();
+    };
+  }, [clearActiveTimers]);
 
   const finalizeRun = useCallback(
     async (victory: boolean, mode: PlayMode) => {
-      if (runSubmittedRef.current) return;
+      if (runSubmittedRef.current || submittingRef.current) return;
       runSubmittedRef.current = true;
+      submittingRef.current = true;
       runEpochRef.current += 1;
+      clearActiveTimers();
       setIsBusy(true);
 
       const gate = activeGateRef.current;
@@ -510,6 +544,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         campaignSaveError,
       };
       setSummary(nextSummary);
+      submittingRef.current = false;
       setIsBusy(false);
 
       if (mode === 'campaign' && victory && !campaignSaveError && gate.outroLines.length > 0) {
@@ -520,18 +555,20 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         setScreen('SUMMARY');
       }
     },
-    [config.enabled, onSubmitRun]
+    [clearActiveTimers, config.enabled, onSubmitRun]
   );
 
   // Start actual gameplay session on board
   const startGameplaySession = useCallback(
     async (mode: PlayMode, gate: GateSpec) => {
+      if (submittingRef.current) return;
       if (!config.enabled) {
         setCampaignError('Мини-игра временно отключена администратором.');
         return;
       }
       const startEpoch = runEpochRef.current + 1;
       runEpochRef.current = startEpoch;
+      clearActiveTimers();
       runSubmittedRef.current = false;
       lowTimeWarnedRef.current = false;
       almostDoneWarnedRef.current = false;
@@ -603,7 +640,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
       sessionPromiseRef.current = tokenPromise;
       await tokenPromise;
     },
-    [config.enabled, onStartSession, pushBanter, syncFrenzy]
+    [clearActiveTimers, config.enabled, onStartSession, pushBanter, syncFrenzy]
   );
 
   const handleLaunchGate = (gate: GateSpec, skipIntro = false) => {
@@ -938,7 +975,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
           totemStreakColorRef.current = null;
           setTotemStreakColor(null);
           setFlashingTotemId(triggeredTotem);
-          window.setTimeout(() => setFlashingTotemId(null), 900);
+          scheduleTimeout(() => setFlashingTotemId(null), 900);
 
           const spec = SECTOR13_TOTEMS[triggeredTotem];
           const lvl = campaignRef.current.totem_levels[triggeredTotem] ?? 1;
@@ -1047,7 +1084,7 @@ export const Sector13Match3Game: React.FC<MiniGameComponentProps> = ({
         await delay(260);
       }
     },
-    [advanceEndlessWave, finalizeRun, pickBanter, pushBanter, syncFrenzy]
+    [advanceEndlessWave, delay, finalizeRun, pickBanter, pushBanter, scheduleTimeout, syncFrenzy]
   );
 
   // Player attempts to swap two adjacent tiles

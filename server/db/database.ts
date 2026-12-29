@@ -56,6 +56,7 @@ export function runMigrations(db: AppDatabase): void {
       news_post_terms_accepted INTEGER NOT NULL DEFAULT 0,
       new_year_theme_enabled INTEGER NOT NULL DEFAULT 1,
       last_seen_release_id TEXT,
+      acknowledged_release_ids TEXT NOT NULL DEFAULT '[]',
       can_post_news INTEGER NOT NULL DEFAULT 0,
       passive_bonus_require_prev_day_visit INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -82,7 +83,7 @@ export function runMigrations(db: AppDatabase): void {
 
     CREATE TABLE IF NOT EXISTS titles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      tmdb_id INTEGER UNIQUE,
+      tmdb_id INTEGER,
       igdb_id INTEGER,
       mangadex_id TEXT,
       comicvine_id INTEGER,
@@ -114,6 +115,7 @@ export function runMigrations(db: AppDatabase): void {
       title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE RESTRICT,
       proposed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+      proposed_why_watch TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_title_requests_status ON title_requests(status);
@@ -195,7 +197,8 @@ export function runMigrations(db: AppDatabase): void {
         'item_trade',
         'news_like_reward',
         'year_recap_fill_reward',
-        'year_recap_view_reward'
+        'year_recap_view_reward',
+        'ny_quest_reward'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -672,6 +675,71 @@ export function runMigrations(db: AppDatabase): void {
   if (!titleCols.some((c) => c.name === 'total_issues')) {
     db.exec('ALTER TABLE titles ADD COLUMN total_issues INTEGER');
   }
+  // Migrate existing SQLite databases that had single-column `tmdb_id INTEGER UNIQUE`
+  // so TMDB movie and TV titles can share the same numeric tmdb_id under distinct media_type.
+  const titlesSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'titles'")
+    .get() as { sql: string } | undefined;
+  if (titlesSchemaRow && /\btmdb_id\s+INTEGER\s+UNIQUE\b/i.test(titlesSchemaRow.sql)) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateTitles = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE titles_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tmdb_id INTEGER,
+            igdb_id INTEGER,
+            mangadex_id TEXT,
+            comicvine_id INTEGER,
+            media_type TEXT NOT NULL DEFAULT 'movie',
+            name TEXT NOT NULL,
+            original_name TEXT,
+            overview TEXT,
+            why_watch TEXT,
+            poster_url TEXT,
+            backdrop_url TEXT,
+            release_date TEXT,
+            tmdb_rating REAL,
+            imdb_id TEXT,
+            igdb_url TEXT,
+            steam_url TEXT,
+            mangadex_url TEXT,
+            comicvine_url TEXT,
+            publisher TEXT,
+            total_issues INTEGER,
+            genres TEXT NOT NULL DEFAULT '[]',
+            platforms TEXT NOT NULL DEFAULT '[]',
+            raw_payload TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO titles_new (
+            id, tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type,
+            name, original_name, overview, why_watch, poster_url, backdrop_url,
+            release_date, tmdb_rating, imdb_id, igdb_url, steam_url, mangadex_url,
+            comicvine_url, publisher, total_issues, genres, platforms, raw_payload,
+            created_at, updated_at
+          )
+          SELECT
+            id, tmdb_id, igdb_id, mangadex_id, comicvine_id, media_type,
+            name, original_name, overview, why_watch, poster_url, backdrop_url,
+            release_date, tmdb_rating, imdb_id, igdb_url, steam_url, mangadex_url,
+            comicvine_url, publisher, total_issues, genres, platforms, raw_payload,
+            created_at, updated_at
+          FROM titles;
+          DROP TABLE titles;
+          ALTER TABLE titles_new RENAME TO titles;
+        `);
+      });
+      migrateTitles.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_tmdb_id_media_type ON titles(tmdb_id, media_type) WHERE tmdb_id IS NOT NULL'
+  );
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_titles_igdb_id ON titles(igdb_id) WHERE igdb_id IS NOT NULL'
   );
@@ -786,6 +854,40 @@ export function runMigrations(db: AppDatabase): void {
   if (!userCols.some((c) => c.name === 'last_seen_release_id')) {
     db.exec('ALTER TABLE users ADD COLUMN last_seen_release_id TEXT');
   }
+  if (!userCols.some((c) => c.name === 'acknowledged_release_ids')) {
+    db.exec("ALTER TABLE users ADD COLUMN acknowledged_release_ids TEXT NOT NULL DEFAULT '[]'");
+  }
+  const usersWithRelease = db
+    .prepare(
+      `SELECT id, last_seen_release_id, acknowledged_release_ids
+       FROM users
+       WHERE last_seen_release_id IS NOT NULL AND TRIM(last_seen_release_id) != ''`
+    )
+    .all() as Array<{
+    id: number;
+    last_seen_release_id: string;
+    acknowledged_release_ids: string | null;
+  }>;
+  if (usersWithRelease.length > 0) {
+    const updateAckStmt = db.prepare(
+      'UPDATE users SET acknowledged_release_ids = ? WHERE id = ?'
+    );
+    for (const row of usersWithRelease) {
+      let list: string[] = [];
+      try {
+        const parsed = JSON.parse(row.acknowledged_release_ids || '[]');
+        if (Array.isArray(parsed)) {
+          list = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+        }
+      } catch {
+        list = [];
+      }
+      if (!list.includes(row.last_seen_release_id)) {
+        list.push(row.last_seen_release_id);
+        updateAckStmt.run(JSON.stringify(list), row.id);
+      }
+    }
+  }
   if (!userCols.some((c) => c.name === 'last_seen_at')) {
     db.exec('ALTER TABLE users ADD COLUMN last_seen_at TEXT');
   }
@@ -799,6 +901,13 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!userCols.some((c) => c.name === 'news_post_terms_accepted')) {
     db.exec('ALTER TABLE users ADD COLUMN news_post_terms_accepted INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const titleRequestCols = db
+    .prepare("PRAGMA table_info('title_requests')")
+    .all() as Array<{ name: string }>;
+  if (!titleRequestCols.some((c) => c.name === 'proposed_why_watch')) {
+    db.exec('ALTER TABLE title_requests ADD COLUMN proposed_why_watch TEXT');
   }
 
   // News feed posts & server-stored raster image attachments
@@ -837,15 +946,20 @@ export function runMigrations(db: AppDatabase): void {
       ON news_post_likes(user_id);
 
     CREATE TABLE IF NOT EXISTS news_post_like_rewards (
-      post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL,
       liker_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       coins_awarded INTEGER NOT NULL DEFAULT 0 CHECK (coins_awarded >= 0),
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (post_id, liker_user_id)
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_news_post_like_rewards_post_liker
+      ON news_post_like_rewards(post_id, liker_user_id)
+      WHERE post_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_news_post_like_rewards_author
       ON news_post_like_rewards(author_id);
+    CREATE INDEX IF NOT EXISTS idx_news_post_like_rewards_pair_created
+      ON news_post_like_rewards(author_id, liker_user_id, created_at);
 
     CREATE TABLE IF NOT EXISTS news_post_views (
       post_id INTEGER NOT NULL REFERENCES news_posts(id) ON DELETE CASCADE,
@@ -915,6 +1029,51 @@ export function runMigrations(db: AppDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_inventory_grant_notifications_recipient_unread
       ON inventory_grant_notifications(recipient_user_id, is_read, id DESC);
   `);
+
+  // Idempotent migration: keep news_post_like_rewards history when posts are deleted (ON DELETE SET NULL)
+  const newsLikeRewardsSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'news_post_like_rewards'")
+    .get() as { sql: string } | undefined;
+
+  if (
+    newsLikeRewardsSchemaRow?.sql &&
+    (!newsLikeRewardsSchemaRow.sql.includes('ON DELETE SET NULL') ||
+      !newsLikeRewardsSchemaRow.sql.includes('PRIMARY KEY AUTOINCREMENT'))
+  ) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateNewsLikeRewards = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE news_post_like_rewards_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER REFERENCES news_posts(id) ON DELETE SET NULL,
+            liker_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            coins_awarded INTEGER NOT NULL DEFAULT 0 CHECK (coins_awarded >= 0),
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO news_post_like_rewards_new (
+            post_id, liker_user_id, author_id, coins_awarded, created_at
+          )
+          SELECT
+            post_id, liker_user_id, author_id, coins_awarded, created_at
+          FROM news_post_like_rewards;
+          DROP TABLE news_post_like_rewards;
+          ALTER TABLE news_post_like_rewards_new RENAME TO news_post_like_rewards;
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_news_post_like_rewards_post_liker
+            ON news_post_like_rewards(post_id, liker_user_id)
+            WHERE post_id IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS idx_news_post_like_rewards_author
+            ON news_post_like_rewards(author_id);
+          CREATE INDEX IF NOT EXISTS idx_news_post_like_rewards_pair_created
+            ON news_post_like_rewards(author_id, liker_user_id, created_at);
+        `);
+      });
+      migrateNewsLikeRewards.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   // Idempotent column migrations for existing SQLite databases created before calendar_scope / source_kind
   const calendarCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
@@ -1044,7 +1203,8 @@ export function runMigrations(db: AppDatabase): void {
       !coinTxSchemaRow.sql.includes("'item_trade'") ||
       !coinTxSchemaRow.sql.includes("'news_like_reward'") ||
       !coinTxSchemaRow.sql.includes("'year_recap_fill_reward'") ||
-      !coinTxSchemaRow.sql.includes("'year_recap_view_reward'"))
+      !coinTxSchemaRow.sql.includes("'year_recap_view_reward'") ||
+      !coinTxSchemaRow.sql.includes("'ny_quest_reward'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
@@ -1080,7 +1240,8 @@ export function runMigrations(db: AppDatabase): void {
               'item_trade',
               'news_like_reward',
               'year_recap_fill_reward',
-              'year_recap_view_reward'
+              'year_recap_view_reward',
+              'ny_quest_reward'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -1780,6 +1941,11 @@ export function runMigrations(db: AppDatabase): void {
     denWallTableSqlRow.sql.includes('y_percent >= 5') &&
     denWallTableSqlRow.sql.includes('y_percent <= 95')
   ) {
+    const existingCols = db
+      .prepare('PRAGMA table_info(den_wall_placements)')
+      .all() as Array<{ name: string }>;
+    const hasCustomImageUrl = existingCols.some((c) => c.name === 'custom_image_url');
+    const customImageSelect = hasCustomImageUrl ? 'custom_image_url' : 'NULL';
     db.pragma('foreign_keys = OFF');
     try {
       const migrateDenWallTx = db.transaction(() => {
@@ -1793,14 +1959,15 @@ export function runMigrations(db: AppDatabase): void {
             width_percent REAL NOT NULL DEFAULT 22 CHECK (width_percent >= 8 AND width_percent <= 55),
             frame_style TEXT NOT NULL DEFAULT 'gold' CHECK (frame_style IN ('gold', 'wood', 'none')),
             z_index INTEGER NOT NULL DEFAULT 1,
+            custom_image_url TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
           );
           INSERT INTO den_wall_placements_new (
-            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, created_at, updated_at
+            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, custom_image_url, created_at, updated_at
           )
           SELECT
-            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, created_at, updated_at
+            id, user_id, item_id, x_percent, y_percent, width_percent, frame_style, z_index, ${customImageSelect}, created_at, updated_at
           FROM den_wall_placements;
           DROP TABLE den_wall_placements;
           ALTER TABLE den_wall_placements_new RENAME TO den_wall_placements;
@@ -1862,6 +2029,7 @@ export function runMigrations(db: AppDatabase): void {
       content_type TEXT NOT NULL,
       data BLOB NOT NULL,
       size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+      is_optimized INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -1894,6 +2062,44 @@ export function runMigrations(db: AppDatabase): void {
       claimed_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (year, user_id, reward_type)
     );
+
+    CREATE TABLE IF NOT EXISTS ny_quest_user_state (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      cycle_version INTEGER NOT NULL DEFAULT 1,
+      completed_at TEXT,
+      coins_awarded INTEGER NOT NULL DEFAULT 0 CHECK (coins_awarded >= 0),
+      badge_awarded_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ny_quest_clues (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      cycle_version INTEGER NOT NULL DEFAULT 1,
+      clue_key TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK (source_type IN ('page', 'modal', 'eldoria')),
+      surface_id TEXT NOT NULL,
+      surface_label TEXT NOT NULL,
+      found_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, cycle_version, clue_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ny_quest_clues_user_cycle
+      ON ny_quest_clues(user_id, cycle_version);
+
+    CREATE TABLE IF NOT EXISTS ny_quest_spawn_tokens (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      cycle_version INTEGER NOT NULL DEFAULT 1,
+      clue_key TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK (source_type IN ('page', 'modal')),
+      surface_id TEXT NOT NULL,
+      surface_label TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      claimed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ny_quest_spawn_tokens_user
+      ON ny_quest_spawn_tokens(user_id, cycle_version, created_at_ms);
   `);
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries
@@ -1912,7 +2118,77 @@ export function runMigrations(db: AppDatabase): void {
       WHERE title_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_watched_entries_title_id
       ON watched_entries(title_id);
+    CREATE INDEX IF NOT EXISTS idx_coin_transactions_created_at
+      ON coin_transactions(created_at);
+    CREATE INDEX IF NOT EXISTS idx_coin_transactions_user_reason_created
+      ON coin_transactions(user_id, reason, created_at);
+    CREATE INDEX IF NOT EXISTS idx_sessions_expires_at
+      ON sessions(expires_at);
   `);
+
+  // Idempotent migration adding is_optimized to year_recap_images for unified WebP storage stats
+  const yearRecapImgCols = db
+    .prepare('PRAGMA table_info(year_recap_images)')
+    .all() as Array<{ name: string }>;
+  if (!yearRecapImgCols.some((c) => c.name === 'is_optimized')) {
+    db.exec('ALTER TABLE year_recap_images ADD COLUMN is_optimized INTEGER NOT NULL DEFAULT 0');
+    db.exec("UPDATE year_recap_images SET is_optimized = 1 WHERE content_type = 'image/webp'");
+  }
+
+  // Safely migrate legacy news_images & den_custom_images from ON DELETE CASCADE to ON DELETE SET NULL
+  // so deleting an uploader never wipes deduplicated media referenced by other users.
+  const migrateImageUploaderFkToSetNull = (
+    tableName: 'news_images' | 'den_custom_images',
+    recreateIndexSql?: string
+  ) => {
+    const fks = db.pragma(`foreign_key_list(${tableName})`) as Array<{
+      table: string;
+      from: string;
+      on_delete: string;
+    }>;
+    const hasCascadeOnUploader = fks.some(
+      (fk) =>
+        fk.table === 'users' &&
+        fk.from === 'uploaded_by_user_id' &&
+        fk.on_delete.toUpperCase() === 'CASCADE'
+    );
+    if (!hasCascadeOnUploader) return;
+
+    const tempTable = `${tableName}_fk_mig`;
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE ${tempTable} (
+            id TEXT PRIMARY KEY,
+            uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            content_type TEXT NOT NULL,
+            data BLOB NOT NULL,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+            is_optimized INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO ${tempTable} (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at)
+          SELECT id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at
+          FROM ${tableName};
+          DROP TABLE ${tableName};
+          ALTER TABLE ${tempTable} RENAME TO ${tableName};
+        `);
+        if (recreateIndexSql) {
+          db.exec(recreateIndexSql);
+        }
+      });
+      migrateTx.immediate();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  };
+
+  migrateImageUploaderFkToSetNull('news_images');
+  migrateImageUploaderFkToSetNull(
+    'den_custom_images',
+    'CREATE INDEX IF NOT EXISTS idx_den_custom_images_uploader ON den_custom_images(uploaded_by_user_id);'
+  );
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
   syncShopCatalog(db);
@@ -2618,60 +2894,5 @@ export function ensureTestlohHeroAndNewYearCh12(db: AppDatabase): void {
   });
 
   tx.immediate();
-
-  // Safely migrate legacy news_images & den_custom_images from ON DELETE CASCADE to ON DELETE SET NULL
-  // so deleting an uploader never wipes SHA-256 deduplicated media referenced by other users.
-  const migrateImageUploaderFkToSetNull = (
-    tableName: 'news_images' | 'den_custom_images',
-    recreateIndexSql?: string
-  ) => {
-    const fks = db.pragma(`foreign_key_list(${tableName})`) as Array<{
-      table: string;
-      from: string;
-      on_delete: string;
-    }>;
-    const hasCascadeOnUploader = fks.some(
-      (fk) =>
-        fk.table === 'users' &&
-        fk.from === 'uploaded_by_user_id' &&
-        fk.on_delete.toUpperCase() === 'CASCADE'
-    );
-    if (!hasCascadeOnUploader) return;
-
-    const tempTable = `${tableName}_fk_mig`;
-    db.pragma('foreign_keys = OFF');
-    try {
-      const migrateTx = db.transaction(() => {
-        db.exec(`
-          CREATE TABLE ${tempTable} (
-            id TEXT PRIMARY KEY,
-            uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            content_type TEXT NOT NULL,
-            data BLOB NOT NULL,
-            size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
-            is_optimized INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-          );
-          INSERT INTO ${tempTable} (id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at)
-          SELECT id, uploaded_by_user_id, content_type, data, size_bytes, is_optimized, created_at
-          FROM ${tableName};
-          DROP TABLE ${tableName};
-          ALTER TABLE ${tempTable} RENAME TO ${tableName};
-        `);
-        if (recreateIndexSql) {
-          db.exec(recreateIndexSql);
-        }
-      });
-      migrateTx.immediate();
-    } finally {
-      db.pragma('foreign_keys = ON');
-    }
-  };
-
-  migrateImageUploaderFkToSetNull('news_images');
-  migrateImageUploaderFkToSetNull(
-    'den_custom_images',
-    'CREATE INDEX IF NOT EXISTS idx_den_custom_images_uploader ON den_custom_images(uploaded_by_user_id);'
-  );
 }
 

@@ -24,7 +24,7 @@ interface WatchedCollectionCardProps {
   onQuickSaveReview: (
     collectionId: number,
     payload: { rating: number | null; notes: string | null }
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   renderEntryCard: (entry: WatchedEntryDTO) => React.ReactNode;
 }
 
@@ -301,11 +301,17 @@ export function WatchedCollectionCard({
 
   const handleSaveInlineReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onQuickSaveReview(collection.id, {
-      rating: draftRating,
-      notes: draftNotes.trim() ? draftNotes.trim() : null,
-    });
-    setEditingReview(false);
+    try {
+      const saved = await onQuickSaveReview(collection.id, {
+        rating: draftRating,
+        notes: draftNotes.trim() ? draftNotes.trim() : null,
+      });
+      if (saved !== false) {
+        setEditingReview(false);
+      }
+    } catch {
+      // Keep inline editor open when saving fails
+    }
   };
 
   if (!isExpanded) {

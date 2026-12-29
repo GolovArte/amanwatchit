@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { SnezhokFullBodyPortrait } from '../features/idleRpg/SnezhokFullBodyPortrait';
+import { useNyQuest } from '../features/nyQuest/NyQuestProvider';
 
 export interface SnezhokConcertShowProps {
   /** Activates dancing Snezhok and concert spotlights while the auction wheel is spinning. */
@@ -41,6 +42,8 @@ export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
   positioning = 'fixed',
   hideDancer = false,
 }) => {
+  const { snezhokMissing } = useNyQuest();
+  const effectiveHideDancer = hideDancer || snezhokMissing;
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -162,7 +165,7 @@ export const SnezhokConcertShow: React.FC<SnezhokConcertShowProps> = ({
           )}
 
           {/* Layer 3: Enlarged Dancing Snezhok positioned directly to the left of the centered wheel */}
-          {!hideDancer && (
+          {!effectiveHideDancer && (
           <motion.div
             initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 90, scale: 0.9 }}
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}

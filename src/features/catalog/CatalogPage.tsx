@@ -28,6 +28,7 @@ import { LuckyBetRoulette } from '../../components/LuckyBetRoulette';
 import { SnezhokMascotStage } from '../mascot/SnezhokMascotStage';
 import { UgolyokMascotStage } from '../mascot/UgolyokMascotStage';
 import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 import type { MascotJumpPresetEvent, MascotRouletteProgress } from '../mascot/mascotTypes';
 import { AuctionSection } from '../auction/AuctionListPage';
 import { computeDynamicBetPresets } from '../../utils/betPresets';
@@ -58,6 +59,7 @@ const CATALOG_PAGE_BG_URL = '/assets/aistudio/orig_38d20f6d.webp';
 export function CatalogPage() {
   const { user, updateBalanceLocal } = useAuth();
   const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
+  const { snezhokMissing, ugolyokCrying, collectedCount, requiredClues } = useNyQuest();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -947,6 +949,8 @@ export function CatalogPage() {
           {...detailBackdropClose}
         >
           <div
+            data-quest-clue-surface={`modal:catalog-detail:${selectedDetailItem.id}`}
+            data-quest-clue-label="Карточка тайтла на весь экран"
             className="relative w-[94vw] md:w-[78vw] lg:w-[67vw] max-h-[84vh] min-h-[55vh] rounded-2xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
@@ -1514,7 +1518,11 @@ export function CatalogPage() {
           aria-modal="true"
           aria-labelledby="bet-modal-title"
         >
-          <div className="w-full max-w-lg rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl">
+          <div
+            data-quest-clue-surface={`modal:catalog-invest:${activeBetItem.id}`}
+            data-quest-clue-label="Окно инвестирования в лот"
+            className="w-full max-w-lg rounded-xl border border-white/15 bg-[#141419]/55 backdrop-blur-xl overflow-hidden shadow-2xl"
+          >
             <div className="p-5 border-b border-white/[0.08] flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs text-[#9A968E]">
@@ -1800,20 +1808,22 @@ export function CatalogPage() {
         />
       )}
 
-      {/* Interactive Chibi Mascot Snezhok Stage for Home Page */}
-      <SnezhokMascotStage
-        isBetModalOpen={Boolean(activeBetItem)}
-        isOtherModalOpen={Boolean(watchedModalItem || (!activeBetItem && selectedDetailItemId !== null))}
-        luckyMode={luckyMode}
-        presetClickEvent={mascotPresetEvent}
-        regularBetSuccessSeq={mascotRegularSuccessSeq}
-        rouletteState={mascotRouletteState}
-        rouletteSpeedRef={mascotRouletteSpeedRef}
-        layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
-      />
+      {/* Interactive Chibi Mascot Snezhok Stage for Home Page (hidden while Snezhok is missing) */}
+      {!snezhokMissing && (
+        <SnezhokMascotStage
+          isBetModalOpen={Boolean(activeBetItem)}
+          isOtherModalOpen={Boolean(watchedModalItem || (!activeBetItem && selectedDetailItemId !== null))}
+          luckyMode={luckyMode}
+          presetClickEvent={mascotPresetEvent}
+          regularBetSuccessSeq={mascotRegularSuccessSeq}
+          rouletteState={mascotRouletteState}
+          rouletteSpeedRef={mascotRouletteSpeedRef}
+          layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
+        />
+      )}
 
-      {/* Interactive Chibi Mascot Ugolyok v2 Stage for Home Page (cards + auction left + modal wall/lucky/confirm) */}
-      {ugolyokUnlocked && (
+      {/* Interactive Chibi Mascot Ugolyok v2 Stage for Home Page (cries when Snezhok is missing) */}
+      {(ugolyokUnlocked || ugolyokCrying) && (
         <UgolyokMascotStage
           isBetModalOpen={Boolean(activeBetItem)}
           isOtherModalOpen={Boolean(watchedModalItem || (!activeBetItem && selectedDetailItemId !== null))}
@@ -1822,6 +1832,8 @@ export function CatalogPage() {
           regularBetSuccessSeq={mascotRegularSuccessSeq}
           rouletteActive={mascotRouletteState.active}
           layoutVersion={`${columnsData.totalFiltered}:${sortBy}:${searchText}:${JSON.stringify(expandedMobileCategories)}`}
+          cryingMode={ugolyokCrying}
+          questProgress={{ collected: collectedCount, required: requiredClues }}
         />
       )}
       </div>

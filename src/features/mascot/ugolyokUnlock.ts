@@ -30,6 +30,12 @@ export function writeLocalUgolyokUnlocked(userId: number | null | undefined): vo
 export function isUgolyokUnlockedForUser(user: UserDTO | null | undefined): boolean {
   if (!user) return false;
   if (user.last_seen_release_id === UGOLYOK_GIFT_RELEASE_ID) return true;
+  if (
+    Array.isArray(user.acknowledged_release_ids) &&
+    user.acknowledged_release_ids.includes(UGOLYOK_GIFT_RELEASE_ID)
+  ) {
+    return true;
+  }
   return readLocalUgolyokUnlocked(user.id);
 }
 

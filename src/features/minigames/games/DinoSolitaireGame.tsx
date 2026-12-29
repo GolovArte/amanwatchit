@@ -89,12 +89,12 @@ export function DinoSolitaireGame({
   onSubmitRun,
 }: MiniGameComponentProps) {
   const [game, setGame] = useState<SolitaireGameState>(() => createInitialGame());
+  const [phase, setPhase] = useState<SolitairePhase>('READY');
   useEffect(() => {
-    if (game.score > 0) {
+    if (phase === 'PLAYING' && game.score > 0) {
       onReportProgress?.(game.score, game.moves);
     }
-  }, [game.score, game.moves, onReportProgress]);
-  const [phase, setPhase] = useState<SolitairePhase>('READY');
+  }, [phase, game.score, game.moves, onReportProgress]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [selected, setSelected] = useState<PileLocation | null>(null);
   const [hint, setHint] = useState<SolitaireHint | null>(null);
@@ -105,12 +105,15 @@ export function DinoSolitaireGame({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [runResult, setRunResult] = useState<MiniGameRunResultDTO | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sessionStartError, setSessionStartError] = useState<string | null>(null);
   const [finalScoreDisplay, setFinalScoreDisplay] = useState<number>(0);
   const [victoryBonusDisplay, setVictoryBonusDisplay] = useState<number>(0);
 
   const sessionPromiseRef = useRef<Promise<SessionTokenResult> | null>(null);
   const startedAtMsRef = useRef<number | null>(null);
   const submittedRef = useRef<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const lastTapRef = useRef<{ cardId: string; ts: number } | null>(null);
   const hintTimerRef = useRef<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -157,33 +160,45 @@ export function DinoSolitaireGame({
     }
   }, []);
 
-  // Clear hint timer on unmount
+  // Clear hint timer and active global drag listeners on unmount
   useEffect(() => {
     return () => {
       if (hintTimerRef.current !== null) {
         window.clearTimeout(hintTimerRef.current);
       }
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
     };
   }, []);
 
-  const ensureSessionStarted = useCallback(() => {
-    if (!config.enabled) return;
-    if (startedAtMsRef.current === null) {
-      startedAtMsRef.current = Date.now();
-    }
-    if (phase === 'READY') {
-      setPhase('PLAYING');
-    }
-    if (!sessionPromiseRef.current) {
-      const wrapped = captureSessionPromise(onStartSession());
-      sessionPromiseRef.current = wrapped;
-      void wrapped.then((res) => {
-        if (!res.ok && sessionPromiseRef.current === wrapped) {
-          sessionPromiseRef.current = null;
-        }
-      });
-    }
-  }, [config.enabled, onStartSession, phase]);
+  const ensureSessionStarted = useCallback(
+    (currentScore: number) => {
+      if (!config.enabled) return;
+      if (startedAtMsRef.current === null) {
+        startedAtMsRef.current = Date.now();
+      }
+      if (phase === 'READY') {
+        setPhase('PLAYING');
+      }
+      if (!sessionPromiseRef.current && currentScore === 0) {
+        setSessionStartError(null);
+        const wrapped = captureSessionPromise(onStartSession());
+        sessionPromiseRef.current = wrapped;
+        void wrapped.then((res) => {
+          if (sessionPromiseRef.current !== wrapped) return;
+          if (!res.ok) {
+            sessionPromiseRef.current = null;
+            setSessionStartError(
+              'Не удалось открыть игровую сессию. Нажмите «Повторить» до набора очков или начните новую игру.'
+            );
+          } else {
+            setSessionStartError(null);
+          }
+        });
+      }
+    },
+    [config.enabled, onStartSession, phase]
+  );
 
   const submitFinalRun = useCallback(
     async (scoreToSubmit: number, targetPhase: 'WON' | 'FINISHED', bonusAwarded = 0) => {
@@ -203,10 +218,11 @@ export function DinoSolitaireGame({
           ? Math.max(1000, Date.now() - startedAtMsRef.current)
           : Math.max(1000, elapsedRef.current * 1000);
 
+      submittingRef.current = true;
       setIsSubmitting(true);
       setSubmitError(null);
       try {
-        const token = await resolveSessionToken(sessionPromiseRef.current, onStartSession);
+        const token = await resolveSessionToken(sessionPromiseRef.current);
         const res = await onSubmitRun({
           session_token: token,
           score: scoreToSubmit,
@@ -220,15 +236,16 @@ export function DinoSolitaireGame({
             : 'Не удалось сохранить результат партии.'
         );
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
     },
-    [config.enabled, onStartSession, onSubmitRun]
+    [config.enabled, onSubmitRun]
   );
 
   const commitNextState = useCallback(
     (nextState: SolitaireGameState) => {
-      ensureSessionStarted();
+      ensureSessionStarted(gameRef.current.score);
       setHint(null);
       setStockHintPulse(false);
       setNoMovesNotice(false);
@@ -264,10 +281,13 @@ export function DinoSolitaireGame({
   }, [autoCompleting, game, phase, commitNextState]);
 
   const handleNewDeal = useCallback(() => {
+    if (submittingRef.current) return;
     if (hintTimerRef.current !== null) {
       window.clearTimeout(hintTimerRef.current);
       hintTimerRef.current = null;
     }
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = null;
     onCancelSession?.();
     setGame(createInitialGame());
     setPhase('READY');
@@ -280,6 +300,7 @@ export function DinoSolitaireGame({
     setDrag(null);
     setRunResult(null);
     setSubmitError(null);
+    setSessionStartError(null);
     setIsSubmitting(false);
     setFinalScoreDisplay(0);
     setVictoryBonusDisplay(0);
@@ -421,6 +442,9 @@ export function DinoSolitaireGame({
       };
       setDrag(nextDrag);
 
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+
       const handlePointerMove = (moveEvt: PointerEvent) => {
         const active = dragRef.current;
         if (!active) return;
@@ -439,10 +463,17 @@ export function DinoSolitaireGame({
         );
       };
 
-      const handlePointerUp = (upEvt: PointerEvent) => {
+      const cleanupListeners = () => {
         window.removeEventListener('pointermove', handlePointerMove);
         window.removeEventListener('pointerup', handlePointerUp);
         window.removeEventListener('pointercancel', handlePointerUp);
+        if (activeDragCleanupRef.current === cleanupListeners) {
+          activeDragCleanupRef.current = null;
+        }
+      };
+
+      const handlePointerUp = (upEvt: PointerEvent) => {
+        cleanupListeners();
 
         const active = dragRef.current;
         setDrag(null);
@@ -518,6 +549,7 @@ export function DinoSolitaireGame({
         }
       };
 
+      activeDragCleanupRef.current = cleanupListeners;
       window.addEventListener('pointermove', handlePointerMove);
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerUp);
@@ -652,14 +684,33 @@ export function DinoSolitaireGame({
 
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={handleNewDeal}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 hover:bg-[#D4A853]/22 text-xs font-semibold text-[#F6DF9C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/12 hover:bg-[#D4A853]/22 disabled:opacity-45 text-xs font-semibold text-[#F6DF9C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>Новая игра</span>
           </button>
         </div>
       </div>
+
+      {sessionStartError && phase === 'PLAYING' && (
+        <div
+          role="alert"
+          className="px-4 sm:px-5 py-2 border-b border-[#F59E0B]/30 bg-[#F59E0B]/10 text-xs text-[#FDE68A] flex items-center justify-between gap-3"
+        >
+          <span>{sessionStartError}</span>
+          {game.score === 0 && (
+            <button
+              type="button"
+              onClick={() => ensureSessionStarted(0)}
+              className="px-2.5 py-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#FEF3C7] font-semibold whitespace-nowrap cursor-pointer"
+            >
+              Повторить
+            </button>
+          )}
+        </div>
+      )}
 
       {noMovesNotice && (
         <div
@@ -1026,8 +1077,9 @@ export function DinoSolitaireGame({
 
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={handleNewDeal}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E5BC6B] text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E5BC6B] disabled:opacity-45 text-[#0B0B0E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4 shrink-0" />
                 <span>Новая игра</span>

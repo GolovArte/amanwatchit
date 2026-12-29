@@ -51,6 +51,16 @@ interface UserRateState {
 
 const MAX_TRACKED_USERS = 4000;
 const rateBucketsByDb = new WeakMap<AppDatabase, Map<number, UserRateState>>();
+const strikeDedupByDb = new WeakMap<AppDatabase, Map<string, number>>();
+
+function getStrikeDedupMap(db: AppDatabase): Map<string, number> {
+  let map = strikeDedupByDb.get(db);
+  if (!map) {
+    map = new Map<string, number>();
+    strikeDedupByDb.set(db, map);
+  }
+  return map;
+}
 
 function getUserRateState(db: AppDatabase, userId: number): UserRateState {
   let dbMap = rateBucketsByDb.get(db);
@@ -120,9 +130,10 @@ function assertRunSubmitRateLimit(db: AppDatabase, userId: number, nowMs: number
 
 export function resetMiniGameRateLimitsForDb(db: AppDatabase): void {
   rateBucketsByDb.delete(db);
+  strikeDedupByDb.delete(db);
 }
 
-function recordMiniGameSecurityEvent(
+export function recordMiniGameSecurityEvent(
   db: AppDatabase,
   params: {
     userId: number;
@@ -133,6 +144,7 @@ function recordMiniGameSecurityEvent(
     reason: string;
     ip: string;
     nowMs: number;
+    sessionToken?: string;
   }
 ): void {
   const safeUsername = params.username.trim().slice(0, 64) || `user_${params.userId}`;
@@ -142,6 +154,24 @@ function recordMiniGameSecurityEvent(
   const safeElapsed = Number.isFinite(params.elapsedMs)
     ? Math.max(0, Math.floor(params.elapsedMs))
     : 0;
+
+  // Deduplicate strikes per (session_token, reason_prefix) so one stale/broken session
+  // can contribute at most 1 strike per violation category instead of flooding 5 strikes in 10s.
+  if (params.sessionToken) {
+    const reasonPrefix = safeReason.split(':')[0] || safeReason;
+    const dedupKey = `${params.sessionToken}\u0000${reasonPrefix}`;
+    const dedupMap = getStrikeDedupMap(db);
+    if (dedupMap.has(dedupKey)) {
+      return;
+    }
+    if (dedupMap.size >= MAX_TRACKED_USERS) {
+      const oldestKey = dedupMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        dedupMap.delete(oldestKey);
+      }
+    }
+    dedupMap.set(dedupKey, params.nowMs);
+  }
 
   db.prepare(
     `INSERT INTO minigame_security_events (
@@ -163,7 +193,7 @@ function recordMiniGameSecurityEvent(
   );
 }
 
-function assertNotInAntiCheatCooldown(db: AppDatabase, userId: number, nowMs: number): void {
+export function assertNotInAntiCheatCooldown(db: AppDatabase, userId: number, nowMs: number): void {
   const lookbackMs =
     MINIGAME_RATE_LIMITS.cooldown_window_ms + MINIGAME_RATE_LIMITS.cooldown_duration_ms;
   const rows = db
@@ -398,18 +428,26 @@ export function getMiniGameLeaderboard(
   const rows = db
     .prepare(
       `SELECT
-         r.user_id,
+         best.user_id,
          u.username,
-         MAX(r.score) AS best_score,
-         MAX(r.created_at) AS achieved_at
-       FROM minigame_runs r
-       JOIN users u ON u.id = r.user_id
-       WHERE r.game_id = ? AND r.score > 0
-       GROUP BY r.user_id
-       ORDER BY best_score DESC, achieved_at ASC
+         best.best_score,
+         MIN(r.created_at) AS achieved_at
+       FROM (
+         SELECT user_id, MAX(score) AS best_score
+         FROM minigame_runs
+         WHERE game_id = ? AND score > 0
+         GROUP BY user_id
+       ) best
+       JOIN minigame_runs r
+         ON r.user_id = best.user_id
+        AND r.game_id = ?
+        AND r.score = best.best_score
+       JOIN users u ON u.id = best.user_id
+       GROUP BY best.user_id, u.username, best.best_score
+       ORDER BY best.best_score DESC, achieved_at ASC
        LIMIT ?`
     )
-    .all(gameId, limit) as Array<{
+    .all(gameId, gameId, limit) as Array<{
     user_id: number;
     username: string;
     best_score: number;
@@ -521,17 +559,23 @@ export function recordMiniGameCheckpoint(
     throw new AppError(400, 'Отсутствует токен игровой сессии.');
   }
 
-  const score = Number(payload.score);
-  if (!Number.isInteger(score) || score < 0 || score > 1_000_000) {
+  if (
+    typeof payload.score !== 'number' ||
+    !Number.isInteger(payload.score) ||
+    payload.score < 0 ||
+    payload.score > 1_000_000
+  ) {
     throw new AppError(400, 'Некорректное значение счёта в контрольной точке.');
   }
+  const score = payload.score;
 
-  const rawEvents =
-    payload.events_count === undefined || payload.events_count === null
-      ? 0
-      : Number(payload.events_count);
   const eventsCount =
-    Number.isInteger(rawEvents) && rawEvents >= 0 && rawEvents <= 100_000 ? rawEvents : 0;
+    typeof payload.events_count === 'number' &&
+    Number.isInteger(payload.events_count) &&
+    payload.events_count >= 0 &&
+    payload.events_count <= 100_000
+      ? payload.events_count
+      : 0;
 
   const session = db
     .prepare(
@@ -568,13 +612,36 @@ export function recordMiniGameCheckpoint(
 
   const serverElapsedMs = Math.max(0, nowMs - Number(session.started_at_ms));
 
-  // Silently deduplicate overly frequent client heartbeats without penalizing fast players
+  const rule = getMiniGameAntiCheatRule(meta.game_id);
+  const verdict = validateCheckpointUpdate({
+    rule,
+    score,
+    sessionStartedAtMs: Number(session.started_at_ms),
+    nowMs,
+    previousCheckpoints,
+  });
+
+  if (!verdict.ok) {
+    if (!verdict.softReject) {
+      recordMiniGameSecurityEvent(db, {
+        userId,
+        username,
+        gameId: meta.game_id,
+        score,
+        elapsedMs: serverElapsedMs,
+        reason: verdict.reason,
+        ip: clientIp,
+        nowMs,
+        sessionToken,
+      });
+    }
+    throw new AppError(400, verdict.userMessage);
+  }
+
+  // Enforce minimum server interval between inserted checkpoints regardless of score changes
   if (previousCheckpoints.length > 0) {
     const lastCp = previousCheckpoints[previousCheckpoints.length - 1];
-    if (
-      nowMs - Number(lastCp.received_at_ms) < MINIGAME_RATE_LIMITS.min_checkpoint_gap_ms &&
-      score === Number(lastCp.score)
-    ) {
+    if (nowMs - Number(lastCp.received_at_ms) < MINIGAME_RATE_LIMITS.min_checkpoint_gap_ms) {
       return {
         accepted: true,
         checkpoint_count: previousCheckpoints.length,
@@ -589,29 +656,6 @@ export function recordMiniGameCheckpoint(
       checkpoint_count: previousCheckpoints.length,
       server_elapsed_ms: serverElapsedMs,
     };
-  }
-
-  const rule = getMiniGameAntiCheatRule(meta.game_id);
-  const verdict = validateCheckpointUpdate({
-    rule,
-    score,
-    sessionStartedAtMs: Number(session.started_at_ms),
-    nowMs,
-    previousCheckpoints,
-  });
-
-  if (!verdict.ok) {
-    recordMiniGameSecurityEvent(db, {
-      userId,
-      username,
-      gameId: meta.game_id,
-      score,
-      elapsedMs: serverElapsedMs,
-      reason: verdict.reason,
-      ip: clientIp,
-      nowMs,
-    });
-    throw new AppError(400, verdict.userMessage);
   }
 
   db.prepare(
@@ -671,24 +715,33 @@ export function submitMiniGameRun(
     throw new AppError(400, 'Отсутствует токен игровой сессии. Начните игру заново.');
   }
 
-  const score = Number(payload.score);
-  if (!Number.isInteger(score) || score < 0 || score > 1_000_000) {
+  if (
+    typeof payload.score !== 'number' ||
+    !Number.isInteger(payload.score) ||
+    payload.score < 0 ||
+    payload.score > 1_000_000
+  ) {
+    const parsedForLog = typeof payload.score === 'number' && Number.isFinite(payload.score)
+      ? Math.max(0, Math.floor(payload.score))
+      : 0;
     recordMiniGameSecurityEvent(db, {
       userId,
       username,
       gameId: meta.game_id,
-      score: Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0,
+      score: parsedForLog,
       elapsedMs: 0,
       reason: `invalid_score_value:${String(payload.score)}`,
       ip: clientIp,
       nowMs,
+      sessionToken,
     });
     throw new AppError(400, 'Некорректное значение счёта игры.');
   }
+  const score = payload.score;
 
   let clientDurationMs: number | null = null;
   if (payload.duration_ms !== undefined && payload.duration_ms !== null) {
-    const parsedDuration = Number(payload.duration_ms);
+    const parsedDuration = typeof payload.duration_ms === 'number' ? payload.duration_ms : Number(payload.duration_ms);
     if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
       clientDurationMs = Math.min(86_400_000, Math.floor(parsedDuration));
     }
@@ -699,7 +752,7 @@ export function submitMiniGameRun(
   const tx = db.transaction((): RejectedRunOutcome | AcceptedRunOutcome => {
     const session = db
       .prepare(
-        `SELECT token, user_id, game_id, session_seed, started_at_ms, completed_at, invalidated_at
+        `SELECT token, user_id, game_id, session_seed, started_at_ms, completed_at, invalidated_at, final_score
          FROM minigame_sessions
          WHERE token = ?`
       )
@@ -712,6 +765,7 @@ export function submitMiniGameRun(
           started_at_ms: number;
           completed_at: string | null;
           invalidated_at: string | null;
+          final_score: number | null;
         }
       | undefined;
 
@@ -747,12 +801,33 @@ export function submitMiniGameRun(
       };
     }
 
+    if (session.final_score !== null && Number(session.final_score) !== score) {
+      return {
+        ok: false,
+        statusCode: 400,
+        reason: `session_score_mismatch:${score}!=${session.final_score}`,
+        userMessage: 'Счёт забега не совпадает с подтверждённым результатом этой сессии.',
+        elapsedMs: serverElapsedMs,
+        invalidateToken: sessionToken,
+      };
+    }
+
+    const checkpoints = db
+      .prepare(
+        `SELECT score, events_count, received_at_ms
+         FROM minigame_session_checkpoints
+         WHERE session_token = ?
+         ORDER BY received_at_ms ASC`
+      )
+      .all(sessionToken) as SessionCheckpointRecord[];
+
     const durationVerdict = validateDurationAndCaps({
       gameId: meta.game_id,
       rule,
       score,
       serverElapsedMs,
       clientDurationMs,
+      hasCheckpoints: checkpoints.length > 0,
     });
     if (!durationVerdict.ok) {
       return {
@@ -765,15 +840,6 @@ export function submitMiniGameRun(
         softReject: durationVerdict.softReject,
       };
     }
-
-    const checkpoints = db
-      .prepare(
-        `SELECT score, events_count, received_at_ms
-         FROM minigame_session_checkpoints
-         WHERE session_token = ?
-         ORDER BY received_at_ms ASC`
-      )
-      .all(sessionToken) as SessionCheckpointRecord[];
 
     const checkpointsVerdict = validateRunCheckpointsProgression({
       rule,
@@ -918,6 +984,7 @@ export function submitMiniGameRun(
         reason: outcome.reason,
         ip: clientIp,
         nowMs,
+        sessionToken,
       });
     }
     throw new AppError(

@@ -19,8 +19,34 @@ export function getTodayDateKey(now = new Date()): string {
 export function grantDailyBonusIfEligible(
   db: AppDatabase,
   userId: number,
-  dateKey = getTodayDateKey()
-): { granted: boolean; amount: number; coins_balance: number } {
+  dateKey = getTodayDateKey(),
+  knownCoinsBalance?: number
+): { granted: boolean; amount: number; coins_balance: number; claimed_today: boolean } {
+  // Fast read-only pre-check avoids taking a SQLite BEGIN IMMEDIATE write lock
+  // on every authenticated GET/media request once today's bonus is already claimed.
+  const existingBeforeTx = db
+    .prepare(
+      `SELECT 1 AS ok FROM coin_transactions
+       WHERE user_id = ? AND reason = 'daily_bonus' AND granted_date = ?`
+    )
+    .get(userId, dateKey) as { ok: number } | undefined;
+
+  if (existingBeforeTx) {
+    let coinsBalance = knownCoinsBalance;
+    if (coinsBalance === undefined) {
+      const userRow = db
+        .prepare('SELECT coins_balance FROM users WHERE id = ?')
+        .get(userId) as { coins_balance: number } | undefined;
+      coinsBalance = userRow?.coins_balance ?? 0;
+    }
+    return {
+      granted: false,
+      amount: 0,
+      coins_balance: coinsBalance,
+      claimed_today: true,
+    };
+  }
+
   const bonusAmount = getDailyCoinsAmount();
 
   const tx = db.transaction(() => {
@@ -29,7 +55,12 @@ export function grantDailyBonusIfEligible(
       .get(userId) as { id: number; coins_balance: number; is_active: number } | undefined;
 
     if (!user || !user.is_active) {
-      return { granted: false, amount: 0, coins_balance: user?.coins_balance ?? 0 };
+      return {
+        granted: false,
+        amount: 0,
+        coins_balance: user?.coins_balance ?? 0,
+        claimed_today: false,
+      };
     }
 
     const existing = db
@@ -40,7 +71,12 @@ export function grantDailyBonusIfEligible(
       .get(userId, dateKey);
 
     if (existing) {
-      return { granted: false, amount: 0, coins_balance: user.coins_balance };
+      return {
+        granted: false,
+        amount: 0,
+        coins_balance: user.coins_balance,
+        claimed_today: true,
+      };
     }
 
     try {
@@ -58,11 +94,21 @@ export function grantDailyBonusIfEligible(
         .prepare('SELECT coins_balance FROM users WHERE id = ?')
         .get(userId) as { coins_balance: number };
 
-      return { granted: true, amount: bonusAmount, coins_balance: updated.coins_balance };
+      return {
+        granted: true,
+        amount: bonusAmount,
+        coins_balance: updated.coins_balance,
+        claimed_today: true,
+      };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '';
       if (message.includes('UNIQUE constraint failed')) {
-        return { granted: false, amount: 0, coins_balance: user.coins_balance };
+        return {
+          granted: false,
+          amount: 0,
+          coins_balance: user.coins_balance,
+          claimed_today: true,
+        };
       }
       throw err;
     }

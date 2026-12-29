@@ -179,6 +179,7 @@ export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
   message?: string;
+  keyGenerator?: (req: Request) => string;
 }
 
 const MAX_RATE_LIMIT_BUCKETS = 2000;
@@ -209,7 +210,9 @@ export function createRateLimiter(options: RateLimiterOptions) {
     }
 
     const now = Date.now();
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = options.keyGenerator
+      ? options.keyGenerator(req)
+      : req.ip || req.socket.remoteAddress || 'unknown';
     const existing = buckets.get(key);
 
     if (!existing || existing.resetAt <= now) {
@@ -240,25 +243,33 @@ export function createRateLimiter(options: RateLimiterOptions) {
 }
 
 export interface LoginFailureGuard {
-  checkLocked(username: string): { locked: boolean; retryAfterSec: number };
-  recordFailure(username: string): void;
-  reset(username: string): void;
+  checkLocked(username: string, clientIp?: string): { locked: boolean; retryAfterSec: number };
+  recordFailure(username: string, clientIp?: string): void;
+  reset(username: string, clientIp?: string): void;
+  size(): number;
 }
 
 export function createLoginFailureGuard(options: {
   windowMs: number;
   maxFailures: number;
+  bypassInTest?: boolean;
 }): LoginFailureGuard {
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  const bypassInTest = options.bypassInTest !== false;
 
-  const normalizeKey = (username: string): string => username.trim().toLowerCase().slice(0, 64);
+  const normalizeKey = (username: string, clientIp?: string): string => {
+    const normalizedUser = username.trim().toLowerCase().slice(0, 64);
+    if (!normalizedUser) return '';
+    const normalizedIp = (clientIp ?? 'unknown').trim().toLowerCase().slice(0, 64) || 'unknown';
+    return `${normalizedUser}\u0000${normalizedIp}`;
+  };
 
   return {
-    checkLocked(username: string) {
-      if (isTestEnvironment()) {
+    checkLocked(username: string, clientIp?: string) {
+      if (bypassInTest && isTestEnvironment()) {
         return { locked: false, retryAfterSec: 0 };
       }
-      const key = normalizeKey(username);
+      const key = normalizeKey(username, clientIp);
       if (!key) return { locked: false, retryAfterSec: 0 };
       const now = Date.now();
       const entry = buckets.get(key);
@@ -274,9 +285,9 @@ export function createLoginFailureGuard(options: {
       }
       return { locked: false, retryAfterSec: 0 };
     },
-    recordFailure(username: string) {
-      if (isTestEnvironment()) return;
-      const key = normalizeKey(username);
+    recordFailure(username: string, clientIp?: string) {
+      if (bypassInTest && isTestEnvironment()) return;
+      const key = normalizeKey(username, clientIp);
       if (!key) return;
       const now = Date.now();
       const entry = buckets.get(key);
@@ -295,11 +306,14 @@ export function createLoginFailureGuard(options: {
       }
       entry.count += 1;
     },
-    reset(username: string) {
-      const key = normalizeKey(username);
+    reset(username: string, clientIp?: string) {
+      const key = normalizeKey(username, clientIp);
       if (key) {
         buckets.delete(key);
       }
+    },
+    size() {
+      return buckets.size;
     },
   };
 }

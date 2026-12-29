@@ -1380,7 +1380,11 @@ export function resolvePlayerAttackAction(params: {
         : `провал защиты врага «${defSkill.name}»`;
     }
 
-    if (defSkill.effect.counterFlatDamage && defSkill.effect.counterFlatDamage > 0) {
+    if (
+      enemyDefense.exec.succeeded &&
+      defSkill.effect.counterFlatDamage &&
+      defSkill.effect.counterFlatDamage > 0
+    ) {
       enemyCounterDmg = Math.max(2, Math.round(defSkill.effect.counterFlatDamage * defPower));
     }
     if (defSkill.effect.selfHealFlat && defSkill.effect.selfHealFlat > 0) {
@@ -1409,6 +1413,10 @@ export function resolvePlayerAttackAction(params: {
       primaryFinalDmg + 2,
       Math.round(primaryFinalDmg * SKIRMISH_CRIT_DAMAGE_MULT)
     );
+  }
+  const primaryTargetSurvived = Math.max(0, primaryTarget.hp - primaryFinalDmg) > 0;
+  if (!primaryTargetSurvived) {
+    enemyCounterDmg = 0;
   }
 
   // Fatigue inflicted onto primary enemy by player's attack skill
@@ -1866,11 +1874,10 @@ export function resolveEnemyAttackAction(params: {
     );
     const bonusSplit = hasCounter && hasHeal ? 0.6 : 1;
 
-    if (hasCounter && defenseSkill.effect.counterFlatDamage) {
+    if (typingOutcome === 'success' && hasCounter && defenseSkill.effect.counterFlatDamage) {
       const rawCounter =
         defenseSkill.effect.counterFlatDamage + scaledDefenseBonus * bonusSplit;
       counterDmg = Math.max(2, Math.round(rawCounter * effectiveDefensePower));
-      affectedUids.push(attacker.uid);
     }
 
     if (hasHeal && defenseSkill.effect.selfHealFlat) {
@@ -1926,7 +1933,13 @@ export function resolveEnemyAttackAction(params: {
   }
 
   let newlyDefeatedEnemies = 0;
-  let defenderSurvived = true;
+  const defenderSurvived = Math.max(0, defender.hp - finalDamage) > 0;
+  if (!defenderSurvived) {
+    counterDmg = 0;
+  }
+  if (counterDmg > 0) {
+    affectedUids.push(attacker.uid);
+  }
   let totalDamageTaken = finalDamage;
 
   if (enemyFatigueCost > 0) {
@@ -1941,7 +1954,6 @@ export function resolveEnemyAttackAction(params: {
   const updatedUnits = units.map((unit) => {
     if (unit.uid === defender.uid) {
       const afterHit = Math.max(0, unit.hp - finalDamage);
-      defenderSurvived = afterHit > 0;
       const afterHeal = defenderSurvived ? Math.min(unit.maxHp, afterHit + healAmount) : 0;
       const nextDebuffs =
         appliedDebuffToDefender && defenderSurvived

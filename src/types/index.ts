@@ -5,6 +5,7 @@ export * from './minigames';
 export * from './shop';
 export * from './den';
 export * from './idleRpg';
+export * from './nyQuest';
 
 export type UserRole = 'user' | 'premium' | 'admin';
 
@@ -38,7 +39,8 @@ export type TransactionReason =
   | 'item_trade'
   | 'news_like_reward'
   | 'year_recap_fill_reward'
-  | 'year_recap_view_reward';
+  | 'year_recap_view_reward'
+  | 'ny_quest_reward';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -51,10 +53,12 @@ export interface UserDTO {
   is_active: boolean;
   created_at: string;
   daily_bonus_claimed_today?: boolean;
+  daily_coins_amount?: number;
   terms_accepted?: boolean;
   news_post_terms_accepted?: boolean;
   new_year_theme_enabled?: boolean;
   last_seen_release_id?: string | null;
+  acknowledged_release_ids?: string[];
   can_post_news?: boolean;
   passive_bonus_require_prev_day_visit?: boolean;
 }
@@ -801,6 +805,7 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   news_like_reward: 'Лайк на пост в новостях',
   year_recap_fill_reward: 'Итоги года: все категории заполнены',
   year_recap_view_reward: 'Итоги года: просмотр итогов участников',
+  ny_quest_reward: 'Новогодний квест: возвращение Снежка',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
@@ -1109,7 +1114,7 @@ export interface NewsImageUploadResponseDTO {
 export type ShopImageUploadResponseDTO = NewsImageUploadResponseDTO;
 
 export interface ImageStorageSectionStatsDTO {
-  key: 'news' | 'shop' | 'den';
+  key: 'news' | 'shop' | 'den' | 'year_recap';
   label: string;
   total_count: number;
   optimized_count: number;

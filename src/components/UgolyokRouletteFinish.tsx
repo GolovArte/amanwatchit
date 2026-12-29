@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { LuckyMultiplier } from '../types';
 import { UGOLYOK_V2_FINISH_SPRITE_URLS } from '../features/dev/ugolyokAssets';
 import { quantizeMsTo24Fps } from '../features/mascot/mascotTypes';
+import { useMascotEnabled } from '../features/mascot/useMascotEnabled';
 
 interface UgolyokRouletteFinishProps {
   phase: 'spinning' | 'revealed';
@@ -76,6 +77,7 @@ function getFinishGlowClass(phase: 'spinning' | 'revealed', multiplier: LuckyMul
 }
 
 export function UgolyokRouletteFinish({ phase, multiplier }: UgolyokRouletteFinishProps) {
+  const { enabled, prefersReducedMotion } = useMascotEnabled();
   const actorRef = useRef<HTMLDivElement | null>(null);
   const shadowRef = useRef<HTMLDivElement | null>(null);
   const haloRef = useRef<HTMLDivElement | null>(null);
@@ -92,17 +94,14 @@ export function UgolyokRouletteFinish({ phase, multiplier }: UgolyokRouletteFini
   const [signFrame, setSignFrame] = useState<0 | 1>(0);
 
   useEffect(() => {
+    if (!enabled) return;
     ensurePreloaded();
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     stateStartMsRef.current = quantizeMsTo24Fps(performance.now());
     setSignFrame(0);
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const actorEl = actorRef.current;
     if (!actorEl) return;
@@ -122,9 +121,15 @@ export function UgolyokRouletteFinish({ phase, multiplier }: UgolyokRouletteFini
     }
 
     let rafId = 0;
+    let disposed = false;
+    let hiddenAtMs: number | null = null;
     let lastSignToggle = 0;
 
     const tick = (now: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
       const steppedNow = quantizeMsTo24Fps(now);
       const elapsedSec = Math.max(0, (steppedNow - stateStartMsRef.current) / 1000);
 
@@ -331,11 +336,54 @@ export function UgolyokRouletteFinish({ phase, multiplier }: UgolyokRouletteFini
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = window.requestAnimationFrame(tick);
     };
-  }, [phase, multiplier, stateKey]);
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || disposed) return;
+      if (document.hidden) {
+        if (hiddenAtMs === null) {
+          hiddenAtMs = performance.now();
+        }
+        stopLoop();
+      } else {
+        if (hiddenAtMs !== null) {
+          stateStartMsRef.current += Math.max(0, performance.now() - hiddenAtMs);
+          hiddenAtMs = null;
+        }
+        startLoop();
+      }
+    };
+
+    if (typeof document !== 'undefined' && document.hidden) {
+      hiddenAtMs = performance.now();
+    } else {
+      startLoop();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [enabled, prefersReducedMotion, phase, multiplier, stateKey]);
+
+  if (!enabled) return null;
 
   const spriteSrc = (() => {
     if (phase === 'spinning') return UGOLYOK_V2_FINISH_SPRITE_URLS.wait;

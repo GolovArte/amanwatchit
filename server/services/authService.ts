@@ -9,11 +9,20 @@ import {
   hashSessionToken,
   verifyPassword,
 } from '../core/security.ts';
-import { getTodayDateKey, grantDailyBonusIfEligible } from './coinService.ts';
+import { getDailyCoinsAmount, getTodayDateKey, grantDailyBonusIfEligible } from './coinService.ts';
 import { claimInventoryPassiveBonus } from './shopService.ts';
 
 // Precomputed scrypt hash used to equalize login response timing when a username does not exist
 const DUMMY_PASSWORD_HASH = hashPassword('dummy-timing-guard-watchlist-wheel');
+const NONEXISTENT_USER_AUTH_ERROR = Symbol('NONEXISTENT_USER_AUTH_ERROR');
+
+export function isNonexistentUserAuthError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      (err as Record<symbol, unknown>)[NONEXISTENT_USER_AUTH_ERROR] === true
+  );
+}
 
 interface UserRow {
   id: number;
@@ -27,9 +36,39 @@ interface UserRow {
   news_post_terms_accepted?: number;
   new_year_theme_enabled?: number;
   last_seen_release_id?: string | null;
+  acknowledged_release_ids?: string | null;
   can_post_news?: number;
   passive_bonus_require_prev_day_visit?: number;
   created_at: string;
+}
+
+function parseAcknowledgedReleaseIds(
+  rawJson: string | null | undefined,
+  lastSeenReleaseId: string | null | undefined
+): string[] {
+  const result: string[] = [];
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string') {
+            const clean = item.trim();
+            if (clean && !result.includes(clean)) {
+              result.push(clean);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+  const cleanLast = typeof lastSeenReleaseId === 'string' ? lastSeenReleaseId.trim() : '';
+  if (cleanLast && !result.includes(cleanLast)) {
+    result.push(cleanLast);
+  }
+  return result;
 }
 
 function validateCredentials(username: string, password: string): { cleanUsername: string } {
@@ -46,14 +85,22 @@ function validateCredentials(username: string, password: string): { cleanUsernam
   return { cleanUsername };
 }
 
-function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
-  const today = getTodayDateKey();
-  const claimed = db
-    .prepare(
-      `SELECT 1 FROM coin_transactions
-       WHERE user_id = ? AND reason = 'daily_bonus' AND granted_date = ?`
-    )
-    .get(row.id, today);
+function toUserDTO(
+  db: AppDatabase,
+  row: UserRow,
+  dailyBonusClaimedToday?: boolean
+): UserDTO {
+  let claimedToday = dailyBonusClaimedToday;
+  if (claimedToday === undefined) {
+    const today = getTodayDateKey();
+    const claimed = db
+      .prepare(
+        `SELECT 1 FROM coin_transactions
+         WHERE user_id = ? AND reason = 'daily_bonus' AND granted_date = ?`
+      )
+      .get(row.id, today);
+    claimedToday = Boolean(claimed);
+  }
 
   return {
     id: row.id,
@@ -63,11 +110,16 @@ function toUserDTO(db: AppDatabase, row: UserRow): UserDTO {
     coins_balance: row.coins_balance,
     is_active: Boolean(row.is_active),
     created_at: row.created_at,
-    daily_bonus_claimed_today: Boolean(claimed),
+    daily_bonus_claimed_today: claimedToday,
+    daily_coins_amount: getDailyCoinsAmount(),
     terms_accepted: row.terms_accepted !== 0,
     news_post_terms_accepted: Boolean(row.news_post_terms_accepted),
     new_year_theme_enabled: row.new_year_theme_enabled !== 0,
     last_seen_release_id: row.last_seen_release_id ?? null,
+    acknowledged_release_ids: parseAcknowledgedReleaseIds(
+      row.acknowledged_release_ids,
+      row.last_seen_release_id
+    ),
     can_post_news: row.role === 'admin' || Boolean(row.can_post_news),
     passive_bonus_require_prev_day_visit: row.passive_bonus_require_prev_day_visit !== 0,
   };
@@ -202,11 +254,11 @@ export function bootstrapFirstAdmin(
   });
 
   const userId = tx.immediate();
-  grantDailyBonusIfEligible(db, userId);
+  const bonus = grantDailyBonusIfEligible(db, userId);
 
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   const token = createSession(db, userId);
-  return { user: toUserDTO(db, row), token };
+  return { user: toUserDTO(db, row, bonus.claimed_today), token };
 }
 
 export function registerUser(
@@ -239,11 +291,11 @@ export function registerUser(
   });
 
   const userId = tx.immediate();
-  grantDailyBonusIfEligible(db, userId);
+  const bonus = grantDailyBonusIfEligible(db, userId);
 
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   const token = createSession(db, userId);
-  return { user: toUserDTO(db, row), token };
+  return { user: toUserDTO(db, row, bonus.claimed_today), token };
 }
 
 export function loginUser(
@@ -263,7 +315,9 @@ export function loginUser(
   if (!row) {
     // Perform dummy scrypt verification so response time matches existing accounts
     verifyPassword(password, DUMMY_PASSWORD_HASH);
-    throw new AppError(401, 'Неверный логин или пароль.');
+    const err = new AppError(401, 'Неверный логин или пароль.');
+    (err as unknown as Record<symbol, unknown>)[NONEXISTENT_USER_AUTH_ERROR] = true;
+    throw err;
   }
 
   if (!verifyPassword(password, row.password_hash)) {
@@ -274,7 +328,7 @@ export function loginUser(
     throw new AppError(403, 'Учётная запись деактивирована.');
   }
 
-  grantDailyBonusIfEligible(db, row.id);
+  const bonus = grantDailyBonusIfEligible(db, row.id, getTodayDateKey(), row.coins_balance);
   try {
     claimInventoryPassiveBonus(db, row.id);
   } catch {
@@ -283,7 +337,7 @@ export function loginUser(
   const refreshed = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow;
   const token = createSession(db, row.id);
 
-  return { user: toUserDTO(db, refreshed), token };
+  return { user: toUserDTO(db, refreshed, bonus.claimed_today), token };
 }
 
 export interface SessionAuthContext {
@@ -316,7 +370,7 @@ export function getSessionContextByToken(
   }
 
   // Ensure active returning users automatically receive their daily coin grant
-  const bonus = grantDailyBonusIfEligible(db, row.id);
+  const bonus = grantDailyBonusIfEligible(db, row.id, getTodayDateKey(), row.coins_balance);
   let balanceChanged = bonus.granted;
   if (bonus.granted) {
     try {
@@ -338,7 +392,7 @@ export function getSessionContextByToken(
     : Date.now() + SESSION_TTL_MS;
 
   return {
-    user: toUserDTO(db, finalRow),
+    user: toUserDTO(db, finalRow, bonus.claimed_today),
     tokenHash,
     expiresAtMs,
   };
@@ -410,13 +464,28 @@ export function acknowledgeUserRelease(
   ) {
     throw new AppError(400, 'Некорректный идентификатор релиза.');
   }
-  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
-    | { id: number }
+  const existing = db
+    .prepare('SELECT id, last_seen_release_id, acknowledged_release_ids FROM users WHERE id = ?')
+    .get(userId) as
+    | {
+        id: number;
+        last_seen_release_id: string | null;
+        acknowledged_release_ids: string | null;
+      }
     | undefined;
   if (!existing) {
     throw new AppError(404, 'Пользователь не найден.');
   }
-  db.prepare('UPDATE users SET last_seen_release_id = ? WHERE id = ?').run(cleanReleaseId, userId);
+  const ackList = parseAcknowledgedReleaseIds(
+    existing.acknowledged_release_ids,
+    existing.last_seen_release_id
+  );
+  if (!ackList.includes(cleanReleaseId)) {
+    ackList.push(cleanReleaseId);
+  }
+  db.prepare(
+    'UPDATE users SET last_seen_release_id = ?, acknowledged_release_ids = ? WHERE id = ?'
+  ).run(cleanReleaseId, JSON.stringify(ackList), userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   return toUserDTO(db, updated);
 }
@@ -436,6 +505,7 @@ export function updateUserStatusForAdmin(
     premium_active?: unknown;
     can_post_news?: unknown;
     passive_bonus_require_prev_day_visit?: unknown;
+    is_active?: unknown;
   }
 ): UserDTO {
   const existing = db
@@ -461,7 +531,8 @@ export function updateUserStatusForAdmin(
     const triesToEditProtectedFields =
       updates.role !== undefined ||
       updates.premium_active !== undefined ||
-      updates.can_post_news !== undefined;
+      updates.can_post_news !== undefined ||
+      updates.is_active !== undefined;
     if (triesToEditProtectedFields) {
       throw new AppError(400, 'Нельзя изменить статус учётной записи администратора.');
     }
@@ -502,17 +573,32 @@ export function updateUserStatusForAdmin(
     nextCanPostNews = updates.can_post_news;
   }
 
-  db.prepare(
-    `UPDATE users
-     SET role = ?, premium_active = ?, can_post_news = ?, passive_bonus_require_prev_day_visit = ?
-     WHERE id = ?`
-  ).run(
-    nextRole,
-    nextPremiumActive ? 1 : 0,
-    nextCanPostNews ? 1 : 0,
-    nextRequirePrevDayVisit ? 1 : 0,
-    targetUserId
-  );
+  let nextIsActive = Boolean(existing.is_active);
+  if (updates.is_active !== undefined) {
+    if (typeof updates.is_active !== 'boolean') {
+      throw new AppError(400, 'Флаг активности учётной записи должен быть логическим значением.');
+    }
+    nextIsActive = updates.is_active;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE users
+       SET role = ?, premium_active = ?, can_post_news = ?, passive_bonus_require_prev_day_visit = ?, is_active = ?
+       WHERE id = ?`
+    ).run(
+      nextRole,
+      nextPremiumActive ? 1 : 0,
+      nextCanPostNews ? 1 : 0,
+      nextRequirePrevDayVisit ? 1 : 0,
+      nextIsActive ? 1 : 0,
+      targetUserId
+    );
+    if (!nextIsActive) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+    }
+  });
+  tx.immediate();
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as UserRow;
   return toUserDTO(db, updated);

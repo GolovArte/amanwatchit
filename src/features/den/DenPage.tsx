@@ -398,10 +398,25 @@ export function DenPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewPlacement, hangCustomModalItem]);
 
+  const globalDenMutationSeqRef = useRef(0);
+  const lastAppliedDenSeqRef = useRef(0);
+  const posMutationSeqRef = useRef<Map<number, number>>(new Map());
+  const widthMutationSeqRef = useRef<Map<number, number>>(new Map());
+
+  const maxPlacementZ = useMemo(
+    () => placements.reduce((max, p) => Math.max(max, p.z_index), 0),
+    [placements]
+  );
+
   const addMutation = useMutation({
     mutationFn: api.addDenWallPlacement,
-    onSuccess: (nextState, variables) => {
-      queryClient.setQueryData(['den-state'], nextState);
+    onMutate: () => ({ seq: ++globalDenMutationSeqRef.current }),
+    onSuccess: (nextState, variables, context) => {
+      const seq = context?.seq ?? ++globalDenMutationSeqRef.current;
+      if (seq >= lastAppliedDenSeqRef.current) {
+        lastAppliedDenSeqRef.current = seq;
+        queryClient.setQueryData(['den-state'], nextState);
+      }
       queryClient.invalidateQueries({ queryKey: ['den-players'] });
       const newest = nextState.placements
         .filter((p) => p.item_id === variables.item_id)
@@ -433,6 +448,7 @@ export function DenPage() {
       updates,
     }: {
       placementId: number;
+      seq: number;
       updates: {
         x_percent?: number;
         y_percent?: number;
@@ -443,11 +459,14 @@ export function DenPage() {
       };
     }) => api.updateDenWallPlacement(placementId, updates),
     onSuccess: (nextState, variables) => {
-      queryClient.setQueryData(['den-state'], nextState);
-      setPreviewPlacement((prev) => {
-        if (!prev || prev.id !== variables.placementId) return prev;
-        return nextState.placements.find((p) => p.id === variables.placementId) ?? prev;
-      });
+      if (variables.seq >= lastAppliedDenSeqRef.current) {
+        lastAppliedDenSeqRef.current = variables.seq;
+        queryClient.setQueryData(['den-state'], nextState);
+        setPreviewPlacement((prev) => {
+          if (!prev || prev.id !== variables.placementId) return prev;
+          return nextState.placements.find((p) => p.id === variables.placementId) ?? prev;
+        });
+      }
       if (variables.updates.custom_image_url !== undefined) {
         notify(
           variables.updates.custom_image_url
@@ -457,12 +476,17 @@ export function DenPage() {
         );
       }
     },
-    onError: (err) => {
-      queryClient.invalidateQueries({ queryKey: ['den-state'] });
+    onError: (err, variables) => {
+      if (variables.seq >= globalDenMutationSeqRef.current) {
+        queryClient.invalidateQueries({ queryKey: ['den-state'] });
+      }
       notify(err instanceof ApiError ? err.detail : 'Не удалось обновить картину.', 'error');
     },
     onSettled: (_data, _err, variables) => {
-      if (variables.updates.width_percent !== undefined) {
+      if (
+        variables.updates.width_percent !== undefined &&
+        widthMutationSeqRef.current.get(variables.placementId) === variables.seq
+      ) {
         setDraftWidthById((prev) => {
           if (!(variables.placementId in prev)) return prev;
           const copy = { ...prev };
@@ -470,7 +494,10 @@ export function DenPage() {
           return copy;
         });
       }
-      if (variables.updates.x_percent !== undefined || variables.updates.y_percent !== undefined) {
+      if (
+        (variables.updates.x_percent !== undefined || variables.updates.y_percent !== undefined) &&
+        posMutationSeqRef.current.get(variables.placementId) === variables.seq
+      ) {
         setDraftPosById((prev) => {
           if (!(variables.placementId in prev)) return prev;
           const copy = { ...prev };
@@ -481,10 +508,39 @@ export function DenPage() {
     },
   });
 
+  const mutatePlacement = useCallback(
+    (
+      placementId: number,
+      updates: {
+        x_percent?: number;
+        y_percent?: number;
+        width_percent?: number;
+        frame_style?: DenFrameStyle;
+        bring_to_front?: boolean;
+        custom_image_url?: string | null;
+      }
+    ) => {
+      const seq = ++globalDenMutationSeqRef.current;
+      if (updates.x_percent !== undefined || updates.y_percent !== undefined) {
+        posMutationSeqRef.current.set(placementId, seq);
+      }
+      if (updates.width_percent !== undefined) {
+        widthMutationSeqRef.current.set(placementId, seq);
+      }
+      updateMutation.mutate({ placementId, updates, seq });
+    },
+    [updateMutation]
+  );
+
   const removeMutation = useMutation({
     mutationFn: api.removeDenWallPlacement,
-    onSuccess: (nextState, placementId) => {
-      queryClient.setQueryData(['den-state'], nextState);
+    onMutate: () => ({ seq: ++globalDenMutationSeqRef.current }),
+    onSuccess: (nextState, placementId, context) => {
+      const seq = context?.seq ?? ++globalDenMutationSeqRef.current;
+      if (seq >= lastAppliedDenSeqRef.current) {
+        lastAppliedDenSeqRef.current = seq;
+        queryClient.setQueryData(['den-state'], nextState);
+      }
       queryClient.invalidateQueries({ queryKey: ['den-players'] });
       if (selectedPlacementId === placementId) {
         setSelectedPlacementId(null);
@@ -501,8 +557,13 @@ export function DenPage() {
 
   const expandWallMutation = useMutation({
     mutationFn: api.expandDenWall,
-    onSuccess: (nextState) => {
-      queryClient.setQueryData(['den-state'], nextState);
+    onMutate: () => ({ seq: ++globalDenMutationSeqRef.current }),
+    onSuccess: (nextState, _vars, context) => {
+      const seq = context?.seq ?? ++globalDenMutationSeqRef.current;
+      if (seq >= lastAppliedDenSeqRef.current) {
+        lastAppliedDenSeqRef.current = seq;
+        queryClient.setQueryData(['den-state'], nextState);
+      }
       queryClient.invalidateQueries({ queryKey: ['den-players'] });
       notify(
         `Стена надстроена вверх! Сегментов: ${nextState.wall_segments} из ${nextState.max_wall_segments}.`,
@@ -545,16 +606,13 @@ export function DenPage() {
       try {
         const url = await validateAndUploadDenFile(file);
         if (url) {
-          updateMutation.mutate({
-            placementId,
-            updates: { custom_image_url: url },
-          });
+          mutatePlacement(placementId, { custom_image_url: url });
         }
       } finally {
         setUploadingPlacementId(null);
       }
     },
-    [uploadingPlacementId, validateAndUploadDenFile, updateMutation]
+    [uploadingPlacementId, validateAndUploadDenFile, mutatePlacement]
   );
 
   const handleUploadImageForHangModal = useCallback(
@@ -702,6 +760,7 @@ export function DenPage() {
     const effectiveMaxY = Math.max(clampedMinY, clampedMaxY);
 
     setSelectedPlacementId(placement.id);
+    posMutationSeqRef.current.set(placement.id, ++globalDenMutationSeqRef.current);
     e.currentTarget.setPointerCapture(e.pointerId);
 
     setDragState({
@@ -765,12 +824,9 @@ export function DenPage() {
         ...prev,
         [finished.placementId]: { x: finished.xPercent, y: finished.yPercent },
       }));
-      updateMutation.mutate({
-        placementId: finished.placementId,
-        updates: {
-          x_percent: finished.xPercent,
-          y_percent: finished.yPercent,
-        },
+      mutatePlacement(finished.placementId, {
+        x_percent: finished.xPercent,
+        y_percent: finished.yPercent,
       });
     }
   };
@@ -778,10 +834,7 @@ export function DenPage() {
   const commitWidth = (placementId: number, widthValue: number) => {
     const clamped = roundTwo(clamp(widthValue, MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT));
     setDraftWidthById((prev) => ({ ...prev, [placementId]: clamped }));
-    updateMutation.mutate({
-      placementId,
-      updates: { width_percent: clamped },
-    });
+    mutatePlacement(placementId, { width_percent: clamped });
   };
 
   const commitDraftWidthIfDirty = (placement: DenWallPlacementDTO, rawValue: number) => {
@@ -987,7 +1040,10 @@ export function DenPage() {
 
             {/* Floating "Add Wall Segment" action at top of wall while editing (unlocked once top segment has a painting) */}
             {canExpandWall && (
-              <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[70] pointer-events-auto">
+              <div
+                style={{ zIndex: maxPlacementZ + 20 }}
+                className="absolute top-2.5 left-1/2 -translate-x-1/2 pointer-events-auto"
+              >
                 <button
                   type="button"
                   disabled={expandWallMutation.isPending}
@@ -1192,7 +1248,7 @@ export function DenPage() {
                     left: `${renderedX}%`,
                     top: `${renderedY}%`,
                     width: fittedWidthCss,
-                    zIndex: isDraggingThis ? 60 : placement.z_index,
+                    zIndex: isDraggingThis ? maxPlacementZ + 10 : placement.z_index,
                     transform: 'translate(-50%, -50%)',
                   }}
                   className={`group absolute select-none transition-shadow ${
@@ -1395,6 +1451,10 @@ export function DenPage() {
                         value={Math.round(selectedWidth)}
                         onChange={(e) => {
                           const val = Number(e.target.value);
+                          widthMutationSeqRef.current.set(
+                            selectedPlacement.id,
+                            ++globalDenMutationSeqRef.current
+                          );
                           setDraftWidthById((prev) => ({
                             ...prev,
                             [selectedPlacement.id]: val,
@@ -1439,10 +1499,7 @@ export function DenPage() {
                             key={styleKey}
                             type="button"
                             onClick={() =>
-                              updateMutation.mutate({
-                                placementId: selectedPlacement.id,
-                                updates: { frame_style: styleKey },
-                              })
+                              mutatePlacement(selectedPlacement.id, { frame_style: styleKey })
                             }
                             className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                               active
@@ -1461,10 +1518,7 @@ export function DenPage() {
                       <button
                         type="button"
                         onClick={() =>
-                          updateMutation.mutate({
-                            placementId: selectedPlacement.id,
-                            updates: { bring_to_front: true },
-                          })
+                          mutatePlacement(selectedPlacement.id, { bring_to_front: true })
                         }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#F5F3EE] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
@@ -1574,10 +1628,7 @@ export function DenPage() {
                           type="button"
                           disabled={uploadingPlacementId === selectedPlacement.id || updateMutation.isPending}
                           onClick={() =>
-                            updateMutation.mutate({
-                              placementId: selectedPlacement.id,
-                              updates: { custom_image_url: null },
-                            })
+                            mutatePlacement(selectedPlacement.id, { custom_image_url: null })
                           }
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                         >
@@ -2063,10 +2114,7 @@ export function DenPage() {
                       type="button"
                       disabled={uploadingPlacementId === previewPlacement.id || updateMutation.isPending}
                       onClick={() =>
-                        updateMutation.mutate({
-                          placementId: previewPlacement.id,
-                          updates: { custom_image_url: null },
-                        })
+                        mutatePlacement(previewPlacement.id, { custom_image_url: null })
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer disabled:opacity-50"
                     >

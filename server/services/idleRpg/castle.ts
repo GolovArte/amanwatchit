@@ -35,6 +35,8 @@ import type {
   RunicSlotOutcome,
   RunicSlotSymbolId,
 } from '../../../src/types/idleRpg.ts';
+import type { NyQuestClueDTO } from '../../../src/types/nyQuest.ts';
+import { awardEldoriaBigWinClueInTx } from '../nyQuestService.ts';
 import { requireCharacterCreated, requireNotSleeping } from './settings.ts';
 import {
   type HeroRow,
@@ -279,7 +281,7 @@ function finalizeBlackjackRoundInTx(
   hero: HeroRow,
   session: ServerBlackjackSession,
   nowMs: number
-): HeroRow {
+): { hero: HeroRow; questClueAwarded: NyQuestClueDTO | null } {
   const playerEval = evaluateBlackjackHand(session.playerCards);
   let dealerEval = evaluateBlackjackHand(session.dealerCards);
 
@@ -337,10 +339,26 @@ function finalizeBlackjackRoundInTx(
     ).run(nextGold, userId);
   }
 
+  let questClueAwarded: NyQuestClueDTO | null = null;
+  const isBigBlackjackWin =
+    outcome === 'blackjack' ||
+    ((outcome === 'win' || outcome === 'dealer_bust') && session.bet >= 50);
+  if (isBigBlackjackWin) {
+    questClueAwarded = awardEldoriaBigWinClueInTx(
+      db,
+      userId,
+      'eldoria:blackjack',
+      'Блэкджек с Угольком в Элдории'
+    );
+  }
+
   return {
-    ...hero,
-    gold: nextGold,
-    updated_at: nowIso,
+    hero: {
+      ...hero,
+      gold: nextGold,
+      updated_at: nowIso,
+    },
+    questClueAwarded,
   };
 }
 
@@ -387,7 +405,7 @@ export function dealCastleBlackjackHand(
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
-      throw new AppError(400, 'Сыграть в блэкджек со Снежком можно только в вашем замке.');
+      throw new AppError(400, 'Сыграть в блэкджек можно только в вашем замке.');
     }
     if (hero.active_combat_json) {
       throw new AppError(400, 'Завершите бой, прежде чем садиться за карточный стол.');
@@ -424,8 +442,11 @@ export function dealCastleBlackjackHand(
     const dealerEval = evaluateBlackjackHand(session.dealerCards);
 
     // Resolve natural 21 immediately
+    let questClueAwarded: NyQuestClueDTO | null = null;
     if (playerEval.isNatural || dealerEval.isNatural) {
-      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      const finalized = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      updatedHero = finalized.hero;
+      questClueAwarded = finalized.questClueAwarded;
     }
 
     saveBlackjackSessionInTx(db, userId, session, nowMs);
@@ -433,6 +454,7 @@ export function dealCastleBlackjackHand(
     return {
       hand: toBlackjackHandDto(session, updatedHero.gold),
       state: buildStateDto(db, updatedHero, nowMs, null),
+      quest_clue_awarded: questClueAwarded,
     };
   });
 
@@ -466,12 +488,15 @@ export function actCastleBlackjackHand(
     }
 
     let updatedHero = hero;
+    let questClueAwarded: NyQuestClueDTO | null = null;
 
     if (action === 'hit') {
       session.playerCards.push(drawShoeCard(session));
       const evalNow = evaluateBlackjackHand(session.playerCards);
       if (evalNow.total >= 21) {
-        updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+        const finalized = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+        updatedHero = finalized.hero;
+        questClueAwarded = finalized.questClueAwarded;
       }
     } else if (action === 'double') {
       if (session.playerCards.length !== 2) {
@@ -492,9 +517,13 @@ export function actCastleBlackjackHand(
       session.bet += extraBet;
       session.netDelta = -session.bet;
       session.playerCards.push(drawShoeCard(session));
-      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      const finalized = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      updatedHero = finalized.hero;
+      questClueAwarded = finalized.questClueAwarded;
     } else {
-      updatedHero = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      const finalized = finalizeBlackjackRoundInTx(db, userId, updatedHero, session, nowMs);
+      updatedHero = finalized.hero;
+      questClueAwarded = finalized.questClueAwarded;
     }
 
     saveBlackjackSessionInTx(db, userId, session, nowMs);
@@ -502,6 +531,7 @@ export function actCastleBlackjackHand(
     return {
       hand: toBlackjackHandDto(session, updatedHero.gold),
       state: buildStateDto(db, updatedHero, nowMs, null),
+      quest_clue_awarded: questClueAwarded,
     };
   });
 
@@ -755,7 +785,7 @@ export function spinCastleSlots(
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
-      throw new AppError(400, 'Крутить Рунический автомат со Снежком можно только в вашем замке.');
+      throw new AppError(400, 'Крутить Рунический автомат можно только в вашем замке.');
     }
     if (hero.active_combat_json) {
       throw new AppError(400, 'Нельзя играть в Рунический автомат во время активного боя.');
@@ -825,9 +855,23 @@ export function spinCastleSlots(
 
     saveSlotsSessionInTx(db, userId, nextSession, nowMs);
 
+    const isBigSlotsWin =
+      evalResult.outcome === 'jackpot' ||
+      evalResult.outcome === 'big_win' ||
+      (evalResult.outcome === 'win' && payout >= 120);
+    const questClueAwarded = isBigSlotsWin
+      ? awardEldoriaBigWinClueInTx(
+          db,
+          userId,
+          'eldoria:slots',
+          'Рунический автомат Уголька в Элдории'
+        )
+      : null;
+
     return {
       spin: toSlotsSpinDto(nextSession),
       state: buildStateDto(db, updatedHero, nowMs, null),
+      quest_clue_awarded: questClueAwarded,
     };
   });
 
@@ -1021,7 +1065,7 @@ export function startCastleDicePokerRound(
     requireNotSleeping(hero, nowMs);
 
     if (hero.location_id !== 'player_castle') {
-      throw new AppError(400, 'Сыграть в Покер на костях со Снежком можно только в вашем замке.');
+      throw new AppError(400, 'Сыграть в Покер на костях можно только в вашем замке.');
     }
     if (hero.active_combat_json) {
       throw new AppError(400, 'Нельзя играть в Покер на костях во время активного боя.');
@@ -1073,7 +1117,8 @@ export function rerollCastleDicePokerRound(
   db: AppDatabase,
   userId: number,
   rawRerollIndices: unknown,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  rawHost?: unknown
 ): CastleDicePokerResponseDTO {
   const uniqueIndices = new Set<number>();
   if (Array.isArray(rawRerollIndices)) {
@@ -1160,10 +1205,16 @@ export function rerollCastleDicePokerRound(
 
     let nextLogsJson = hero.log_json;
     if (outcome === 'poker_win' || outcome === 'quads_win') {
+      const hostLabel =
+        rawHost === 'ugolyok'
+          ? 'с Угольком'
+          : rawHost === 'snezhok'
+            ? 'со Снежком'
+            : 'в замке';
       const logs = appendLog(
         parseLog(hero.log_json),
         'loot',
-        `Покер на костях со Снежком: ${playerFinalHand.label} (×${multiplier})! Выигрыш +${payout} золота.`
+        `Покер на костях ${hostLabel}: ${playerFinalHand.label} (×${multiplier})! Выигрыш +${payout} золота.`
       );
       nextLogsJson = JSON.stringify(logs);
     }
@@ -1183,9 +1234,23 @@ export function rerollCastleDicePokerRound(
       updated_at: new Date(nowMs).toISOString(),
     };
 
+    const isBigDiceWin =
+      outcome === 'poker_win' ||
+      outcome === 'quads_win' ||
+      (outcome === 'win' && payout >= 120);
+    const questClueAwarded = isBigDiceWin
+      ? awardEldoriaBigWinClueInTx(
+          db,
+          userId,
+          'eldoria:dice_poker',
+          'Покер на костях с Угольком в Элдории'
+        )
+      : null;
+
     return {
       round: toDicePokerRoundDto(session),
       state: buildStateDto(db, updatedHero, nowMs, null),
+      quest_clue_awarded: questClueAwarded,
     };
   });
 

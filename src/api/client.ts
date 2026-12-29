@@ -59,6 +59,13 @@ import type {
   NewsPostDTO,
   NewsSettingsDTO,
   NewsUnreadStatusDTO,
+  MascotPresetId,
+  NyQuestAdminOverviewDTO,
+  NyQuestClaimResponseDTO,
+  NyQuestSolveResponseDTO,
+  NyQuestSpawnRequestDTO,
+  NyQuestSpawnResponseDTO,
+  NyQuestStateDTO,
   PlaceBetResponseDTO,
   QuestCheckOutcomeDTO,
   QuestCompletionRewardDTO,
@@ -360,6 +367,10 @@ export const api = {
 
   getMyBets(): Promise<LotBetDTO[]> {
     return requestJson<LotBetDTO[]>('/me/bets');
+  },
+
+  getMyBetsWithSummary(): Promise<{ bets: LotBetDTO[]; total_staked: number }> {
+    return requestJson<{ bets: LotBetDTO[]; total_staked: number }>('/me/bets?include_summary=1');
   },
 
   searchTmdb(query: string): Promise<{ results: TmdbSearchResultDTO[] }> {
@@ -1639,10 +1650,13 @@ export const api = {
     });
   },
 
-  rerollCastleDicePoker(reroll_indices: number[]): Promise<CastleDicePokerResponseDTO> {
+  rerollCastleDicePoker(
+    reroll_indices: number[],
+    host?: 'snezhok' | 'ugolyok'
+  ): Promise<CastleDicePokerResponseDTO> {
     return requestJson<CastleDicePokerResponseDTO>('/idle-rpg/castle/dice-poker/reroll', {
       method: 'POST',
-      body: { reroll_indices },
+      body: { reroll_indices, ...(host ? { host } : {}) },
     });
   },
 
@@ -1944,8 +1958,12 @@ export const api = {
     });
   },
 
-  listNewsPosts(limit = 100): Promise<NewsPostDTO[]> {
-    return requestJson<NewsPostDTO[]>(`/news?limit=${encodeURIComponent(String(limit))}`);
+  listNewsPosts(limit = 100, beforeId?: number | null): Promise<NewsPostDTO[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (typeof beforeId === 'number' && Number.isInteger(beforeId) && beforeId > 0) {
+      params.set('before_id', String(beforeId));
+    }
+    return requestJson<NewsPostDTO[]>(`/news?${params.toString()}`);
   },
 
   getNewsPost(postId: number): Promise<NewsPostDTO> {
@@ -2085,8 +2103,9 @@ export const api = {
     });
   },
 
-  getAdminAudioStorageStats(): Promise<AudioStorageStatsDTO> {
-    return requestJson<AudioStorageStatsDTO>('/admin/storage/audio');
+  getAdminAudioStorageStats(forceRefresh = false): Promise<AudioStorageStatsDTO> {
+    const query = forceRefresh ? '?refresh=1' : '';
+    return requestJson<AudioStorageStatsDTO>(`/admin/storage/audio${query}`);
   },
 
   startAdminAudioOptimization(): Promise<StartAudioOptimizationResponseDTO> {
@@ -2225,5 +2244,67 @@ export const api = {
         body: { is_revealed: isRevealed },
       }
     );
+  },
+
+  // New Year Quest ("Пропажа Снежка")
+  getNyQuestState(): Promise<NyQuestStateDTO> {
+    return requestJson<NyQuestStateDTO>('/ny-quest/state');
+  },
+
+  requestNyQuestClueSpawn(payload: NyQuestSpawnRequestDTO): Promise<NyQuestSpawnResponseDTO> {
+    return requestJson<NyQuestSpawnResponseDTO>('/ny-quest/spawn', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  claimNyQuestClueSpawn(token: string): Promise<NyQuestClaimResponseDTO> {
+    return requestJson<NyQuestClaimResponseDTO>('/ny-quest/claim', {
+      method: 'POST',
+      body: { token },
+    });
+  },
+
+  solveNyQuest(hypothesisId: string): Promise<NyQuestSolveResponseDTO> {
+    return requestJson<NyQuestSolveResponseDTO>('/ny-quest/solve', {
+      method: 'POST',
+      body: { hypothesis_id: hypothesisId },
+    });
+  },
+
+  getAdminNyQuestOverview(): Promise<NyQuestAdminOverviewDTO> {
+    return requestJson<NyQuestAdminOverviewDTO>('/admin/ny-quest');
+  },
+
+  updateAdminNyQuestConfig(payload: {
+    active_preset?: MascotPresetId;
+    home_preset?: MascotPresetId;
+    required_clues?: number;
+    daily_clue_limit?: number;
+    reward_coins?: number;
+  }): Promise<NyQuestAdminOverviewDTO> {
+    return requestJson<NyQuestAdminOverviewDTO>('/admin/ny-quest', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  resetAdminNyQuestUser(
+    userId: number,
+    options?: { clear_badge?: boolean }
+  ): Promise<NyQuestAdminOverviewDTO> {
+    return requestJson<NyQuestAdminOverviewDTO>(
+      `/admin/ny-quest/reset-user/${encodeURIComponent(String(userId))}`,
+      {
+        method: 'POST',
+        body: options ?? {},
+      }
+    );
+  },
+
+  startAdminNewNyQuestCycle(): Promise<NyQuestAdminOverviewDTO> {
+    return requestJson<NyQuestAdminOverviewDTO>('/admin/ny-quest/new-cycle', {
+      method: 'POST',
+    });
   },
 };

@@ -104,10 +104,7 @@ export function AuctionWheelModal({
   const pendingReplayRef = useRef(false);
   const wasRequestingRef = useRef(false);
   const wheelAutoSpinRef = useRef<SpinStepResultDTO | null>(null);
-
-  useEffect(() => {
-    wheelAutoSpinRef.current = wheelAutoSpinResult;
-  }, [wheelAutoSpinResult]);
+  wheelAutoSpinRef.current = wheelAutoSpinResult;
 
   const activeSpinKey = getResultKey(activeSpinResult);
   const isWaitingForNewSpin =
@@ -129,7 +126,7 @@ export function AuctionWheelModal({
   }, [isBusy, onClose]);
 
   useBodyScrollLock(isOpen);
-  useModalBackNavigation(isOpen, handleSafeClose);
+  useModalBackNavigation(isOpen, handleSafeClose, { locked: isBusy });
 
   // Reset all modal-local spin, slide-dust & Godzilla states whenever the modal closes
   useEffect(() => {
@@ -229,10 +226,13 @@ export function AuctionWheelModal({
   }, [isRequestingSpin, activeSpinKey]);
 
   const handleWheelAnimationStateChange = useCallback(
-    (animating: boolean) => {
+    (animating: boolean, completedResultKey?: string | null) => {
       onAnimationStateChange(animating);
-      if (!animating && wheelAutoSpinRef.current) {
-        setRevealedSpinKey(getResultKey(wheelAutoSpinRef.current));
+      if (!animating) {
+        const nextKey = completedResultKey ?? getResultKey(wheelAutoSpinRef.current);
+        if (nextKey) {
+          setRevealedSpinKey(nextKey);
+        }
       }
     },
     [onAnimationStateChange]

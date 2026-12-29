@@ -8,6 +8,8 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
 import { ApiError } from './api/client';
 import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
+import { NyQuestProvider } from './features/nyQuest/NyQuestProvider';
+import { NyQuestClueOverlay } from './features/nyQuest/NyQuestClueOverlay';
 import {
   UGOLYOK_GIFT_RELEASE_ID,
   shouldShowUgolyokGift,
@@ -121,6 +123,11 @@ const NewsPage = lazyWithRetry(() =>
 const YearRecapPage = lazyWithRetry(() =>
   import('./pages/YearRecapPage').then((m) => ({ default: m.YearRecapPage }))
 );
+const SnezhokRescuePage = lazyWithRetry(() =>
+  import('./features/nyQuest/SnezhokRescuePage').then((m) => ({
+    default: m.SnezhokRescuePage,
+  }))
+);
 const SnezhokAnimationLabPage = lazyWithRetry(() =>
   import('./features/dev/SnezhokAnimationLabPage').then((m) => ({
     default: m.SnezhokAnimationLabPage,
@@ -230,10 +237,12 @@ export default function App() {
           <ToastProvider>
             <AuthProvider>
               <SiteThemeProvider>
-                <EldoriaPortalProvider>
-                  <AppLiveSync />
-                  <AuthConditionalOverlays />
-                  <Suspense fallback={<FullPageLoader />}>
+                <NyQuestProvider>
+                  <EldoriaPortalProvider>
+                    <AppLiveSync />
+                    <AuthConditionalOverlays />
+                    <NyQuestClueOverlay />
+                    <Suspense fallback={<FullPageLoader />}>
                     <Routes>
                       <Route path="/dev/snezhok" element={<SnezhokAnimationLabPage />} />
                       <Route element={<Layout />}>
@@ -356,6 +365,14 @@ export default function App() {
                           }
                         />
                         <Route
+                          path="/quest/snezhok"
+                          element={
+                            <RequireAuth>
+                              <SnezhokRescuePage />
+                            </RequireAuth>
+                          }
+                        />
+                        <Route
                           path="/admin"
                           element={
                             <RequireAdmin>
@@ -367,7 +384,8 @@ export default function App() {
                       </Route>
                     </Routes>
                   </Suspense>
-                </EldoriaPortalProvider>
+                  </EldoriaPortalProvider>
+                </NyQuestProvider>
               </SiteThemeProvider>
             </AuthProvider>
           </ToastProvider>

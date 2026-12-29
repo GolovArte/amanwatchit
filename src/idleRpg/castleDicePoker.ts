@@ -375,10 +375,15 @@ export const SNEZHOK_DICE_QUIP_AUDIO_URLS: Readonly<
   ],
   draw: [
     '/assets/audio/castle_snezhok/dice_draw_01.ogg',
-    null,
-    null,
+    '/assets/audio/castle_snezhok/dice_draw_02.ogg',
+    '/assets/audio/castle_snezhok/dice_draw_03.ogg',
   ],
-  tease: [null, null, null, null],
+  tease: [
+    '/assets/audio/castle_snezhok/dice_tease_01.ogg',
+    '/assets/audio/castle_snezhok/dice_tease_02.ogg',
+    '/assets/audio/castle_snezhok/dice_tease_03.ogg',
+    '/assets/audio/castle_snezhok/dice_tease_04.ogg',
+  ],
 };
 
 export const UGOLYOK_DICE_QUIPS: Readonly<Record<DicePokerSnezhokMood, readonly string[]>> = {

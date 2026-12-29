@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import {
   AnimatePresence,
   motion,
@@ -53,10 +59,12 @@ import { NewsPostAgreementModal } from './NewsPostAgreementModal';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
 import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
 import { UGOLYOK_V2_MASCOT_SPRITE_URLS } from '../dev/ugolyokAssets';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 
 const WINNERS_PAGE_BG_URL = '/assets/aistudio/images__4__51b063ec.jpg';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
+const NEWS_PAGE_SIZE = 100;
 const DEFAULT_MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_GIF_BYTES = 15 * 1024 * 1024;
@@ -68,6 +76,57 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/avif',
   'video/mp4',
 ]);
+
+async function isAnimatedWebpFile(file: File): Promise<boolean> {
+  try {
+    const headerBuf = await file.slice(0, 65536).arrayBuffer();
+    const bytes = new Uint8Array(headerBuf);
+    if (bytes.length < 16) return false;
+    // RIFF....WEBP
+    if (
+      bytes[0] !== 0x52 ||
+      bytes[1] !== 0x49 ||
+      bytes[2] !== 0x46 ||
+      bytes[3] !== 0x46 ||
+      bytes[8] !== 0x57 ||
+      bytes[9] !== 0x45 ||
+      bytes[10] !== 0x42 ||
+      bytes[11] !== 0x50
+    ) {
+      return false;
+    }
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const c0 = bytes[offset];
+      const c1 = bytes[offset + 1];
+      const c2 = bytes[offset + 2];
+      const c3 = bytes[offset + 3];
+      const chunkSize =
+        (bytes[offset + 4] |
+          (bytes[offset + 5] << 8) |
+          (bytes[offset + 6] << 16) |
+          (bytes[offset + 7] << 24)) >>>
+        0;
+      // VP8X chunk: animation bit is 0x02 at payload byte 0
+      if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
+        if (offset + 9 <= bytes.length && (bytes[offset + 8] & 0x02) !== 0) {
+          return true;
+        }
+      }
+      // ANIM chunk
+      if (c0 === 0x41 && c1 === 0x4e && c2 === 0x49 && c3 === 0x4d) {
+        return true;
+      }
+      const paddedSize = chunkSize + (chunkSize % 2);
+      const nextOffset = offset + 8 + paddedSize;
+      if (nextOffset <= offset) break;
+      offset = nextOffset;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 type FeedTab = 'posts' | 'winners';
 
@@ -199,11 +258,13 @@ function NewsEditorForm({
           continue;
         }
         const lowerName = file.name.toLowerCase();
+        const isWebpCandidate = file.type === 'image/webp' || lowerName.endsWith('.webp');
         const isAnimatedUpload =
           file.type === 'image/gif' ||
           file.type === 'video/mp4' ||
           lowerName.endsWith('.gif') ||
-          lowerName.endsWith('.mp4');
+          lowerName.endsWith('.mp4') ||
+          (isWebpCandidate && (await isAnimatedWebpFile(file)));
         const maxAllowedBytes = isAnimatedUpload ? MAX_GIF_BYTES : MAX_IMAGE_BYTES;
         if (file.size > maxAllowedBytes) {
           notify(
@@ -608,6 +669,7 @@ function NewsEditorForm({
 export function NewsPage() {
   const { user, acceptNewsPostTerms } = useAuth();
   const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
+  const { snezhokMissing, ugolyokCrying, collectedCount, requiredClues } = useNyQuest();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const prefersReducedMotion = useReducedMotion();
@@ -674,7 +736,6 @@ export function NewsPage() {
   const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
   const [autoOpenedPostId, setAutoOpenedPostId] = useState<number | null>(null);
   const [feedScale, setFeedScale] = useState<NewsFeedScale>(() => loadSavedNewsFeedScale());
-  const [postsLimit, setPostsLimit] = useState(100);
 
   const revealCensoredImage = useCallback((url: string) => {
     setRevealedCensoredUrls((prev) => {
@@ -700,6 +761,17 @@ export function NewsPage() {
   const paramPostIdRaw = searchParams.get('post');
   const paramPostId =
     paramPostIdRaw && /^\d+$/.test(paramPostIdRaw) ? Number(paramPostIdRaw) : null;
+  const [pinnedDeepLinkPostId, setPinnedDeepLinkPostId] = useState<number | null>(
+    () => paramPostId
+  );
+
+  useEffect(() => {
+    if (paramPostId) {
+      setPinnedDeepLinkPostId(paramPostId);
+    }
+  }, [paramPostId]);
+
+  const activeDeepLinkPostId = paramPostId ?? pinnedDeepLinkPostId;
 
   useBodyScrollLock(Boolean(lightbox));
 
@@ -732,13 +804,63 @@ export function NewsPage() {
   const maxImagesPerPost = newsSettingsQuery.data?.max_images_per_post ?? DEFAULT_MAX_IMAGES;
   const coinsPerLike = newsSettingsQuery.data?.coins_per_like ?? 1;
 
-  const newsQuery = useQuery({
-    queryKey: ['news-posts', postsLimit],
-    queryFn: () => api.listNewsPosts(postsLimit),
+  const newsQuery = useInfiniteQuery({
+    queryKey: ['news-posts'],
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam }) => api.listNewsPosts(NEWS_PAGE_SIZE, pageParam),
+    getNextPageParam: (lastPage) => {
+      if (lastPage.length < NEWS_PAGE_SIZE) return undefined;
+      let minRegularId: number | null = null;
+      for (const post of lastPage) {
+        if (!post.is_pinned && (minRegularId === null || post.id < minRegularId)) {
+          minRegularId = post.id;
+        }
+      }
+      return minRegularId ?? undefined;
+    },
     staleTime: 0,
     refetchOnWindowFocus: true,
-    placeholderData: (prev) => prev,
   });
+
+  const feedPosts = useMemo<NewsPostDTO[]>(() => {
+    const pages = newsQuery.data?.pages;
+    if (!pages || pages.length === 0) return [];
+    const seen = new Set<number>();
+    const merged: NewsPostDTO[] = [];
+    for (const page of pages) {
+      for (const post of page) {
+        if (!seen.has(post.id)) {
+          seen.add(post.id);
+          merged.push(post);
+        }
+      }
+    }
+    return merged;
+  }, [newsQuery.data]);
+
+  const updateFeedPostCache = useCallback(
+    (updater: (post: NewsPostDTO) => NewsPostDTO, targetPostIds?: number[]) => {
+      queryClient.setQueryData<InfiniteData<NewsPostDTO[]>>(['news-posts'], (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          pages: prev.pages.map((page) => page.map(updater)),
+        };
+      });
+      if (targetPostIds && targetPostIds.length > 0) {
+        for (const id of targetPostIds) {
+          queryClient.setQueryData<NewsPostDTO>(['news-post', id], (prev) =>
+            prev ? updater(prev) : prev
+          );
+        }
+      } else if (activeDeepLinkPostId) {
+        queryClient.setQueryData<NewsPostDTO>(['news-post', activeDeepLinkPostId], (prev) =>
+          prev ? updater(prev) : prev
+        );
+      }
+    },
+    [activeDeepLinkPostId, queryClient]
+  );
 
   const winnersQuery = useQuery({
     queryKey: ['winners'],
@@ -779,14 +901,14 @@ export function NewsPage() {
   );
 
   const isDeepLinkMissingFromFeed = Boolean(
-    paramPostId &&
+    activeDeepLinkPostId &&
       newsQuery.data &&
-      !newsQuery.data.some((p) => p.id === paramPostId)
+      !feedPosts.some((p) => p.id === activeDeepLinkPostId)
   );
 
   const deepLinkPostQuery = useQuery({
-    queryKey: ['news-post', paramPostId],
-    queryFn: () => api.getNewsPost(paramPostId!),
+    queryKey: ['news-post', activeDeepLinkPostId],
+    queryFn: () => api.getNewsPost(activeDeepLinkPostId!),
     enabled: isDeepLinkMissingFromFeed,
     retry: false,
   });
@@ -808,7 +930,7 @@ export function NewsPage() {
   useEffect(() => {
     if (!paramPostId || feedTab !== 'posts' || !newsQuery.data) return;
     const targetExists =
-      newsQuery.data.some((p) => p.id === paramPostId) ||
+      feedPosts.some((p) => p.id === paramPostId) ||
       deepLinkPostQuery.data?.id === paramPostId;
     if (!targetExists) return;
 
@@ -825,10 +947,14 @@ export function NewsPage() {
     }, 150);
 
     return () => window.clearTimeout(timer);
-  }, [paramPostId, feedTab, newsQuery.data, deepLinkPostQuery.data, prefersReducedMotion]);
+  }, [paramPostId, feedTab, newsQuery.data, feedPosts, deepLinkPostQuery.data, prefersReducedMotion]);
 
   const unreadPostsCount = newsUnreadQuery.data?.unread_count ?? 0;
   const hasUnreadPosts = Boolean(newsUnreadQuery.data?.has_unread);
+  const markedPostIdsRef = useRef<Set<number>>(new Set());
+  const initialUnreadCapturedRef = useRef(false);
+  const [sessionUnreadPostIds, setSessionUnreadPostIds] = useState<Set<number>>(() => new Set());
+
   const markAllReadMutation = useMutation({
     mutationFn: () => api.markAllNewsPostsViewed(),
     onSuccess: (res) => {
@@ -839,9 +965,13 @@ export function NewsPage() {
             : { unread_count: res.unread_count, has_unread: res.has_unread, total_posts_count: 0 }
         );
       }
+      initialUnreadCapturedRef.current = true;
       setSessionUnreadPostIds(new Set());
       void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
       void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+      if (activeDeepLinkPostId) {
+        void queryClient.invalidateQueries({ queryKey: ['news-post', activeDeepLinkPostId] });
+      }
       notify('Все публикации отмечены прочитанными.', 'success');
     },
     onError: (err) => {
@@ -851,11 +981,10 @@ export function NewsPage() {
       );
     },
   });
-  const markedPostIdsRef = useRef<Set<number>>(new Set());
-  const [sessionUnreadPostIds, setSessionUnreadPostIds] = useState<Set<number>>(() => new Set());
 
   useEffect(() => {
     markedPostIdsRef.current.clear();
+    initialUnreadCapturedRef.current = false;
     setSessionUnreadPostIds(new Set());
   }, [user?.id]);
 
@@ -895,20 +1024,17 @@ export function NewsPage() {
         has_unread: res.has_unread,
         total_posts_count: prev?.total_posts_count,
       }));
-      if (Object.keys(res.views_by_post).length > 0) {
-        queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
-          prev
-            ? prev.map((p) => {
-                const updatedViews = res.views_by_post[p.id];
-                if (!updatedViews) return p;
-                return {
-                  ...p,
-                  views_count: updatedViews.views_count,
-                  viewer_usernames: updatedViews.viewer_usernames,
-                };
-              })
-            : prev
-        );
+      const updatedIds = Object.keys(res.views_by_post).map(Number);
+      if (updatedIds.length > 0) {
+        updateFeedPostCache((p) => {
+          const updatedViews = res.views_by_post[p.id];
+          if (!updatedViews) return p;
+          return {
+            ...p,
+            views_count: updatedViews.views_count,
+            viewer_usernames: updatedViews.viewer_usernames,
+          };
+        }, updatedIds);
       }
     },
     onError: (_err, postIds) => {
@@ -919,32 +1045,40 @@ export function NewsPage() {
   });
 
   useEffect(() => {
-    if (!user || feedTab !== 'posts' || !newsQuery.data || newsQuery.data.length === 0) {
+    if (!user || feedTab !== 'posts') {
+      return;
+    }
+
+    const visiblePosts: NewsPostDTO[] =
+      deepLinkPostQuery.data && !feedPosts.some((p) => p.id === deepLinkPostQuery.data!.id)
+        ? [...feedPosts, deepLinkPostQuery.data]
+        : feedPosts;
+
+    if (visiblePosts.length === 0) {
       return;
     }
 
     const unseenIds: number[] = [];
-    const newForDivider: number[] = [];
-    for (const post of newsQuery.data) {
+    const initialUnreadForDivider: number[] = [];
+    const captureInitialDivider = !initialUnreadCapturedRef.current && feedPosts.length > 0;
+
+    for (const post of visiblePosts) {
       if (
         !post.viewer_usernames.includes(user.username) &&
         !markedPostIdsRef.current.has(post.id)
       ) {
         unseenIds.push(post.id);
-        if (post.author_id !== user.id) {
-          newForDivider.push(post.id);
+        if (captureInitialDivider && post.author_id !== user.id) {
+          initialUnreadForDivider.push(post.id);
         }
       }
     }
 
-    if (newForDivider.length > 0) {
-      setSessionUnreadPostIds((prev) => {
-        const next = new Set(prev);
-        for (const id of newForDivider) {
-          next.add(id);
-        }
-        return next;
-      });
+    if (captureInitialDivider) {
+      initialUnreadCapturedRef.current = true;
+      if (initialUnreadForDivider.length > 0) {
+        setSessionUnreadPostIds(new Set(initialUnreadForDivider));
+      }
     }
 
     if (unseenIds.length === 0) return;
@@ -953,7 +1087,7 @@ export function NewsPage() {
       markedPostIdsRef.current.add(id);
     }
     markViewsMutation.mutate(unseenIds);
-  }, [feedTab, newsQuery.data, user]);
+  }, [feedTab, feedPosts, deepLinkPostQuery.data, user]);
 
   const createMutation = useMutation({
     mutationFn: api.createNewsPost,
@@ -981,10 +1115,12 @@ export function NewsPage() {
         is_pinned?: boolean;
       };
     }) => api.updateNewsPost(postId, payload),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       notify('Публикация обновлена.', 'success');
       setEditingPostId(null);
+      updateFeedPostCache((p) => (p.id === updated.id ? updated : p), [updated.id]);
       void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
+      void queryClient.invalidateQueries({ queryKey: ['news-post', updated.id] });
     },
     onError: (err) =>
       notify(err instanceof ApiError ? err.detail : 'Не удалось обновить публикацию.', 'error'),
@@ -992,9 +1128,11 @@ export function NewsPage() {
 
   const deleteMutation = useMutation({
     mutationFn: api.deleteNewsPost,
-    onSuccess: () => {
+    onSuccess: (_res, deletedPostId) => {
       notify('Публикация удалена.', 'info');
       setConfirmDeleteId(null);
+      setPinnedDeepLinkPostId((prev) => (prev === deletedPostId ? null : prev));
+      queryClient.removeQueries({ queryKey: ['news-post', deletedPostId] });
       void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
       void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
     },
@@ -1005,9 +1143,7 @@ export function NewsPage() {
   const likeMutation = useMutation({
     mutationFn: api.toggleNewsPostLike,
     onSuccess: (res) => {
-      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
-        prev ? prev.map((p) => (p.id === res.post.id ? res.post : p)) : prev
-      );
+      updateFeedPostCache((p) => (p.id === res.post.id ? res.post : p), [res.post.id]);
       if (res.coins_awarded > 0) {
         notify(
           `Лайк поставлен! Автору начислено +${res.coins_awarded} Е.`,
@@ -1023,16 +1159,22 @@ export function NewsPage() {
     mutationFn: ({ postId, collapsed }: { postId: number; collapsed: boolean }) =>
       api.setNewsPostCollapsed(postId, collapsed),
     onMutate: async ({ postId, collapsed }) => {
-      await queryClient.cancelQueries({ queryKey: ['news-posts', postsLimit] });
-      const previous = queryClient.getQueryData<NewsPostDTO[]>(['news-posts', postsLimit]);
-      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
-        prev ? prev.map((p) => (p.id === postId ? { ...p, collapsed_by_me: collapsed } : p)) : prev
+      await queryClient.cancelQueries({ queryKey: ['news-posts'] });
+      await queryClient.cancelQueries({ queryKey: ['news-post', postId] });
+      const previousFeed = queryClient.getQueryData<InfiniteData<NewsPostDTO[]>>(['news-posts']);
+      const previousSingle = queryClient.getQueryData<NewsPostDTO>(['news-post', postId]);
+      updateFeedPostCache(
+        (p) => (p.id === postId ? { ...p, collapsed_by_me: collapsed } : p),
+        [postId]
       );
-      return { previous };
+      return { previousFeed, previousSingle, postId };
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(['news-posts', postsLimit], context.previous);
+      if (context?.previousFeed) {
+        queryClient.setQueryData(['news-posts'], context.previousFeed);
+      }
+      if (context?.previousSingle !== undefined) {
+        queryClient.setQueryData(['news-post', context.postId], context.previousSingle);
       }
       notify(
         err instanceof ApiError ? err.detail : 'Не удалось сохранить состояние поста.',
@@ -1040,12 +1182,9 @@ export function NewsPage() {
       );
     },
     onSuccess: (res) => {
-      queryClient.setQueryData<NewsPostDTO[]>(['news-posts', postsLimit], (prev) =>
-        prev
-          ? prev.map((p) =>
-              p.id === res.post_id ? { ...p, collapsed_by_me: res.collapsed } : p
-            )
-          : prev
+      updateFeedPostCache(
+        (p) => (p.id === res.post_id ? { ...p, collapsed_by_me: res.collapsed } : p),
+        [res.post_id]
       );
     },
   });
@@ -1092,11 +1231,10 @@ export function NewsPage() {
   }, [winnersQuery.data]);
 
   const indexedPosts = useMemo<TimelineNewsPostEntry[]>(() => {
-    const base = newsQuery.data ?? [];
     const extra =
-      deepLinkPostQuery.data && !base.some((p) => p.id === deepLinkPostQuery.data!.id)
-        ? [...base, deepLinkPostQuery.data]
-        : base;
+      deepLinkPostQuery.data && !feedPosts.some((p) => p.id === deepLinkPostQuery.data!.id)
+        ? [...feedPosts, deepLinkPostQuery.data]
+        : feedPosts;
     return extra.map((post) => {
       const date = parseUtcDate(post.created_at);
       return {
@@ -1107,7 +1245,7 @@ export function NewsPage() {
         formattedTime: formatTime(date),
       };
     });
-  }, [newsQuery.data, deepLinkPostQuery.data]);
+  }, [feedPosts, deepLinkPostQuery.data]);
 
   const { pinnedPosts, regularPosts, sortedPosts } = useMemo(() => {
     const pinned: TimelineNewsPostEntry[] = [];
@@ -1119,8 +1257,8 @@ export function NewsPage() {
         regular.push(entry);
       }
     }
-    pinned.sort((a, b) => b.date.getTime() - a.date.getTime());
-    regular.sort((a, b) => b.date.getTime() - a.date.getTime());
+    pinned.sort((a, b) => b.date.getTime() - a.date.getTime() || b.post.id - a.post.id);
+    regular.sort((a, b) => b.date.getTime() - a.date.getTime() || b.post.id - a.post.id);
     return {
       pinnedPosts: pinned,
       regularPosts: regular,
@@ -1607,6 +1745,9 @@ export function NewsPage() {
                           }
                           hasUnreadCommentNotif={unreadCommentPostIds.has(post.id)}
                           forceOpenComments={autoOpenedPostId === post.id}
+                          onDeepLinkExpanded={(targetPostId) =>
+                            setAutoOpenedPostId((prev) => (prev === targetPostId ? null : prev))
+                          }
                           onCommentsOpened={(targetPostId) => {
                             if (unreadCommentPostIds.has(targetPostId)) {
                               markPostCommentNotificationsSeen(targetPostId);
@@ -1619,12 +1760,13 @@ export function NewsPage() {
                               payload: { is_pinned: !target.is_pinned },
                             })
                           }
-                          onToggleCollapse={(target) =>
+                          onToggleCollapse={(target) => {
+                            setAutoOpenedPostId((prev) => (prev === target.id ? null : prev));
                             collapseMutation.mutate({
                               postId: target.id,
                               collapsed: !target.collapsed_by_me,
-                            })
-                          }
+                            });
+                          }}
                           onStartEdit={(target) => {
                             setComposerOpen(false);
                             setConfirmDeleteId(null);
@@ -1665,14 +1807,14 @@ export function NewsPage() {
                     )}
                   </span>
                 </div>
-                {totalPosts > sortedPosts.length && postsLimit < 1000 && (
+                {newsQuery.hasNextPage && totalPosts > sortedPosts.length && (
                   <button
                     type="button"
-                    disabled={newsQuery.isFetching}
-                    onClick={() => setPostsLimit((prev) => Math.min(1000, prev + 100))}
+                    disabled={newsQuery.isFetchingNextPage}
+                    onClick={() => void newsQuery.fetchNextPage()}
                     className="px-4 py-2 rounded-lg border border-[#D4A853]/45 bg-[#141419]/60 backdrop-blur-md text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors cursor-pointer"
                   >
-                    {newsQuery.isFetching ? 'Загрузка...' : 'Показать ещё посты'}
+                    {newsQuery.isFetchingNextPage ? 'Загрузка...' : 'Показать ещё посты'}
                   </button>
                 )}
               </div>
@@ -1940,20 +2082,24 @@ export function NewsPage() {
           </button>
         )}
 
-      {/* Interactive Snezhok Mascot on the right edge of the News Feed */}
-      <SnezhokNewsMascotStage
-        active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
-        layoutVersion={feedScale}
-      />
+      {/* Interactive Snezhok Mascot on the right edge of the News Feed (hidden while Snezhok is missing) */}
+      {!snezhokMissing && (
+        <SnezhokNewsMascotStage
+          active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
+          layoutVersion={feedScale}
+        />
+      )}
 
-      {/* Interactive Ugolyok v2 Mascot on the left edge of the News Feed */}
-      {ugolyokUnlocked && (
+      {/* Interactive Ugolyok v2 Mascot on the left edge of the News Feed (cries when Snezhok is missing) */}
+      {(ugolyokUnlocked || ugolyokCrying) && (
         <SnezhokNewsMascotStage
           active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
           layoutVersion={feedScale}
           edge="left"
           cacheKey="ugolyok_v2"
           spriteUrls={UGOLYOK_V2_MASCOT_SPRITE_URLS}
+          cryingMode={ugolyokCrying}
+          questProgress={{ collected: collectedCount, required: requiredClues }}
         />
       )}
     </>

@@ -36,7 +36,7 @@ const CONTACT_MATCH_TOLERANCE = 2.5;
 const SEAM_SNAP_EPS = 0.05;
 const SHOT_SPEED = 780;
 const ROLLBACK_SPEED = 235;
-const SHOT_COOLDOWN_MS = 145;
+const SHOT_COOLDOWN_MS = 180;
 export const END_SLOWDOWN_DISTANCE = 320;
 export const END_SLOWDOWN_MIN_FACTOR = 0.28;
 export const TAIL_POP_PAUSE_SEC = 1.1;
@@ -514,6 +514,7 @@ export function ZumaGame({
   config,
   progress,
   onStartSession,
+  onCancelSession,
   onReportProgress,
   onSubmitRun,
 }: MiniGameComponentProps) {
@@ -521,6 +522,9 @@ export function ZumaGame({
   const rafRef = useRef<number | null>(null);
   const soundRef = useRef<ReturnType<typeof createZumaAudio> | null>(null);
   const mutedRef = useRef(false);
+  const submittingRef = useRef(false);
+  const onReportProgressRef = useRef(onReportProgress);
+  onReportProgressRef.current = onReportProgress;
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
   const [liveScore, setLiveScore] = useState(0);
@@ -626,10 +630,11 @@ export function ZumaGame({
         milestoneTimestampsMs: number[];
       }
     ) => {
+      submittingRef.current = true;
       setSubmittingRun(true);
       setSubmitError(null);
       try {
-        const token = await resolveSessionToken(sessionPromise, onStartSession);
+        const token = await resolveSessionToken(sessionPromise);
         const result = await onSubmitRun({
           session_token: token,
           score: finalScore,
@@ -651,11 +656,15 @@ export function ZumaGame({
             : 'Не удалось сохранить результат. Попробуйте сыграть ещё раз.'
         );
       } finally {
+        submittingRef.current = false;
         setSubmittingRun(false);
       }
     },
-    [onStartSession, onSubmitRun]
+    [onSubmitRun]
   );
+
+  const finalizeRunRef = useRef(finalizeRun);
+  finalizeRunRef.current = finalizeRun;
 
   const setupWave = (wave: number) => {
     const sim = simRef.current;
@@ -673,7 +682,7 @@ export function ZumaGame({
   };
 
   const startNewRun = useCallback(() => {
-    if (!configRef.current.enabled) return;
+    if (!configRef.current.enabled || submittingRef.current) return;
     const sim = simRef.current;
     sim.phase = 'PLAYING';
     sim.score = 0;
@@ -697,12 +706,12 @@ export function ZumaGame({
     sim.nextColor = Math.floor(Math.random() * sim.colorCount);
     setNextMarbleColor(sim.nextColor);
 
-    sim.sessionPromise = captureSessionPromise(onStartSession());
-
     setLastResult(null);
     setSubmitError(null);
     setEndedByUser(false);
     setLiveScore(0);
+
+    sim.sessionPromise = captureSessionPromise(onStartSession());
     setPhase('PLAYING');
   }, [onStartSession]);
 
@@ -717,6 +726,13 @@ export function ZumaGame({
     if (!sim.runSubmitted) {
       sim.runSubmitted = true;
       const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
+      if (durationMs < 2000) {
+        sim.sessionPromise = null;
+        setLastResult(null);
+        setSubmitError(null);
+        onCancelSession?.();
+        return;
+      }
       void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
         shotsFired: sim.shotsFired,
         matchesCleared: sim.matchesCleared,
@@ -725,7 +741,7 @@ export function ZumaGame({
         milestoneTimestampsMs: [...sim.milestoneTimestampsMs],
       });
     }
-  }, [finalizeRun]);
+  }, [finalizeRun, onCancelSession]);
 
   const swapMarbles = useCallback(() => {
     const sim = simRef.current;
@@ -740,6 +756,7 @@ export function ZumaGame({
   const fireMarble = useCallback(() => {
     const sim = simRef.current;
     if (!configRef.current.enabled || sim.phase !== 'PLAYING') return;
+    if (sim.waveClearCooldown > 0) return;
     const now = performance.now();
     if (now - sim.lastShotAtMs < SHOT_COOLDOWN_MS) return;
     sim.lastShotAtMs = now;
@@ -794,8 +811,9 @@ export function ZumaGame({
         if (simRef.current.phase === 'PLAYING') {
           if (!e.repeat) fireMarble();
         } else if (
-          simRef.current.phase === 'TITLE_MENU' ||
-          performance.now() - simRef.current.gameOverAtMs > 460
+          !submittingRef.current &&
+          (simRef.current.phase === 'TITLE_MENU' ||
+            performance.now() - simRef.current.gameOverAtMs > 500)
         ) {
           startNewRun();
         }
@@ -891,7 +909,7 @@ export function ZumaGame({
         sim.milestoneTimestampsMs.push(Math.max(0, Math.round(performance.now() - sim.startedAtMs)));
       }
       setLiveScore(sim.score);
-      onReportProgress?.(sim.score, sim.matchesCleared + sim.wavesCleared);
+      onReportProgressRef.current?.(sim.score, sim.matchesCleared + sim.wavesCleared);
 
       sim.callouts.push({
         text: nextCombo >= 2 ? `КОМБО ×${nextCombo}  +${gained}` : `+${gained}`,
@@ -1120,7 +1138,7 @@ export function ZumaGame({
               );
             }
             setLiveScore(sim.score);
-            onReportProgress?.(sim.score, sim.matchesCleared + sim.wavesCleared);
+            onReportProgressRef.current?.(sim.score, sim.matchesCleared + sim.wavesCleared);
             sim.callouts.push({
               text: `ВОЛНА ${sim.wave} ПРОЙДЕНА · +${waveBonus}`,
               x: TURRET_X,
@@ -1144,7 +1162,7 @@ export function ZumaGame({
             if (!sim.runSubmitted) {
               sim.runSubmitted = true;
               const durationMs = Math.max(0, Math.round(sim.gameOverAtMs - sim.startedAtMs));
-              void finalizeRun(sim.score, durationMs, sim.sessionPromise, {
+              void finalizeRunRef.current(sim.score, durationMs, sim.sessionPromise, {
                 shotsFired: sim.shotsFired,
                 matchesCleared: sim.matchesCleared,
                 maxCombo: sim.maxCombo,
@@ -1414,7 +1432,7 @@ export function ZumaGame({
         cancelAnimationFrame(rafRef.current);
       }
     };
-  }, [finalizeRun]);
+  }, []);
 
   const previewReward = calculateMiniGameReward(liveScore, config, progress.earned_today);
   const effectiveBest = Math.max(progress.best_score, liveScore, lastResult?.best_score ?? 0);
@@ -1538,8 +1556,9 @@ export function ZumaGame({
             </div>
             <button
               type="button"
+              disabled={submittingRun}
               onClick={startNewRun}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>Начать игру</span>
@@ -1605,8 +1624,9 @@ export function ZumaGame({
 
             <button
               type="button"
+              disabled={submittingRun}
               onClick={startNewRun}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" />
               <span>Играть снова</span>

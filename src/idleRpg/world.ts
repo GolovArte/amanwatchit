@@ -1060,6 +1060,7 @@ export const RPG_NPC_LIST: readonly NpcDefinition[] = [
     spriteKey: 'maid_ugolyok',
     greeting:
       'Огонь в очаге ровный, колода согрета в ладонях, а Снежок уже успела наболтать на три главы вперёд. Ну что, хозяин, прогуляемся по замку или проверим, на чьей стороне сегодня фортуна?',
+    greetingAudioUrl: '/assets/audio/npc_greetings/maid_ugolyok_greeting.ogg',
     voiceProfile: getCharacterVoiceProfile('maid_ugolyok'),
     equippedIds: ['shadow_daggers', 'travelers_tunic'],
     recruitable: false,

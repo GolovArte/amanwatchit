@@ -251,7 +251,11 @@ export function getIdleRpgState(db: AppDatabase, userId: number, nowMs = Date.no
         JSON.stringify(syncedAuto.logs),
         userId
       );
-      finalHero = { ...updated, log_json: JSON.stringify(syncedAuto.logs) };
+      finalHero =
+        (db.prepare('SELECT * FROM idle_rpg_heroes WHERE user_id = ?').get(userId) as HeroRow | undefined) ?? {
+          ...updated,
+          log_json: JSON.stringify(syncedAuto.logs),
+        };
     }
     if (!isHeroSleeping(finalHero, nowMs)) {
       const settings = getIdleRpgFatigueSettings(db);

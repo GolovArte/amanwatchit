@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AudioLines, HardDrive, Loader2, RefreshCw } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
@@ -15,12 +15,29 @@ export function AdminAudioStorageCard({ compact = false }: { compact?: boolean }
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const wasRunningRef = useRef(false);
+  const [isForceRefreshing, setIsForceRefreshing] = useState(false);
 
   const statsQuery = useQuery({
     queryKey: ['admin-audio-storage'],
-    queryFn: api.getAdminAudioStorageStats,
+    queryFn: () => api.getAdminAudioStorageStats(false),
     refetchInterval: (query) => (query.state.data?.job.running ? 2000 : false),
   });
+
+  const handleForceRefresh = async () => {
+    if (isForceRefreshing) return;
+    setIsForceRefreshing(true);
+    try {
+      const fresh = await api.getAdminAudioStorageStats(true);
+      queryClient.setQueryData(['admin-audio-storage'], fresh);
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось обновить статистику аудиофайлов.',
+        'error'
+      );
+    } finally {
+      setIsForceRefreshing(false);
+    }
+  };
 
   const job = statsQuery.data?.job;
 
@@ -124,12 +141,14 @@ export function AdminAudioStorageCard({ compact = false }: { compact?: boolean }
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            disabled={isBusy}
-            onClick={() => statsQuery.refetch()}
+            disabled={isBusy || isForceRefreshing}
+            onClick={() => void handleForceRefresh()}
             title="Обновить статистику"
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E] text-[11px] font-medium text-[#D4D0C8] hover:border-white/25 hover:text-[#F5F3EE] disabled:opacity-45 cursor-pointer"
           >
-            <RefreshCw className={`w-3 h-3 ${statsQuery.isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3 h-3 ${statsQuery.isFetching || isForceRefreshing ? 'animate-spin' : ''}`}
+            />
             <span className="hidden sm:inline">Обновить</span>
           </button>
 

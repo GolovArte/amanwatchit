@@ -226,10 +226,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const acknowledgeRelease = useCallback(
     async (releaseId: string) => {
-      setUser((prev) => (prev ? { ...prev, last_seen_release_id: releaseId } : prev));
-      queryClient.setQueryData<UserDTO | null>(['me'], (prev) =>
-        prev ? { ...prev, last_seen_release_id: releaseId } : prev
-      );
+      const applyAck = (prev: UserDTO | null): UserDTO | null => {
+        if (!prev) return prev;
+        const prevList = Array.isArray(prev.acknowledged_release_ids)
+          ? prev.acknowledged_release_ids
+          : prev.last_seen_release_id
+            ? [prev.last_seen_release_id]
+            : [];
+        const nextList = prevList.includes(releaseId) ? prevList : [...prevList, releaseId];
+        return {
+          ...prev,
+          last_seen_release_id: releaseId,
+          acknowledged_release_ids: nextList,
+        };
+      };
+      setUser(applyAck);
+      queryClient.setQueryData<UserDTO | null>(['me'], (prev) => (prev ? applyAck(prev) : prev));
       try {
         const updated = await api.acknowledgeRelease(releaseId);
         setUser(updated);

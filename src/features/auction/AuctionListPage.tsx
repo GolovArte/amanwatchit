@@ -19,6 +19,7 @@ import {
 import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
+import { useNyQuest } from '../nyQuest/NyQuestProvider';
 import { useToast } from '../../components/Layout';
 import { AuctionTypeSwitcher } from '../../components/AuctionTypeSwitcher';
 import {
@@ -61,6 +62,7 @@ import {
 export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
   const { user, updateBalanceLocal, refreshUser } = useAuth();
   const { auctionLaunchEffect } = useSiteTheme();
+  const { snezhokMissing } = useNyQuest();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const canManageAuction = hasActivePremiumPrivileges(user);
@@ -1044,16 +1046,17 @@ export function AuctionSection({ embedded = false }: { embedded?: boolean }) {
                           nextRoundNumber,
                           sectors: templateWheelSectors,
                         });
-                        const concreteEffects: readonly AuctionLaunchEffectVariant[] = [
-                          'black_hole',
-                          'clapperboard',
-                          'shatter',
-                          'snezhok_drag',
-                        ];
-                        const resolvedEffect: AuctionLaunchEffectVariant =
+                        const concreteEffects: readonly AuctionLaunchEffectVariant[] = snezhokMissing
+                          ? ['black_hole', 'clapperboard', 'shatter']
+                          : ['black_hole', 'clapperboard', 'shatter', 'snezhok_drag'];
+                        const rawResolvedEffect: AuctionLaunchEffectVariant =
                           auctionLaunchEffect === 'random'
                             ? concreteEffects[Math.floor(Math.random() * concreteEffects.length)]
                             : auctionLaunchEffect;
+                        const resolvedEffect: AuctionLaunchEffectVariant =
+                          snezhokMissing && rawResolvedEffect === 'snezhok_drag'
+                            ? 'black_hole'
+                            : rawResolvedEffect;
                         setModalRevealVariant(resolvedEffect);
                         if (resolvedEffect === 'black_hole') {
                           setIsBlackHoleActive(true);

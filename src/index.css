@@ -2596,4 +2596,195 @@
   will-change: transform, opacity;
 }
 
+@keyframes ny-tear-drop-left {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.7);
+  }
+  18% {
+    opacity: 0.95;
+    transform: translate3d(-4px, 4px, 0) scale(1);
+  }
+  80% {
+    opacity: 0.85;
+    transform: translate3d(-10px, 24px, 0) scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-12px, 32px, 0) scale(0.6);
+  }
+}
+
+@keyframes ny-tear-drop-right {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.7);
+  }
+  18% {
+    opacity: 0.95;
+    transform: translate3d(4px, 4px, 0) scale(1);
+  }
+  80% {
+    opacity: 0.85;
+    transform: translate3d(10px, 24px, 0) scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(12px, 32px, 0) scale(0.6);
+  }
+}
+
+.ny-tear-drop {
+  will-change: transform, opacity;
+}
+
+.ny-tear-drop-l1 {
+  animation: ny-tear-drop-left 1.35s ease-in infinite;
+}
+
+.ny-tear-drop-l2 {
+  animation: ny-tear-drop-left 1.35s ease-in 0.65s infinite;
+}
+
+.ny-tear-drop-r1 {
+  animation: ny-tear-drop-right 1.4s ease-in 0.2s infinite;
+}
+
+.ny-tear-drop-r2 {
+  animation: ny-tear-drop-right 1.4s ease-in 0.85s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ny-tear-drop-l1,
+  .ny-tear-drop-l2,
+  .ny-tear-drop-r1,
+  .ny-tear-drop-r2 {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+/* ============================================================================
+   New Year Quest: Eldoria Mimic Chest Bounce, Crowbar Pry & Screen Glass Shatter
+   ============================================================================ */
+
+@keyframes ny-crowbar-pry {
+  0% {
+    transform: translate3d(24px, -18px, 0) rotate(-32deg) scale(1);
+  }
+  28% {
+    transform: translate3d(-4px, 4px, 0) rotate(-14deg) scale(1.04);
+  }
+  48% {
+    transform: translate3d(-10px, -8px, 0) rotate(-42deg) scale(1.06);
+  }
+  68% {
+    transform: translate3d(-4px, 6px, 0) rotate(-10deg) scale(1.04);
+  }
+  88% {
+    transform: translate3d(-16px, -22px, 0) rotate(-58deg) scale(1.1);
+  }
+  100% {
+    transform: translate3d(-24px, -32px, 0) rotate(-66deg) scale(0.95);
+    opacity: 0.85;
+  }
+}
+
+@keyframes ny-mimic-bounce {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  12% {
+    transform: translate3d(0, 6px, 0) scale(1.12, 0.86) rotate(-3deg);
+  }
+  26% {
+    transform: translate3d(-6px, -34px, 0) scale(0.92, 1.1) rotate(-6deg);
+  }
+  38% {
+    transform: translate3d(0, 7px, 0) scale(1.15, 0.83) rotate(3deg);
+  }
+  52% {
+    transform: translate3d(8px, -48px, 0) scale(0.9, 1.14) rotate(7deg);
+  }
+  65% {
+    transform: translate3d(0, 9px, 0) scale(1.18, 0.8) rotate(-4deg);
+  }
+  80% {
+    transform: translate3d(-7px, -58px, 0) scale(0.88, 1.16) rotate(-8deg);
+  }
+  92% {
+    transform: translate3d(0, 8px, 0) scale(1.16, 0.82) rotate(3deg);
+  }
+  100% {
+    transform: translate3d(0, -14px, 0) scale(1.06, 1.06) rotate(0deg);
+  }
+}
+
+@keyframes ny-screen-impact-shake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  12% {
+    transform: translate3d(-14px, 10px, 0) rotate(-0.8deg);
+  }
+  26% {
+    transform: translate3d(14px, -11px, 0) rotate(0.9deg);
+  }
+  42% {
+    transform: translate3d(-10px, -7px, 0) rotate(-0.5deg);
+  }
+  60% {
+    transform: translate3d(8px, 6px, 0) rotate(0.4deg);
+  }
+  80% {
+    transform: translate3d(-4px, -2px, 0) rotate(-0.15deg);
+  }
+}
+
+@keyframes ny-glass-shard-fall {
+  0% {
+    opacity: 0.96;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  18% {
+    opacity: 0.96;
+    transform: translate3d(var(--shard-dx-mid, 18px), var(--shard-dy-mid, -22px), 0)
+      rotate(var(--shard-rot-mid, 24deg)) scale(1.03);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--shard-dx-end, 90px), var(--shard-dy-end, 115vh), 0)
+      rotate(var(--shard-rot-end, 165deg)) scale(0.82);
+  }
+}
+
+.ny-crowbar-pry-anim {
+  animation: ny-crowbar-pry 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.ny-mimic-bounce-anim {
+  animation: ny-mimic-bounce 1.95s cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
+  will-change: transform;
+}
+
+.ny-screen-impact-shake {
+  animation: ny-screen-impact-shake 0.52s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.ny-glass-shard {
+  animation: ny-glass-shard-fall var(--shard-dur, 1.2s) cubic-bezier(0.32, 0, 0.72, 0.36)
+    var(--shard-delay, 0s) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ny-crowbar-pry-anim,
+  .ny-mimic-bounce-anim,
+  .ny-screen-impact-shake,
+  .ny-glass-shard {
+    animation: none;
+  }
+}
 

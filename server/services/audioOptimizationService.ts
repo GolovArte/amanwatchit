@@ -622,10 +622,13 @@ export async function optimizeDiskAudioFileToOpus(
 }
 
 /**
- * Resolves a transparent `.ogg` Opus sibling path when a legacy client or saved custom quest
- * requests a converted `.wav`/`.mp3`/`.flac`/`.m4a`/`.aac`/`.webm` file under `public/assets`.
- * Enforces strict path confinement inside `publicAssetsDir` and returns `null` if the original
- * file still exists or no sibling `.ogg` exists.
+ * Resolves a transparent audio sibling path under `public/assets`:
+ * - When a legacy client or custom quest requests `.wav`/`.mp3`/`.flac`/`.m4a`/`.aac`/`.webm`
+ *   that was already transcoded to `.ogg`, resolves the sibling `.ogg` file.
+ * - When the app requests `.ogg` on a clean deploy where ffmpeg has not yet converted `.mp3`
+ *   sources, resolves the sibling `.mp3` file so music tracks never 404.
+ * Enforces strict path confinement and symlink checks inside `publicAssetsDir`, and returns
+ * `null` if the original file still exists or no valid sibling exists.
  */
 export function resolveFallbackOpusPath(
   publicAssetsDir: string,
@@ -642,7 +645,9 @@ export function resolveFallbackOpusPath(
   if (!normalizedRel || normalizedRel.includes('\0')) return null;
 
   const ext = path.extname(normalizedRel).toLowerCase();
-  if (!CONVERTIBLE_DISK_AUDIO_EXTENSIONS.has(ext)) return null;
+  const isConvertibleToOgg = CONVERTIBLE_DISK_AUDIO_EXTENSIONS.has(ext);
+  const isOggToMp3 = ext === '.ogg';
+  if (!isConvertibleToOgg && !isOggToMp3) return null;
 
   const resolvedBase = path.resolve(publicAssetsDir);
   const resolvedRequested = path.resolve(resolvedBase, normalizedRel);
@@ -655,14 +660,28 @@ export function resolveFallbackOpusPath(
     return null;
   }
 
-  const candidateOgg = `${resolvedRequested.slice(0, resolvedRequested.length - ext.length)}.ogg`;
-  if (!candidateOgg.startsWith(resolvedBase + path.sep)) {
-    return null;
-  }
+  const baseWithoutExt = resolvedRequested.slice(0, resolvedRequested.length - ext.length);
+  const candidateExtensions = isConvertibleToOgg
+    ? ['.ogg']
+    : ['.mp3', '.wav', '.m4a', '.flac', '.aac', '.webm'];
 
   try {
-    if (fs.existsSync(candidateOgg) && fs.statSync(candidateOgg).isFile()) {
-      return candidateOgg;
+    const realBase = fs.realpathSync(resolvedBase);
+    for (const targetExt of candidateExtensions) {
+      const candidatePath = `${baseWithoutExt}${targetExt}`;
+      if (!candidatePath.startsWith(resolvedBase + path.sep)) {
+        continue;
+      }
+      if (!fs.existsSync(candidatePath)) {
+        continue;
+      }
+      const realCandidate = fs.realpathSync(candidatePath);
+      if (!realCandidate.startsWith(realBase + path.sep)) {
+        continue;
+      }
+      if (fs.statSync(realCandidate).isFile()) {
+        return realCandidate;
+      }
     }
   } catch {
     return null;
@@ -670,4 +689,25 @@ export function resolveFallbackOpusPath(
 
   return null;
 }
+
+export function getFallbackAudioContentType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.wav':
+      return 'audio/wav';
+    case '.m4a':
+      return 'audio/mp4';
+    case '.flac':
+      return 'audio/flac';
+    case '.aac':
+      return 'audio/aac';
+    case '.webm':
+      return 'audio/webm';
+    default:
+      return 'audio/ogg';
+  }
+}
+
 

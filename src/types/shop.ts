@@ -420,6 +420,8 @@ export interface UserInventoryItemDTO {
   quantity: number;
   /** Units currently reserved in outgoing pending trade offers. */
   locked_quantity: number;
+  /** Units received via trade today that are on passive-income cooldown until tomorrow. */
+  trade_cooldown_quantity?: number;
   acquired_at: string;
   updated_at: string;
   item: ShopItemDefinition;

@@ -1840,6 +1840,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       if (actorWrapRef.current) {
         actorWrapRef.current.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
         actorWrapRef.current.style.opacity = shouldShow ? '1' : '0';
+        actorWrapRef.current.style.visibility = shouldShow ? 'visible' : 'hidden';
       }
 
       if (spriteInnerRef.current) {
@@ -2097,7 +2098,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
       {/* Main anchored mascot actor (bottom-center aligned to posRef.x / posRef.y) */}
       <div
         ref={actorWrapRef}
-        className="fixed top-0 left-0 will-change-transform opacity-0"
+        className="fixed top-0 left-0 will-change-transform opacity-0 invisible"
       >
         <div className="relative -translate-x-1/2 -translate-y-full flex flex-col items-center">
           {/* Cartoon dark pitfall hole directly under enlarged Snezhok on ×0 */}

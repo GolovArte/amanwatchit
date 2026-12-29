@@ -10,6 +10,7 @@ import {
 } from '../utils/wheelAudio';
 import { UgolyokRouletteFinish } from './UgolyokRouletteFinish';
 import { useUgolyokUnlocked } from '../features/mascot/ugolyokUnlock';
+import { useMascotEnabled } from '../features/mascot/useMascotEnabled';
 
 interface LuckyBetRouletteProps {
   titleName: string;
@@ -167,6 +168,7 @@ export function LuckyBetRoulette({
   onClose,
 }: LuckyBetRouletteProps) {
   const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
+  const { enabled: mascotEnabled } = useMascotEnabled();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const onRevealCompleteRef = useRef(onRevealComplete);
@@ -202,9 +204,11 @@ export function LuckyBetRoulette({
     let totalDistance = targetX - startX;
 
     let rafId = 0;
+    let disposed = false;
     let lastCrossedIndex = startIndex;
     let completed = false;
-    const startedAt = performance.now();
+    let startedAt = performance.now();
+    let hiddenAtMs: number | null = null;
 
     const syncViewportMetrics = () => {
       const nextWidth = viewportEl.clientWidth;
@@ -254,7 +258,12 @@ export function LuckyBetRoulette({
     }
 
     const tick = (now: number) => {
-      const elapsed = now - startedAt;
+      if (disposed || completed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
+
+      const elapsed = Math.max(0, now - startedAt);
       const progress = Math.min(1, elapsed / SPIN_DURATION_MS);
 
       // Smooth mechanical deceleration (quintic-like ease-out with long dramatic slowdown)
@@ -276,16 +285,55 @@ export function LuckyBetRoulette({
       if (progress < 1) {
         rafId = window.requestAnimationFrame(tick);
       } else {
+        rafId = 0;
         onSpinSpeedChangeRef.current?.(0, 1);
         finalize();
       }
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const startLoop = () => {
+      if (disposed || completed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || disposed || completed) return;
+      if (document.hidden) {
+        if (hiddenAtMs === null) {
+          hiddenAtMs = performance.now();
+        }
+        stopLoop();
+      } else {
+        if (hiddenAtMs !== null) {
+          startedAt += Math.max(0, performance.now() - hiddenAtMs);
+          hiddenAtMs = null;
+        }
+        startLoop();
+      }
+    };
+
+    if (typeof document !== 'undefined' && document.hidden) {
+      hiddenAtMs = performance.now();
+    } else {
+      startLoop();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       resizeObserver?.disconnect();
       window.removeEventListener('resize', syncViewportMetrics);
@@ -317,7 +365,7 @@ export function LuckyBetRoulette({
           </div>
         </div>
 
-        {ugolyokUnlocked && (
+        {ugolyokUnlocked && mascotEnabled && (
           <UgolyokRouletteFinish phase={phase} multiplier={roll.multiplier} />
         )}
       </div>
@@ -413,7 +461,11 @@ export function LuckyBetRoulette({
           <span className="text-[#9A968E]">Текущий сектор</span>
           <span className="font-mono font-semibold tabular-nums text-[#F5F3EE]">
             ×{currentCenterValue} →{' '}
-            {Math.round(roll.staked_amount * currentCenterValue).toLocaleString('ru-RU')} е-баллов
+            {(currentCenterValue < 1
+              ? Math.floor(roll.staked_amount * currentCenterValue)
+              : Math.round(roll.staked_amount * currentCenterValue)
+            ).toLocaleString('ru-RU')}{' '}
+            е-баллов
           </span>
         </div>
       ) : (

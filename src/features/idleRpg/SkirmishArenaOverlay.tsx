@@ -353,6 +353,8 @@ export function SkirmishArenaOverlay({
   const [consumableBag, setConsumableBag] = useState<SkirmishConsumableBagEntry[]>([]);
   const [consumablesUsedThisTurn, setConsumablesUsedThisTurn] = useState(0);
   const [consumablesUsedThisRound, setConsumablesUsedThisRound] = useState(0);
+  const [isConsumingItem, setIsConsumingItem] = useState(false);
+  const isConsumingItemRef = useRef(false);
 
   const [typingState, setTypingState] = useState<TypingChallengeState | null>(null);
   const [typingRemainingMs, setTypingRemainingMs] = useState(0);
@@ -383,7 +385,12 @@ export function SkirmishArenaOverlay({
   const typingResolvedRef = useRef(false);
   const initDismissedRef = useRef(false);
   const advanceAfterActionRef = useRef<
-    (nextUnits: SkirmishUnit[], currentOrder: string[], currentCursor: number) => void
+    (
+      nextUnits: SkirmishUnit[],
+      currentOrder: string[],
+      currentCursor: number,
+      prioritizeVictory?: boolean
+    ) => void
   >(() => {});
   const [flyoutPlacement, setFlyoutPlacement] = useState<{
     mode: 'right' | 'left' | 'top';
@@ -871,19 +878,16 @@ export function SkirmishArenaOverlay({
   }, [finalOutcome, onComplete, phase, stats]);
 
   const advanceAfterAction = useCallback(
-    (nextUnits: SkirmishUnit[], currentOrder: string[], currentCursor: number) => {
+    (
+      nextUnits: SkirmishUnit[],
+      currentOrder: string[],
+      currentCursor: number,
+      prioritizeVictory = false
+    ) => {
       const aliveEnemies = nextUnits.filter((u) => u.side === 'enemy' && u.hp > 0);
       const alivePlayers = nextUnits.filter((u) => u.side === 'player' && u.hp > 0);
 
-      if (alivePlayers.length === 0) {
-        stopSkirmishBgm();
-        setFinalOutcome('defeat');
-        setPhase('SUMMARY');
-        setActionLog('Отряд потерпел поражение в стычке.');
-        return;
-      }
-
-      if (aliveEnemies.length === 0) {
+      const handleEnemiesCleared = () => {
         setStats((prev) => ({ ...prev, roundsCleared: roundNumber }));
         triggerVfx(
           [
@@ -920,7 +924,24 @@ export function SkirmishArenaOverlay({
             nextUnits.filter((u) => u.side === 'player')
           );
           startRound(nextRound, playersOnly, activeConfig);
-        }, 1250);
+        }, 1450);
+      };
+
+      if (prioritizeVictory && aliveEnemies.length === 0) {
+        handleEnemiesCleared();
+        return;
+      }
+
+      if (alivePlayers.length === 0) {
+        stopSkirmishBgm();
+        setFinalOutcome('defeat');
+        setPhase('SUMMARY');
+        setActionLog('Отряд потерпел поражение в стычке.');
+        return;
+      }
+
+      if (aliveEnemies.length === 0) {
+        handleEnemiesCleared();
         return;
       }
 
@@ -1032,7 +1053,7 @@ export function SkirmishArenaOverlay({
                 setLungeUid(null);
                 setHitUids([]);
                 setPopups([]);
-                advanceAfterAction(result.updatedUnits, turnOrderUids, turnCursor);
+                advanceAfterAction(result.updatedUnits, turnOrderUids, turnCursor, true);
               },
               fromCutscene ? 640 : 960
             );
@@ -1266,9 +1287,17 @@ export function SkirmishArenaOverlay({
     consumablesUsedThisRound >= SKIRMISH_MAX_CONSUMABLES_PER_ROUND;
   const canUseConsumableNow = !turnConsumableLimitReached && !roundConsumableLimitReached;
 
+  const heroLevel = hero.level;
+
   const executeUseConsumable = useCallback(
-    (entry: SkirmishConsumableBagEntry, actorUnit: SkirmishUnit | null) => {
-      if (!actorUnit || entry.quantity <= 0) return;
+    async (entry: SkirmishConsumableBagEntry, actorUnit: SkirmishUnit | null) => {
+      if (!actorUnit || entry.quantity <= 0 || isConsumingItemRef.current) return;
+      if (entry.template.levelReq > heroLevel) {
+        setActionLog(
+          `Расходник «${entry.template.name}» требует ${entry.template.levelReq} ур. героя (сейчас ${heroLevel} ур.).`
+        );
+        return;
+      }
       if (consumablesUsedThisRound >= SKIRMISH_MAX_CONSUMABLES_PER_ROUND) {
         setActionLog(
           `Лимит расходников за раунд исчерпан (${SKIRMISH_MAX_CONSUMABLES_PER_ROUND}/${SKIRMISH_MAX_CONSUMABLES_PER_ROUND}).`
@@ -1285,7 +1314,32 @@ export function SkirmishArenaOverlay({
       const targetUid = effectiveSelectedAllyUid ?? actorUnit.uid;
       const usedInstanceId = entry.instanceIds[0] ?? null;
 
-      // Update local skirmish bag immediately
+      // In world mode, await backend confirmation before mutating local skirmish state
+      if (
+        activeConfig.mode === 'world' &&
+        !entry.isSandboxSample &&
+        usedInstanceId &&
+        onConsumeItem
+      ) {
+        const targetNpcId = targetUid.startsWith('comp_') ? targetUid.slice(5) : null;
+        isConsumingItemRef.current = true;
+        setIsConsumingItem(true);
+        try {
+          await onConsumeItem(usedInstanceId, targetNpcId);
+        } catch (err) {
+          const message =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Не удалось применить расходник.';
+          setActionLog(`Не удалось применить «${entry.template.name}»: ${message}`);
+          return;
+        } finally {
+          isConsumingItemRef.current = false;
+          setIsConsumingItem(false);
+        }
+      }
+
+      // Update local skirmish bag only after backend confirmation (or immediately in sandbox)
       setConsumableBag((prev) =>
         prev
           .map((item) =>
@@ -1299,19 +1353,6 @@ export function SkirmishArenaOverlay({
           )
           .filter((item) => item.quantity > 0)
       );
-
-      // In world mode, also spend the real inventory item on the backend
-      if (
-        activeConfig.mode === 'world' &&
-        !entry.isSandboxSample &&
-        usedInstanceId &&
-        onConsumeItem
-      ) {
-        const targetNpcId = targetUid.startsWith('comp_') ? targetUid.slice(5) : null;
-        void Promise.resolve(onConsumeItem(usedInstanceId, targetNpcId)).catch(() => {
-          // Non-blocking in skirmish UI; server errors are surfaced via Eldoria toast
-        });
-      }
 
       const result = resolvePlayerUseConsumableAction({
         actor: actorUnit,
@@ -1383,6 +1424,7 @@ export function SkirmishArenaOverlay({
       consumablesUsedThisTurn,
       effectiveSelectedAllyUid,
       getUnitVfxPoint,
+      heroLevel,
       onConsumeItem,
       scheduleTimeout,
       triggerVfx,
@@ -1688,7 +1730,7 @@ export function SkirmishArenaOverlay({
           const digit = resolveDigitShortcut(e);
           if (digit !== null && digit >= 1 && digit <= consumableBag.length) {
             e.preventDefault();
-            executeUseConsumable(consumableBag[digit - 1], activeUnit);
+            void executeUseConsumable(consumableBag[digit - 1], activeUnit);
             return;
           }
 
@@ -1750,7 +1792,7 @@ export function SkirmishArenaOverlay({
               e.preventDefault();
               const chosen = consumableBag[highlightedItemIdx] ?? consumableBag[0];
               if (chosen) {
-                executeUseConsumable(chosen, activeUnit);
+                void executeUseConsumable(chosen, activeUnit);
               }
               return;
             }
@@ -2559,6 +2601,9 @@ export function SkirmishArenaOverlay({
                 <div className="flex flex-col gap-0.5 max-h-[min(280px,36vh)] overflow-y-auto pr-0.5">
                   {consumableBag.map((entry, idx) => {
                     const tpl = entry.template;
+                    const isLevelLocked = tpl.levelReq > heroLevel;
+                    const isEntryDisabled =
+                      !canUseConsumableNow || isLevelLocked || isConsumingItem;
                     const isHighlighted = showItemDescriptionIndex === idx;
                     const isKeyboardCursor =
                       (livingPlayers.length <= 1 || menuFocus === 'skill') &&
@@ -2568,7 +2613,12 @@ export function SkirmishArenaOverlay({
                       <div key={entry.templateId} className="relative">
                         <button
                           type="button"
-                          aria-disabled={!canUseConsumableNow}
+                          aria-disabled={isEntryDisabled}
+                          title={
+                            isLevelLocked
+                              ? `Требуется ${tpl.levelReq} уровень героя (сейчас ${heroLevel})`
+                              : undefined
+                          }
                           onMouseEnter={() => {
                             setHoveredItemIdx(idx);
                             setHighlightedItemIdx(idx);
@@ -2578,9 +2628,9 @@ export function SkirmishArenaOverlay({
                             setHighlightedItemIdx(idx);
                             setMenuFocus('skill');
                           }}
-                          onClick={() => executeUseConsumable(entry, ownerUnit)}
+                          onClick={() => void executeUseConsumable(entry, ownerUnit)}
                           className={`w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-md text-left text-xs transition-colors ${
-                            !canUseConsumableNow
+                            isEntryDisabled
                               ? isHighlighted
                                 ? 'bg-slate-700/90 text-slate-300 font-semibold cursor-not-allowed'
                                 : 'text-slate-400/80 hover:bg-slate-800/70 cursor-not-allowed'
@@ -2597,9 +2647,14 @@ export function SkirmishArenaOverlay({
                             <span className="truncate">{tpl.name}</span>
                           </span>
                           <span className="flex items-center gap-1 shrink-0 font-mono text-[10px] tabular-nums">
+                            {isLevelLocked && (
+                              <span className="px-1 py-0.5 rounded bg-rose-950/80 text-rose-300 font-semibold">
+                                Ур.{tpl.levelReq}
+                              </span>
+                            )}
                             <span
                               className={`px-1 py-0.5 rounded font-bold ${
-                                isHighlighted
+                                isHighlighted && !isEntryDisabled
                                   ? 'bg-slate-950/15 text-slate-950'
                                   : 'bg-slate-800 text-amber-300'
                               }`}

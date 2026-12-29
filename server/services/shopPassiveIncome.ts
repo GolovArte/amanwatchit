@@ -133,26 +133,36 @@ export function calculateInventoryPassiveBonus(
   // Stage 2 & 3: Memoized cycle-safe evaluation of pepega copiers + targeted pepega doublers
   const preDoubleById = new Map<string, number>();
   const effectiveById = new Map<string, number>();
+  const cleanMemoById = new Map<string, { preDouble: number; effective: number }>();
 
-  const computeEffectivePepega = (itemId: string, visiting: Set<string>): number => {
-    const cached = effectiveById.get(itemId);
-    if (cached !== undefined) return cached;
+  const computeEffectivePepega = (
+    itemId: string,
+    visiting: Set<string>
+  ): { preDouble: number; effective: number; hitCycle: boolean } => {
+    const cached = cleanMemoById.get(itemId);
+    if (cached !== undefined) {
+      return { preDouble: cached.preDouble, effective: cached.effective, hitCycle: false };
+    }
 
     const entry = pepegaById.get(itemId);
-    if (!entry) return 0;
+    if (!entry) return { preDouble: 0, effective: 0, hitCycle: false };
 
     if (visiting.has(itemId)) {
-      return 0;
+      return { preDouble: 0, effective: 0, hitCycle: true };
     }
 
     visiting.add(itemId);
     let preDouble = directById.get(itemId) ?? 0;
+    let hitCycle = false;
 
     if (entry.effect_type === 'passive_copy_item_income') {
       const targetId = getEffectTargetItemId(entry.effect_payload);
       if (targetId && targetId !== itemId && pepegaById.has(targetId)) {
-        const targetAggregate = computeEffectivePepega(targetId, visiting);
-        preDouble = clampBonus(preDouble + targetAggregate * entry.quantity);
+        const targetResult = computeEffectivePepega(targetId, visiting);
+        if (targetResult.hitCycle) {
+          hitCycle = true;
+        }
+        preDouble = clampBonus(preDouble + targetResult.effective * entry.quantity);
       }
     }
 
@@ -160,14 +170,17 @@ export function calculateInventoryPassiveBonus(
 
     const doublerCount = doublerCountByTarget.get(itemId) ?? 0;
     const effective = applyDoublerFactor(preDouble, doublerCount);
-    preDoubleById.set(itemId, preDouble);
-    effectiveById.set(itemId, effective);
-    return effective;
+    if (!hitCycle) {
+      cleanMemoById.set(itemId, { preDouble, effective });
+    }
+    return { preDouble, effective, hitCycle };
   };
 
   for (const entry of owned) {
     if (entry.category === 'pepega') {
-      computeEffectivePepega(entry.item_id, new Set<string>());
+      const result = computeEffectivePepega(entry.item_id, new Set<string>());
+      preDoubleById.set(entry.item_id, result.preDouble);
+      effectiveById.set(entry.item_id, result.effective);
     } else {
       const fixed = directById.get(entry.item_id) ?? 0;
       preDoubleById.set(entry.item_id, fixed);

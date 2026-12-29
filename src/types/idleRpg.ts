@@ -1,3 +1,5 @@
+import type { NyQuestClueDTO } from './nyQuest';
+
 export type RpgRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
 export type EquipmentSlot = 'weapon' | 'offhand' | 'armor' | 'helm' | 'accessory';
@@ -1207,6 +1209,7 @@ export interface CastleBlackjackHandDTO {
 export interface CastleBlackjackResponseDTO {
   hand: CastleBlackjackHandDTO;
   state: IdleRpgStateDTO;
+  quest_clue_awarded?: NyQuestClueDTO | null;
 }
 
 export type RunicSlotSymbolId = 'sword' | 'potion' | 'chest' | 'skull' | 'rune';
@@ -1240,6 +1243,7 @@ export interface CastleSlotsSpinDTO {
 export interface CastleSlotsResponseDTO {
   spin: CastleSlotsSpinDTO;
   state: IdleRpgStateDTO;
+  quest_clue_awarded?: NyQuestClueDTO | null;
 }
 
 export type DicePokerDieValue = 1 | 2 | 3 | 4 | 5 | 6;
@@ -1290,6 +1294,7 @@ export interface CastleDicePokerRoundDTO {
 export interface CastleDicePokerResponseDTO {
   round: CastleDicePokerRoundDTO;
   state: IdleRpgStateDTO;
+  quest_clue_awarded?: NyQuestClueDTO | null;
 }
 
 export interface AdminRpgPlayerSummaryDTO {
