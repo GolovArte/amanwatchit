@@ -15,6 +15,7 @@ export interface CartridgeRig {
   height: number;
   depth: number;
   setFrontCoverTexture: (texture: THREE.Texture) => void;
+  setSpineTexture: (texture: THREE.Texture) => void;
   setDimmed: (dimFactor: number) => void;
   dispose: () => void;
 }
@@ -760,6 +761,7 @@ export function createCartridgeModel(
   }
   let lastDim = -1;
   let activeFrontTex: THREE.Texture = fallbackFrontTex;
+  let activeSpineTex: THREE.Texture = spineTex;
 
   return {
     gameId: game.id,
@@ -779,6 +781,17 @@ export function createCartridgeModel(
       bag.textures.push(texture);
       frontMat.map = texture;
       frontMat.needsUpdate = true;
+    },
+    setSpineTexture(texture: THREE.Texture) {
+      if (activeSpineTex && activeSpineTex !== texture) {
+        activeSpineTex.dispose();
+        const idx = bag.textures.indexOf(activeSpineTex);
+        if (idx >= 0) bag.textures.splice(idx, 1);
+      }
+      activeSpineTex = texture;
+      bag.textures.push(texture);
+      spineMat.map = texture;
+      spineMat.needsUpdate = true;
     },
     setDimmed(dimFactor: number) {
       const clamped = Math.max(0, Math.min(1, dimFactor));

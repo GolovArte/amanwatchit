@@ -207,7 +207,11 @@ function mapRowToDto(row: RetroGameRow, romsRootDir?: string): RetroGameDTO {
   };
 }
 
-export function listRetroGames(db: AppDatabase, romsRootDir?: string): RetroGameDTO[] {
+export function listRetroGames(
+  db: AppDatabase,
+  romsRootDir?: string,
+  includeMissingBuiltins: boolean = process.env.NODE_ENV !== 'production'
+): RetroGameDTO[] {
   const rows = db
     .prepare(
       `SELECT id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
@@ -222,6 +226,10 @@ export function listRetroGames(db: AppDatabase, romsRootDir?: string): RetroGame
   const builtinGames: RetroGameDTO[] = [];
   for (const entry of RETRO_GAMES) {
     if (seenIds.has(entry.id)) continue;
+    const fileExists = checkRomFileExistsOnDisk(entry.romPath, romsRootDir);
+    if (!includeMissingBuiltins && !fileExists) {
+      continue;
+    }
     builtinGames.push({
       id: entry.id,
       title: entry.title,
@@ -234,7 +242,7 @@ export function listRetroGames(db: AppDatabase, romsRootDir?: string): RetroGame
       year: entry.year,
       description: entry.description,
       source: 'builtin',
-      file_exists: checkRomFileExistsOnDisk(entry.romPath, romsRootDir),
+      file_exists: fileExists,
     });
   }
 

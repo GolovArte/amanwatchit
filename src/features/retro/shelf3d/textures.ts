@@ -326,8 +326,8 @@ export function createFallbackLabelTexture(
 }
 
 /**
- * Создаёт чёткую текстуру корешка (боковой грани картриджа, обращённой к камере на полке)
- * с вертикальным названием игры и мини-логотипом платформы.
+ * Создаёт графическую fallback-текстуру корешка (без текстового названия)
+ * до загрузки обложки или если обложка недоступна.
  */
 export function createSpineTexture(
   game: RetroGameEntry,
@@ -344,74 +344,47 @@ export function createSpineTexture(
     return configureColorTexture(canvas, maxAnisotropy);
   }
 
-  // Spine base background
-  ctx.fillStyle = theme.spineBg;
+  // Rich console-themed vertical gradient
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, theme.labelBgTop);
+  bgGrad.addColorStop(0.5, theme.spineBg);
+  bgGrad.addColorStop(1, theme.labelBgBottom);
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle side shading for 3D curvature readability
+  // Subtle retro diagonal graphic lines
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.lineWidth = 3;
+  for (let y = -width; y < height + width; y += 26) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y + width * 0.75);
+    ctx.stroke();
+  }
+
+  // Soft center ambient emblem glow
+  const glow = ctx.createRadialGradient(width / 2, height * 0.5, 6, width / 2, height * 0.5, width * 0.95);
+  glow.addColorStop(0, `${theme.stripeHex}66`);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  // Crisp top & bottom console accent bars
+  ctx.fillStyle = theme.stripeHex;
+  ctx.fillRect(0, 0, width, 24);
+  ctx.fillStyle = theme.secondaryStripeHex;
+  ctx.fillRect(0, 24, width, 6);
+  ctx.fillStyle = theme.stripeHex;
+  ctx.fillRect(0, height - 16, width, 16);
+
+  // Subtle side shading for 3D curvature
   const sideGrad = ctx.createLinearGradient(0, 0, width, 0);
-  sideGrad.addColorStop(0, 'rgba(0,0,0,0.34)');
-  sideGrad.addColorStop(0.16, 'rgba(255,255,255,0.06)');
-  sideGrad.addColorStop(0.84, 'rgba(255,255,255,0.03)');
-  sideGrad.addColorStop(1, 'rgba(0,0,0,0.38)');
+  sideGrad.addColorStop(0, 'rgba(0,0,0,0.38)');
+  sideGrad.addColorStop(0.16, 'rgba(255,255,255,0.08)');
+  sideGrad.addColorStop(0.84, 'rgba(255,255,255,0.04)');
+  sideGrad.addColorStop(1, 'rgba(0,0,0,0.42)');
   ctx.fillStyle = sideGrad;
   ctx.fillRect(0, 0, width, height);
-
-  // Top console accent band + mini badge
-  ctx.fillStyle = theme.spineAccent;
-  ctx.fillRect(10, 14, width - 20, 62);
-
-  ctx.fillStyle = '#0b0b0e';
-  ctx.font = '800 22px ui-monospace, SFMono-Regular, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(theme.shortBadge, width / 2, 45);
-
-  // Thin gold hairline below top badge
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-  ctx.fillRect(16, 88, width - 32, 2);
-
-  // Vertical game title along the spine
-  const cleanTitle = game.title.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || game.title;
-  ctx.save();
-  ctx.translate(width / 2, height * 0.54);
-  ctx.rotate(-Math.PI / 2);
-
-  let fontSize = 30;
-  ctx.font = `700 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
-  const maxTextLen = height - 188;
-  while (fontSize > 18 && ctx.measureText(cleanTitle).width > maxTextLen) {
-    fontSize -= 2;
-    ctx.font = `700 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
-  }
-
-  let displayTitle = cleanTitle;
-  while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > maxTextLen) {
-    displayTitle = `${displayTitle.slice(0, -2)}…`;
-  }
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.fillText(displayTitle, 2, 2);
-  ctx.fillStyle = theme.spineText;
-  ctx.fillText(displayTitle, 0, 0);
-  ctx.restore();
-
-  // Bottom mini accent & year marker
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.fillRect(18, height - 66, width - 36, 2);
-
-  if (typeof game.year === 'number') {
-    ctx.fillStyle = 'rgba(229, 188, 107, 0.9)';
-    ctx.font = '700 20px ui-monospace, SFMono-Regular, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(game.year), width / 2, height - 38);
-  } else {
-    ctx.fillStyle = theme.spineAccent;
-    ctx.fillRect(width / 2 - 22, height - 42, 44, 8);
-  }
 
   return configureColorTexture(canvas, maxAnisotropy);
 }
@@ -768,23 +741,90 @@ function drawCoverImageOntoLabelCanvas(
   return configureColorTexture(canvas, maxAnisotropy);
 }
 
+function drawCoverImageOntoSpineCanvas(
+  img: HTMLImageElement,
+  game: RetroGameEntry,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const theme = CONSOLE_THEMES[game.core];
+  const width = 144;
+  const height = 576;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return configureColorTexture(canvas, maxAnisotropy);
+  }
+
+  ctx.fillStyle = theme.spineBg;
+  ctx.fillRect(0, 0, width, height);
+
+  // Slim top console color accent stripe
+  const topBandH = 22;
+  ctx.fillStyle = theme.stripeHex;
+  ctx.fillRect(0, 0, width, topBandH);
+  ctx.fillStyle = '#09090d';
+  ctx.fillRect(0, topBandH, width, 4);
+
+  // Artwork slice filling the spine edge-to-edge below the accent band.
+  // Bias crop center slightly right (0.56) so left boxart spine bars (GBA/Genesis/PS1) are skipped
+  // and the hero game illustration sits front-and-center on the cartridge spine.
+  const artY = topBandH + 4;
+  const artH = height - artY;
+  const imgW = img.naturalWidth;
+  const imgH = img.naturalHeight;
+  const spineRatio = width / artH;
+
+  const srcH = imgH;
+  const srcW = Math.min(imgW, Math.max(imgW * 0.34, srcH * spineRatio * 1.15));
+  const preferredCenterX = imgW * (game.core === 'nes' || game.core === 'snes' ? 0.5 : 0.57);
+  const srcX = Math.max(0, Math.min(imgW - srcW, preferredCenterX - srcW * 0.5));
+
+  ctx.drawImage(img, srcX, 0, srcW, srcH, 0, artY, width, artH);
+
+  // Subtle vertical 3D edge shading & paper sheen so the artwork spine reads crisply in 3D
+  const sideGrad = ctx.createLinearGradient(0, 0, width, 0);
+  sideGrad.addColorStop(0, 'rgba(0, 0, 0, 0.38)');
+  sideGrad.addColorStop(0.14, 'rgba(255, 255, 255, 0.08)');
+  sideGrad.addColorStop(0.86, 'rgba(255, 255, 255, 0.03)');
+  sideGrad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  const bottomFade = ctx.createLinearGradient(0, height - 38, 0, height);
+  bottomFade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  bottomFade.addColorStop(1, 'rgba(0, 0, 0, 0.36)');
+  ctx.fillStyle = bottomFade;
+  ctx.fillRect(0, height - 38, width, 38);
+
+  return configureColorTexture(canvas, maxAnisotropy);
+}
+
+export interface LoadedCartridgeCoverTextures {
+  frontTexture: THREE.CanvasTexture;
+  spineTexture: THREE.CanvasTexture;
+}
+
 /**
- * Асинхронно пытается загрузить обложку игры (сначала `game.cover`, затем `libretro-thumbnails`).
- * Возвращает `null`, если все кандидаты недоступны или загрузка отменена —
- * в этом случае остаётся процедурная fallback-текстура.
+ * Асинхронно пытается загрузить обложку игры (сначала `game.cover`, затем `libretro-thumbnails`)
+ * и создаёт сразу обе текстуры: для лицевой наклейки и для бокового корешка.
  */
-export async function loadCoverTextureAsync(
+export async function loadCoverTexturesAsync(
   game: RetroGameEntry,
   maxAnisotropy: number,
   signal: AbortSignal
-): Promise<THREE.CanvasTexture | null> {
+): Promise<LoadedCartridgeCoverTextures | null> {
   const candidates = getCoverUrlCandidates(game);
   for (const url of candidates) {
     if (signal.aborted) return null;
     try {
       const img = await loadImageWithCors(url, signal);
       if (signal.aborted) return null;
-      return drawCoverImageOntoLabelCanvas(img, game, maxAnisotropy);
+      return {
+        frontTexture: drawCoverImageOntoLabelCanvas(img, game, maxAnisotropy),
+        spineTexture: drawCoverImageOntoSpineCanvas(img, game, maxAnisotropy),
+      };
     } catch {
       // Try next candidate or gracefully fall back to canvas label
     }

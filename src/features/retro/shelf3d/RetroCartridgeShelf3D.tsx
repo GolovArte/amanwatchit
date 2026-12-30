@@ -19,7 +19,7 @@ import { createCartridgeModel, type CartridgeRig } from './cartridgeModels';
 import {
   createPlatformPlaqueTexture,
   createWoodShelfTexture,
-  loadCoverTextureAsync,
+  loadCoverTexturesAsync,
   loadShelfBackdropTextureAsync,
 } from './textures';
 
@@ -116,6 +116,50 @@ export function RetroCartridgeShelf3D({
   const viewportWidthRef = useRef<number>(1024);
   const viewportHeightRef = useRef<number>(640);
 
+  // Imperative DOM refs for the right-hand hover preview card (zero React setState on mousemove/RAF)
+  const gamesByIdRef = useRef<Map<string, RetroGameEntry>>(new Map());
+  const hoverCardRef = useRef<HTMLDivElement | null>(null);
+  const hoverPlatformRef = useRef<HTMLSpanElement | null>(null);
+  const hoverMetaRef = useRef<HTMLSpanElement | null>(null);
+  const hoverTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const hoverDescRef = useRef<HTMLParagraphElement | null>(null);
+
+  const syncHoverCardDom = useCallback((gameId: string | null) => {
+    const card = hoverCardRef.current;
+    if (!card) return;
+    if (!gameId || selectedIdRef.current) {
+      card.style.opacity = '0';
+      card.style.transform = 'translateY(6px)';
+      return;
+    }
+    const game = gamesByIdRef.current.get(gameId);
+    if (!game) {
+      card.style.opacity = '0';
+      card.style.transform = 'translateY(6px)';
+      return;
+    }
+    const meta = PLATFORM_META_BY_NAME[game.platform];
+    if (hoverPlatformRef.current) {
+      hoverPlatformRef.current.textContent = game.platform;
+      hoverPlatformRef.current.style.color = meta.accentHex;
+    }
+    if (hoverMetaRef.current) {
+      const parts: string[] = [];
+      if (typeof game.year === 'number') parts.push(String(game.year));
+      if (typeof game.sizeMB === 'number') parts.push(`${game.sizeMB} МБ`);
+      hoverMetaRef.current.textContent = parts.length > 0 ? `· ${parts.join(' · ')}` : '';
+    }
+    if (hoverTitleRef.current) {
+      hoverTitleRef.current.textContent = game.title;
+    }
+    if (hoverDescRef.current) {
+      hoverDescRef.current.textContent = game.description ?? '';
+      hoverDescRef.current.style.display = game.description ? 'block' : 'none';
+    }
+    card.style.opacity = '1';
+    card.style.transform = 'translateY(0px)';
+  }, []);
+
   const sceneApiRef = useRef<{
     rebuildBookcase: (list: readonly RetroGameEntry[]) => void;
     nudgeScrollX: (delta: number) => void;
@@ -132,6 +176,14 @@ export function RetroCartridgeShelf3D({
   const tierCount = useMemo(() => groupGamesByPlatform(games).length, [games]);
 
   useEffect(() => {
+    const map = new Map<string, RetroGameEntry>();
+    for (const g of games) {
+      map.set(g.id, g);
+    }
+    gamesByIdRef.current = map;
+  }, [games]);
+
+  useEffect(() => {
     if (selectedGameId && !games.some((g) => g.id === selectedGameId)) {
       setSelectedGameId(null);
     }
@@ -139,7 +191,10 @@ export function RetroCartridgeShelf3D({
 
   useEffect(() => {
     selectedIdRef.current = selectedGameId;
-  }, [selectedGameId]);
+    if (selectedGameId) {
+      syncHoverCardDom(null);
+    }
+  }, [selectedGameId, syncHoverCardDom]);
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -457,6 +512,7 @@ export function RetroCartridgeShelf3D({
       dynamicMats = [];
       dynamicTextures = [];
       hoveredIdRef.current = null;
+      syncHoverCardDom(null);
     };
 
     const rebuildBookcase = (list: readonly RetroGameEntry[]) => {
@@ -645,13 +701,15 @@ export function RetroCartridgeShelf3D({
           });
           hitMeshes.push(rig.hitMesh);
 
-          void loadCoverTextureAsync(game, maxAnisotropy, controller.signal).then((tex) => {
-            if (!tex) return;
+          void loadCoverTexturesAsync(game, maxAnisotropy, controller.signal).then((loaded) => {
+            if (!loaded) return;
             if (controller.signal.aborted) {
-              tex.dispose();
+              loaded.frontTexture.dispose();
+              loaded.spineTexture.dispose();
               return;
             }
-            rig.setFrontCoverTexture(tex);
+            rig.setFrontCoverTexture(loaded.frontTexture);
+            rig.setSpineTexture(loaded.spineTexture);
           });
         }
       }
@@ -805,7 +863,10 @@ export function RetroCartridgeShelf3D({
 
     const onPointerLeave = () => {
       pointerActiveRef.current = false;
-      hoveredIdRef.current = null;
+      if (hoveredIdRef.current !== null) {
+        hoveredIdRef.current = null;
+        syncHoverCardDom(null);
+      }
       _pointerNdc.set(99, 99);
       if (!isPointerDown) {
         canvas.style.cursor = selectedIdRef.current ? 'pointer' : 'grab';
@@ -927,10 +988,16 @@ export function RetroCartridgeShelf3D({
           hits.length > 0 && typeof hits[0].object.userData.gameId === 'string'
             ? (hits[0].object.userData.gameId as string)
             : null;
-        hoveredIdRef.current = nextHover;
+        if (nextHover !== hoveredIdRef.current) {
+          hoveredIdRef.current = nextHover;
+          syncHoverCardDom(nextHover);
+        }
         canvas.style.cursor = nextHover ? 'pointer' : 'grab';
       } else if (selectedId) {
-        hoveredIdRef.current = null;
+        if (hoveredIdRef.current !== null) {
+          hoveredIdRef.current = null;
+          syncHoverCardDom(null);
+        }
         if (!isPointerDown) {
           // Clearly signals clicking anywhere on the shelf returns the open cartridge
           canvas.style.cursor = 'pointer';
@@ -1229,6 +1296,34 @@ export function RetroCartridgeShelf3D({
           </button>
         </div>
       )}
+
+      {/* Hover preview HUD card in the exact right-hand slot (imperative DOM update, zero setState in RAF) */}
+      <div
+        aria-live="polite"
+        className="pointer-events-none absolute inset-x-3 bottom-3 md:inset-x-auto md:right-5 md:top-1/2 md:bottom-auto md:-translate-y-1/2 md:w-[320px] lg:w-[350px]"
+      >
+        <div
+          ref={hoverCardRef}
+          style={{ opacity: 0, transform: 'translateY(6px)' }}
+          className="rounded-2xl border border-white/15 bg-[#121218]/94 p-5 shadow-2xl space-y-2.5 transition-[opacity,transform] duration-150 ease-out"
+        >
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#9A968E]">
+            <span ref={hoverPlatformRef} className="font-semibold" />
+            <span ref={hoverMetaRef} className="font-mono tabular-nums" />
+          </div>
+          <h3
+            ref={hoverTitleRef}
+            className="font-display text-2xl font-semibold text-[#F5F3EE] leading-tight"
+          />
+          <p
+            ref={hoverDescRef}
+            className="text-xs sm:text-sm text-[#A7A39A] leading-relaxed line-clamp-3"
+          />
+          <div className="pt-2 border-t border-white/[0.08] text-[11px] font-mono text-[#D4A853]">
+            Нажмите на картридж, чтобы достать
+          </div>
+        </div>
+      </div>
 
       {/* Selected cartridge inspection HUD (solid dark surface — no backdrop-blur over WebGL) */}
       {selectedGame && selectedMeta && (

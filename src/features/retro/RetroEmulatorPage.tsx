@@ -87,7 +87,8 @@ export function RetroEmulatorPage() {
     queryFn: api.listRetroGames,
   });
 
-  const catalogGames: readonly RetroGameEntry[] = gamesQuery.data ?? RETRO_GAMES;
+  const catalogGames: readonly RetroGameEntry[] =
+    gamesQuery.data ?? (import.meta.env.DEV ? RETRO_GAMES : []);
 
   const platformCounts = useMemo(() => {
     const counts: Record<string, number> = { all: catalogGames.length };

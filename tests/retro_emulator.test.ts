@@ -298,6 +298,41 @@ describe('Retro ROM upload service & Admin RBAC', () => {
     }
   });
 
+  it('hides built-in RETRO_GAMES without ROM files on disk when includeMissingBuiltins is false, and includes them when true', () => {
+    const tmpRomsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-builtins-test-'));
+    tempDirsToCleanup.push(tmpRomsRoot);
+    const db = createDatabase(':memory:');
+
+    try {
+      // With empty roms directory and includeMissingBuiltins = false (production):
+      // no built-in stubs without files on disk are returned
+      const prodEmpty = listRetroGames(db, tmpRomsRoot, false);
+      expect(prodEmpty.filter((g) => g.source === 'builtin')).toHaveLength(0);
+
+      // With includeMissingBuiltins = true (dev):
+      // all built-in stubs are returned with file_exists: false
+      const devList = listRetroGames(db, tmpRomsRoot, true);
+      const devBuiltins = devList.filter((g) => g.source === 'builtin');
+      expect(devBuiltins).toHaveLength(RETRO_GAMES.length);
+      expect(devBuiltins.every((g) => g.file_exists === false)).toBe(true);
+
+      // Create an actual ROM file on disk for the first built-in game
+      const sampleBuiltin = RETRO_GAMES[0];
+      const relPath = sampleBuiltin.romPath.replace(/^\/roms\//, '');
+      const absPath = path.join(tmpRomsRoot, relPath);
+      fs.mkdirSync(path.dirname(absPath), { recursive: true });
+      fs.writeFileSync(absPath, buildSingleFileZipBuffer('sample.nes', Buffer.from('NES_DATA')));
+
+      const prodWithOneFile = listRetroGames(db, tmpRomsRoot, false);
+      expect(prodWithOneFile).toHaveLength(1);
+      expect(prodWithOneFile[0].id).toBe(sampleBuiltin.id);
+      expect(prodWithOneFile[0].source).toBe('builtin');
+      expect(prodWithOneFile[0].file_exists).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
   it('restricts all retro catalog and admin ROM endpoints strictly to admins and supports full CRUD', async () => {
     const db = createDatabase(':memory:');
     const app = createApiApp(db);
