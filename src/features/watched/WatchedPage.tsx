@@ -28,6 +28,14 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { WatchAlsoSection } from './WatchAlsoSection';
+import { WatchedHeaderMascots } from './WatchedHeaderMascots';
+import { WatchedReviewMotivatorMascot } from './WatchedReviewMotivatorMascot';
+import { WatchedEmptyStateMascots } from './WatchedEmptyStateMascots';
+import {
+  isLastEpisodeMarked,
+  isLastReadingUnitMarked,
+  type WatchedMascotEvent,
+} from './watchedMascotLogic';
 import { AddToWatchedModal } from '../../components/AddToWatchedModal';
 import { EpisodeProgressGrid } from '../../components/EpisodeProgressGrid';
 import { PosterImage } from '../../components/PosterImage';
@@ -649,17 +657,70 @@ export function WatchedPage() {
     allowStatusSelect?: boolean;
   } | null>(null);
 
-  const toggleCollectionExpanded = useCallback((collectionId: number) => {
-    setExpandedCollectionIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(collectionId)) {
-        next.delete(collectionId);
-      } else {
-        next.add(collectionId);
+  const [mascotEvent, setMascotEvent] = useState<WatchedMascotEvent | null>(null);
+  const mascotEventSeqRef = useRef(0);
+  const tabCountsPlanRef = useRef(0);
+  const domainCollectionsRef = useRef<WatchedCollectionDTO[]>([]);
+  const mediaDomainRef = useRef<MediaDomain>(mediaDomain);
+  const isAlsoTabRef = useRef<boolean>(isAlsoTab);
+  mediaDomainRef.current = mediaDomain;
+  isAlsoTabRef.current = isAlsoTab;
+
+  type WatchedMascotEventPayload =
+    | { type: 'domain_changed'; domain: MediaDomain | 'also' }
+    | { type: 'status_changed'; status: WatchStatus; domain: MediaDomain | 'also'; planCount: number }
+    | { type: 'rating_selected'; rating: number; domain: MediaDomain | 'also'; titleName?: string }
+    | {
+        type: 'entry_completed';
+        titleName: string;
+        domain: MediaDomain | 'also';
+        rating?: number | null;
+        rewardCoins?: number;
       }
-      return next;
-    });
+    | { type: 'progress_finale'; titleName: string; domain: MediaDomain | 'also'; label: string }
+    | {
+        type: 'review_saved';
+        titleName: string;
+        domain: MediaDomain | 'also';
+        rating?: number | null;
+        rewardCoins?: number;
+      }
+    | { type: 'review_threshold_reached'; domain: MediaDomain | 'also'; rewardSummary?: string }
+    | {
+        type: 'collection_expanded';
+        collectionName: string;
+        count: number;
+        domain: MediaDomain | 'also';
+      };
+
+  const emitMascotEvent = useCallback((payload: WatchedMascotEventPayload) => {
+    const seq = ++mascotEventSeqRef.current;
+    setMascotEvent({ ...payload, seq });
   }, []);
+
+  const toggleCollectionExpanded = useCallback(
+    (collectionId: number) => {
+      setExpandedCollectionIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(collectionId)) {
+          next.delete(collectionId);
+        } else {
+          next.add(collectionId);
+          const col = domainCollectionsRef.current.find((c) => c.id === collectionId);
+          if (col) {
+            emitMascotEvent({
+              type: 'collection_expanded',
+              collectionName: col.name,
+              count: col.entry_ids.length,
+              domain: mediaDomainRef.current,
+            });
+          }
+        }
+        return next;
+      });
+    },
+    [emitMascotEvent]
+  );
 
   const switchWatchStatus = useCallback(
     (nextStatus: WatchStatus) => {
@@ -685,12 +746,18 @@ export function WatchedPage() {
       if (showAddForm && !movingEntry) {
         setFormTargetStatus(nextStatus);
       }
+      emitMascotEvent({
+        type: 'status_changed',
+        status: nextStatus,
+        domain: isAlsoTabRef.current ? 'also' : mediaDomainRef.current,
+        planCount: tabCountsPlanRef.current,
+      });
       carouselTimerRef.current = window.setTimeout(() => {
         setExitingStatus(null);
         carouselTimerRef.current = null;
       }, 420);
     },
-    [activeStatus, setSearchParams, showAddForm, movingEntry]
+    [activeStatus, emitMascotEvent, setSearchParams, showAddForm, movingEntry]
   );
 
   useEffect(() => {
@@ -794,8 +861,9 @@ export function WatchedPage() {
       setCategory(nextDomain === 'game' ? 'game' : nextDomain === 'reading' ? 'manga' : 'movie');
       setManualSeasonsCount('');
       setManualEpisodesCount('');
+      emitMascotEvent({ type: 'domain_changed', domain: nextDomain });
     },
-    [isAlsoTab, mediaDomain, setSearchParams]
+    [emitMascotEvent, isAlsoTab, mediaDomain, setSearchParams]
   );
 
   const switchToAlsoTab = useCallback(() => {
@@ -811,7 +879,8 @@ export function WatchedPage() {
       },
       { replace: true }
     );
-  }, [isAlsoTab, setSearchParams]);
+    emitMascotEvent({ type: 'domain_changed', domain: 'also' });
+  }, [emitMascotEvent, isAlsoTab, setSearchParams]);
 
   const runTmdbSearch = useCallback(async (rawQuery: string) => {
     const q = rawQuery.trim();
@@ -1216,6 +1285,9 @@ export function WatchedPage() {
     };
   }, [selectedUserFilter, user?.id, domainCountsByUser, domainWatchedData]);
 
+  tabCountsPlanRef.current = tabCounts.plan_to_watch;
+  domainCollectionsRef.current = domainCollections;
+
   const totalAllActiveStatusCount = useMemo(
     () =>
       allDomainWatchedEntries.filter((e) => {
@@ -1478,6 +1550,15 @@ export function WatchedPage() {
       switchWatchStatus(created.watch_status);
       resetFormState();
       const createdDomain = getMediaDomainForEntry(created.category, created.title);
+      if (created.watch_status === 'watched') {
+        emitMascotEvent({
+          type: 'entry_completed',
+          titleName: created.name,
+          domain: createdDomain,
+          rating: created.rating,
+          rewardCoins: created.reward?.coins_awarded,
+        });
+      }
       const isFeminine = createdDomain === 'game' || created.category === 'manga';
       const baseMsg = `«${created.name}» ${isFeminine ? 'добавлена' : 'добавлен'} в список «${getWatchStatusLabel(created.watch_status, createdDomain)}».`;
       notify(formatWatchedRewardToast(baseMsg, created.reward), 'success');
@@ -1522,6 +1603,15 @@ export function WatchedPage() {
       }
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
       const updatedDomain = getMediaDomainForEntry(updated.category, updated.title);
+      if (updated.watch_status === 'watched') {
+        emitMascotEvent({
+          type: 'entry_completed',
+          titleName: updated.name,
+          domain: updatedDomain,
+          rating: updated.rating,
+          rewardCoins: updated.reward?.coins_awarded,
+        });
+      }
       const isFeminine = updatedDomain === 'game' || updated.category === 'manga';
       const baseMsg = `«${updated.name}» ${isFeminine ? 'перенесена' : 'перенесён'} в «${getWatchStatusLabel(updated.watch_status, updatedDomain)}».`;
       notify(formatWatchedRewardToast(baseMsg, updated.reward), 'success');
@@ -1579,6 +1669,15 @@ export function WatchedPage() {
       }
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
       cancelEditingEntryNotes();
+      if (vars.isReview) {
+        emitMascotEvent({
+          type: 'review_saved',
+          titleName: updated.name,
+          domain: getMediaDomainForEntry(updated.category, updated.title),
+          rating: updated.rating,
+          rewardCoins: updated.reward?.coins_awarded,
+        });
+      }
       const baseMsg = vars.isReview ? 'Отзыв сохранён.' : 'Заметка сохранена.';
       notify(formatWatchedRewardToast(baseMsg, updated.reward), 'success');
     },
@@ -1626,13 +1725,43 @@ export function WatchedPage() {
 
       return { listKey, previousList, previousSelected };
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, vars) => {
       queryClient.setQueriesData<WatchedEntryDTO[]>(
         { queryKey: ['watched'] },
         (old) => (Array.isArray(old) ? old.map((item) => (item.id === updated.id ? updated : item)) : old)
       );
       queryClient.invalidateQueries({ queryKey: ['watched'] });
       setSelectedEntry((prev) => (prev && prev.id === updated.id ? updated : prev));
+      const updatedDomain = getMediaDomainForEntry(updated.category, updated.title);
+      if (
+        updatedDomain === 'video' &&
+        isLastEpisodeMarked(updated.title?.seasons, vars.watched_season, vars.watched_episode)
+      ) {
+        emitMascotEvent({
+          type: 'progress_finale',
+          titleName: updated.name,
+          domain: updatedDomain,
+          label: `S${vars.watched_season}E${vars.watched_episode}`,
+        });
+      } else if (
+        updatedDomain === 'reading' &&
+        isLastReadingUnitMarked(
+          updated.category,
+          vars.watched_episode,
+          updated.title?.last_chapter,
+          updated.title?.total_issues
+        )
+      ) {
+        emitMascotEvent({
+          type: 'progress_finale',
+          titleName: updated.name,
+          domain: updatedDomain,
+          label:
+            updated.category === 'comic'
+              ? `Выпуск #${vars.watched_episode}`
+              : `Глава ${vars.watched_episode}`,
+        });
+      }
     },
     onError: (err, _vars, context) => {
       if (context?.previousList) {
@@ -2810,49 +2939,57 @@ export function WatchedPage() {
           </p>
         </div>
 
-        <div className="flex items-center justify-between gap-3 sm:gap-5 w-full md:w-[376px] shrink-0">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs text-[#9A968E] truncate">
-              {isAlsoTab
-                ? 'Всего находок'
-                : isViewingAll || isViewingOwnList
-                  ? 'В моём списке'
-                  : `У ${selectedUser?.username ?? 'участника'}`}
-            </p>
-            <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#D4A853] leading-7">
-              {isAlsoTab
-                ? (watchRecommendationsQuery.data?.length ?? 0)
-                : tabCounts[activeStatus]}
-            </p>
+        <div className="flex flex-col gap-2 w-full md:w-[376px] shrink-0 overflow-visible">
+          <WatchedHeaderMascots
+            domain={isAlsoTab ? 'also' : mediaDomain}
+            activeStatus={activeStatus}
+            planCount={tabCounts.plan_to_watch}
+            event={mascotEvent}
+          />
+          <div className="flex items-center justify-between gap-3 sm:gap-5 w-full">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-[#9A968E] truncate">
+                {isAlsoTab
+                  ? 'Всего находок'
+                  : isViewingAll || isViewingOwnList
+                    ? 'В моём списке'
+                    : `У ${selectedUser?.username ?? 'участника'}`}
+              </p>
+              <p className="mt-0.5 text-xl font-mono font-semibold tabular-nums text-[#D4A853] leading-7">
+                {isAlsoTab
+                  ? (watchRecommendationsQuery.data?.length ?? 0)
+                  : tabCounts[activeStatus]}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (isAlsoTab) {
+                  setShowAlsoAddForm((prev) => !prev);
+                } else if (showAddForm) {
+                  resetFormState();
+                } else {
+                  handleOpenAddFormForStatus(activeStatus);
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 w-[224px] sm:w-[236px] h-10 px-2.5 sm:px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {(isAlsoTab ? showAlsoAddForm : showAddForm) ? (
+                <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              ) : (
+                <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              )}
+              <span className="truncate">
+                {isAlsoTab
+                  ? showAlsoAddForm
+                    ? 'Скрыть форму'
+                    : 'Добавить рекомендацию'
+                  : showAddForm
+                    ? 'Скрыть форму'
+                    : primaryAddButtonLabel}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (isAlsoTab) {
-                setShowAlsoAddForm((prev) => !prev);
-              } else if (showAddForm) {
-                resetFormState();
-              } else {
-                handleOpenAddFormForStatus(activeStatus);
-              }
-            }}
-            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 w-[224px] sm:w-[236px] h-10 px-2.5 sm:px-4 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {(isAlsoTab ? showAlsoAddForm : showAddForm) ? (
-              <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            ) : (
-              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            )}
-            <span className="truncate">
-              {isAlsoTab
-                ? showAlsoAddForm
-                  ? 'Скрыть форму'
-                  : 'Добавить рекомендацию'
-                : showAddForm
-                  ? 'Скрыть форму'
-                  : primaryAddButtonLabel}
-            </span>
-          </button>
         </div>
       </div>
 
@@ -4309,7 +4446,22 @@ export function WatchedPage() {
                     value={rating}
                     onChange={(next) => {
                       setRating(next);
-                      if (next !== null) setRatingError(false);
+                      if (next !== null) {
+                        setRatingError(false);
+                        emitMascotEvent({
+                          type: 'rating_selected',
+                          rating: next,
+                          domain: mediaDomain,
+                          titleName:
+                            movingEntry?.name ??
+                            selectedSiteTitle?.title.name ??
+                            selectedTmdbItem?.name ??
+                            selectedIgdbItem?.name ??
+                            selectedMangaDexItem?.name ??
+                            selectedComicVineItem?.name ??
+                            (titleQuery.trim() || undefined),
+                        });
+                      }
                     }}
                     required
                     invalid={ratingError}
@@ -4377,6 +4529,21 @@ export function WatchedPage() {
                   titleId={movingEntry?.title_id ?? selectedSiteTitle?.id ?? null}
                   kind={formTargetStatus === 'watched' ? 'review' : 'note'}
                 />
+                {formTargetStatus === 'watched' && (
+                  <WatchedReviewMotivatorMascot
+                    text={notes}
+                    rating={rating}
+                    domain={mediaDomain}
+                    progress={rewardStatusQuery.data}
+                    titleId={movingEntry?.title_id ?? selectedSiteTitle?.id ?? null}
+                    onThresholdReached={() =>
+                      emitMascotEvent({
+                        type: 'review_threshold_reached',
+                        domain: mediaDomain,
+                      })
+                    }
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -4804,7 +4971,12 @@ export function WatchedPage() {
                   if (entries.length === 0 && emptyCollections.length === 0) {
                     return (
                       <div className="p-10 sm:p-12 rounded-xl border border-white/[0.06] bg-[#16161D]/70 backdrop-blur-[2px] text-center space-y-3">
-                        <ActiveIcon className="w-8 h-8 text-[#D4A853]/70 mx-auto" />
+                        <WatchedEmptyStateMascots
+                          kind="empty_list"
+                          domain={mediaDomain}
+                          activeStatus={activeStatus}
+                        />
+                        <ActiveIcon className="w-7 h-7 text-[#D4A853]/70 mx-auto" />
                         <p className="font-display text-xl text-[#F5F3EE]">
                           {isViewingAll
                             ? isGamesDomain
@@ -4896,8 +5068,13 @@ export function WatchedPage() {
                       : singleUserUnits.length === 0
                   ) {
                     return (
-                      <div className="p-10 rounded-xl border border-white/[0.06] bg-[#16161D]/70 text-center text-sm text-[#9A968E]">
-                        По заданному фильтру ничего не найдено.
+                      <div className="p-10 rounded-xl border border-white/[0.06] bg-[#16161D]/70 text-center text-sm text-[#9A968E] space-y-2">
+                        <WatchedEmptyStateMascots
+                          kind="no_search_results"
+                          domain={mediaDomain}
+                          activeStatus={activeStatus}
+                        />
+                        <p>По заданному фильтру ничего не найдено.</p>
                       </div>
                     );
                   }
@@ -4950,6 +5127,7 @@ export function WatchedPage() {
                                         entries={unit.entries}
                                         totalEntriesCount={unit.collection.entry_ids.length}
                                         isGamesDomain={isGamesDomain}
+                                        mediaDomain={mediaDomain}
                                         isExpanded={expandedCollectionIds.has(unit.collection.id)}
                                         canManage={Boolean(
                                           user?.role === 'admin' ||
@@ -4989,6 +5167,7 @@ export function WatchedPage() {
                             entries={unit.entries}
                             totalEntriesCount={unit.collection.entry_ids.length}
                             isGamesDomain={isGamesDomain}
+                            mediaDomain={mediaDomain}
                             isExpanded={expandedCollectionIds.has(unit.collection.id)}
                             canManage={Boolean(
                               user?.role === 'admin' ||
@@ -5404,7 +5583,15 @@ export function WatchedPage() {
                                         value={editRatingDraft}
                                         onChange={(next) => {
                                           setEditRatingDraft(next);
-                                          if (next !== null) setEditRatingError(false);
+                                          if (next !== null) {
+                                            setEditRatingError(false);
+                                            emitMascotEvent({
+                                              type: 'rating_selected',
+                                              rating: next,
+                                              domain: selectedDomain,
+                                              titleName: selectedEntry.name,
+                                            });
+                                          }
                                         }}
                                         required={isOwnReview || review.rating !== null}
                                         invalid={editRatingError}
@@ -5493,6 +5680,22 @@ export function WatchedPage() {
                                     }
                                     className="w-full px-3 py-2 rounded-lg bg-[#141419] border border-white/12 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none resize-y"
                                   />
+
+                                  {isOwnReview && (
+                                    <WatchedReviewMotivatorMascot
+                                      text={editNotesDraft}
+                                      rating={editRatingDraft}
+                                      domain={selectedDomain}
+                                      progress={rewardStatusQuery.data}
+                                      titleId={review.title_id}
+                                      onThresholdReached={() =>
+                                        emitMascotEvent({
+                                          type: 'review_threshold_reached',
+                                          domain: selectedDomain,
+                                        })
+                                      }
+                                    />
+                                  )}
 
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-3">

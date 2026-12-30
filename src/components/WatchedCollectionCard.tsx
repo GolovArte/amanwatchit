@@ -9,13 +9,15 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { WatchedCollectionDTO, WatchedEntryDTO } from '../types';
+import type { WatchedCollectionDTO, WatchedEntryDTO, WatchedMediaDomain } from '../types';
+import { WatchedCollectionMascotPerch } from '../features/watched/WatchedCollectionMascotPerch';
 
 interface WatchedCollectionCardProps {
   collection: WatchedCollectionDTO;
   entries: WatchedEntryDTO[];
   totalEntriesCount: number;
   isGamesDomain: boolean;
+  mediaDomain?: WatchedMediaDomain;
   isExpanded: boolean;
   canManage: boolean;
   isSavingReview?: boolean;
@@ -272,6 +274,7 @@ export function WatchedCollectionCard({
   entries,
   totalEntriesCount,
   isGamesDomain,
+  mediaDomain,
   isExpanded,
   canManage,
   isSavingReview = false,
@@ -404,14 +407,17 @@ export function WatchedCollectionCard({
   }
 
   // Expanded Full-Width Collection Panel
+  const resolvedDomain: WatchedMediaDomain = mediaDomain ?? (isGamesDomain ? 'game' : 'video');
   return (
     <section
       aria-label={`Коллекция ${collection.name}`}
-      className="lg:col-span-2 rounded-2xl border border-[#D4A853]/40 bg-[#141419]/33 backdrop-blur-md shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-hidden"
+      className="relative lg:col-span-2 rounded-2xl border border-[#D4A853]/40 bg-[#141419]/33 backdrop-blur-md shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-visible"
     >
       {/* Header Bar */}
-      <div className="relative overflow-hidden p-4 sm:p-5 border-b border-white/[0.08]">
-        <CollectionBackdropCollage entries={entries} denseScrim />
+      <div className="relative overflow-visible p-4 sm:p-5 border-b border-white/[0.08]">
+        <div className="absolute inset-0 overflow-hidden rounded-t-2xl pointer-events-none">
+          <CollectionBackdropCollage entries={entries} denseScrim />
+        </div>
         <div className="relative z-10">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 space-y-1.5">
@@ -438,6 +444,12 @@ export function WatchedCollectionCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <WatchedCollectionMascotPerch
+              collectionName={collection.name}
+              count={entries.length}
+              domain={resolvedDomain}
+              rating={editingReview ? draftRating : collection.rating}
+            />
             {canManage && !editingReview && (
               <button
                 type="button"
@@ -531,7 +543,7 @@ export function WatchedCollectionCard({
       </div>
 
       {/* Expanded Member Cards */}
-      <div className="p-4 sm:p-5 bg-[#0F0F14]/70">
+      <div className="p-4 sm:p-5 bg-[#0F0F14]/70 rounded-b-2xl">
         {entries.length === 0 ? (
           <div className="p-6 rounded-xl border border-dashed border-white/12 bg-[#141419]/60 text-center space-y-2">
             <p className="text-sm text-[#9A968E]">

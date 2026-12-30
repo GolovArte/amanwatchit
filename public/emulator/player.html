@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <title>Watchlist Wheel — Retro Emulator</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0b0b0e;
+        color: #f5f3ee;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      #game {
+        width: 100%;
+        height: 100%;
+        background: #0b0b0e;
+      }
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: radial-gradient(circle at 50% 35%, rgba(212, 168, 83, 0.08), #0b0b0e 72%);
+      }
+      .overlay.hidden {
+        display: none;
+      }
+      .card {
+        width: 100%;
+        max-width: 460px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(20, 20, 25, 0.94);
+        padding: 22px 24px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+      }
+      .card.error {
+        border-color: rgba(239, 68, 68, 0.45);
+        background: rgba(29, 18, 20, 0.95);
+      }
+      .title {
+        margin: 0 0 8px;
+        font-size: 16px;
+        font-weight: 600;
+        color: #f5f3ee;
+      }
+      .card.error .title {
+        color: #fca5a5;
+      }
+      .desc {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #9a968e;
+        word-break: break-word;
+      }
+      .path-hint {
+        margin-top: 12px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgba(11, 11, 14, 0.75);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11px;
+        color: #d4a853;
+        word-break: break-all;
+      }
+      .spinner {
+        width: 30px;
+        height: 30px;
+        margin: 0 auto 14px;
+        border-radius: 999px;
+        border: 2.5px solid rgba(212, 168, 83, 0.22);
+        border-top-color: #d4a853;
+        animation: spin 0.85s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+
+    <div id="status-overlay" class="overlay" role="status" aria-live="polite">
+      <div id="status-card" class="card">
+        <div id="status-spinner" class="spinner" aria-hidden="true"></div>
+        <h1 id="status-title" class="title">Подготовка эмулятора…</h1>
+        <p id="status-desc" class="desc">Проверяем файл игры на сервере и запускаем ядро.</p>
+        <div id="status-path" class="path-hint" style="display: none"></div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict';
+
+        // Trusted default CDN path for EmulatorJS data.
+        // Switch to '/static/emulatorjs/data/' in src/features/retro/emulatorConfig.ts for production.
+        var DEFAULT_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/';
+        var ALLOWED_CORES = {
+          nes: '.zip',
+          snes: '.zip',
+          segaMD: '.zip',
+          gb: '.zip',
+          gba: '.zip',
+          psx: '.chd',
+        };
+
+        var overlayEl = document.getElementById('status-overlay');
+        var cardEl = document.getElementById('status-card');
+        var spinnerEl = document.getElementById('status-spinner');
+        var titleEl = document.getElementById('status-title');
+        var descEl = document.getElementById('status-desc');
+        var pathEl = document.getElementById('status-path');
+        var gameRootEl = document.getElementById('game');
+
+        var hasFailed = false;
+        var hasSignaledReady = false;
+        var readyObserver = null;
+
+        function postToParent(payload) {
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage(payload, window.location.origin);
+            }
+          } catch (_err) {
+            // Ignore cross-origin messaging errors
+          }
+        }
+
+        function setLoadingState(titleText, descText) {
+          if (hasFailed) return;
+          cardEl.classList.remove('error');
+          spinnerEl.style.display = 'block';
+          titleEl.textContent = titleText;
+          descEl.textContent = descText;
+          pathEl.style.display = 'none';
+          overlayEl.classList.remove('hidden');
+        }
+
+        function showError(code, titleText, descText, romPathHint) {
+          hasFailed = true;
+          if (readyObserver) {
+            readyObserver.disconnect();
+            readyObserver = null;
+          }
+          cardEl.classList.add('error');
+          spinnerEl.style.display = 'none';
+          titleEl.textContent = titleText;
+          descEl.textContent = descText;
+          if (romPathHint) {
+            pathEl.textContent = romPathHint;
+            pathEl.style.display = 'block';
+          } else {
+            pathEl.style.display = 'none';
+          }
+          overlayEl.classList.remove('hidden');
+          postToParent({
+            type: 'retro-emulator:error',
+            code: code,
+            message: descText,
+          });
+        }
+
+        function markReady() {
+          if (hasFailed || hasSignaledReady) return;
+          hasSignaledReady = true;
+          if (readyObserver) {
+            readyObserver.disconnect();
+            readyObserver = null;
+          }
+          overlayEl.classList.add('hidden');
+          postToParent({
+            type: 'retro-emulator:status',
+            status: 'ready',
+          });
+        }
+
+        function isSafeRelativePath(value) {
+          if (typeof value !== 'string') return false;
+          var trimmed = value.trim();
+          if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
+          if (trimmed.indexOf('..') !== -1 || trimmed.indexOf('\\') !== -1) return false;
+          if (/[\u0000-\u001F\u007F<>'"`]/.test(trimmed)) return false;
+          return true;
+        }
+
+        function resolveTrustedDataPath(raw) {
+          if (typeof raw !== 'string') return DEFAULT_DATA_PATH;
+          var trimmed = raw.trim();
+          if (trimmed === DEFAULT_DATA_PATH) return DEFAULT_DATA_PATH;
+          if (isSafeRelativePath(trimmed) && trimmed.startsWith('/static/emulatorjs/')) {
+            return trimmed.endsWith('/') ? trimmed : trimmed + '/';
+          }
+          return DEFAULT_DATA_PATH;
+        }
+
+        var params = new URLSearchParams(window.location.search);
+        var core = (params.get('core') || '').trim();
+        var gameUrl = (params.get('game') || '').trim();
+        var gameTitle = (params.get('title') || '').trim() || 'Ретро-игра';
+        var biosUrl = (params.get('bios') || '').trim();
+        var dataPath = resolveTrustedDataPath(params.get('dataPath') || '');
+
+        if (!Object.prototype.hasOwnProperty.call(ALLOWED_CORES, core)) {
+          showError(
+            'invalid_params',
+            'Неизвестное ядро консоли',
+            'Передан неподдерживаемый параметр ядра эмулятора. Выберите игру из каталога сайта.'
+          );
+          return;
+        }
+
+        if (!isSafeRelativePath(gameUrl)) {
+          showError(
+            'invalid_params',
+            'Некорректный путь к ROM-файлу',
+            'Путь к игре должен быть локальным относительным путём на сервере (например, /roms/nes/game.zip).'
+          );
+          return;
+        }
+
+        var expectedExt = ALLOWED_CORES[core];
+        var cleanGamePath = gameUrl.split(/[?#]/)[0].toLowerCase();
+        if (!cleanGamePath.endsWith(expectedExt)) {
+          showError(
+            'invalid_params',
+            'Неподдерживаемый формат файла',
+            core === 'psx'
+              ? 'Для PlayStation 1 (PS1) поддерживаются только CD-образы формата .chd (не .zip).'
+              : 'Для этой консоли требуется файл формата ' + expectedExt + '.',
+            gameUrl
+          );
+          return;
+        }
+
+        if (biosUrl && !isSafeRelativePath(biosUrl)) {
+          biosUrl = '';
+        }
+
+        function formatMb(bytes) {
+          return (bytes / (1024 * 1024)).toFixed(1);
+        }
+
+        function fetchZipRomAsBlobUrl(url) {
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var timeoutId = window.setTimeout(function () {
+            if (controller) {
+              try {
+                controller.abort();
+              } catch (_e) {}
+            }
+          }, 45000);
+
+          return fetch(url, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'default',
+            signal: controller ? controller.signal : undefined,
+          })
+            .then(function (res) {
+              if (!res.ok) {
+                window.clearTimeout(timeoutId);
+                throw {
+                  code: 'rom_not_found',
+                  title: 'Файл игры не найден на сервере',
+                  message:
+                    'Сервер вернул код ' +
+                    res.status +
+                    '. Убедитесь, что файл загружен в папку public' +
+                    url +
+                    ' и путь в games.ts указан верно.',
+                };
+              }
+              var contentType = (res.headers.get('content-type') || '').toLowerCase();
+              if (contentType.indexOf('text/html') !== -1) {
+                window.clearTimeout(timeoutId);
+                throw {
+                  code: 'rom_invalid_type',
+                  title: 'Файл игры не найден на сервере',
+                  message:
+                    'Вместо ROM-файла сервер вернул HTML-страницу. Проверьте наличие файла по указанному пути.',
+                };
+              }
+
+              var totalBytes = Number(res.headers.get('content-length') || '0');
+              if (!res.body || typeof res.body.getReader !== 'function') {
+                return res.arrayBuffer().then(function (buf) {
+                  window.clearTimeout(timeoutId);
+                  return new Uint8Array(buf);
+                });
+              }
+
+              var reader = res.body.getReader();
+              var chunks = [];
+              var received = 0;
+              var lastProgressAt = 0;
+
+              function pump() {
+                return reader.read().then(function (step) {
+                  if (step.done) {
+                    window.clearTimeout(timeoutId);
+                    var merged = new Uint8Array(received);
+                    var offset = 0;
+                    for (var i = 0; i < chunks.length; i += 1) {
+                      merged.set(chunks[i], offset);
+                      offset += chunks[i].length;
+                    }
+                    return merged;
+                  }
+                  if (step.value) {
+                    chunks.push(step.value);
+                    received += step.value.byteLength;
+                    var now = Date.now();
+                    if (now - lastProgressAt > 180) {
+                      lastProgressAt = now;
+                      var detail =
+                        totalBytes > 0
+                          ? 'Загрузка ROM… ' + formatMb(received) + ' / ' + formatMb(totalBytes) + ' МБ'
+                          : 'Загрузка ROM… ' + formatMb(received) + ' МБ';
+                      postToParent({
+                        type: 'retro-emulator:status',
+                        status: 'checking',
+                        detail: detail,
+                      });
+                      setLoadingState('Загружаем «' + gameTitle + '»…', detail);
+                    }
+                  }
+                  return pump();
+                });
+              }
+
+              return pump();
+            })
+            .then(function (bytes) {
+              if (!bytes || bytes.length < 4) {
+                throw {
+                  code: 'rom_invalid_type',
+                  title: 'Повреждённый ROM-файл',
+                  message: 'Файл игры на сервере пуст или повреждён.',
+                };
+              }
+              // Verify ZIP signature ('PK')
+              if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+                throw {
+                  code: 'rom_invalid_type',
+                  title: 'Некорректный ZIP-архив ROM',
+                  message:
+                    'Полученный файл не является корректным ZIP-архивом (ожидается сигнатура PK). Проверьте файл в папке public' +
+                    url +
+                    '.',
+                };
+              }
+              var blob = new Blob([bytes], { type: 'application/zip' });
+              return URL.createObjectURL(blob);
+            })
+            .catch(function (err) {
+              window.clearTimeout(timeoutId);
+              if (err && err.code && err.message) {
+                throw err;
+              }
+              if (err && err.name === 'AbortError') {
+                throw {
+                  code: 'rom_not_found',
+                  title: 'Превышено время загрузки ROM',
+                  message:
+                    'Не удалось скачать ROM-файл за отведённое время. Проверьте соединение и нажмите «Повторить».',
+                };
+              }
+              throw {
+                code: 'rom_not_found',
+                title: 'Не удалось загрузить файл игры',
+                message:
+                  'Ошибка сети при загрузке ROM-файла (' +
+                  (err && err.message ? err.message : 'network error') +
+                  ').',
+              };
+            });
+        }
+
+        function probeChdFile(url) {
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var timedOut = false;
+          var timeoutId = window.setTimeout(function () {
+            timedOut = true;
+            if (controller) {
+              try {
+                controller.abort();
+              } catch (_abortErr) {}
+            }
+          }, 8000);
+
+          return fetch(url, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-15' },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          })
+            .then(function (res) {
+              window.clearTimeout(timeoutId);
+              var status = res.status;
+              var contentType = (res.headers.get('content-type') || '').toLowerCase();
+              if (res.body && typeof res.body.cancel === 'function') {
+                res.body.cancel().catch(function () {});
+              }
+              if (!res.ok && status !== 206) {
+                throw {
+                  code: 'rom_not_found',
+                  title: 'Файл игры не найден на сервере',
+                  message:
+                    'Сервер вернул код ' +
+                    status +
+                    '. Убедитесь, что CD-образ .chd загружен в папку public' +
+                    url +
+                    '.',
+                };
+              }
+              if (contentType.indexOf('text/html') !== -1) {
+                throw {
+                  code: 'rom_invalid_type',
+                  title: 'Файл игры не найден на сервере',
+                  message:
+                    'Вместо CD-образа .chd сервер вернул HTML-страницу. Проверьте наличие файла по указанному пути.',
+                };
+              }
+              return url;
+            })
+            .catch(function (err) {
+              window.clearTimeout(timeoutId);
+              if (timedOut || (err && err.name === 'AbortError')) {
+                return url;
+              }
+              throw err;
+            });
+        }
+
+        function loadEmulatorScript(effectiveDataPath, allowFallback) {
+          if (hasFailed || hasSignaledReady) return;
+
+          window.EJS_pathtodata = effectiveDataPath;
+
+          var settled = false;
+          var scriptEl = document.createElement('script');
+          scriptEl.src = effectiveDataPath + 'loader.js';
+          scriptEl.async = true;
+
+          var fallbackTimer = null;
+          function triggerFallbackOrError(reason) {
+            if (settled || hasFailed || hasSignaledReady) return;
+            settled = true;
+            if (fallbackTimer) {
+              window.clearTimeout(fallbackTimer);
+              fallbackTimer = null;
+            }
+            if (allowFallback && effectiveDataPath !== '/emulator/cdn-proxy/') {
+              try {
+                if (scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
+              } catch (_e) {}
+              postToParent({
+                type: 'retro-emulator:status',
+                status: 'loading',
+                detail: 'Подключаем движок EmulatorJS через сервер…',
+              });
+              setLoadingState(
+                'Запускаем «' + gameTitle + '»…',
+                'Прямой CDN не ответил (' + reason + ') — загружаем движок через сервер.'
+              );
+              loadEmulatorScript('/emulator/cdn-proxy/', false);
+              return;
+            }
+
+            showError(
+              'loader_failed',
+              'Не удалось загрузить движок EmulatorJS',
+              'Не удалось загрузить скрипт движка (' +
+                reason +
+                '). Проверьте подключение к интернету или наличие локальных файлов в /static/emulatorjs/data/.',
+              effectiveDataPath + 'loader.js'
+            );
+          }
+
+          if (allowFallback && effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
+            fallbackTimer = window.setTimeout(function () {
+              if (!settled && !hasSignaledReady && (!gameRootEl || gameRootEl.childElementCount === 0)) {
+                triggerFallbackOrError('таймаут CDN');
+              }
+            }, 8000);
+          }
+
+          scriptEl.onload = function () {
+            settled = true;
+            if (fallbackTimer) {
+              window.clearTimeout(fallbackTimer);
+              fallbackTimer = null;
+            }
+          };
+
+          scriptEl.onerror = function () {
+            triggerFallbackOrError('ошибка сети');
+          };
+
+          document.body.appendChild(scriptEl);
+        }
+
+        function bootEmulator(resolvedGameUrl) {
+          postToParent({
+            type: 'retro-emulator:status',
+            status: 'loading',
+            detail: 'Загрузка ядра EmulatorJS…',
+          });
+          setLoadingState('Запускаем «' + gameTitle + '»…', 'Загружаем ядро ' + core + ' и запускаем консоль.');
+
+          // Configure isolated EmulatorJS globals inside this iframe ONLY
+          window.EJS_player = '#game';
+          window.EJS_core = core;
+          window.EJS_gameUrl = resolvedGameUrl;
+          window.EJS_gameName = gameTitle;
+          window.EJS_pathtodata = dataPath;
+          window.EJS_startOnLoaded = true;
+          window.EJS_color = '#D4A853';
+          window.EJS_backgroundColor = '#0B0B0E';
+          window.EJS_language = 'ru-RU';
+          if (biosUrl) {
+            window.EJS_biosUrl = biosUrl;
+          }
+          window.EJS_ready = function () {
+            markReady();
+          };
+          window.EJS_onGameStart = function () {
+            markReady();
+          };
+
+          // Reveal EmulatorJS as soon as it mounts its own UI/progress bar/canvas inside #game
+          if (typeof MutationObserver !== 'undefined' && gameRootEl) {
+            readyObserver = new MutationObserver(function () {
+              if (
+                gameRootEl.querySelector('canvas') ||
+                gameRootEl.querySelector('.ejs_parent') ||
+                gameRootEl.querySelector('.ejs_start_button') ||
+                gameRootEl.querySelector('.ejs_game') ||
+                gameRootEl.querySelector('.ejs_error_text')
+              ) {
+                markReady();
+              }
+            });
+            readyObserver.observe(gameRootEl, { childList: true, subtree: true });
+          }
+
+          var canFallbackToServerProxy = dataPath.indexOf('https://cdn.emulatorjs.org/') === 0;
+          loadEmulatorScript(dataPath, canFallbackToServerProxy);
+
+          // Safety timeout only if EmulatorJS never mounted anything at all
+          window.setTimeout(function () {
+            if (!hasSignaledReady && !hasFailed) {
+              if (gameRootEl && gameRootEl.childElementCount > 0) {
+                markReady();
+              } else {
+                showError(
+                  'loader_failed',
+                  'Превышено время ожидания запуска',
+                  'Движок эмулятора не ответил вовремя. Попробуйте перезапустить игру или проверить источник данных EmulatorJS.',
+                  window.EJS_pathtodata + 'loader.js'
+                );
+              }
+            }
+          }, 30000);
+        }
+
+        postToParent({
+          type: 'retro-emulator:status',
+          status: 'checking',
+          detail: 'Загрузка файла игры…',
+        });
+        setLoadingState('Загружаем «' + gameTitle + '»…', 'Получаем ROM-файл с сервера.');
+
+        var prepareRomPromise =
+          expectedExt === '.zip' ? fetchZipRomAsBlobUrl(gameUrl) : probeChdFile(gameUrl);
+
+        prepareRomPromise
+          .then(function (resolvedGameUrl) {
+            bootEmulator(resolvedGameUrl);
+          })
+          .catch(function (err) {
+            if (err && err.code && err.message) {
+              showError(err.code, err.title || 'Ошибка загрузки игры', err.message, gameUrl);
+            } else {
+              showError(
+                'rom_not_found',
+                'Не удалось загрузить файл игры',
+                'Сервер не ответил на запрос ROM-файла. Проверьте подключение и наличие файла по пути ниже.',
+                gameUrl
+              );
+            }
+          });
+      })();
+    </script>
+  </body>
+</html>

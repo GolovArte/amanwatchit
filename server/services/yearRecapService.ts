@@ -820,13 +820,14 @@ export function setYearRecapRevealed(
   }
 
   if (isRevealed) {
+    const revealedAtIso = new Date().toISOString();
     db.prepare(
       `UPDATE year_recap_years
        SET is_revealed = 1,
-           revealed_at = datetime('now'),
+           revealed_at = ?,
            revealed_by_user_id = ?
        WHERE year = ?`
-    ).run(adminUser.id, year);
+    ).run(revealedAtIso, adminUser.id, year);
   } else {
     db.prepare(
       `UPDATE year_recap_years

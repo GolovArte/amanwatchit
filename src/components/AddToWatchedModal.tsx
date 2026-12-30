@@ -12,6 +12,7 @@ import {
   WatchedReviewCharHint,
   formatWatchedRewardToast,
 } from './WatchedRewardHint';
+import { WatchedReviewMotivatorMascot } from '../features/watched/WatchedReviewMotivatorMascot';
 import {
   CATEGORY_LABELS,
   getMediaDomainForEntry,
@@ -550,6 +551,15 @@ export function AddToWatchedModal({
                 titleId={title?.id ?? null}
                 kind={isReviewMode ? 'review' : 'note'}
               />
+              {isReviewMode && (
+                <WatchedReviewMotivatorMascot
+                  text={notes}
+                  rating={rating}
+                  domain={mediaDomain}
+                  progress={rewardStatusQuery.data}
+                  titleId={title?.id ?? null}
+                />
+              )}
             </div>
           </div>
 

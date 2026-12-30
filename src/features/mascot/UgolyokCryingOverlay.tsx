@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 export interface UgolyokCryingOverlayProps {
-  variant: 'catalog' | 'news' | 'den' | 'profile' | 'shop';
+  variant: 'catalog' | 'news' | 'den' | 'profile' | 'shop' | 'watched' | 'retro';
   collectedCount: number;
   requiredClues: number;
   bubbleAlign?: 'center' | 'left' | 'right';
@@ -50,6 +50,20 @@ export const UgolyokCryingOverlay: React.FC<UgolyokCryingOverlayProps> = ({
         `Без Снежка на витрине совсем грустно… хнык… (${collectedCount}/${requiredClues})`,
         'Не до торговли, пока она не нашлась…',
         'Ищи улики на сайте и заходи в Элдорию!',
+      ];
+    }
+    if (variant === 'watched') {
+      return [
+        `В списке просмотров без Снежка пусто… хнык… (${collectedCount}/${requiredClues})`,
+        'Никакого кино и игр, пока мы не найдём её…',
+        'Даже оценки ставить грустно без неё… ищи улики!',
+      ];
+    }
+    if (variant === 'retro') {
+      return [
+        `Второй геймпад лежит без дела… Снежок пропала… хнык… (${collectedCount}/${requiredClues})`,
+        'Не с кем пройти кооп на приставке, пока мы её не найдём…',
+        'Помоги собрать улики на сайте и в Элдории!',
       ];
     }
     return [

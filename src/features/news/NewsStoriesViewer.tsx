@@ -55,10 +55,19 @@ export interface NewsStoriesViewerProps {
   onClose: () => void;
 }
 
-function isInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+export function isStoryInteractiveTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  let element: Pick<Element, 'closest'> | null = null;
+  if (typeof Element !== 'undefined' && target instanceof Element) {
+    element = target;
+  } else if (typeof Node !== 'undefined' && target instanceof Node) {
+    element = target.parentElement;
+  } else if ('closest' in target && typeof (target as { closest?: unknown }).closest === 'function') {
+    element = target as unknown as Pick<Element, 'closest'>;
+  }
+  if (!element) return false;
   return Boolean(
-    target.closest(
+    element.closest(
       'button, a, input, textarea, select, label, [role="button"], [data-story-interactive="true"]'
     )
   );
@@ -332,9 +341,12 @@ export function NewsStoriesViewer({
   const goNextRef = useRef(goNext);
   goNextRef.current = goNext;
 
+  const currentPostId = currentPost?.id ?? null;
+  const currentMediaCount = Math.max(1, currentImages.length);
+
   // Smooth compositor-only progress animation loop
   useEffect(() => {
-    if (!isOpen || finished || waitingForMore || !currentPost) return;
+    if (!isOpen || finished || waitingForMore || currentPostId === null) return;
     if (isPaused) {
       lastFrameTimeRef.current = null;
       return;
@@ -349,9 +361,8 @@ export function NewsStoriesViewer({
       lastFrameTimeRef.current = now;
       elapsedMsRef.current += Math.min(delta, 100);
 
-      const mediaCount = Math.max(1, currentPost.image_urls.length);
       const slideFraction = Math.min(1, elapsedMsRef.current / slideDurationMs);
-      const overallStoryProgress = (safeMediaIndex + slideFraction) / mediaCount;
+      const overallStoryProgress = (safeMediaIndex + slideFraction) / currentMediaCount;
 
       if (activeBarRef.current) {
         activeBarRef.current.style.transform = `scaleX(${overallStoryProgress})`;
@@ -370,7 +381,16 @@ export function NewsStoriesViewer({
       window.cancelAnimationFrame(rafId);
       lastFrameTimeRef.current = null;
     };
-  }, [isOpen, isPaused, finished, waitingForMore, currentPost, safeMediaIndex, slideDurationMs]);
+  }, [
+    isOpen,
+    isPaused,
+    finished,
+    waitingForMore,
+    currentPostId,
+    currentMediaCount,
+    safeMediaIndex,
+    slideDurationMs,
+  ]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -431,7 +451,7 @@ export function NewsStoriesViewer({
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const startedInteractive = isInteractiveTarget(e.target);
+    const startedInteractive = isStoryInteractiveTarget(e.target);
     if (startedInteractive) {
       pointerStateRef.current = null;
       return;
@@ -506,7 +526,10 @@ export function NewsStoriesViewer({
       return;
     }
 
-    // Short tap -> left 32% previous, right 68% next
+    // Short tap -> left 32% previous, right 68% next (never when releasing on interactive controls)
+    if (isStoryInteractiveTarget(e.target)) {
+      return;
+    }
     const elapsed = performance.now() - state.startTime;
     if (elapsed < HOLD_THRESHOLD_MS + 140 && Math.hypot(dx, dy) < 14) {
       const rect = e.currentTarget.getBoundingClientRect();

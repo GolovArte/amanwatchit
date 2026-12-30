@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -41,6 +41,7 @@ import { AdminTransactionsLedger } from './AdminTransactionsLedger';
 import { AdminVisitStatsPanel } from './AdminVisitStatsPanel';
 import { AdminWatchedRewardsPanel } from './AdminWatchedRewardsPanel';
 import { AdminNewYearQuestPanel } from './AdminNewYearQuestPanel';
+import { AdminRetroGamesPanel } from './AdminRetroGamesPanel';
 import { useAuth } from '../../hooks/useAuth';
 import { useSiteTheme } from '../../hooks/useSiteTheme';
 import {
@@ -149,9 +150,11 @@ export function AdminPage() {
     }
   };
 
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'retro' ? 'retro' : 'audit';
   const [activeTab, setActiveTab] = useState<
-    'audit' | 'users' | 'minigames' | 'auctions' | 'catalog' | 'requests'
-  >('audit');
+    'audit' | 'users' | 'minigames' | 'retro' | 'auctions' | 'catalog' | 'requests'
+  >(initialTab);
 
   // Users tab filter & per-user inline coin grant amounts
   const [userSearch, setUserSearch] = useState('');
@@ -459,6 +462,7 @@ export function AdminPage() {
                 usersQuery.data ? `Пользователи (${usersQuery.data.length})` : 'Пользователи',
               ],
               ['minigames', 'Мини-игры'],
+              ['retro', 'Ретро-ROM'],
               ['auctions', 'Аукционы'],
               ['catalog', catalogQuery.data ? `Лоты (${catalogQuery.data.length})` : 'Лоты'],
               ['requests', requestsQuery.data ? `Заявки (${requestsQuery.data.length})` : 'Заявки'],
@@ -1677,6 +1681,7 @@ export function AdminPage() {
         </div>
       )}
       {activeTab === 'minigames' && <AdminMiniGamesPanel />}
+      {activeTab === 'retro' && <AdminRetroGamesPanel />}
       {resetPasswordUser && (
         <AdminResetPasswordModal
           user={resetPasswordUser}

@@ -133,6 +133,11 @@ const SnezhokAnimationLabPage = lazyWithRetry(() =>
     default: m.SnezhokAnimationLabPage,
   }))
 );
+const RetroEmulatorPage = lazyWithRetry(() =>
+  import('./features/retro/RetroEmulatorPage').then((m) => ({
+    default: m.RetroEmulatorPage,
+  }))
+);
 
 const GIFT_EXCLUDED_PATHS = new Set([
   '/login',
@@ -354,6 +359,14 @@ export default function App() {
                             <RequireAuth>
                               <IdleRpgPage />
                             </RequireAuth>
+                          }
+                        />
+                        <Route
+                          path="/retro"
+                          element={
+                            <RequireAdmin>
+                              <RetroEmulatorPage />
+                            </RequireAdmin>
                           }
                         />
                         <Route

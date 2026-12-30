@@ -127,6 +127,11 @@ import type {
   YearRecapRewardType,
   YearRecapYearDTO,
   YouTubePreviewDTO,
+  RetroCoverUploadResponseDTO,
+  RetroEmulatorCoreDTO,
+  RetroGameDTO,
+  RetroPlatformDTO,
+  RetroRomUploadResponseDTO,
 } from '../types';
 
 export class ApiError extends Error {
@@ -1435,6 +1440,13 @@ export const api = {
     });
   },
 
+  markYearRecapRevealNotificationSeen(year?: number): Promise<SiteNotificationsDTO> {
+    return requestJson<SiteNotificationsDTO>('/notifications/year-recap-reveal/seen', {
+      method: 'POST',
+      body: year !== undefined ? { year } : {},
+    });
+  },
+
   getAdminShopAnnouncement(): Promise<{ announcement: ShopAnnouncementDTO | null }> {
     return requestJson<{ announcement: ShopAnnouncementDTO | null }>('/admin/notifications/shop');
   },
@@ -2306,5 +2318,112 @@ export const api = {
     return requestJson<NyQuestAdminOverviewDTO>('/admin/ny-quest/new-cycle', {
       method: 'POST',
     });
+  },
+
+  // Retro Console Emulator (Admin-only)
+  listRetroGames(): Promise<RetroGameDTO[]> {
+    return requestJson<RetroGameDTO[]>('/retro/games');
+  },
+
+  uploadRetroRom(
+    file: File,
+    core: RetroEmulatorCoreDTO,
+    onProgress?: (percent: number) => void
+  ): Promise<RetroRomUploadResponseDTO> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/admin/retro/roms/upload`, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('X-Requested-With', 'WatchlistWheel');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Rom-Filename', encodeURIComponent(file.name || 'rom.zip'));
+      xhr.setRequestHeader('X-Rom-Core', core);
+
+      if (onProgress && xhr.upload) {
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+      }
+
+      xhr.onerror = () => {
+        reject(new ApiError(0, 'Не удалось загрузить ROM-файл. Проверьте соединение.'));
+      };
+
+      xhr.onload = () => {
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : null;
+        } catch {
+          parsed = null;
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300 && parsed) {
+          resolve(parsed as unknown as RetroRomUploadResponseDTO);
+          return;
+        }
+        if (xhr.status === 401) {
+          notifyUnauthorized('/admin/retro/roms/upload');
+        }
+        const detail =
+          (parsed && typeof parsed.detail === 'string' && parsed.detail) ||
+          `Ошибка загрузки ROM (${xhr.status})`;
+        reject(new ApiError(xhr.status, detail));
+      };
+
+      xhr.send(file);
+    });
+  },
+
+  uploadRetroCover(file: File): Promise<RetroCoverUploadResponseDTO> {
+    return uploadBinary<RetroCoverUploadResponseDTO>('/admin/retro/covers/upload', file, {
+      networkErrorMessage: 'Не удалось загрузить обложку. Проверьте соединение.',
+      fallbackErrorPrefix: 'Ошибка загрузки обложки',
+    });
+  },
+
+  createRetroGame(payload: {
+    title: string;
+    platform: RetroPlatformDTO;
+    core: RetroEmulatorCoreDTO;
+    romPath: string;
+    cover?: string;
+    biosPath?: string;
+    sizeMB?: number;
+    year?: number;
+    description?: string;
+  }): Promise<RetroGameDTO> {
+    return requestJson<RetroGameDTO>('/admin/retro/games', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateRetroGame(
+    gameId: string,
+    payload: {
+      title?: string;
+      platform?: RetroPlatformDTO;
+      core?: RetroEmulatorCoreDTO;
+      cover?: string | null;
+      biosPath?: string | null;
+      year?: number | null;
+      description?: string | null;
+    }
+  ): Promise<RetroGameDTO> {
+    return requestJson<RetroGameDTO>(`/admin/retro/games/${encodeURIComponent(gameId)}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteRetroGame(
+    gameId: string
+  ): Promise<{ ok: true; deleted_id: string; deleted_file: boolean }> {
+    return requestJson<{ ok: true; deleted_id: string; deleted_file: boolean }>(
+      `/admin/retro/games/${encodeURIComponent(gameId)}`,
+      { method: 'DELETE' }
+    );
   },
 };

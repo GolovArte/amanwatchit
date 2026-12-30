@@ -38,6 +38,12 @@ interface UnreadInventoryGrantNotificationRow {
   actor_username: string | null;
 }
 
+interface LatestRevealedYearRow {
+  year: number;
+  revealed_at: string | null;
+  revealed_by_username: string | null;
+}
+
 const MAX_SHOP_ANNOUNCEMENT_LENGTH = 280;
 
 function mapAnnouncementRow(row: ShopAnnouncementRow): ShopAnnouncementDTO {
@@ -223,6 +229,50 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
   const inventoryGrantActive = unreadInventoryGrantRows.length > 0;
   const latestInventoryGrant = inventoryGrantActive ? unreadInventoryGrantRows[0] : null;
 
+  const latestRevealedYearRow = db
+    .prepare(
+      `SELECT y.year, y.revealed_at, u.username AS revealed_by_username
+       FROM year_recap_years y
+       LEFT JOIN users u ON u.id = y.revealed_by_user_id
+       WHERE y.is_revealed = 1
+       ORDER BY y.year DESC
+       LIMIT 1`
+    )
+    .get() as LatestRevealedYearRow | undefined;
+
+  let yearRecapRevealActive = false;
+  let yearRecapParticipantsCount = 0;
+  let yearRecapEntriesCount = 0;
+  const latestRevealedToken = latestRevealedYearRow
+    ? (latestRevealedYearRow.revealed_at ?? 'revealed')
+    : null;
+
+  if (latestRevealedYearRow && latestRevealedToken) {
+    const seenRow = db
+      .prepare(
+        `SELECT revealed_at
+         FROM year_recap_reveal_seen
+         WHERE user_id = ? AND year = ?`
+      )
+      .get(userId, latestRevealedYearRow.year) as { revealed_at: string } | undefined;
+
+    yearRecapRevealActive = !seenRow || seenRow.revealed_at !== latestRevealedToken;
+
+    if (yearRecapRevealActive) {
+      const statsRow = db
+        .prepare(
+          `SELECT COUNT(DISTINCT user_id) AS participants_count, COUNT(*) AS entries_count
+           FROM year_recap_entries
+           WHERE year = ?`
+        )
+        .get(latestRevealedYearRow.year) as
+        | { participants_count: number; entries_count: number }
+        | undefined;
+      yearRecapParticipantsCount = statsRow?.participants_count ?? 0;
+      yearRecapEntriesCount = statsRow?.entries_count ?? 0;
+    }
+  }
+
   return {
     trade_notification: {
       active: tradeActive,
@@ -257,6 +307,20 @@ export function getUserNotifications(db: AppDatabase, userId: number): SiteNotif
       message: inventoryGrantActive
         ? buildInventoryGrantNotificationMessage(unreadInventoryGrantRows)
         : '',
+    },
+    year_recap_reveal_notification: {
+      active: yearRecapRevealActive,
+      year: yearRecapRevealActive && latestRevealedYearRow ? latestRevealedYearRow.year : null,
+      revealed_at:
+        yearRecapRevealActive && latestRevealedYearRow
+          ? (latestRevealedYearRow.revealed_at ?? 'revealed')
+          : null,
+      revealed_by_username:
+        yearRecapRevealActive && latestRevealedYearRow
+          ? latestRevealedYearRow.revealed_by_username
+          : null,
+      participants_count: yearRecapParticipantsCount,
+      entries_count: yearRecapEntriesCount,
     },
   };
 }
@@ -334,6 +398,50 @@ export function markInventoryGrantsNotificationSeen(
      SET is_read = 1, read_at = datetime('now')
      WHERE recipient_user_id = ? AND is_read = 0`
   ).run(userId);
+
+  return getUserNotifications(db, userId);
+}
+
+export function markYearRecapRevealNotificationSeen(
+  db: AppDatabase,
+  userId: number,
+  rawYear?: number | null
+): SiteNotificationsDTO {
+  let targetRow: { year: number; revealed_at: string | null } | undefined;
+
+  if (rawYear !== undefined && rawYear !== null) {
+    if (!Number.isInteger(rawYear) || rawYear < 2000 || rawYear > 2100) {
+      throw new AppError(400, 'Некорректный год итогов.');
+    }
+    targetRow = db
+      .prepare(
+        `SELECT year, revealed_at
+         FROM year_recap_years
+         WHERE year = ? AND is_revealed = 1`
+      )
+      .get(rawYear) as { year: number; revealed_at: string | null } | undefined;
+  } else {
+    targetRow = db
+      .prepare(
+        `SELECT year, revealed_at
+         FROM year_recap_years
+         WHERE is_revealed = 1
+         ORDER BY year DESC
+         LIMIT 1`
+      )
+      .get() as { year: number; revealed_at: string | null } | undefined;
+  }
+
+  if (targetRow) {
+    const token = targetRow.revealed_at ?? 'revealed';
+    db.prepare(
+      `INSERT INTO year_recap_reveal_seen (user_id, year, revealed_at, seen_at)
+       VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, year) DO UPDATE SET
+         revealed_at = excluded.revealed_at,
+         seen_at = datetime('now')`
+    ).run(userId, targetRow.year, token);
+  }
 
   return getUserNotifications(db, userId);
 }

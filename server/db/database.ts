@@ -2064,6 +2064,14 @@ export function runMigrations(db: AppDatabase): void {
       PRIMARY KEY (year, user_id, reward_type)
     );
 
+    CREATE TABLE IF NOT EXISTS year_recap_reveal_seen (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL REFERENCES year_recap_years(year) ON DELETE CASCADE,
+      revealed_at TEXT NOT NULL,
+      seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, year)
+    );
+
     CREATE TABLE IF NOT EXISTS ny_quest_user_state (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       cycle_version INTEGER NOT NULL DEFAULT 1,
@@ -2101,6 +2109,34 @@ export function runMigrations(db: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_ny_quest_spawn_tokens_user
       ON ny_quest_spawn_tokens(user_id, cycle_version, created_at_ms);
+
+    CREATE TABLE IF NOT EXISTS retro_games (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'PS1')),
+      core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'psx')),
+      rom_path TEXT NOT NULL,
+      cover_url TEXT,
+      bios_path TEXT,
+      size_mb REAL CHECK (size_mb IS NULL OR size_mb >= 0),
+      release_year INTEGER CHECK (release_year IS NULL OR (release_year >= 1970 AND release_year <= 2100)),
+      description TEXT,
+      is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
+      created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_games_created_at
+      ON retro_games(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS retro_cover_images (
+      id TEXT PRIMARY KEY,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries

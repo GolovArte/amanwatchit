@@ -280,6 +280,7 @@ import {
   markNewsCommentsNotificationSeen,
   markShopNotificationSeen,
   markTradesNotificationSeen,
+  markYearRecapRevealNotificationSeen,
   publishShopAnnouncement,
 } from './services/notificationService.ts';
 import { RealtimeHub } from './services/realtimeHub.ts';
@@ -299,6 +300,15 @@ import {
   updateNyQuestConfig,
 } from './services/nyQuestService.ts';
 import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
+import {
+  createRetroGame,
+  deleteRetroGame,
+  getRetroCoverById,
+  listRetroGames,
+  saveUploadedRetroCover,
+  saveUploadedRetroRomStream,
+  updateRetroGame,
+} from './services/retroGamesService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -615,7 +625,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, X-Audio-Filename');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-Requested-With, X-Audio-Filename, X-Rom-Filename, X-Rom-Core'
+      );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
 
@@ -2547,6 +2560,33 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
+  router.post(
+    '/notifications/year-recap-reveal/seen',
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const rawYear = req.body?.year;
+        let parsedYear: number | null = null;
+        if (rawYear !== undefined && rawYear !== null && rawYear !== '') {
+          const num = Number(rawYear);
+          if (!Number.isInteger(num) || num < 2000 || num > 2100) {
+            throw new AppError(400, 'Некорректный год итогов.');
+          }
+          parsedYear = num;
+        }
+        const updated = markYearRecapRevealNotificationSeen(db, req.currentUser!.id, parsedYear);
+        realtimeHub.notifyUsers([req.currentUser!.id], {
+          scope: 'year_recap',
+          action: 'seen',
+          ...(parsedYear !== null ? { year: parsedYear } : {}),
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/admin/notifications/shop', requireAdmin, (_req, res, next) => {
     try {
       res.json({ announcement: getActiveShopAnnouncement(db) });
@@ -3973,6 +4013,106 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       }
     }
   );
+
+  // Retro Console Emulator catalog & admin ROM management (admin-only)
+  router.get('/retro/games', requireAdmin, (_req, res) => {
+    res.json(listRetroGames(db));
+  });
+
+  router.get('/retro/covers/:coverId', requireAdmin, (req, res, next) => {
+    try {
+      const coverId = Array.isArray(req.params.coverId)
+        ? req.params.coverId[0]
+        : String(req.params.coverId ?? '');
+      const cover = getRetroCoverById(db, coverId);
+      res.setHeader('Content-Type', cover.content_type);
+      res.setHeader('Content-Length', String(cover.size_bytes));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.send(cover.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/retro/roms/upload', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      let rawFilename = 'rom.zip';
+      if (typeof req.headers['x-rom-filename'] === 'string') {
+        try {
+          rawFilename = decodeURIComponent(req.headers['x-rom-filename']);
+        } catch {
+          throw new AppError(400, 'Некорректное имя ROM-файла в заголовке.');
+        }
+      }
+      const rawCore =
+        typeof req.headers['x-rom-core'] === 'string' ? req.headers['x-rom-core'].trim() : '';
+      const declaredLen = req.headers['content-length']
+        ? Number(req.headers['content-length'])
+        : undefined;
+
+      const saved = await saveUploadedRetroRomStream(req, {
+        core: rawCore,
+        originalFilename: rawFilename,
+        declaredContentLength: declaredLen,
+      });
+      res.status(201).json(saved);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/retro/covers/upload',
+    requireAdmin,
+    express.raw({
+      type: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/octet-stream'],
+      limit: '6mb',
+    }),
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = await saveUploadedRetroCover(db, req.currentUser!.id, buffer);
+        res.status(201).json(saved);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post('/admin/retro/games', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const created = createRetroGame(db, req.currentUser!.id, req.body ?? {});
+      res.status(201).json(created);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/retro/games/:gameId', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId)
+        ? req.params.gameId[0]
+        : String(req.params.gameId ?? '');
+      const updated = updateRetroGame(db, gameId, req.body ?? {});
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/retro/games/:gameId', requireAdmin, (req: AuthenticatedRequest, res, next) => {
+    try {
+      const gameId = Array.isArray(req.params.gameId)
+        ? req.params.gameId[0]
+        : String(req.params.gameId ?? '');
+      const deleted = deleteRetroGame(db, gameId);
+      res.json(deleted);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   app.use('/api/v1', router);
 

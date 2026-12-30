@@ -38,6 +38,42 @@ npm run lint         # Проверка типов TypeScript
 npm run build        # Сборка production-бандла
 ```
 
+## Эмулятор ретро-консолей (EmulatorJS)
+
+Раздел **«Ретро»** (`/retro`) запускает EmulatorJS внутри полностью изолированного `<iframe>` (`/emulator/player.html`), чтобы при выходе из игры освобождались память WebAssembly, аудиоконтекст и обработчики событий.
+
+### Добавление игр в каталог
+
+1. Разместите файлы игр в папке `public/roms/`:
+   - для картриджных консолей (`NES` → `nes`, `SNES` → `snes`, `Sega Mega Drive` → `segaMD`, `Game Boy / Color` → `gb`, `GBA` → `gba`) используйте архивы **`.zip`**;
+   - для CD-образов PlayStation 1 (`PS1` → `psx`) используйте **только `.chd`** (не `.zip`).
+2. Зарегистрируйте игры в массиве `RETRO_GAMES` в файле `src/features/retro/games.ts`.
+
+### Переключение на локальные файлы EmulatorJS в продакшене
+
+По умолчанию в `src/features/retro/emulatorConfig.ts` используется CDN:
+`EMULATOR_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/'`.
+
+Чтобы перенести файлы ядра на свой сервер:
+1. Распакуйте папку `data/` из релиза EmulatorJS в `public/static/emulatorjs/data/`.
+2. Измените `EMULATOR_DATA_PATH` в `src/features/retro/emulatorConfig.ts` на `'/static/emulatorjs/data/'`.
+
+### Заголовки COOP / COEP для тяжёлых ядер (PS1 / N64)
+
+Для многопоточных ядер WebAssembly (PS1, N64) браузеру требуются заголовки `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`. **Включайте их строго только для маршрута `/emulator/`**, а не для всего сайта (иначе на остальных страницах перестанут загружаться внешние постеры и встроенные медиа):
+
+- **Через Express (`server.ts`):** задайте `ENABLE_EMULATOR_COOP_COEP=true` в `.env` (рекомендуется использовать вместе с локальной папкой `/static/emulatorjs/data/`).
+- **Через Nginx (пример):**
+
+```nginx
+location /emulator/ {
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    proxy_pass http://127.0.0.1:3000;
+}
+```
+
 ## Атрибуция
 
 Данные и изображения предоставлены TMDB.
+

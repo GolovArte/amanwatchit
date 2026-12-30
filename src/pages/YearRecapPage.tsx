@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Calendar,
@@ -71,10 +72,17 @@ export function YearRecapPage() {
   const { user, updateBalanceLocal } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const celebrationRef = useRef<CelebrationCanvasHandle | null>(null);
 
-  const [selectedYear, setSelectedYear] = useState<number | undefined>(undefined);
-  const [activeTab, setActiveTab] = useState<PageTab>('my');
+  const [selectedYear, setSelectedYear] = useState<number | undefined>(() => {
+    const rawYear = Number(searchParams.get('year'));
+    return Number.isInteger(rawYear) && rawYear >= 2000 && rawYear <= 2100 ? rawYear : undefined;
+  });
+  const [activeTab, setActiveTab] = useState<PageTab>(() => {
+    const rawTab = searchParams.get('tab');
+    return rawTab === 'members' || rawTab === 'summary' || rawTab === 'my' ? rawTab : 'my';
+  });
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [viewerCategory, setViewerCategory] = useState<YearRecapCategory>('movie');
   const [myEditorCategory, setMyEditorCategory] = useState<YearRecapCategory>('movie');
@@ -122,6 +130,31 @@ export function YearRecapPage() {
   const activeYear = overview?.selected_year.year ?? selectedYear ?? new Date().getFullYear();
   const isRevealed = Boolean(overview?.selected_year.is_revealed);
   const isAdmin = user?.role === 'admin';
+
+  // Sync ?tab and ?year URL navigation (e.g. from the full-screen Year Recap reveal announcement)
+  useEffect(() => {
+    const rawTab = searchParams.get('tab');
+    const rawYear = searchParams.get('year');
+    let consumed = false;
+
+    if (rawTab === 'members' || rawTab === 'summary' || rawTab === 'my') {
+      setActiveTab(rawTab);
+      consumed = true;
+    }
+    if (rawYear !== null) {
+      const parsedYear = Number(rawYear);
+      if (Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100) {
+        setSelectedYear(parsedYear);
+      }
+      consumed = true;
+    }
+    if (consumed) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('tab');
+      next.delete('year');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   // Keep selectedYear synced with initial response
   useEffect(() => {
@@ -203,6 +236,7 @@ export function YearRecapPage() {
     onSuccess: (updated) => {
       setRevealConfirmOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['year-recap'] });
+      void queryClient.invalidateQueries({ queryKey: ['site-notifications'] });
       if (updated.is_revealed) {
         celebrationRef.current?.triggerGrandFinale();
         notify(`Итоги ${updated.year} года открыты для всего клуба!`, 'success');

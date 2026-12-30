@@ -1024,6 +1024,14 @@ export interface SiteNotificationsDTO {
     latest_quantity: number;
     message: string;
   };
+  year_recap_reveal_notification: {
+    active: boolean;
+    year: number | null;
+    revealed_at: string | null;
+    revealed_by_username: string | null;
+    participants_count: number;
+    entries_count: number;
+  };
 }
 
 export interface NewsPostDTO {
@@ -1399,5 +1407,47 @@ export interface YearRecapImageUploadResponseDTO {
   content_type: string;
   size_bytes: number;
 }
+
+export type RetroEmulatorCoreDTO = 'nes' | 'snes' | 'segaMD' | 'gb' | 'gba' | 'psx';
+
+export type RetroPlatformDTO =
+  | 'NES'
+  | 'SNES'
+  | 'Sega Mega Drive'
+  | 'Game Boy / Color'
+  | 'GBA'
+  | 'PS1';
+
+export interface RetroGameDTO {
+  id: string;
+  title: string;
+  platform: RetroPlatformDTO;
+  core: RetroEmulatorCoreDTO;
+  romPath: string;
+  cover?: string;
+  biosPath?: string;
+  sizeMB?: number;
+  year?: number;
+  description?: string;
+  source: 'admin' | 'builtin';
+  file_exists: boolean;
+  created_at?: string;
+}
+
+export interface RetroRomUploadResponseDTO {
+  rom_path: string;
+  size_mb: number;
+  original_name: string;
+  auto_zipped: boolean;
+  suggested_title: string;
+}
+
+export interface RetroCoverUploadResponseDTO {
+  id: string;
+  cover_url: string;
+  content_type: string;
+  size_bytes: number;
+}
+
 
 

@@ -326,4 +326,79 @@ describe('Система уведомлений сайта (обмены и но
     expect(bobAfterSeen.body.inventory_grant_notification.unread_count).toBe(0);
     expect(bobAfterSeen.body.inventory_grant_notification.message).toBe('');
   });
+
+  it('показывает одноразовое полноэкранное уведомление при открытии итогов года каждому пользователю и скрывает после просмотра', async () => {
+    const { app, adminAgent, aliceAgent, bobAgent } = await setupUsersAndShopItem();
+
+    await request(app).post('/api/v1/notifications/year-recap-reveal/seen').expect(401);
+
+    // Before reveal -> inactive for all users
+    const aliceBefore = await aliceAgent.get('/api/v1/notifications').expect(200);
+    expect(aliceBefore.body.year_recap_reveal_notification.active).toBe(false);
+    expect(aliceBefore.body.year_recap_reveal_notification.year).toBeNull();
+
+    // Create year 2026 & add one entry from Alice
+    await adminAgent.post('/api/v1/admin/year-recap/years').send({ year: 2026 }).expect(201);
+    await aliceAgent
+      .put('/api/v1/year-recap/entry')
+      .send({
+        year: 2026,
+        category: 'movie',
+        rank: 1,
+        title_name: 'Дюна: Часть вторая',
+        release_year: 2024,
+      })
+      .expect(200);
+
+    // Still closed -> inactive
+    const bobBeforeReveal = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobBeforeReveal.body.year_recap_reveal_notification.active).toBe(false);
+
+    // Admin reveals 2026 -> active for Alice and Bob with real stats
+    await adminAgent
+      .patch('/api/v1/admin/year-recap/years/2026/reveal')
+      .send({ is_revealed: true })
+      .expect(200);
+
+    const aliceRevealed = await aliceAgent.get('/api/v1/notifications').expect(200);
+    expect(aliceRevealed.body.year_recap_reveal_notification.active).toBe(true);
+    expect(aliceRevealed.body.year_recap_reveal_notification.year).toBe(2026);
+    expect(aliceRevealed.body.year_recap_reveal_notification.participants_count).toBe(1);
+    expect(aliceRevealed.body.year_recap_reveal_notification.entries_count).toBe(1);
+
+    const bobRevealed = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobRevealed.body.year_recap_reveal_notification.active).toBe(true);
+    expect(bobRevealed.body.year_recap_reveal_notification.year).toBe(2026);
+
+    // Alice dismisses / opens -> marked seen for Alice, still active for Bob
+    const aliceAfterSeen = await aliceAgent
+      .post('/api/v1/notifications/year-recap-reveal/seen')
+      .send({ year: 2026 })
+      .expect(200);
+    expect(aliceAfterSeen.body.year_recap_reveal_notification.active).toBe(false);
+
+    const aliceReload = await aliceAgent.get('/api/v1/notifications').expect(200);
+    expect(aliceReload.body.year_recap_reveal_notification.active).toBe(false);
+
+    const bobStillActive = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobStillActive.body.year_recap_reveal_notification.active).toBe(true);
+
+    // Closing hides it for Bob too
+    await adminAgent
+      .patch('/api/v1/admin/year-recap/years/2026/reveal')
+      .send({ is_revealed: false })
+      .expect(200);
+    const bobAfterHide = await bobAgent.get('/api/v1/notifications').expect(200);
+    expect(bobAfterHide.body.year_recap_reveal_notification.active).toBe(false);
+
+    // Re-opening later produces a fresh reveal token so Alice sees it once again
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await adminAgent
+      .patch('/api/v1/admin/year-recap/years/2026/reveal')
+      .send({ is_revealed: true })
+      .expect(200);
+    const aliceReopened = await aliceAgent.get('/api/v1/notifications').expect(200);
+    expect(aliceReopened.body.year_recap_reveal_notification.active).toBe(true);
+  });
 });
+

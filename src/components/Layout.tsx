@@ -15,6 +15,7 @@ import {
 } from './NewYearDecorations';
 import { AdminOnlineBadge } from './AdminOnlineBadge';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
+import { YearRecapRevealAnnouncementModal } from '../features/yearRecap/YearRecapRevealAnnouncementModal';
 import { USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
@@ -184,7 +185,12 @@ export function Layout() {
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
-    ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
+    ...(user?.role === 'admin'
+      ? [
+          { to: '/retro', label: 'Ретро', mobileLabel: 'Ретро-эмулятор' },
+          { to: '/admin', label: 'Админ' },
+        ]
+      : []),
   ];
 
   return (
@@ -444,6 +450,8 @@ export function Layout() {
           </div>
         </footer>
       )}
+
+      {user && <YearRecapRevealAnnouncementModal />}
     </div>
   );
 }

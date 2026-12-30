@@ -8,6 +8,7 @@ import {
   getStoryProgressWindow,
   getStorySlideDurationMs,
 } from '../src/features/news/newsFeedUtils';
+import { isStoryInteractiveTarget } from '../src/features/news/NewsStoriesViewer';
 
 function makeEntry(
   id: number,
@@ -243,6 +244,24 @@ describe('newsFeedUtils', () => {
     expect(getStoryProgressWindow(8, 3, 16)).toEqual({ startIndex: 0, endIndex: 8 });
     expect(getStoryProgressWindow(40, 20, 16)).toEqual({ startIndex: 12, endIndex: 28 });
     expect(getStoryProgressWindow(40, 39, 16)).toEqual({ startIndex: 24, endIndex: 40 });
+  });
+
+  it('Stories: распознаёт SVG-иконки внутри кнопок (например, лайк) как интерактивные цели, чтобы не переключать слайд назад', () => {
+    // Simulates an SVGPathElement inside the Heart icon button (which is an Element, NOT an HTMLElement)
+    const fakeSvgPathInsideLikeButton = {
+      closest: (selector: string) =>
+        selector.includes('button') || selector.includes('data-story-interactive')
+          ? ({ tagName: 'BUTTON' } as unknown as Element)
+          : null,
+    } as unknown as EventTarget;
+
+    const fakeStageImage = {
+      closest: () => null,
+    } as unknown as EventTarget;
+
+    expect(isStoryInteractiveTarget(fakeSvgPathInsideLikeButton)).toBe(true);
+    expect(isStoryInteractiveTarget(fakeStageImage)).toBe(false);
+    expect(isStoryInteractiveTarget(null)).toBe(false);
   });
 });
 

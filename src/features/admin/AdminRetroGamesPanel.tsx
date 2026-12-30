@@ -1,0 +1,696 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  Disc3,
+  ExternalLink,
+  FileArchive,
+  Gamepad2,
+  ImagePlus,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+  AlertCircle,
+} from 'lucide-react';
+import { ApiError, api } from '../../api/client';
+import { useToast } from '../../components/Layout';
+import {
+  PLATFORM_META_BY_NAME,
+  RETRO_PLATFORMS,
+  type RetroPlatform,
+} from '../retro/emulatorConfig';
+import type { RetroGameDTO, RetroPlatformDTO } from '../../types';
+
+const ACCEPT_BY_PLATFORM: Record<RetroPlatform, string> = {
+  NES: '.zip,.nes,.unf,.unif,.fds',
+  SNES: '.zip,.sfc,.smc,.fig,.swc',
+  'Sega Mega Drive': '.zip,.md,.gen,.smd,.bin,.sg',
+  'Game Boy / Color': '.zip,.gb,.gbc',
+  GBA: '.zip,.gba',
+  PS1: '.chd',
+};
+
+const FORMAT_HINT_BY_PLATFORM: Record<RetroPlatform, string> = {
+  NES: '.zip или .nes / .fds (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
+  SNES: '.zip или .sfc / .smc (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
+  'Sega Mega Drive': '.zip или .md / .gen / .bin / .smd (упакуется в .zip автоматически, до 64 МБ)',
+  'Game Boy / Color': '.zip или .gb / .gbc (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
+  GBA: '.zip или .gba (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
+  PS1: 'Строго CD-образ .chd (архивы .zip для PS1 не допускаются, до 700 МБ)',
+};
+
+export function AdminRetroGamesPanel() {
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const romInputRef = useRef<HTMLInputElement | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Add-game form state
+  const [platform, setPlatform] = useState<RetroPlatformDTO>('Sega Mega Drive');
+  const [title, setTitle] = useState('');
+  const [romPath, setRomPath] = useState('');
+  const [sizeMB, setSizeMB] = useState<number | undefined>(undefined);
+  const [autoZipped, setAutoZipped] = useState(false);
+  const [uploadedRomName, setUploadedRomName] = useState('');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [yearInput, setYearInput] = useState('');
+  const [biosPath, setBiosPath] = useState('');
+  const [description, setDescription] = useState('');
+
+  const [romUploading, setRomUploading] = useState(false);
+  const [romUploadProgress, setRomUploadProgress] = useState(0);
+  const [coverUploading, setCoverUploading] = useState(false);
+
+  // Inline edit state for admin-managed games
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editYear, setEditYear] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editBiosPath, setEditBiosPath] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const selectedMeta = PLATFORM_META_BY_NAME[platform];
+
+  const gamesQuery = useQuery({
+    queryKey: ['retro-games'],
+    queryFn: api.listRetroGames,
+  });
+
+  const adminCount = useMemo(
+    () => (gamesQuery.data ?? []).filter((g) => g.source === 'admin').length,
+    [gamesQuery.data]
+  );
+
+  const resetForm = () => {
+    setTitle('');
+    setRomPath('');
+    setSizeMB(undefined);
+    setAutoZipped(false);
+    setUploadedRomName('');
+    setCoverUrl('');
+    setYearInput('');
+    setBiosPath('');
+    setDescription('');
+    setRomUploadProgress(0);
+    if (romInputRef.current) romInputRef.current.value = '';
+    if (coverInputRef.current) coverInputRef.current.value = '';
+  };
+
+  const handlePlatformChange = (nextPlatform: RetroPlatformDTO) => {
+    setPlatform(nextPlatform);
+    // If an uploaded ROM no longer matches the new core's required extension (.zip vs .chd), clear it
+    if (romPath) {
+      const nextMeta = PLATFORM_META_BY_NAME[nextPlatform];
+      if (!romPath.toLowerCase().endsWith(nextMeta.expectedExt)) {
+        setRomPath('');
+        setSizeMB(undefined);
+        setUploadedRomName('');
+        setAutoZipped(false);
+      }
+    }
+  };
+
+  const handleRomFileSelected = async (file: File | null) => {
+    if (!file || romUploading) return;
+    setRomUploading(true);
+    setRomUploadProgress(0);
+    try {
+      const result = await api.uploadRetroRom(file, selectedMeta.core, (pct) => {
+        setRomUploadProgress(pct);
+      });
+      setRomPath(result.rom_path);
+      setSizeMB(result.size_mb);
+      setUploadedRomName(result.original_name);
+      setAutoZipped(result.auto_zipped);
+      if (!title.trim() && result.suggested_title) {
+        setTitle(result.suggested_title);
+      }
+      notify(
+        result.auto_zipped
+          ? `ROM загружен и автоматически упакован в .zip (${result.size_mb} МБ).`
+          : `ROM загружен на сервер (${result.size_mb} МБ).`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось загрузить ROM-файл.', 'error');
+    } finally {
+      setRomUploading(false);
+      if (romInputRef.current) romInputRef.current.value = '';
+    }
+  };
+
+  const handleCoverFileSelected = async (file: File | null) => {
+    if (!file || coverUploading) return;
+    setCoverUploading(true);
+    try {
+      const result = await api.uploadRetroCover(file);
+      setCoverUrl(result.cover_url);
+      notify('Обложка загружена и оптимизирована.', 'success');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось загрузить обложку.', 'error');
+    } finally {
+      setCoverUploading(false);
+      if (coverInputRef.current) coverInputRef.current.value = '';
+    }
+  };
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const trimmedYear = yearInput.trim();
+      const parsedYear = trimmedYear ? Number(trimmedYear) : undefined;
+      return api.createRetroGame({
+        title: title.trim(),
+        platform,
+        core: selectedMeta.core,
+        romPath: romPath.trim(),
+        cover: coverUrl.trim() || undefined,
+        biosPath: platform === 'PS1' && biosPath.trim() ? biosPath.trim() : undefined,
+        sizeMB,
+        year: parsedYear,
+        description: description.trim() || undefined,
+      });
+    },
+    onSuccess: (created) => {
+      notify(`Игра «${created.title}» добавлена в каталог эмулятора.`, 'success');
+      resetForm();
+      void queryClient.invalidateQueries({ queryKey: ['retro-games'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось добавить игру в каталог.', 'error');
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: (gameId: string) => {
+      const trimmedYear = editYear.trim();
+      return api.updateRetroGame(gameId, {
+        title: editTitle.trim(),
+        year: trimmedYear ? Number(trimmedYear) : null,
+        description: editDescription.trim() || null,
+        biosPath: editBiosPath.trim() || null,
+      });
+    },
+    onSuccess: (updated) => {
+      notify(`Карточка «${updated.title}» обновлена.`, 'success');
+      setEditingId(null);
+      void queryClient.invalidateQueries({ queryKey: ['retro-games'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось обновить карточку.', 'error');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (gameId: string) => api.deleteRetroGame(gameId),
+    onSuccess: (res) => {
+      notify(
+        res.deleted_file
+          ? 'Игра и её ROM-файл удалены с сервера.'
+          : 'Игра удалена из каталога.',
+        'success'
+      );
+      setConfirmDeleteId(null);
+      if (editingId === res.deleted_id) setEditingId(null);
+      void queryClient.invalidateQueries({ queryKey: ['retro-games'] });
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.detail : 'Не удалось удалить игру.', 'error');
+    },
+  });
+
+  const startEdit = (game: RetroGameDTO) => {
+    setEditingId(game.id);
+    setEditTitle(game.title);
+    setEditYear(typeof game.year === 'number' ? String(game.year) : '');
+    setEditDescription(game.description ?? '');
+    setEditBiosPath(game.biosPath ?? '');
+  };
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !romPath.trim() || createMutation.isPending) return;
+    createMutation.mutate();
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Top Info Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl border border-white/[0.08] bg-[#141419]">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Gamepad2 className="w-5 h-5 text-[#D4A853]" />
+            <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+              Ретро-эмулятор — управление ROM
+            </h2>
+          </div>
+          <p className="text-xs sm:text-sm text-[#9A968E] leading-relaxed">
+            Страница <span className="font-mono text-[#D4D0C8]">/retro</span> и загрузка ROM
+            скрыты от всех участников и доступны только администратору. Загруженные сырые картриджные
+            ROM автоматически упаковываются в <span className="font-mono text-[#D4D0C8]">.zip</span>.
+          </p>
+        </div>
+
+        <Link
+          to="/retro"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>Открыть витрину эмулятора</span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+        </Link>
+      </div>
+
+      {/* Add New ROM Form */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 space-y-5">
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
+          <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
+            Добавить игру в каталог
+          </h3>
+          <span className="text-xs font-mono text-[#9A968E]">
+            Ядро: <span className="text-[#D4A853]">{selectedMeta.core}</span>
+          </span>
+        </div>
+
+        <form onSubmit={handleCreateSubmit} className="space-y-5">
+          {/* Platform Picker */}
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-[#D4D0C8]">
+              1. Выберите консоль
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {RETRO_PLATFORMS.map((meta) => {
+                const active = platform === meta.platform;
+                return (
+                  <button
+                    key={meta.platform}
+                    type="button"
+                    onClick={() => handlePlatformChange(meta.platform)}
+                    className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#D4A853] bg-[#D4A853]/12 text-[#F5F3EE]'
+                        : 'border-white/[0.08] bg-[#0B0B0E] text-[#9A968E] hover:border-white/20 hover:text-[#F5F3EE]'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold truncate">{meta.shortLabel}</div>
+                    <div className="mt-0.5 text-[10px] font-mono opacity-80">
+                      {meta.core} · {meta.expectedExt}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#9A968E]">{FORMAT_HINT_BY_PLATFORM[platform]}</p>
+          </div>
+
+          {/* Step 2: Upload ROM or enter server path */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                2. Загрузите файл ROM на сервер
+              </label>
+              <input
+                ref={romInputRef}
+                type="file"
+                accept={ACCEPT_BY_PLATFORM[platform]}
+                onChange={(e) => void handleRomFileSelected(e.target.files?.[0] ?? null)}
+                className="hidden"
+              />
+              <div className="rounded-xl border border-dashed border-white/15 bg-[#0B0B0E] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg border border-white/10 bg-[#141419] flex items-center justify-center text-[#D4A853] shrink-0">
+                      {platform === 'PS1' ? (
+                        <Disc3 className="w-4 h-4" />
+                      ) : (
+                        <FileArchive className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#F5F3EE] truncate">
+                        {uploadedRomName || 'Файл ещё не выбран'}
+                      </p>
+                      <p className="text-[11px] text-[#9A968E]">
+                        {romPath
+                          ? `${sizeMB ?? '?'} МБ${autoZipped ? ' · упакован в .zip' : ''}`
+                          : `Формат: ${selectedMeta.expectedExt}`}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={romUploading}
+                    onClick={() => romInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D4A853]/50 bg-[#D4A853]/12 text-xs font-medium text-[#F5F3EE] hover:bg-[#D4A853]/20 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{romUploading ? `Загрузка ${romUploadProgress}%` : 'Выбрать файл'}</span>
+                  </button>
+                </div>
+
+                {romUploading && (
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-[#D4A853] transition-all duration-150"
+                      style={{ width: `${Math.max(5, romUploadProgress)}%` }}
+                    />
+                  </div>
+                )}
+
+                <div className="pt-1 border-t border-white/[0.06]">
+                  <label className="block text-[11px] text-[#9A968E] mb-1">
+                    Путь на сервере (заполняется автоматически после загрузки или можно указать вручную)
+                  </label>
+                  <input
+                    type="text"
+                    value={romPath}
+                    onChange={(e) => setRomPath(e.target.value)}
+                    placeholder={`/roms/uploads/${selectedMeta.core === 'segaMD' ? 'sega-md' : selectedMeta.core}/game${selectedMeta.expectedExt}`}
+                    required
+                    className="w-full px-3 py-2 rounded-lg border border-white/10 bg-[#141419] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Cover Upload */}
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                Обложка игры (необязательно)
+              </label>
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                onChange={(e) => void handleCoverFileSelected(e.target.files?.[0] ?? null)}
+                className="hidden"
+              />
+              <div className="rounded-xl border border-white/10 bg-[#0B0B0E] p-4 flex items-center gap-4 h-[calc(100%-24px)]">
+                <div className="w-24 aspect-[16/10] rounded-lg border border-white/10 bg-[#141419] overflow-hidden flex items-center justify-center shrink-0">
+                  {coverUrl ? (
+                    <img
+                      src={coverUrl}
+                      alt="Предпросмотр обложки"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImagePlus className="w-5 h-5 text-[#68655F]" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={coverUploading}
+                      onClick={() => coverInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>{coverUploading ? 'Загрузка…' : 'Загрузить обложку'}</span>
+                    </button>
+                    {coverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCoverUrl('')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#FCA5A5] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Убрать</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#9A968E] leading-snug">
+                    PNG, JPEG, WebP или GIF до 5 МБ. Если не загружать — на карточке отобразится
+                    стилизованный картридж/диск.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3: Metadata */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div className="sm:col-span-3 space-y-1.5">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                3. Название игры
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Например: Contra: Hard Corps"
+                maxLength={140}
+                required
+                className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                Год релиза
+              </label>
+              <input
+                type="number"
+                min={1970}
+                max={2100}
+                value={yearInput}
+                onChange={(e) => setYearInput(e.target.value)}
+                placeholder="1994"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+              />
+            </div>
+          </div>
+
+          {platform === 'PS1' && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                Путь к BIOS на сервере (необязательно)
+              </label>
+              <input
+                type="text"
+                value={biosPath}
+                onChange={(e) => setBiosPath(e.target.value)}
+                placeholder="/roms/bios/scph5501.bin"
+                className="w-full px-3.5 py-2 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#D4D0C8]">
+              Краткое описание (необязательно)
+            </label>
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={2}
+              maxLength={600}
+              placeholder="Пара слов об игре для карточки на витрине…"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60 resize-y"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/[0.07]">
+            <button
+              type="button"
+              onClick={resetForm}
+              className="px-4 py-2 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-medium text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+            >
+              Очистить
+            </button>
+            <button
+              type="submit"
+              disabled={!title.trim() || !romPath.trim() || romUploading || createMutation.isPending}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-45 transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{createMutation.isPending ? 'Сохраняем…' : 'Добавить в каталог'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Catalog List */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
+            Каталог игр ({gamesQuery.data?.length ?? 0})
+          </h3>
+          <span className="text-xs text-[#9A968E]">
+            Через админку: <span className="font-mono text-[#F5F3EE]">{adminCount}</span>
+          </span>
+        </div>
+
+        {gamesQuery.isLoading ? (
+          <div className="p-8 rounded-xl border border-white/[0.08] bg-[#141419] text-center text-sm text-[#9A968E]">
+            Загрузка каталога ретро-игр…
+          </div>
+        ) : gamesQuery.isError ? (
+          <div className="p-6 rounded-xl border border-[#EF4444]/30 bg-[#1D1214] text-sm text-[#FCA5A5]">
+            Не удалось загрузить список игр:{' '}
+            {gamesQuery.error instanceof ApiError ? gamesQuery.error.detail : 'ошибка сервера.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#141419] overflow-hidden">
+            {(gamesQuery.data ?? []).map((game) => {
+              const isEditing = editingId === game.id;
+              const isConfirmDelete = confirmDeleteId === game.id;
+              const meta = PLATFORM_META_BY_NAME[game.platform];
+
+              return (
+                <div key={game.id} className="p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="w-16 aspect-[16/10] rounded-lg border border-white/10 bg-[#0B0B0E] overflow-hidden flex items-center justify-center shrink-0">
+                        {game.cover ? (
+                          <img
+                            src={game.cover}
+                            alt={game.title}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Gamepad2 className="w-5 h-5" style={{ color: meta.accentHex }} />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-[#F5F3EE] truncate">
+                            {game.title}
+                          </span>
+                          <span
+                            className="text-[11px] font-medium"
+                            style={{ color: meta.accentHex }}
+                          >
+                            {meta.shortLabel}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#9A968E]">
+                            {game.core}
+                          </span>
+                          {typeof game.year === 'number' && (
+                            <span className="text-[11px] font-mono text-[#9A968E]">
+                              {game.year}
+                            </span>
+                          )}
+                          {typeof game.sizeMB === 'number' && (
+                            <span className="text-[11px] font-mono text-[#9A968E]">
+                              {game.sizeMB} МБ
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                          <span className="font-mono text-[#9A968E] break-all">{game.romPath}</span>
+                          <span
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              game.file_exists ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
+                            }`}
+                          >
+                            {game.file_exists ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Файл готов
+                              </>
+                            ) : (
+                              <>
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                Файл не загружен
+                              </>
+                            )}
+                          </span>
+                          <span className="text-[#68655F]">
+                            {game.source === 'admin' ? 'Загружен в админке' : 'Встроен в games.ts'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {game.source === 'admin' && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => (isEditing ? setEditingId(null) : startEdit(game))}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-medium text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{isEditing ? 'Отмена' : 'Изменить'}</span>
+                        </button>
+
+                        {isConfirmDelete ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deleteMutation.isPending}
+                              onClick={() => deleteMutation.mutate(game.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold hover:bg-[#DC2626] disabled:opacity-50 cursor-pointer"
+                            >
+                              Удалить
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                            >
+                              Нет
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(game.id)}
+                            aria-label={`Удалить ${game.title}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-medium text-[#FCA5A5] hover:border-[#EF4444]/50 hover:bg-[#EF4444]/10 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Удалить</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {isEditing && (
+                    <div className="pt-3 mt-2 border-t border-white/[0.07] grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <input
+                        type="text"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        placeholder="Название игры"
+                        className="sm:col-span-3 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                      />
+                      <input
+                        type="number"
+                        min={1970}
+                        max={2100}
+                        value={editYear}
+                        onChange={(e) => setEditYear(e.target.value)}
+                        placeholder="Год"
+                        className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                      />
+                      <input
+                        type="text"
+                        value={editDescription}
+                        onChange={(e) => setEditDescription(e.target.value)}
+                        placeholder="Описание (необязательно)"
+                        className="sm:col-span-3 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                      />
+                      <button
+                        type="button"
+                        disabled={!editTitle.trim() || updateMutation.isPending}
+                        onClick={() => updateMutation.mutate(game.id)}
+                        className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
+                      >
+                        {updateMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
