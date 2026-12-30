@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Award, Coins, LogOut, Menu, Snowflake, Sparkles, X } from 'lucide-react';
+import { Coins, LogOut, Menu, Snowflake, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useSiteTheme } from '../hooks/useSiteTheme';
@@ -15,7 +15,7 @@ import {
 } from './NewYearDecorations';
 import { AdminOnlineBadge } from './AdminOnlineBadge';
 import { NotificationMarqueeBar } from './NotificationMarqueeBar';
-import { NY_QUEST_BADGE_META, USER_ROLE_LABELS } from '../types';
+import { USER_ROLE_LABELS } from '../types';
 
 interface ToastMessage {
   id: number;
@@ -91,7 +91,7 @@ export function useToast(): ToastContextValue {
 export function Layout() {
   const { user, logout } = useAuth();
   const { newYearThemeEnabled } = useSiteTheme();
-  const { canAccessRescuePage, completed: nyQuestCompleted, hasBadge: hasNyQuestBadge } = useNyQuest();
+  const { canAccessRescuePage, completed: nyQuestCompleted } = useNyQuest();
   const navigate = useNavigate();
   const location = useLocation();
   const isEldoriaRoute = location.pathname === '/rpg' || location.pathname.startsWith('/rpg/');
@@ -171,12 +171,12 @@ export function Layout() {
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
     { to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true },
-    ...(canAccessRescuePage
+    ...(canAccessRescuePage && !nyQuestCompleted
       ? [
           {
             to: '/quest/snezhok',
-            label: nyQuestCompleted ? 'Дело Снежка' : 'Спасти Снежка',
-            mobileLabel: nyQuestCompleted ? 'Дело Снежка' : 'Спасти Снежка',
+            label: 'Спасти Снежка',
+            mobileLabel: 'Спасти Снежка',
             isQuestRescue: true,
           },
         ]
@@ -280,15 +280,6 @@ export function Layout() {
             {user ? (
               <>
                 <AdminOnlineBadge isAdmin={user.role === 'admin'} />
-                {hasNyQuestBadge && (
-                  <Link
-                    to="/quest/snezhok"
-                    title={`Новогодний значок: ${NY_QUEST_BADGE_META.title}`}
-                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[#D4A853]/55 bg-[#D4A853]/12 text-[#D4A853] hover:bg-[#D4A853]/22 transition-colors shrink-0"
-                  >
-                    <Award className="w-4 h-4" />
-                  </Link>
-                )}
                 <Link
                   to="/den#profile"
                   className="flex items-center gap-2 text-sm text-[#D4A853] hover:text-[#E5BC6B] transition-colors whitespace-nowrap shrink-0"

@@ -375,7 +375,7 @@ export const YearRecapSnezhokStage: React.FC<YearRecapSnezhokStageProps> = ({
   titleSelectEvent = null,
   noteTypeEvent = null,
 }) => {
-  const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
+  const { snezhokEnabled: enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
   const sizePx = isDesktop ? 90 : 72;
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);

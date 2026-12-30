@@ -49,6 +49,11 @@ import {
   DenFireplaceWallBackdrop,
   getDenTotalHeightPx,
 } from './DenRoomScene';
+import { DenMascotOverlay } from './DenMascotOverlay';
+import type {
+  DenMascotReactionEvent,
+  DenMascotReactionPayload,
+} from './denMascotLogic';
 
 const MIN_X_PERCENT = 2;
 const MAX_X_PERCENT = 98;
@@ -224,6 +229,16 @@ export function DenPage() {
   const [isUploadingModalImage, setIsUploadingModalImage] = useState(false);
   const [isDraggingModalImage, setIsDraggingModalImage] = useState(false);
   const modalImageInputRef = useRef<HTMLInputElement | null>(null);
+  const mascotEventSeqRef = useRef(0);
+  const [mascotReactionEvent, setMascotReactionEvent] = useState<DenMascotReactionEvent | null>(
+    null
+  );
+  const emitMascotReaction = useCallback((payload: DenMascotReactionPayload) => {
+    setMascotReactionEvent({
+      ...payload,
+      seq: ++mascotEventSeqRef.current,
+    });
+  }, []);
 
   useEffect(() => {
     const el = wallRef.current;
@@ -286,7 +301,7 @@ export function DenPage() {
   const ownDenQuery = useQuery({
     queryKey: ['den-state'],
     queryFn: api.getDenState,
-    enabled: isViewingOwnDen,
+    enabled: Boolean(user),
   });
 
   const visitedDenQuery = useQuery({
@@ -427,6 +442,12 @@ export function DenPage() {
       }
       setHangCustomModalItem(null);
       setHangCustomImageUrl(null);
+      emitMascotReaction({
+        type: 'painting_added',
+        placementId: newest?.id ?? null,
+        itemName: newest?.item_name,
+        hasCustomImage: Boolean(variables.custom_image_url),
+      });
       notify(
         variables.custom_image_url
           ? 'Картина «Перевёртыш» с вашей картинкой повешена над камином.'
@@ -467,7 +488,20 @@ export function DenPage() {
           return nextState.placements.find((p) => p.id === variables.placementId) ?? prev;
         });
       }
+      if (variables.updates.frame_style) {
+        emitMascotReaction({
+          type: 'frame_change',
+          placementId: variables.placementId,
+          frameStyle: variables.updates.frame_style,
+        });
+      }
       if (variables.updates.custom_image_url !== undefined) {
+        if (variables.updates.custom_image_url) {
+          emitMascotReaction({
+            type: 'custom_image_uploaded',
+            placementId: variables.placementId,
+          });
+        }
         notify(
           variables.updates.custom_image_url
             ? 'Картинка на «Перевёртыше» обновлена.'
@@ -548,6 +582,10 @@ export function DenPage() {
       if (previewPlacement?.id === placementId) {
         setPreviewPlacement(null);
       }
+      emitMascotReaction({
+        type: 'painting_removed',
+        placementId,
+      });
       notify('Картина снята со стены.', 'success');
     },
     onError: (err) => {
@@ -565,6 +603,10 @@ export function DenPage() {
         queryClient.setQueryData(['den-state'], nextState);
       }
       queryClient.invalidateQueries({ queryKey: ['den-players'] });
+      emitMascotReaction({
+        type: 'wall_expanded',
+        wallSegments: nextState.wall_segments,
+      });
       notify(
         `Стена надстроена вверх! Сегментов: ${nextState.wall_segments} из ${nextState.max_wall_segments}.`,
         'success'
@@ -1216,6 +1258,7 @@ export function DenPage() {
               return (
                 <div
                   key={placement.id}
+                  data-den-placement-id={placement.id}
                   role="button"
                   tabIndex={0}
                   aria-label={`${placement.item_name}${isEditingWall ? ' — перетащите для перемещения' : ' — открыть просмотр'}`}
@@ -1384,6 +1427,21 @@ export function DenPage() {
                 </div>
               )}
             </div>
+
+            {/* Living Den mascots: Ugolyok warming by the fireplace & Snezhok exploring paintings */}
+            <DenMascotOverlay
+              stageRef={stageRef}
+              placements={placements}
+              ownPlacementsCount={ownDenQuery.data ? ownDenQuery.data.placements.length : null}
+              baseRoomHeightPct={baseRoomHeightPct}
+              wallSegments={wallSegments}
+              isViewingOwnDen={isViewingOwnDen}
+              viewedOwnerUsername={viewedOwnerUsername}
+              isEditingWall={isEditingWall}
+              isPortalCameraActive={isPortalCameraActive}
+              activeDraggingPlacementId={dragState?.hasMoved ? dragState.placementId : null}
+              reactionEvent={mascotReactionEvent}
+            />
           </div>
         </div>
 

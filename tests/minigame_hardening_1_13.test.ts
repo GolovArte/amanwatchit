@@ -4,6 +4,12 @@ import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
 import { hashPassword } from '../server/core/security.ts';
 import { resetMiniGameRateLimitsForDb } from '../server/services/minigameService.ts';
+import {
+  MINIGAME_RATE_LIMITS,
+  getMiniGameAntiCheatRule,
+  validateDurationAndCaps,
+  validateStackTelemetry,
+} from '../server/services/minigameAntiCheat.ts';
 import { GEM_COLORS, type GemColorId } from '../src/features/minigames/games/sector13/sector13Data.ts';
 import {
   BOARD_SIZE,
@@ -457,6 +463,271 @@ describe('Mini-game anti-cheat hardening & bug fixes (items 1-13)', () => {
     expect(dinoItem!.leaderboard).toHaveLength(1);
     expect(dinoItem!.leaderboard[0].best_score).toBe(400);
     expect(dinoItem!.leaderboard[0].achieved_at).toBe(bestRunRow.created_at);
+
+    db.close();
+  });
+
+  it('accepts legitimate sector13_match3 Endless Rift runs above 1_000_000 and rejects scores above rule.max_score_cap (20_000_001)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-07-06T12:00:00Z'));
+
+    const { db, createUser, loginAs } = setupTestServer();
+    createUser('rift_champion', 'user');
+    const agent = await loginAs('rift_champion');
+
+    // 1. Legitimate 12-wave Endless Rift run scoring 1_267_475 over 6 minutes with real checkpoints
+    const sessRes = await agent.post('/api/v1/minigames/sector13_match3/sessions').expect(201);
+    const token = sessRes.body.session_token as string;
+
+    // Opening checkpoint within first 5s
+    vi.advanceTimersByTime(5_000);
+    await agent
+      .post(`/api/v1/minigames/sector13_match3/sessions/${token}/checkpoint`)
+      .send({ score: 4_000, events_count: 8 })
+      .expect(200);
+
+    // 23 more checkpoints every 15s (total 350s elapsed), climbing smoothly above 1_000_000
+    let lastScore = 4_000;
+    for (let i = 1; i <= 23; i += 1) {
+      vi.advanceTimersByTime(15_000);
+      lastScore = Math.min(1_240_000, 4_000 + i * 54_000);
+      const cpRes = await agent
+        .post(`/api/v1/minigames/sector13_match3/sessions/${token}/checkpoint`)
+        .send({ score: lastScore, events_count: 8 + i * 12 });
+      expect(cpRes.status).toBe(200);
+      expect(cpRes.body.accepted).toBe(true);
+    }
+    expect(lastScore).toBeGreaterThan(1_000_000);
+
+    // Final 10s -> total 360s, final score 1_267_475
+    vi.advanceTimersByTime(10_000);
+    const runRes = await agent.post('/api/v1/minigames/sector13_match3/runs').send({
+      session_token: token,
+      score: 1_267_475,
+      duration_ms: 360_000,
+    });
+    expect(runRes.status).toBe(201);
+    expect(runRes.body.best_score).toBe(1_267_475);
+
+    const endlessRes = await agent.post('/api/v1/minigames/sector13/endless-result').send({
+      session_token: token,
+      wave: 12,
+      score: 1_267_475,
+    });
+    expect(endlessRes.status).toBe(200);
+    expect(endlessRes.body.endless_best_wave).toBe(12);
+    expect(endlessRes.body.endless_best_score).toBe(1_267_475);
+
+    // 2. Scores above rule.max_score_cap (20_000_001) are still rejected with HTTP 400 everywhere
+    resetMiniGameRateLimitsForDb(db);
+    vi.advanceTimersByTime(3_000);
+    const overCapSess = await agent.post('/api/v1/minigames/sector13_match3/sessions').expect(201);
+    const overCapToken = overCapSess.body.session_token as string;
+    vi.advanceTimersByTime(10_000);
+
+    const overCapCp = await agent
+      .post(`/api/v1/minigames/sector13_match3/sessions/${overCapToken}/checkpoint`)
+      .send({ score: 20_000_001, events_count: 50 });
+    expect(overCapCp.status).toBe(400);
+
+    const overCapRun = await agent.post('/api/v1/minigames/sector13_match3/runs').send({
+      session_token: overCapToken,
+      score: 20_000_001,
+      duration_ms: 10_000,
+    });
+    expect(overCapRun.status).toBe(400);
+
+    const overCapEndless = await agent.post('/api/v1/minigames/sector13/endless-result').send({
+      session_token: overCapToken,
+      wave: 12,
+      score: 20_000_001,
+    });
+    expect(overCapEndless.status).toBe(400);
+
+    db.close();
+  });
+
+  it('accepts fast legitimate Minesweeper & Dino Memory wins, >450 checkpoint long sessions, high Tetris/Dino scores, and rejects over-cap scores', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-07-07T12:00:00Z'));
+
+    // 1. validateDurationAndCaps: fast legitimate wins pass, instant 15-coin farms without checkpoints fail
+    const mineRule = getMiniGameAntiCheatRule('minesweeper');
+    const memRule = getMiniGameAntiCheatRule('dino_memory');
+
+    expect(
+      validateDurationAndCaps({
+        gameId: 'minesweeper',
+        rule: mineRule,
+        score: 850,
+        serverElapsedMs: 2_500,
+        clientDurationMs: 2_500,
+        hasCheckpoints: false,
+      }).ok
+    ).toBe(true);
+    expect(
+      validateDurationAndCaps({
+        gameId: 'minesweeper',
+        rule: mineRule,
+        score: 1_800,
+        serverElapsedMs: 4_500,
+        clientDurationMs: 4_500,
+        hasCheckpoints: false,
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateDurationAndCaps({
+        gameId: 'dino_memory',
+        rule: memRule,
+        score: 1_505,
+        serverElapsedMs: 4_000,
+        clientDurationMs: 4_000,
+        hasCheckpoints: false,
+      }).ok
+    ).toBe(true);
+    expect(
+      validateDurationAndCaps({
+        gameId: 'dino_memory',
+        rule: memRule,
+        score: 3_750,
+        serverElapsedMs: 4_500,
+        clientDurationMs: 4_500,
+        hasCheckpoints: false,
+      }).ok
+    ).toBe(false);
+
+    // Also verify Stack telemetry accepts >300 drops up to new cap (500/600)
+    const stackDrops = Array.from({ length: 320 }, (_, i) => 1000 + i * 620 + ((i * 37) % 80));
+    expect(
+      validateStackTelemetry({
+        score: 320,
+        serverElapsedMs: stackDrops[stackDrops.length - 1] + 500,
+        telemetry: {
+          kind: 'stack',
+          floors_built: 320,
+          perfect_drops: 50,
+          max_combo: 5,
+          drop_timestamps_ms: stackDrops,
+        },
+      }).ok
+    ).toBe(true);
+    expect(MINIGAME_RATE_LIMITS.max_checkpoints_per_session).toBe(1_600);
+
+    const { db, createUser, loginAs } = setupTestServer();
+    const userId = createUser('marathon_player', 'user');
+    const agent = await loginAs('marathon_player');
+
+    // 2. Long session (> 450 checkpoints, ~41.5 minutes) does not drop checkpoints or fail final_checkpoint_gap_too_large
+    const longSess = await agent.post('/api/v1/minigames/minesweeper/sessions').expect(201);
+    const longToken = longSess.body.session_token as string;
+    const longStart = Date.now();
+    const insertCp = db.prepare(
+      `INSERT INTO minigame_session_checkpoints (session_token, user_id, game_id, score, events_count, received_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+
+    // Seed 540 checkpoints spaced 4.5s apart (40.5 min elapsed)
+    const seedLongCps = db.transaction(() => {
+      for (let i = 1; i <= 540; i += 1) {
+        insertCp.run(longToken, userId, 'minesweeper', i * 10, i, longStart + i * 4_500);
+      }
+    });
+    seedLongCps();
+
+    vi.advanceTimersByTime(540 * 4_500 + 5_000);
+    const cp541 = await agent
+      .post(`/api/v1/minigames/minesweeper/sessions/${longToken}/checkpoint`)
+      .send({ score: 5_420, events_count: 541 })
+      .expect(200);
+    expect(cp541.body.checkpoint_count).toBe(541);
+
+    vi.advanceTimersByTime(5_000);
+    const longRun = await agent
+      .post('/api/v1/minigames/minesweeper/runs')
+      .send({
+        session_token: longToken,
+        score: 5_450,
+        duration_ms: 540 * 4_500 + 10_000,
+      })
+      .expect(201);
+    expect(longRun.body.score).toBe(5_450);
+
+    // 3. Tetris > 1_000_000 (1_250_000) succeeds with valid duration & checkpoints; 2_000_001 is rejected with 400
+    resetMiniGameRateLimitsForDb(db);
+    vi.advanceTimersByTime(3_000);
+    const tetSess = await agent.post('/api/v1/minigames/tetris/sessions').expect(201);
+    const tetToken = tetSess.body.session_token as string;
+    const tetStart = Date.now();
+    const tetDuration = 1_000 * 1_000; // 1000s (~16.7 min), avg 1250 pts/s < 1600
+    const tetSteps = 100;
+    const seedTetCps = db.transaction(() => {
+      for (let i = 1; i <= tetSteps; i += 1) {
+        const t = Math.floor((i * tetDuration) / (tetSteps + 1));
+        const sc = Math.floor((i * 1_240_000) / tetSteps);
+        insertCp.run(tetToken, userId, 'tetris', sc, i * 5, tetStart + t);
+      }
+    });
+    seedTetCps();
+    vi.advanceTimersByTime(tetDuration);
+    const tetOk = await agent
+      .post('/api/v1/minigames/tetris/runs')
+      .send({
+        session_token: tetToken,
+        score: 1_250_000,
+        duration_ms: tetDuration,
+      })
+      .expect(201);
+    expect(tetOk.body.score).toBe(1_250_000);
+
+    resetMiniGameRateLimitsForDb(db);
+    vi.advanceTimersByTime(3_000);
+    const tetOverSess = await agent.post('/api/v1/minigames/tetris/sessions').expect(201);
+    vi.advanceTimersByTime(10_000);
+    const tetOver = await agent.post('/api/v1/minigames/tetris/runs').send({
+      session_token: tetOverSess.body.session_token,
+      score: 2_000_001,
+      duration_ms: 10_000,
+    });
+    expect(tetOver.status).toBe(400);
+
+    // 4. Dino > 30_000 (45_000) succeeds with valid duration & checkpoints; 150_001 is rejected with 400
+    resetMiniGameRateLimitsForDb(db);
+    vi.advanceTimersByTime(3_000);
+    const dinoSess = await agent.post('/api/v1/minigames/dino/sessions').expect(201);
+    const dinoToken = dinoSess.body.session_token as string;
+    const dinoStart = Date.now();
+    const dinoDuration = 1_000 * 1_000; // 1000s (~16.7 min), avg 45 pts/s < 75
+    const dinoSteps = 80;
+    const seedDinoCps = db.transaction(() => {
+      for (let i = 1; i <= dinoSteps; i += 1) {
+        const t = Math.floor((i * dinoDuration) / (dinoSteps + 1));
+        const sc = Math.floor((i * 44_800) / dinoSteps);
+        insertCp.run(dinoToken, userId, 'dino', sc, i, dinoStart + t);
+      }
+    });
+    seedDinoCps();
+    vi.advanceTimersByTime(dinoDuration);
+    const dinoOk = await agent
+      .post('/api/v1/minigames/dino/runs')
+      .send({
+        session_token: dinoToken,
+        score: 45_000,
+        duration_ms: dinoDuration,
+      })
+      .expect(201);
+    expect(dinoOk.body.score).toBe(45_000);
+
+    resetMiniGameRateLimitsForDb(db);
+    vi.advanceTimersByTime(3_000);
+    const dinoOverSess = await agent.post('/api/v1/minigames/dino/sessions').expect(201);
+    vi.advanceTimersByTime(10_000);
+    const dinoOver = await agent.post('/api/v1/minigames/dino/runs').send({
+      session_token: dinoOverSess.body.session_token,
+      score: 150_001,
+      duration_ms: 10_000,
+    });
+    expect(dinoOver.status).toBe(400);
 
     db.close();
   });

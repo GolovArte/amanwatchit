@@ -461,7 +461,7 @@ export const SnezhokMascotStage: React.FC<SnezhokMascotStageProps> = ({
   rouletteSpeedRef,
   layoutVersion,
 }) => {
-  const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
+  const { snezhokEnabled: enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
 
   const [facingLeft, setFacingLeft] = useState<boolean>(false);
   const [phase, setPhase] = useState<MascotPhase>('perched_card');

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
@@ -46,6 +46,13 @@ import { CreateTradeModal, SellItemModal, ShopItemThumb } from './ShopActionModa
 import { ShopCraftPanel } from './ShopCraftPanel';
 import { ShopTradesPanel } from './ShopTradesPanel';
 import { resolveShopItemIconUrl } from './shopItemIcons';
+import { ShopBalanceUgolyokPerch } from './ShopHeaderMascots';
+import { ShopCatalogSnezhokOverlay } from './ShopCatalogSnezhokOverlay';
+import {
+  ShopInventoryInspectorSnezhok,
+  ShopModalMascotPerch,
+} from './ShopModalMascotPerch';
+import type { ShopMascotEvent, ShopMascotPayload } from './shopMascotLogic';
 
 type ShopTab = 'shop' | 'inventory' | 'crafts' | 'trades' | 'admin';
 
@@ -58,11 +65,13 @@ function ShopCatalogCard({
   userBalance,
   isPurchasing,
   onRequestPurchase,
+  onHoverItem,
 }: {
   item: ShopItemDTO;
   userBalance: number;
   isPurchasing: boolean;
   onRequestPurchase: (item: ShopItemDTO) => void;
+  onHoverItem?: (item: ShopItemDTO) => void;
 }) {
   const hasDescription = item.description.trim().length > 0;
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
@@ -111,6 +120,8 @@ function ShopCatalogCard({
 
   return (
     <article
+      data-shop-card-id={item.id}
+      onMouseEnter={() => onHoverItem?.(item)}
       className={`group flex flex-col rounded-lg border bg-[#141419]/35 backdrop-blur-md overflow-hidden transition-all duration-200 ${
         isSoldOut
           ? 'border-white/10'
@@ -328,7 +339,14 @@ function PurchaseConfirmModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
       {...backdropClose}
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141419]/80 backdrop-blur-xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md">
+        <ShopModalMascotPerch
+          mode="purchase"
+          itemName={item.name}
+          coinsAmount={item.price}
+          canAfford={balanceAfter >= 0}
+        />
+        <div className="w-full rounded-2xl border border-white/15 bg-[#141419]/80 backdrop-blur-xl shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <h2
             id="shop-confirm-title"
@@ -443,6 +461,7 @@ function PurchaseConfirmModal({
           >
             {isPending ? 'Покупка...' : `Купить за ${item.price.toLocaleString('ru-RU')} Е`}
           </button>
+        </div>
         </div>
       </div>
     </div>
@@ -1045,8 +1064,18 @@ function InventorySlotGrid({
         </div>
       </div>
 
-      {/* Selected Item Inspector */}
-      <aside className="lg:col-span-4 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
+      {/* Selected Item Inspector with Snezhok perched on top */}
+      <div className="lg:col-span-4 relative pt-9 lg:pt-0">
+        <ShopInventoryInspectorSnezhok
+          selectedItemId={selectedEntry?.item_id ?? null}
+          selectedItemName={selectedEntry?.item.name ?? null}
+          selectedItemCategory={selectedEntry?.item.category ?? null}
+          selectedDailyPassive={selectedEntry?.item.daily_passive_bonus ?? 0}
+          isOtherUser={readOnly}
+          ownerUsername={ownerUsername}
+          isEmptyInventory={items.length === 0}
+        />
+        <aside className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md overflow-hidden">
         {selectedEntry ? (
           <>
             <div
@@ -1347,7 +1376,8 @@ function InventorySlotGrid({
             )}
           </div>
         )}
-      </aside>
+        </aside>
+      </div>
 
       {fullscreenPreview &&
         createPortal(
@@ -1405,6 +1435,51 @@ export function ShopPage() {
   const [purchasingItemId, setPurchasingItemId] = useState<string | null>(null);
   const [usingItemId, setUsingItemId] = useState<string | null>(null);
   const [busyTradeId, setBusyTradeId] = useState<number | null>(null);
+
+  const catalogSectionRef = useRef<HTMLElement | null>(null);
+  const mascotEventSeqRef = useRef(0);
+  const hoverTimerRef = useRef<number | null>(null);
+  const lastHoveredIdRef = useRef<string | null>(null);
+  const [mascotEvent, setMascotEvent] = useState<ShopMascotEvent | null>(null);
+
+  const emitMascotEvent = useCallback((payload: ShopMascotPayload) => {
+    setMascotEvent({ ...payload, seq: ++mascotEventSeqRef.current });
+  }, []);
+
+  const handleHoverShopItem = useCallback(
+    (item: ShopItemDTO) => {
+      if (lastHoveredIdRef.current === item.id) return;
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        lastHoveredIdRef.current = item.id;
+        emitMascotEvent({
+          type: 'hover_item',
+          item: {
+            id: item.id,
+            name: item.name,
+            price: item.price,
+            category: item.category,
+            daily_passive_bonus: item.daily_passive_bonus,
+            wall_mountable: item.wall_mountable,
+            max_per_user: item.max_per_user,
+            stock_remaining: item.stock_remaining,
+            stackable: item.stackable,
+            max_reached: item.max_reached,
+            stock_sold_out: item.stock_sold_out,
+          },
+        });
+      }, 340);
+    },
+    [emitMascotEvent]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
 
   const isAdmin = user?.role === 'admin';
   const currentUserId = user?.id ?? 0;
@@ -1641,6 +1716,12 @@ export function ShopPage() {
       setConfirmItem(null);
       updateBalanceLocal(res.coins_balance);
       invalidateShopState();
+      emitMascotEvent({
+        type: 'purchase_success',
+        itemName: res.item.name,
+        spentCoins: res.spent_coins,
+        dailyPassiveBonus: res.item.daily_passive_bonus,
+      });
       notify(
         `Предмет «${res.item.name}» добавлен в инвентарь (−${res.spent_coins} Е).`,
         'success'
@@ -1662,6 +1743,12 @@ export function ShopPage() {
       setSellEntry(null);
       updateBalanceLocal(res.coins_balance);
       invalidateShopState();
+      emitMascotEvent({
+        type: 'sell_success',
+        itemName: res.item_name,
+        quantity: res.sold_quantity,
+        earnedCoins: res.earned_coins,
+      });
       notify(
         `Продано «${res.item_name}» ×${res.sold_quantity} за +${res.earned_coins} Е.`,
         'success'
@@ -1679,6 +1766,10 @@ export function ShopPage() {
       updateBalanceLocal(res.coins_balance);
       invalidateShopState();
       if (res.granted) {
+        emitMascotEvent({
+          type: 'claim_passive',
+          amount: res.amount,
+        });
         notify(`Пассивный ежедневный бонус получен: +${res.amount} Е.`, 'success');
       } else if (
         res.status.require_previous_day_visit &&
@@ -1704,11 +1795,16 @@ export function ShopPage() {
     onMutate: (entry) => {
       setUsingItemId(entry.item_id);
     },
-    onSuccess: (res) => {
+    onSuccess: (res, entry) => {
       if (typeof res.coins_balance === 'number') {
         updateBalanceLocal(res.coins_balance);
       }
       invalidateShopState();
+      emitMascotEvent({
+        type: 'use_item',
+        itemName: entry.item.name,
+        isCosmetic: entry.item.category === 'cosmetic',
+      });
       notify(res.message, 'success');
     },
     onError: (err) => {
@@ -1728,6 +1824,11 @@ export function ShopPage() {
       setTradeInitialRecipientId(null);
       setTradeInitialRequestedItemId(null);
       invalidateShopState();
+      emitMascotEvent({
+        type: 'trade_created',
+        recipientUsername: trade.recipient_username,
+        isGift: !trade.requested_item_id && (trade.requested_coins ?? 0) <= 0,
+      });
       notify(`Предложение обмена отправлено участнику ${trade.recipient_username}.`, 'success');
     },
     onError: (err) => {
@@ -1742,6 +1843,10 @@ export function ShopPage() {
     onSuccess: (trade) => {
       void refreshUser();
       invalidateShopState();
+      emitMascotEvent({
+        type: 'trade_accepted',
+        senderUsername: trade.sender_username,
+      });
       notify(`Обмен с ${trade.sender_username} успешно завершён!`, 'success');
     },
     onError: (err) => {
@@ -1756,6 +1861,7 @@ export function ShopPage() {
     onMutate: (tradeId) => setBusyTradeId(tradeId),
     onSuccess: () => {
       invalidateShopState();
+      emitMascotEvent({ type: 'trade_rejected' });
       notify('Предложение обмена отклонено.', 'info');
     },
     onError: (err) => {
@@ -1770,6 +1876,7 @@ export function ShopPage() {
     onMutate: (tradeId) => setBusyTradeId(tradeId),
     onSuccess: () => {
       invalidateShopState();
+      emitMascotEvent({ type: 'trade_cancelled' });
       notify('Предложение обмена отменено, предметы и е-баллы снова свободны.', 'info');
     },
     onError: (err) => {
@@ -1891,7 +1998,12 @@ export function ShopPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md px-4 py-3 shrink-0 self-start sm:self-auto">
+          <div className="relative mt-8 sm:mt-0 flex items-center gap-3 rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md px-4 py-3 shrink-0 self-start sm:self-auto">
+            <ShopBalanceUgolyokPerch
+              activeTab={activeTab}
+              availableBalance={availableBalance}
+              event={mascotEvent}
+            />
             <Coins className="w-4 h-4 text-[#D4A853] shrink-0" />
             <div>
               <p className="text-[11px] uppercase tracking-wider text-[#9A968E]">Ваш баланс</p>
@@ -2028,7 +2140,17 @@ export function ShopPage() {
 
         {/* Tab Panel Content */}
         {activeTab === 'shop' ? (
-          <section aria-label="Каталог магазина">
+          <section
+            ref={catalogSectionRef}
+            aria-label="Каталог магазина"
+            className="relative"
+          >
+            <ShopCatalogSnezhokOverlay
+              containerRef={catalogSectionRef}
+              items={shopItems}
+              availableBalance={availableBalance}
+              event={mascotEvent}
+            />
             {shopItemsQuery.isLoading ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
                 {[0, 1, 2, 3, 4, 5].map((idx) => (
@@ -2085,6 +2207,7 @@ export function ShopPage() {
                           userBalance={availableBalance}
                           isPurchasing={purchasingItemId === item.id}
                           onRequestPurchase={(target) => setConfirmItem(target)}
+                          onHoverItem={handleHoverShopItem}
                         />
                       ))}
                     </div>
@@ -2248,6 +2371,7 @@ export function ShopPage() {
               onAccept={(tradeId) => acceptTradeMutation.mutate(tradeId)}
               onReject={(tradeId) => rejectTradeMutation.mutate(tradeId)}
               onCancel={(tradeId) => cancelTradeMutation.mutate(tradeId)}
+              mascotEvent={mascotEvent}
             />
           </section>
         )}

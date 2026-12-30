@@ -324,8 +324,6 @@ export function SnezhokRescuePage() {
                 <Coins className="w-3.5 h-3.5" />
                 +{questState?.coins_awarded ?? 0} е-баллов
               </span>
-              <span className="text-white/25">·</span>
-              <span>Восстановлен пресет: {homePreset.name}</span>
             </div>
           </div>
 

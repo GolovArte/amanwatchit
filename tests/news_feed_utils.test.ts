@@ -2,11 +2,19 @@ import { describe, expect, it } from 'vitest';
 import type { TimelineNewsPostEntry } from '../src/features/news/NewsPostTimelineCard';
 import {
   buildNewsFeedSegments,
+  buildNewsStoriesQueue,
   formatNewsDayDividerLabel,
   getLocalDayKey,
+  getStoryProgressWindow,
+  getStorySlideDurationMs,
 } from '../src/features/news/newsFeedUtils';
 
-function makeEntry(id: number, localDate: Date, isPinned = false): TimelineNewsPostEntry {
+function makeEntry(
+  id: number,
+  localDate: Date,
+  isPinned = false,
+  overrides?: Partial<TimelineNewsPostEntry['post']>
+): TimelineNewsPostEntry {
   const iso = localDate.toISOString();
   return {
     post: {
@@ -18,6 +26,7 @@ function makeEntry(id: number, localDate: Date, isPinned = false): TimelineNewsP
       body: `Body ${id}`,
       image_urls: [],
       is_pinned: isPinned,
+      collapsed_by_me: false,
       likes_count: 0,
       liked_by_me: false,
       comments_count: 0,
@@ -25,6 +34,7 @@ function makeEntry(id: number, localDate: Date, isPinned = false): TimelineNewsP
       viewer_usernames: [],
       created_at: iso,
       updated_at: iso,
+      ...overrides,
     },
     date: localDate,
     formattedDate: '',
@@ -125,4 +135,114 @@ describe('newsFeedUtils', () => {
       'posts',
     ]);
   });
+
+  it('Stories: всегда показывает все несвёрнутые закреплённые посты первыми, затем всю остальную ленту без дублей', () => {
+    const pinned = [
+      // Uncollapsed & unread in session -> FIRST
+      makeEntry(103, new Date(2026, 11, 24, 14, 0), true, {
+        collapsed_by_me: false,
+        viewer_usernames: ['alice'],
+      }),
+      // Collapsed -> skipped from pinned priority block, falls into chronological feed
+      makeEntry(102, new Date(2026, 11, 24, 13, 0), true, {
+        collapsed_by_me: true,
+        viewer_usernames: [],
+      }),
+      // Uncollapsed & already viewed -> STILL stays in pinned priority block (with isUnseen: false)
+      makeEntry(101, new Date(2026, 11, 24, 12, 0), true, {
+        collapsed_by_me: false,
+        viewer_usernames: ['alice'],
+      }),
+      // Uncollapsed & unseen via viewer_usernames -> stays in pinned priority block
+      makeEntry(100, new Date(2026, 11, 24, 11, 0), true, {
+        collapsed_by_me: false,
+        viewer_usernames: ['bob'],
+      }),
+    ];
+
+    const regular = [
+      makeEntry(5, new Date(2026, 11, 24, 10, 0), false, { viewer_usernames: ['alice'] }),
+      makeEntry(4, new Date(2026, 11, 23, 18, 0), false, { viewer_usernames: ['alice'] }),
+      makeEntry(3, new Date(2026, 11, 22, 16, 0), false, { viewer_usernames: ['bob'] }),
+    ];
+
+    const queue = buildNewsStoriesQueue(
+      pinned,
+      regular,
+      new Set([103, 102, 5]),
+      'alice',
+      new Set([101])
+    );
+
+    expect(
+      queue.map((item) => ({ id: item.entry.post.id, section: item.section, isUnseen: item.isUnseen }))
+    ).toEqual([
+      { id: 103, section: 'pinned_unseen', isUnseen: true },
+      { id: 101, section: 'pinned_unseen', isUnseen: false },
+      { id: 100, section: 'pinned_unseen', isUnseen: true },
+      { id: 102, section: 'feed', isUnseen: true },
+      { id: 5, section: 'feed', isUnseen: true },
+      { id: 4, section: 'feed', isUnseen: false },
+      { id: 3, section: 'feed', isUnseen: true },
+    ]);
+  });
+
+  it('Stories: сохраняет несвёрнутый закреплённый пост первым даже после повторного открытия Stories', () => {
+    const pinned = [
+      makeEntry(201, new Date(2026, 11, 14, 14, 0), true, {
+        collapsed_by_me: false,
+        viewer_usernames: ['alice'],
+      }),
+    ];
+    const regular = [
+      makeEntry(20, new Date(2026, 11, 24, 12, 0), false, { viewer_usernames: ['alice'] }),
+    ];
+
+    const queue = buildNewsStoriesQueue(
+      pinned,
+      regular,
+      new Set(),
+      'alice',
+      new Set([201])
+    );
+
+    expect(queue.map((item) => ({ id: item.entry.post.id, section: item.section, isUnseen: item.isUnseen }))).toEqual([
+      { id: 201, section: 'pinned_unseen', isUnseen: false },
+      { id: 20, section: 'feed', isUnseen: false },
+    ]);
+  });
+
+  it('Stories: при отсутствии обычных постов показывает несвёрнутые закрепы первыми, а свёрнутые далее', () => {
+    const pinned = [
+      makeEntry(302, new Date(2026, 11, 24, 14, 0), true, {
+        collapsed_by_me: true,
+        viewer_usernames: ['alice'],
+      }),
+      makeEntry(301, new Date(2026, 11, 24, 13, 0), true, {
+        collapsed_by_me: false,
+        viewer_usernames: ['alice'],
+      }),
+    ];
+
+    const queue = buildNewsStoriesQueue(pinned, [], new Set(), 'alice', new Set());
+    expect(queue.map((item) => ({ id: item.entry.post.id, section: item.section, isUnseen: item.isUnseen }))).toEqual([
+      { id: 301, section: 'pinned_unseen', isUnseen: false },
+      { id: 302, section: 'feed', isUnseen: false },
+    ]);
+  });
+
+  it('Stories: рассчитывает длительность слайда и скользящее окно индикатора прогресса', () => {
+    expect(getStorySlideDurationMs({ title: 'Hi', body: 'Short', image_urls: [] }, 0)).toBe(7000);
+    expect(
+      getStorySlideDurationMs({ title: 'Title', body: 'a'.repeat(1000), image_urls: [] }, 0)
+    ).toBe(14000);
+    expect(
+      getStorySlideDurationMs({ title: 'Title', body: 'a'.repeat(1000), image_urls: ['1.jpg', '2.jpg'] }, 1)
+    ).toBe(6500);
+
+    expect(getStoryProgressWindow(8, 3, 16)).toEqual({ startIndex: 0, endIndex: 8 });
+    expect(getStoryProgressWindow(40, 20, 16)).toEqual({ startIndex: 12, endIndex: 28 });
+    expect(getStoryProgressWindow(40, 39, 16)).toEqual({ startIndex: 24, endIndex: 40 });
+  });
 });
+

@@ -2,6 +2,8 @@ import { ArrowLeftRight, Check, Coins, Gift, Plus, X } from 'lucide-react';
 import { ITEM_TRADE_STATUS_LABELS, type ItemTradeDTO } from '../../types';
 import { parseUtcDate } from '../../utils/dateFormat';
 import { ShopItemThumb } from './ShopActionModals';
+import { ShopTradesMascotBanner } from './ShopTradesMascotBanner';
+import type { ShopMascotEvent } from './shopMascotLogic';
 
 function TradeItemChip({
   name,
@@ -232,6 +234,7 @@ export function ShopTradesPanel({
   onAccept,
   onReject,
   onCancel,
+  mascotEvent = null,
 }: {
   trades: ItemTradeDTO[];
   currentUserId: number;
@@ -244,6 +247,7 @@ export function ShopTradesPanel({
   onAccept: (tradeId: number) => void;
   onReject: (tradeId: number) => void;
   onCancel: (tradeId: number) => void;
+  mascotEvent?: ShopMascotEvent | null;
 }) {
   const incomingPending = trades.filter(
     (t) => t.status === 'pending' && t.recipient_id === currentUserId
@@ -278,9 +282,16 @@ export function ShopTradesPanel({
 
   return (
     <div className="space-y-6">
-      {/* Toolbar */}
-      <div className="rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="min-w-0">
+      {/* Toolbar with Snezhok & Ugolyok deal notaries perched on top */}
+      <div className="relative pt-10 sm:pt-11">
+        <div className="relative rounded-xl border border-white/15 bg-[#141419]/30 backdrop-blur-md p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <ShopTradesMascotBanner
+            incomingCount={incomingPending.length}
+            outgoingCount={outgoingPending.length}
+            totalTradesCount={trades.length}
+            event={mascotEvent}
+          />
+          <div className="min-w-0">
           <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
             Обмен предметами и е-баллами
           </h2>
@@ -303,6 +314,7 @@ export function ShopTradesPanel({
           <Plus className="w-4 h-4" />
           <span>Предложить обмен</span>
         </button>
+        </div>
       </div>
 
       {/* Incoming pending offers */}

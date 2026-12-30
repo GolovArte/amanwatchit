@@ -26,6 +26,7 @@ import {
   Link2,
   Loader2,
   Newspaper,
+  Play,
   Plus,
   Send,
   SlidersHorizontal,
@@ -49,13 +50,18 @@ import { NewsPostTimelineCard, type TimelineNewsPostEntry } from './NewsPostTime
 import {
   NEWS_FEED_SCALE_OPTIONS,
   buildNewsFeedSegments,
+  buildNewsStoriesQueue,
   isNewsVideoUrl,
   loadSavedNewsFeedScale,
+  loadStoriesSeenPostIds,
   saveNewsFeedScale,
+  saveStoriesSeenPostIds,
   type NewsFeedScale,
+  type NewsStoryItem,
 } from './newsFeedUtils';
 import { NewsGifVideo } from './NewsGifVideo';
 import { NewsPostAgreementModal } from './NewsPostAgreementModal';
+import { NewsStoriesViewer } from './NewsStoriesViewer';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
 import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
 import { UGOLYOK_V2_MASCOT_SPRITE_URLS } from '../dev/ugolyokAssets';
@@ -736,6 +742,11 @@ export function NewsPage() {
   const [selectedSpinId, setSelectedSpinId] = useState<number | null>(null);
   const [autoOpenedPostId, setAutoOpenedPostId] = useState<number | null>(null);
   const [feedScale, setFeedScale] = useState<NewsFeedScale>(() => loadSavedNewsFeedScale());
+  const [storiesOpen, setStoriesOpen] = useState(false);
+  const [storiesQueue, setStoriesQueue] = useState<NewsStoryItem[]>([]);
+  const [storiesSeenPostIds, setStoriesSeenPostIds] = useState<Set<number>>(() =>
+    loadStoriesSeenPostIds(user?.id)
+  );
 
   const revealCensoredImage = useCallback((url: string) => {
     setRevealedCensoredUrls((prev) => {
@@ -773,7 +784,7 @@ export function NewsPage() {
 
   const activeDeepLinkPostId = paramPostId ?? pinnedDeepLinkPostId;
 
-  useBodyScrollLock(Boolean(lightbox));
+  useBodyScrollLock(Boolean(lightbox || storiesOpen));
 
   useEffect(() => {
     if (!lightbox) return;
@@ -967,6 +978,14 @@ export function NewsPage() {
       }
       initialUnreadCapturedRef.current = true;
       setSessionUnreadPostIds(new Set());
+      setStoriesSeenPostIds((prev) => {
+        const next = new Set(prev);
+        for (const post of feedPosts) {
+          next.add(post.id);
+        }
+        saveStoriesSeenPostIds(user?.id, next);
+        return next;
+      });
       void queryClient.invalidateQueries({ queryKey: ['news-unread'] });
       void queryClient.invalidateQueries({ queryKey: ['news-posts'] });
       if (activeDeepLinkPostId) {
@@ -986,6 +1005,9 @@ export function NewsPage() {
     markedPostIdsRef.current.clear();
     initialUnreadCapturedRef.current = false;
     setSessionUnreadPostIds(new Set());
+    setStoriesSeenPostIds(loadStoriesSeenPostIds(user?.id));
+    setStoriesOpen(false);
+    setStoriesQueue([]);
   }, [user?.id]);
 
   useEffect(() => {
@@ -1271,6 +1293,90 @@ export function NewsPage() {
     [pinnedPosts, regularPosts, sessionUnreadPostIds]
   );
 
+  const liveEntryById = useMemo(
+    () => new Map(indexedPosts.map((entry) => [entry.post.id, entry])),
+    [indexedPosts]
+  );
+
+  const upcomingStoriesQueue = useMemo(
+    () =>
+      buildNewsStoriesQueue(
+        pinnedPosts,
+        regularPosts,
+        sessionUnreadPostIds,
+        user?.username,
+        storiesSeenPostIds
+      ),
+    [pinnedPosts, regularPosts, sessionUnreadPostIds, user?.username, storiesSeenPostIds]
+  );
+
+  const unseenStoriesCount = useMemo(
+    () => upcomingStoriesQueue.filter((item) => item.isUnseen).length,
+    [upcomingStoriesQueue]
+  );
+
+  const handleOpenStories = useCallback(() => {
+    if (upcomingStoriesQueue.length === 0) return;
+    setStoriesQueue(upcomingStoriesQueue);
+    setStoriesOpen(true);
+  }, [upcomingStoriesQueue]);
+
+  // Append newly paginated regular posts to the active Stories session without disturbing current order
+  useEffect(() => {
+    if (!storiesOpen) return;
+    setStoriesQueue((prev) => {
+      const existingIds = new Set(prev.map((item) => item.entry.post.id));
+      const additions: NewsStoryItem[] = [];
+      for (const entry of regularPosts) {
+        if (existingIds.has(entry.post.id)) continue;
+        existingIds.add(entry.post.id);
+        const isUnseen =
+          sessionUnreadPostIds.has(entry.post.id) ||
+          (Boolean(user?.username) && !entry.post.viewer_usernames.includes(user!.username));
+        additions.push({
+          entry,
+          section: 'feed',
+          isUnseen,
+        });
+      }
+      if (additions.length === 0) return prev;
+      return [...prev, ...additions];
+    });
+  }, [storiesOpen, regularPosts, sessionUnreadPostIds, user?.username]);
+
+  const handleStoryViewed = useCallback(
+    (postId: number) => {
+      setStoriesSeenPostIds((prev) => {
+        if (prev.has(postId)) return prev;
+        const next = new Set(prev);
+        next.add(postId);
+        saveStoriesSeenPostIds(user?.id, next);
+        return next;
+      });
+      if (user && !markedPostIdsRef.current.has(postId)) {
+        markedPostIdsRef.current.add(postId);
+        markViewsMutation.mutate([postId]);
+      }
+    },
+    [user, markViewsMutation]
+  );
+
+  const handleJumpToPostFromStories = useCallback(
+    (postId: number) => {
+      setStoriesOpen(false);
+      window.setTimeout(() => {
+        const el = document.getElementById(`news-post-${postId}`);
+        if (el) {
+          el.scrollIntoView({
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+            block: 'center',
+          });
+        }
+      }, 60);
+    },
+    [prefersReducedMotion]
+  );
+
   const unreadDividerInfo = useMemo(() => {
     const dividerIndex = feedSegments.findIndex((seg) => seg.type === 'unread-divider');
     if (dividerIndex < 0) return null;
@@ -1507,6 +1613,26 @@ export function NewsPage() {
 
             {feedTab === 'posts' && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {upcomingStoriesQueue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenStories}
+                    title="Смотреть посты в формате Stories"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      unseenStoriesCount > 0
+                        ? 'border-[#D4A853]/70 bg-[#D4A853]/15 text-[#E5BC6B] hover:bg-[#D4A853] hover:text-[#0B0B0E]'
+                        : 'border-white/15 bg-[#141419]/50 backdrop-blur-md text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
+                    }`}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                    <span>Stories</span>
+                    {unseenStoriesCount > 0 && (
+                      <span className="font-mono text-[11px] tabular-nums opacity-90">
+                        {unseenStoriesCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 {user && unreadPostsCount > 0 && (
                   <button
                     type="button"
@@ -2043,6 +2169,45 @@ export function NewsPage() {
         </div>
       )}
 
+      <NewsStoriesViewer
+        isOpen={storiesOpen}
+        items={storiesQueue}
+        liveEntryById={liveEntryById}
+        currentUserId={user?.id ?? null}
+        coinsPerLike={coinsPerLike}
+        likingPostId={likeMutation.isPending ? (likeMutation.variables ?? null) : null}
+        collapsingPostId={
+          collapseMutation.isPending ? (collapseMutation.variables?.postId ?? null) : null
+        }
+        unreadCommentPostIds={unreadCommentPostIds}
+        revealedCensoredUrls={revealedCensoredUrls}
+        hasNextPage={Boolean(newsQuery.hasNextPage)}
+        isFetchingNextPage={newsQuery.isFetchingNextPage}
+        onLoadMore={() => {
+          if (newsQuery.hasNextPage && !newsQuery.isFetchingNextPage) {
+            void newsQuery.fetchNextPage();
+          }
+        }}
+        onStoryViewed={handleStoryViewed}
+        onToggleLike={(postId) => likeMutation.mutate(postId)}
+        onToggleCollapse={(target) => {
+          setAutoOpenedPostId((prev) => (prev === target.id ? null : prev));
+          collapseMutation.mutate({
+            postId: target.id,
+            collapsed: !target.collapsed_by_me,
+          });
+        }}
+        onCommentsOpened={(targetPostId) => {
+          if (unreadCommentPostIds.has(targetPostId)) {
+            markPostCommentNotificationsSeen(targetPostId);
+          }
+        }}
+        onRevealCensoredImage={revealCensoredImage}
+        onHideCensoredImage={hideCensoredImage}
+        onJumpToPost={handleJumpToPostFromStories}
+        onClose={() => setStoriesOpen(false)}
+      />
+
       <NewsPostAgreementModal
         isOpen={agreementModalOpen}
         isSubmitting={agreementSubmitting}
@@ -2053,6 +2218,7 @@ export function NewsPage() {
 
       {feedTab === 'posts' &&
         !lightbox &&
+        !storiesOpen &&
         !selectedWinnerEntry &&
         (unreadDividerInfo !== null || lastReadTargetPostId !== null) && (
           <button
@@ -2085,7 +2251,7 @@ export function NewsPage() {
       {/* Interactive Snezhok Mascot on the right edge of the News Feed (hidden while Snezhok is missing) */}
       {!snezhokMissing && (
         <SnezhokNewsMascotStage
-          active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
+          active={feedTab === 'posts' && !lightbox && !storiesOpen && !selectedWinnerEntry}
           layoutVersion={feedScale}
         />
       )}
@@ -2093,7 +2259,7 @@ export function NewsPage() {
       {/* Interactive Ugolyok v2 Mascot on the left edge of the News Feed (cries when Snezhok is missing) */}
       {(ugolyokUnlocked || ugolyokCrying) && (
         <SnezhokNewsMascotStage
-          active={feedTab === 'posts' && !lightbox && !selectedWinnerEntry}
+          active={feedTab === 'posts' && !lightbox && !storiesOpen && !selectedWinnerEntry}
           layoutVersion={feedScale}
           edge="left"
           cacheKey="ugolyok_v2"

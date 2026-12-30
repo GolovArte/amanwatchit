@@ -40,7 +40,7 @@ export const MINIGAME_RATE_LIMITS = {
   min_session_start_gap_ms: 2_000,
   max_session_starts_per_minute: 24,
   max_run_submits_per_minute: 20,
-  max_checkpoints_per_session: 450,
+  max_checkpoints_per_session: 1_600,
   min_checkpoint_gap_ms: 800,
   cooldown_window_ms: 10 * 60_000, // 10 minutes
   cooldown_strike_threshold: 5,
@@ -68,7 +68,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 75,
     plausible_score_grace: 35,
     interval_burst_grace: 180,
-    max_score_cap: 30_000,
+    max_score_cap: 150_000,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
@@ -81,7 +81,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 2.8,
     plausible_score_grace: 2,
     interval_burst_grace: 6,
-    max_score_cap: 250,
+    max_score_cap: 500,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: true,
@@ -94,7 +94,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 220,
     plausible_score_grace: 120,
     interval_burst_grace: 1_200,
-    max_score_cap: 35_000,
+    max_score_cap: 250_000,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: true,
@@ -110,7 +110,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     early_max_score_per_second: 500,
     startup_score_grace: 400,
     interval_burst_grace: 18_000,
-    max_score_cap: 500_000,
+    max_score_cap: 2_000_000,
     checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
@@ -119,11 +119,11 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
   subway: {
     // Distance + coins with x2 multiplier + magnet bursts (~300 pts/sec peak).
     min_duration_ms: 1_500,
-    max_session_age_ms: 30 * 60_000,
+    max_session_age_ms: 45 * 60_000,
     max_plausible_score_per_second: 420,
     plausible_score_grace: 200,
     interval_burst_grace: 1_600,
-    max_score_cap: 180_000,
+    max_score_cap: 600_000,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
@@ -136,7 +136,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 380,
     plausible_score_grace: 400,
     interval_burst_grace: 2_500,
-    max_score_cap: 150_000,
+    max_score_cap: 300_000,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
@@ -146,11 +146,11 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     // Fast wins add up to +1,260 victory/speed bonus on Expert; hitting a mine keeps 50% of score.
     // Opening 6s stays below 15-coin cap (1,800 pts) while allowing fast Beginner wins (~650-850 pts).
     min_duration_ms: 1_500,
-    max_session_age_ms: 45 * 60_000,
-    max_plausible_score_per_second: 320,
+    max_session_age_ms: 90 * 60_000,
+    max_plausible_score_per_second: 480,
     plausible_score_grace: 650,
     early_max_score_per_second: 150,
-    startup_score_grace: 420,
+    startup_score_grace: 650,
     interval_burst_grace: 2_200,
     max_score_cap: 20_000,
     checkpoint_required_after_ms: 6_000,
@@ -175,7 +175,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
   solitaire: {
     // Auto-complete cascades cards at 85ms/card (+588 pts/sec) plus up to +800 victory/speed bonus; Undo lowers score.
     min_duration_ms: 2_500,
-    max_session_age_ms: 45 * 60_000,
+    max_session_age_ms: 90 * 60_000,
     max_plausible_score_per_second: 250,
     plausible_score_grace: 900,
     interval_burst_grace: 3_600,
@@ -192,7 +192,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 420,
     plausible_score_grace: 1_100,
     early_max_score_per_second: 250,
-    startup_score_grace: 450,
+    startup_score_grace: 700,
     interval_burst_grace: 2_800,
     max_score_cap: 15_000,
     checkpoint_required_after_ms: 6_000,
@@ -206,7 +206,7 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     max_plausible_score_per_second: 350,
     plausible_score_grace: 200,
     interval_burst_grace: 1_200,
-    max_score_cap: 40_000,
+    max_score_cap: 250_000,
     checkpoint_required_after_ms: 10_000,
     max_checkpoint_gap_ms: 30_000,
     require_telemetry: false,
@@ -216,13 +216,13 @@ export const MINI_GAME_ANTI_CHEAT_RULES: Readonly<Record<string, MiniGameAntiChe
     // High-scoring match-3: Frenzy x5 + radius-4 diamond bombs + upgraded totems + remainingSec * 65 time bonus.
     // Opening 6s without checkpoints is tightly bounded to block instant 15-coin farming (18,000 pts).
     min_duration_ms: 4_000,
-    max_session_age_ms: 45 * 60_000,
+    max_session_age_ms: 90 * 60_000,
     max_plausible_score_per_second: 5_500,
     plausible_score_grace: 18_000,
     early_max_score_per_second: 1_200,
     startup_score_grace: 1_200,
     interval_burst_grace: 75_000,
-    max_score_cap: 1_000_000,
+    max_score_cap: 20_000_000,
     checkpoint_required_after_ms: 6_000,
     max_checkpoint_gap_ms: 35_000,
     require_telemetry: false,
@@ -579,7 +579,7 @@ export function validateStackTelemetry(params: {
   const floorsBuilt = Number(telemetry.floors_built);
   const perfectDrops = Number(telemetry.perfect_drops ?? 0);
   const maxCombo = Number(telemetry.max_combo ?? 0);
-  const dropTimestamps = parseFiniteNumberArray(telemetry.drop_timestamps_ms, 300);
+  const dropTimestamps = parseFiniteNumberArray(telemetry.drop_timestamps_ms, 600);
 
   if (!Number.isInteger(floorsBuilt) || floorsBuilt !== score) {
     return {

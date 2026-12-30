@@ -239,7 +239,9 @@ export const UgolyokMascotStage: React.FC<UgolyokMascotStageProps> = ({
   cryingMode = false,
   questProgress,
 }) => {
-  const { enabled, isDesktop, prefersReducedMotion } = useMascotEnabled();
+  const { enabled: anyMascotEnabled, ugolyokEnabled, isDesktop, prefersReducedMotion } =
+    useMascotEnabled();
+  const enabled = cryingMode ? anyMascotEnabled : ugolyokEnabled;
 
   const [phase, setPhase] = useState<MascotPhase>('perched_card');
   const [facingLeft, setFacingLeft] = useState<boolean>(true);

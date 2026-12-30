@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { syncShopCatalog } from '../services/shopService.ts';
+import { NY_QUEST_BADGE_META } from '../../src/types/nyQuest.ts';
 
 export type AppDatabase = Database.Database;
 
@@ -2192,6 +2193,15 @@ export function runMigrations(db: AppDatabase): void {
 
   // Idempotent sync of built-in declarative shop items (e.g., 'pepega' and RPG site relics)
   syncShopCatalog(db);
+
+  // Idempotent backfill: ensure users who already earned the NY Quest badge hold it in their inventory
+  db.prepare(
+    `INSERT OR IGNORE INTO user_inventory (user_id, item_id, quantity)
+     SELECT s.user_id, ?, 1
+     FROM ny_quest_user_state s
+     WHERE s.badge_awarded_at IS NOT NULL
+       AND EXISTS (SELECT 1 FROM shop_items si WHERE si.id = ?)`
+  ).run(NY_QUEST_BADGE_META.id, NY_QUEST_BADGE_META.id);
 
   // One-time backfill of historical purchases & existing inventory into user_item_acquisitions
   const backfillDone = db

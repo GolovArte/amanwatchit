@@ -77,7 +77,7 @@ function getFinishGlowClass(phase: 'spinning' | 'revealed', multiplier: LuckyMul
 }
 
 export function UgolyokRouletteFinish({ phase, multiplier }: UgolyokRouletteFinishProps) {
-  const { enabled, prefersReducedMotion } = useMascotEnabled();
+  const { ugolyokEnabled: enabled, prefersReducedMotion } = useMascotEnabled();
   const actorRef = useRef<HTMLDivElement | null>(null);
   const shadowRef = useRef<HTMLDivElement | null>(null);
   const haloRef = useRef<HTMLDivElement | null>(null);

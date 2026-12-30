@@ -8,6 +8,7 @@ import {
 } from '../../types';
 import { useBackdropClose } from '../../hooks/useBackdropClose';
 import { resolveShopItemIconUrl } from './shopItemIcons';
+import { ShopModalMascotPerch } from './ShopModalMascotPerch';
 
 export function ShopItemThumb({
   item,
@@ -101,7 +102,13 @@ export function SellItemModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
       {...backdropClose}
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141419]/85 backdrop-blur-xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md">
+        <ShopModalMascotPerch
+          mode="sell"
+          itemName={entry.item.name}
+          coinsAmount={payout}
+        />
+        <div className="w-full rounded-2xl border border-white/15 bg-[#141419]/85 backdrop-blur-xl shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <h2 id="shop-sell-title" className="font-display text-xl font-semibold text-[#F5F3EE]">
             Продажа предмета
@@ -239,6 +246,7 @@ export function SellItemModal({
               {isPending ? 'Продажа...' : `Продать за +${payout.toLocaleString('ru-RU')} Е`}
             </span>
           </button>
+        </div>
         </div>
       </div>
     </div>

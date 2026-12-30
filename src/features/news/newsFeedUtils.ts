@@ -203,3 +203,173 @@ export function buildNewsFeedSegments(
 
   return segments;
 }
+
+export type NewsStorySection = 'pinned_unseen' | 'feed';
+
+export interface NewsStoryItem {
+  entry: TimelineNewsPostEntry;
+  section: NewsStorySection;
+  isUnseen: boolean;
+}
+
+const NEWS_STORIES_SEEN_STORAGE_PREFIX = 'watchlist_news_stories_seen_v1_';
+const MAX_STORED_STORIES_SEEN_IDS = 500;
+
+export function getStoriesSeenStorageKey(userId?: number | null): string {
+  return `${NEWS_STORIES_SEEN_STORAGE_PREFIX}${userId ?? 'guest'}`;
+}
+
+export function loadStoriesSeenPostIds(userId?: number | null): Set<number> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(getStoriesSeenStorageKey(userId));
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    const result = new Set<number>();
+    for (const item of parsed) {
+      const id = Number(item);
+      if (Number.isInteger(id) && id > 0) {
+        result.add(id);
+      }
+    }
+    return result;
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveStoriesSeenPostIds(
+  userId: number | null | undefined,
+  ids: ReadonlySet<number>
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const list = Array.from(ids)
+      .filter((id) => Number.isInteger(id) && id > 0)
+      .slice(-MAX_STORED_STORIES_SEEN_IDS);
+    window.localStorage.setItem(getStoriesSeenStorageKey(userId), JSON.stringify(list));
+  } catch {
+    // ignore storage quota/access errors
+  }
+}
+
+export function isNewsPostUnseenForStories(
+  post: TimelineNewsPostEntry['post'],
+  unseenPostIds: ReadonlySet<number>,
+  currentUsername?: string | null,
+  alreadyViewedInStoriesIds?: ReadonlySet<number>
+): boolean {
+  if (alreadyViewedInStoriesIds?.has(post.id)) {
+    return false;
+  }
+  if (unseenPostIds.has(post.id)) {
+    return true;
+  }
+  if (currentUsername && !post.viewer_usernames.includes(currentUsername)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Builds the ordered Stories playback queue for the News feed:
+ * 1. All pinned posts that the user has NOT collapsed (newest-first) ALWAYS appear first.
+ * 2. The full remaining chronological feed (regular posts plus any collapsed pinned posts,
+ *    newest-first), without duplicates.
+ */
+export function buildNewsStoriesQueue(
+  pinnedEntries: TimelineNewsPostEntry[],
+  regularEntries: TimelineNewsPostEntry[],
+  unseenPostIds: ReadonlySet<number>,
+  currentUsername?: string | null,
+  alreadyViewedInStoriesIds?: ReadonlySet<number>
+): NewsStoryItem[] {
+  const queue: NewsStoryItem[] = [];
+  const addedIds = new Set<number>();
+
+  // Stage 1: All uncollapsed pinned posts always go first (newest-first as already sorted)
+  for (const entry of pinnedEntries) {
+    if (entry.post.collapsed_by_me) continue;
+    if (addedIds.has(entry.post.id)) continue;
+    addedIds.add(entry.post.id);
+    const isUnseen = isNewsPostUnseenForStories(
+      entry.post,
+      unseenPostIds,
+      currentUsername,
+      alreadyViewedInStoriesIds
+    );
+    queue.push({
+      entry,
+      section: 'pinned_unseen',
+      isUnseen,
+    });
+  }
+
+  // Stage 2: Full remaining chronological feed (regular posts + collapsed pinned posts)
+  const remainingFeed = [...regularEntries, ...pinnedEntries].filter(
+    (entry) => !addedIds.has(entry.post.id)
+  );
+  remainingFeed.sort((a, b) => b.date.getTime() - a.date.getTime() || b.post.id - a.post.id);
+
+  for (const entry of remainingFeed) {
+    if (addedIds.has(entry.post.id)) continue;
+    addedIds.add(entry.post.id);
+    const isUnseen = isNewsPostUnseenForStories(
+      entry.post,
+      unseenPostIds,
+      currentUsername,
+      alreadyViewedInStoriesIds
+    );
+    queue.push({
+      entry,
+      section: 'feed',
+      isUnseen,
+    });
+  }
+
+  return queue;
+}
+
+/**
+ * Calculates a comfortable auto-advance duration (ms) for a Story slide
+ * based on text length on the opening slide or media slide index.
+ */
+export function getStorySlideDurationMs(
+  post: Pick<TimelineNewsPostEntry['post'], 'title' | 'body' | 'image_urls'>,
+  mediaIndex = 0
+): number {
+  if (mediaIndex > 0) {
+    return 6500;
+  }
+  const textLength = (post.title?.trim().length ?? 0) + (post.body?.trim().length ?? 0);
+  if (textLength <= 120) {
+    return 7000;
+  }
+  return Math.min(14000, Math.max(7000, 7000 + Math.round((textLength - 120) * 18)));
+}
+
+/**
+ * Computes a bounded sliding window of progress segments so the Stories progress
+ * bar remains crisp even when dozens of feed posts are loaded.
+ */
+export function getStoryProgressWindow(
+  total: number,
+  currentIndex: number,
+  maxVisible = 16
+): { startIndex: number; endIndex: number } {
+  if (total <= 0) return { startIndex: 0, endIndex: 0 };
+  if (total <= maxVisible) {
+    return { startIndex: 0, endIndex: total };
+  }
+  const clampedCurrent = Math.max(0, Math.min(total - 1, currentIndex));
+  const half = Math.floor(maxVisible / 2);
+  let startIndex = Math.max(0, clampedCurrent - half);
+  let endIndex = startIndex + maxVisible;
+  if (endIndex > total) {
+    endIndex = total;
+    startIndex = Math.max(0, endIndex - maxVisible);
+  }
+  return { startIndex, endIndex };
+}
+

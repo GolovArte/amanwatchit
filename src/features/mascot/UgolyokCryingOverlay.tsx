@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 export interface UgolyokCryingOverlayProps {
-  variant: 'catalog' | 'news';
+  variant: 'catalog' | 'news' | 'den' | 'profile' | 'shop';
   collectedCount: number;
   requiredClues: number;
   bubbleAlign?: 'center' | 'left' | 'right';
@@ -28,6 +28,28 @@ export const UgolyokCryingOverlay: React.FC<UgolyokCryingOverlayProps> = ({
         'В новостях её нет… где же она?',
         'Говорят, её видели только на «Итогах года»…',
         'Помоги найти улики на сайте и в Элдории!',
+      ];
+    }
+    if (variant === 'den') {
+      return [
+        `В Берлоге так тихо без Снежка… хнык… (${collectedCount}/${requiredClues})`,
+        'Даже у камина холодно, пока она не нашлась…',
+        'Поищи улики на сайте и в моих играх в Элдории!',
+        'Говорят, её видели только на «Итогах года»…',
+      ];
+    }
+    if (variant === 'profile') {
+      return [
+        `Снежок пропала… (${collectedCount}/${requiredClues})`,
+        'Открой квест выше — давай найдём её скорее!',
+        'Даже в профиле без неё пусто… хнык…',
+      ];
+    }
+    if (variant === 'shop') {
+      return [
+        `Без Снежка на витрине совсем грустно… хнык… (${collectedCount}/${requiredClues})`,
+        'Не до торговли, пока она не нашлась…',
+        'Ищи улики на сайте и заходи в Элдорию!',
       ];
     }
     return [

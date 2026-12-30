@@ -18,6 +18,7 @@ import {
   DEFAULT_MASCOT_HOME_PRESET,
   MASCOT_PRESETS,
   NY_MISSING_SNEZHOK_PRESET,
+  NY_QUEST_BADGE_META,
   NY_QUEST_CLUE_CATALOG,
   NY_QUEST_CORRECT_HYPOTHESIS_ID,
   NY_QUEST_DEFAULT_DAILY_CLUE_LIMIT,
@@ -807,6 +808,28 @@ export function solveNyQuest(
         `INSERT INTO coin_transactions (user_id, amount, reason)
          VALUES (?, ?, 'ny_quest_reward')`
       ).run(userId, rewardCoins);
+    }
+
+    // Grant commemorative badge directly into the user's inventory (idempotent across cycles)
+    const badgeItemExists = db
+      .prepare('SELECT id FROM shop_items WHERE id = ?')
+      .get(NY_QUEST_BADGE_META.id) as { id: string } | undefined;
+    if (badgeItemExists) {
+      db.prepare(
+        `INSERT OR IGNORE INTO user_inventory (user_id, item_id, quantity)
+         VALUES (?, ?, 1)`
+      ).run(userId, NY_QUEST_BADGE_META.id);
+      const existingAcq = db
+        .prepare(
+          `SELECT id FROM user_item_acquisitions WHERE user_id = ? AND item_id = ? LIMIT 1`
+        )
+        .get(userId, NY_QUEST_BADGE_META.id) as { id: number } | undefined;
+      if (!existingAcq) {
+        db.prepare(
+          `INSERT INTO user_item_acquisitions (user_id, item_id, quantity, source)
+           VALUES (?, ?, 1, 'legacy_sync')`
+        ).run(userId, NY_QUEST_BADGE_META.id);
+      }
     }
 
     const balanceRow = db

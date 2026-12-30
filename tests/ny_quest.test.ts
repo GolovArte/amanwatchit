@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_MASCOT_HOME_PRESET,
   NY_MISSING_SNEZHOK_PRESET,
+  NY_QUEST_BADGE_META,
   NY_QUEST_CORRECT_HYPOTHESIS_ID,
 } from '../src/types/nyQuest.ts';
 
@@ -208,12 +209,22 @@ describe('New Year Quest: Missing Snezhok & Mascot Presets', () => {
       .get(aliceId) as { amount: number; reason: string } | undefined;
     expect(txRow).toEqual({ amount: 75, reason: 'ny_quest_reward' });
 
+    // Badge must also be present in Alice's site inventory (quantity 1, never duplicated on replay)
+    const aliceInvBadge = db
+      .prepare('SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
+      .get(aliceId, NY_QUEST_BADGE_META.id) as { quantity: number } | undefined;
+    expect(aliceInvBadge).toEqual({ quantity: 1 });
+
     // Bob is still individually in the active quest!
     const bobState = getNyQuestStateForUser(db, bobId);
     expect(bobState.effective_preset).toBe(NY_MISSING_SNEZHOK_PRESET);
     expect(bobState.snezhok_missing).toBe(true);
     expect(bobState.ugolyok_crying).toBe(true);
     expect(bobState.has_badge).toBe(false);
+    const bobInvBadge = db
+      .prepare('SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?')
+      .get(bobId, NY_QUEST_BADGE_META.id) as { quantity: number } | undefined;
+    expect(bobInvBadge).toBeUndefined();
   });
 
   it('enforces admin-only access, preset switching, per-user reset, and new quest cycles', async () => {

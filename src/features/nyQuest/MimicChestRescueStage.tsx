@@ -9,7 +9,6 @@ import {
   Lock,
   RotateCcw,
   SkipForward,
-  Sparkles,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -257,7 +256,6 @@ function IronCrowbarSvg({ className = 'w-14 h-14' }: { className?: string }) {
 export function MimicChestRescueStage({
   completed,
   rewardCoins,
-  homePreset,
   onUnlockComplete,
 }: MimicChestRescueStageProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -394,7 +392,7 @@ export function MimicChestRescueStage({
   const statusText = useMemo(() => {
     switch (phase) {
       case 'chest_locked':
-        return 'Сундук-мимик из Элдории заперт на тяжёлый замок — внутри слышен голос Снежка! Возьми монтировку слева.';
+        return 'Сундук-мимик из Элдории заперт на тяжёлый замок — внутри слышен голос Снежка! Возьми монтировку ниже.';
       case 'crowbar_equipped':
         return 'Монтировка в руках! Нажми на замок сундука, чтобы поддеть и разблокировать его.';
       case 'prying':
@@ -559,37 +557,6 @@ export function MimicChestRescueStage({
                   )}
                 </button>
               </div>
-
-              {/* Left-side Interactive Crowbar Pickup Tool */}
-              {(phase === 'chest_locked' || phase === 'crowbar_equipped') && (
-                <div className="absolute left-3 sm:left-6 bottom-4 sm:bottom-6 z-20">
-                  <button
-                    type="button"
-                    onClick={handleTakeCrowbar}
-                    className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer ${
-                      phase === 'crowbar_equipped'
-                        ? 'border-[#D4A853] bg-[#241C10]/95 shadow-[0_0_26px_rgba(212,168,83,0.35)]'
-                        : 'border-white/18 bg-[#12141E]/92 hover:border-[#D4A853]/70 hover:bg-[#1A1C28]'
-                    }`}
-                  >
-                    <IronCrowbarSvg
-                      className={`w-10 h-10 sm:w-12 sm:h-12 shrink-0 transition-transform duration-200 ${
-                        phase === 'crowbar_equipped' ? '-rotate-12 scale-110' : 'rotate-0'
-                      }`}
-                    />
-                    <div className="pr-1">
-                      <div className="text-xs sm:text-sm font-semibold text-[#F5F3EE] whitespace-nowrap">
-                        {phase === 'crowbar_equipped' ? 'Монтировка в руках' : 'Взять монтировку'}
-                      </div>
-                      <div className="text-[11px] text-[#A8A49C] whitespace-nowrap">
-                        {phase === 'crowbar_equipped'
-                          ? 'Кликни по сундуку'
-                          : 'Инструмент для взлома'}
-                      </div>
-                    </div>
-                  </button>
-                </div>
-              )}
             </div>
           )}
 
@@ -926,11 +893,6 @@ export function MimicChestRescueStage({
                           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-xs text-[#A8A49C]">
                             <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#D4A853] font-semibold">
                               <Coins className="w-3.5 h-3.5" />+{rewardCoins} е-баллов
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-[#BAE6FD]">
-                              <Sparkles className="w-3.5 h-3.5" />
-                              Пресет: {homePreset.name}
                             </span>
                           </div>
                         </div>

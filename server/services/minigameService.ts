@@ -559,11 +559,15 @@ export function recordMiniGameCheckpoint(
     throw new AppError(400, 'Отсутствует токен игровой сессии.');
   }
 
+  const rule = getMiniGameAntiCheatRule(meta.game_id);
+  const maxAllowedScore = Math.max(1_000_000, rule.max_score_cap);
+
   if (
     typeof payload.score !== 'number' ||
+    !Number.isFinite(payload.score) ||
     !Number.isInteger(payload.score) ||
     payload.score < 0 ||
-    payload.score > 1_000_000
+    payload.score > maxAllowedScore
   ) {
     throw new AppError(400, 'Некорректное значение счёта в контрольной точке.');
   }
@@ -612,7 +616,6 @@ export function recordMiniGameCheckpoint(
 
   const serverElapsedMs = Math.max(0, nowMs - Number(session.started_at_ms));
 
-  const rule = getMiniGameAntiCheatRule(meta.game_id);
   const verdict = validateCheckpointUpdate({
     rule,
     score,
@@ -715,11 +718,15 @@ export function submitMiniGameRun(
     throw new AppError(400, 'Отсутствует токен игровой сессии. Начните игру заново.');
   }
 
+  const rule = getMiniGameAntiCheatRule(meta.game_id);
+  const maxAllowedScore = Math.max(1_000_000, rule.max_score_cap);
+
   if (
     typeof payload.score !== 'number' ||
+    !Number.isFinite(payload.score) ||
     !Number.isInteger(payload.score) ||
     payload.score < 0 ||
-    payload.score > 1_000_000
+    payload.score > maxAllowedScore
   ) {
     const parsedForLog = typeof payload.score === 'number' && Number.isFinite(payload.score)
       ? Math.max(0, Math.floor(payload.score))
@@ -746,8 +753,6 @@ export function submitMiniGameRun(
       clientDurationMs = Math.min(86_400_000, Math.floor(parsedDuration));
     }
   }
-
-  const rule = getMiniGameAntiCheatRule(meta.game_id);
 
   const tx = db.transaction((): RejectedRunOutcome | AcceptedRunOutcome => {
     const session = db

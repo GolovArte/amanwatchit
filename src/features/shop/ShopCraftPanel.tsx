@@ -26,6 +26,10 @@ import {
   type UserInventoryItemDTO,
 } from '../../types';
 import { ShopItemThumb } from './ShopActionModals';
+import {
+  ShopCraftBenchMascots,
+  ShopCraftCeremonyMascots,
+} from './ShopCraftMascotStage';
 
 const MIN_BENCH_SLOTS = 2;
 const MAX_BENCH_SLOTS = 6;
@@ -272,6 +276,11 @@ function CraftCeremonyModal({
             >
               {phase === 'flying' ? 'Объединяем предметы...' : 'Создаётся новый предмет!'}
             </motion.p>
+
+            {/* Snezhok hauling & Ugolyok igniting the forge during fusion */}
+            <div className="absolute -bottom-6 inset-x-0 flex justify-center">
+              <ShopCraftCeremonyMascots phase={phase} craftedItemName={craftedItem.name} />
+            </div>
           </motion.div>
         ) : (
           <motion.div
@@ -279,8 +288,10 @@ function CraftCeremonyModal({
             initial={{ opacity: 0, scale: 0.78, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 260, damping: 22 }}
-            className="relative w-full max-w-md rounded-2xl border border-[#D4A853]/55 bg-[#141419]/92 backdrop-blur-xl shadow-[0_0_60px_rgba(212,168,83,0.28)] overflow-hidden"
+            className="relative w-full max-w-md"
           >
+            <ShopCraftCeremonyMascots phase="reveal" craftedItemName={craftedItem.name} />
+            <div className="relative w-full rounded-2xl border border-[#D4A853]/55 bg-[#141419]/92 backdrop-blur-xl shadow-[0_0_60px_rgba(212,168,83,0.28)] overflow-hidden">
             {/* Header ribbon */}
             <div className="px-5 py-3.5 border-b border-[#D4A853]/25 bg-gradient-to-r from-[#D4A853]/18 via-[#D4A853]/10 to-transparent flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -413,6 +424,7 @@ function CraftCeremonyModal({
                 Отлично!
               </button>
             </div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -441,6 +453,7 @@ export function ShopCraftPanel({
 }) {
   const { notify } = useToast();
   const [placedItemIds, setPlacedItemIds] = useState<string[]>([]);
+  const [lastAddedItemName, setLastAddedItemName] = useState<string | null>(null);
   const [ceremony, setCeremony] = useState<ActiveCeremonyState | null>(null);
 
   const inventoryByItemId = useMemo(() => {
@@ -562,6 +575,7 @@ export function ShopCraftPanel({
     if (alreadyPlaced >= available) {
       return;
     }
+    setLastAddedItemName(inv?.item.name ?? null);
     setPlacedItemIds((prev) => [...prev, itemId]);
   };
 
@@ -593,6 +607,7 @@ export function ShopCraftPanel({
         nextIds.push(ing.item_id);
       }
     }
+    setLastAddedItemName(recipe.result_item.name);
     setPlacedItemIds(nextIds);
   };
 
@@ -641,9 +656,16 @@ export function ShopCraftPanel({
 
   return (
     <div className="space-y-6">
-      {/* Main Crafting Bench */}
-      <div className="rounded-2xl border border-white/15 bg-[#141419]/40 backdrop-blur-md p-5 sm:p-7 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Main Crafting Bench with Snezhok & Ugolyok perched above */}
+      <div className="relative pt-10 sm:pt-11">
+        <div className="relative rounded-2xl border border-white/15 bg-[#141419]/40 backdrop-blur-md p-5 sm:p-7 space-y-6">
+          <ShopCraftBenchMascots
+            placedCount={placedItemIds.length}
+            lastAddedItemName={lastAddedItemName}
+            exactRecipeName={exactRecipe ? exactRecipe.result_item.name : null}
+            noMatchWarning={noMatchWarning}
+          />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#F5F3EE] flex items-center gap-2.5">
               <Hammer className="w-5 h-5 text-[#D4A853] shrink-0" />
@@ -909,6 +931,7 @@ export function ShopCraftPanel({
               })}
             </div>
           )}
+        </div>
         </div>
       </div>
 

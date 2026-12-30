@@ -1,3 +1,5 @@
+import { NY_QUEST_BADGE_META } from './nyQuest';
+
 export type ShopItemCategory = 'pepega' | 'collectible' | 'consumable' | 'cosmetic' | 'boost';
 
 /**
@@ -826,6 +828,28 @@ export const SHOP_ITEMS_CATALOG: readonly ShopItemDefinition[] = [
     wall_mountable: true,
     eldoria_reward: true,
     sort_order: 240,
+  },
+  {
+    id: NY_QUEST_BADGE_META.id,
+    name: NY_QUEST_BADGE_META.title,
+    description: `${NY_QUEST_BADGE_META.description} Памятный значок новогоднего расследования клуба.`,
+    price: 0,
+    category: 'collectible',
+    icon_key: 'rpg_relic_emblem',
+    icon_url: NY_QUEST_BADGE_META.imageUrl,
+    stackable: false,
+    max_per_user: 1,
+    stock_remaining: null,
+    effect_type: 'none',
+    effect_payload: {},
+    usable: false,
+    is_active: false,
+    sellable: false,
+    sell_price: 0,
+    daily_passive_bonus: 0,
+    tradable: false,
+    wall_mountable: true,
+    sort_order: 250,
   },
 ];
 
