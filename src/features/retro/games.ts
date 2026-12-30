@@ -61,6 +61,28 @@ export const RETRO_GAMES: readonly RetroGameEntry[] = [
       'Заглушка для Sega Mega Drive (ядро segaMD). Разместите ваш ROM-архив .zip в public/roms/sega-md/.',
   },
   {
+    id: 'gb-tetris-demo',
+    title: 'Tetris (пример GB)',
+    platform: 'Game Boy / Color',
+    core: 'gb',
+    romPath: '/roms/gb/tetris.zip',
+    sizeMB: 0.04,
+    year: 1989,
+    description:
+      'Заглушка для компактного картриджа Game Boy / Color со срезанным уголком. Формат архива: .zip.',
+  },
+  {
+    id: 'gba-metroid-fusion-demo',
+    title: 'Metroid Fusion (пример GBA)',
+    platform: 'GBA',
+    core: 'gba',
+    romPath: '/roms/gba/metroid-fusion.zip',
+    sizeMB: 4.8,
+    year: 2002,
+    description:
+      'Заглушка для картриджа Game Boy Advance (ядро gba). Разместите .zip-файл в public/roms/gba/.',
+  },
+  {
     id: 'ps1-symphony-demo',
     title: 'Castlevania: Symphony of the Night (пример PS1)',
     platform: 'PS1',

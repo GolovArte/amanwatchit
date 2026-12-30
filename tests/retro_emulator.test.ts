@@ -19,6 +19,12 @@ import {
 } from '../src/features/retro/emulatorConfig';
 import { RETRO_GAMES } from '../src/features/retro/games';
 import {
+  LIBRETRO_THUMBNAIL_REPOS,
+  getCoverUrl,
+  getCoverUrlCandidates,
+  sanitizeLibretroName,
+} from '../src/features/retro/coverArt';
+import {
   pickRetroClickLine,
   pickRetroPlatformLine,
 } from '../src/features/retro/retroMascotLogic';
@@ -144,6 +150,44 @@ describe('Retro Emulator config and catalog', () => {
     }
     expect(pickRetroClickLine('snezhok', 'NES', 1, 0.1)).toContain('геймпад');
     expect(pickRetroClickLine('ugolyok', 'PS1', 0, 0.2).length).toBeGreaterThan(5);
+  });
+
+  it('builds libretro-thumbnails cover URLs, sanitizes forbidden characters, and prioritizes custom cover', () => {
+    expect(LIBRETRO_THUMBNAIL_REPOS.nes).toBe('Nintendo_-_Nintendo_Entertainment_System');
+    expect(LIBRETRO_THUMBNAIL_REPOS.snes).toBe('Nintendo_-_Super_Nintendo_Entertainment_System');
+    expect(LIBRETRO_THUMBNAIL_REPOS.segaMD).toBe('Sega_-_Mega_Drive_-_Genesis');
+    expect(LIBRETRO_THUMBNAIL_REPOS.gb).toBe('Nintendo_-_Game_Boy');
+    expect(LIBRETRO_THUMBNAIL_REPOS.gba).toBe('Nintendo_-_Game_Boy_Advance');
+    expect(LIBRETRO_THUMBNAIL_REPOS.psx).toBe('Sony_-_PlayStation');
+
+    expect(sanitizeLibretroName('Castlevania: Symphony & Night* / <?>\\|`')).toBe(
+      'Castlevania_ Symphony _ Night_ _ ______'
+    );
+
+    expect(
+      getCoverUrl({
+        title: 'Castlevania: Symphony of the Night (USA)',
+        core: 'psx',
+      })
+    ).toBe(
+      'https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation/master/Named_Boxarts/Castlevania_%20Symphony%20of%20the%20Night%20(USA).png'
+    );
+
+    expect(
+      getCoverUrl({
+        title: 'Sonic the Hedgehog',
+        core: 'segaMD',
+        cover: '/covers/custom-sonic.png',
+      })
+    ).toBe('/covers/custom-sonic.png');
+
+    const candidates = getCoverUrlCandidates({
+      title: 'Super Mario Bros. (пример NES)',
+      core: 'nes',
+    });
+    expect(candidates[0]).toContain('Nintendo_-_Nintendo_Entertainment_System');
+    expect(candidates.some((u) => u.endsWith('Super%20Mario%20Bros.%20(USA).png'))).toBe(true);
+    expect(candidates.some((u) => u.endsWith('Super%20Mario%20Bros.%20(World).png'))).toBe(true);
   });
 });
 

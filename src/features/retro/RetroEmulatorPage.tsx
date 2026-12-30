@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Disc3, Gamepad2, Play, Plus, Search, X } from 'lucide-react';
+import { Box, Disc3, Gamepad2, LayoutGrid, Play, Plus, Search, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   PLATFORM_META_BY_NAME,
@@ -11,25 +11,33 @@ import {
   type RetroPlatform,
 } from './emulatorConfig';
 import { RETRO_GAMES } from './games';
+import { getCoverUrlCandidates } from './coverArt';
 import { RetroEmulatorPlayer } from './RetroEmulatorPlayer';
 import { RetroControlsGuide } from './RetroControlsGuide';
 import { RetroShowcaseMascots } from './RetroShowcaseMascots';
+import { RetroCartridgeShelf3D } from './shelf3d/RetroCartridgeShelf3D';
 import { useConnectedGamepads } from './useConnectedGamepads';
 
 function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const candidates = useMemo(() => getCoverUrlCandidates(game), [game]);
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const meta = PLATFORM_META_BY_NAME[game.platform];
-  const showImage = Boolean(game.cover) && !imgFailed;
 
-  if (showImage && game.cover) {
+  useEffect(() => {
+    setCandidateIdx(0);
+  }, [game.id, game.cover, game.title]);
+
+  const currentUrl = candidates[candidateIdx];
+
+  if (currentUrl) {
     return (
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E0E13]">
         <img
-          src={game.cover}
+          src={currentUrl}
           alt={`Обложка ${game.title}`}
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
+          onError={() => setCandidateIdx((prev) => prev + 1)}
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
         <div
@@ -70,6 +78,7 @@ function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
 export function RetroEmulatorPage() {
   const [selectedPlatform, setSelectedPlatform] = useState<RetroPlatform | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'shelf3d' | 'grid'>('shelf3d');
   const [activeGame, setActiveGame] = useState<RetroGameEntry | null>(null);
   const gamepads = useConnectedGamepads();
 
@@ -220,34 +229,69 @@ export function RetroEmulatorPage() {
           })}
         </div>
 
-        {/* Search by title */}
-        <div className="relative w-full lg:w-72 shrink-0">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#68655F]"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Поиск по названию..."
-            aria-label="Поиск игры по названию"
-            className="w-full h-10 pl-9 pr-9 rounded-xl bg-[#141419] border border-white/10 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none transition-colors"
-          />
-          {searchQuery && (
+        {/* Search & 3D / Grid view toggle */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto shrink-0">
+          <div className="relative flex-1 lg:w-64">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#68655F]"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по названию..."
+              aria-label="Поиск игры по названию"
+              className="w-full h-10 pl-9 pr-9 rounded-xl bg-[#141419] border border-white/10 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Очистить поиск"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Режим отображения витрины"
+            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141419] border border-white/[0.08] shrink-0"
+          >
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Очистить поиск"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+              onClick={() => setViewMode('shelf3d')}
+              aria-pressed={viewMode === 'shelf3d'}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[32px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                viewMode === 'shelf3d'
+                  ? 'bg-[#D4A853] text-[#0B0B0E]'
+                  : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.05]'
+              }`}
             >
-              <X className="w-3.5 h-3.5" />
+              <Box className="w-3.5 h-3.5 shrink-0" />
+              <span>3D-полка</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-pressed={viewMode === 'grid'}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[32px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                viewMode === 'grid'
+                  ? 'bg-[#D4A853] text-[#0B0B0E]'
+                  : 'text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.05]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span>Сетка</span>
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* Games Showcase Grid */}
+      {/* Games Showcase (3D Cartridge Shelf or 2D Grid) */}
       {visibleGames.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#141419]/80 p-10 text-center space-y-3">
           <Gamepad2 className="w-8 h-8 text-[#D4A853]/70 mx-auto" aria-hidden="true" />
@@ -272,6 +316,12 @@ export function RetroEmulatorPage() {
             </div>
           )}
         </div>
+      ) : viewMode === 'shelf3d' ? (
+        <RetroCartridgeShelf3D
+          games={visibleGames}
+          paused={Boolean(activeGame)}
+          onLaunchGame={handleLaunchGame}
+        />
       ) : (
         <section
           aria-label="Каталог ретро-игр"
