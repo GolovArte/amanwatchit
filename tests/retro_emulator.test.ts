@@ -7,22 +7,30 @@ import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   EMULATOR_DATA_PATH,
+  NEOGEO_BIOS_PATH,
   PLATFORM_META_BY_NAME,
   RETRO_PLATFORMS,
+  SATURN_BIOS_PATH,
   buildEmulatorPlayerUrl,
   filterRetroGames,
   getExpectedRomExtension,
   isEmulatorIframeMessage,
   isSafeRelativeAssetPath,
   isValidEmulatorCore,
+  resolveGameBiosPath,
   validateGameRomPath,
 } from '../src/features/retro/emulatorConfig';
 import { RETRO_GAMES } from '../src/features/retro/games';
 import {
   LIBRETRO_THUMBNAIL_REPOS,
+  LIBRETRO_THUMBNAIL_REPO_LISTS,
+  buildNoIntroTitleVariants,
+  getCachedCoverUrl,
   getCoverUrl,
   getCoverUrlCandidates,
+  resolvedCoverUrlCache,
   sanitizeLibretroName,
+  setCachedCoverUrl,
 } from '../src/features/retro/coverArt';
 import {
   pickRetroClickLine,
@@ -52,28 +60,43 @@ afterEach(() => {
 });
 
 describe('Retro Emulator config and catalog', () => {
-  it('maps all 6 supported platforms to exact EmulatorJS cores and extensions', () => {
+  it('maps all 9 supported platforms to exact EmulatorJS cores, BIOS constants, and extensions', () => {
     expect(PLATFORM_META_BY_NAME['NES'].core).toBe('nes');
     expect(PLATFORM_META_BY_NAME['SNES'].core).toBe('snes');
     expect(PLATFORM_META_BY_NAME['Sega Mega Drive'].core).toBe('segaMD');
     expect(PLATFORM_META_BY_NAME['Game Boy / Color'].core).toBe('gb');
     expect(PLATFORM_META_BY_NAME['GBA'].core).toBe('gba');
+    expect(PLATFORM_META_BY_NAME['Nintendo 64'].core).toBe('n64');
     expect(PLATFORM_META_BY_NAME['PS1'].core).toBe('psx');
+    expect(PLATFORM_META_BY_NAME['Neo Geo'].core).toBe('fbneo');
+    expect(PLATFORM_META_BY_NAME['Sega Saturn'].core).toBe('segaSaturn');
+
+    expect(NEOGEO_BIOS_PATH).toBe('/bios/neogeo.zip');
+    expect(SATURN_BIOS_PATH).toBe('/bios/saturn_bios.bin');
+    expect(PLATFORM_META_BY_NAME['Nintendo 64'].requiresBios).toBe(false);
+    expect(PLATFORM_META_BY_NAME['Nintendo 64'].performanceWarning).toBeTruthy();
+    expect(PLATFORM_META_BY_NAME['Sega Saturn'].performanceWarning).toBeTruthy();
 
     expect(getExpectedRomExtension('nes')).toBe('.zip');
     expect(getExpectedRomExtension('snes')).toBe('.zip');
     expect(getExpectedRomExtension('segaMD')).toBe('.zip');
     expect(getExpectedRomExtension('gb')).toBe('.zip');
     expect(getExpectedRomExtension('gba')).toBe('.zip');
+    expect(getExpectedRomExtension('n64')).toBe('.zip');
     expect(getExpectedRomExtension('psx')).toBe('.chd');
+    expect(getExpectedRomExtension('fbneo')).toBe('.zip');
+    expect(getExpectedRomExtension('segaSaturn')).toBe('.chd');
 
     expect(isValidEmulatorCore('segaMD')).toBe(true);
+    expect(isValidEmulatorCore('n64')).toBe(true);
     expect(isValidEmulatorCore('psx')).toBe(true);
-    expect(isValidEmulatorCore('n64')).toBe(false);
+    expect(isValidEmulatorCore('fbneo')).toBe(true);
+    expect(isValidEmulatorCore('segaSaturn')).toBe(true);
+    expect(isValidEmulatorCore('dreamcast')).toBe(false);
     expect(isValidEmulatorCore('__proto__')).toBe(false);
   });
 
-  it('enforces safe relative ROM paths and strict .zip vs .chd rules', () => {
+  it('enforces safe relative ROM paths and strict .zip / .chd / FBNeo romSet rules', () => {
     expect(isSafeRelativeAssetPath('/roms/nes/game.zip')).toBe(true);
     expect(isSafeRelativeAssetPath('https://evil.example/game.zip')).toBe(false);
     expect(isSafeRelativeAssetPath('//evil.example/game.zip')).toBe(false);
@@ -88,22 +111,71 @@ describe('Retro Emulator config and catalog', () => {
     if (!ps1Zip.ok) {
       expect(ps1Zip.reason).toContain('.chd');
     }
-  });
 
-  it('verifies every sample entry in RETRO_GAMES is valid and well-formed', () => {
-    expect(RETRO_GAMES.length).toBeGreaterThanOrEqual(3);
-    expect(EMULATOR_DATA_PATH).toBe('https://cdn.emulatorjs.org/stable/data/');
+    // Neo Geo (FBNeo): filename must match exact romSet.zip
+    expect(validateGameRomPath('fbneo', '/roms/neogeo/mslug.zip', 'mslug').ok).toBe(true);
+    const wrongNeoGeoName = validateGameRomPath('fbneo', '/roms/neogeo/metal-slug.zip', 'mslug');
+    expect(wrongNeoGeoName.ok).toBe(false);
 
-    const ids = new Set<string>();
-    for (const game of RETRO_GAMES) {
-      expect(ids.has(game.id)).toBe(false);
-      ids.add(game.id);
-      expect(PLATFORM_META_BY_NAME[game.platform].core).toBe(game.core);
-      expect(validateGameRomPath(game.core, game.romPath).ok).toBe(true);
+    // Nintendo 64: accepts .zip (recommended) and .z64 / .n64 / .v64, rejects .chd
+    expect(validateGameRomPath('n64', '/roms/n64/super-mario-64.zip').ok).toBe(true);
+    expect(validateGameRomPath('n64', '/roms/n64/super-mario-64.z64').ok).toBe(true);
+    expect(validateGameRomPath('n64', '/roms/n64/mario-kart-64.n64').ok).toBe(true);
+    expect(validateGameRomPath('n64', '/roms/n64/goldeneye-007.v64').ok).toBe(true);
+    expect(validateGameRomPath('n64', '/roms/n64/super-mario-64.chd').ok).toBe(false);
+
+    // Sega Saturn: accepts .chd and .cue, explicitly rejects .zip
+    expect(validateGameRomPath('segaSaturn', '/roms/saturn/nights-into-dreams.chd').ok).toBe(true);
+    expect(validateGameRomPath('segaSaturn', '/roms/saturn/virtua-fighter-2.cue').ok).toBe(true);
+    const saturnZip = validateGameRomPath('segaSaturn', '/roms/saturn/nights.zip');
+    expect(saturnZip.ok).toBe(false);
+    if (!saturnZip.ok) {
+      expect(saturnZip.reason).toContain('.chd');
     }
   });
 
-  it('builds isolated iframe player URLs with core, game, title, and session nonce', () => {
+  it('verifies every sample entry in RETRO_GAMES is valid and includes N64, Neo Geo & Sega Saturn sets', () => {
+    expect(RETRO_GAMES.length).toBeGreaterThanOrEqual(16);
+    expect(EMULATOR_DATA_PATH).toBe('https://cdn.emulatorjs.org/stable/data/');
+
+    const ids = new Set<string>();
+    const numericGameIds = new Set<number>();
+    for (const game of RETRO_GAMES) {
+      expect(ids.has(game.id)).toBe(false);
+      ids.add(game.id);
+      expect(Number.isInteger(game.gameId) && game.gameId > 0).toBe(true);
+      expect(numericGameIds.has(game.gameId)).toBe(false);
+      numericGameIds.add(game.gameId);
+      if (game.core === 'psx' || game.core === 'segaSaturn' || game.core === 'n64') {
+        expect(game.netplaySupported).toBe(false);
+      }
+      expect(PLATFORM_META_BY_NAME[game.platform].core).toBe(game.core);
+      expect(validateGameRomPath(game.core, game.romPath, game.romSet).ok).toBe(true);
+    }
+
+    const n64Games = RETRO_GAMES.filter((g) => g.core === 'n64');
+    expect(n64Games).toHaveLength(6);
+    expect(n64Games.map((g) => g.title)).toEqual([
+      'Super Mario 64',
+      'Mario Kart 64',
+      'GoldenEye 007',
+      'The Legend of Zelda: Ocarina of Time',
+      'Super Smash Bros.',
+      'Banjo-Kazooie',
+    ]);
+    expect(n64Games.every((g) => resolveGameBiosPath(g) === undefined)).toBe(true);
+
+    const neoGeoGames = RETRO_GAMES.filter((g) => g.core === 'fbneo');
+    expect(neoGeoGames.map((g) => g.romSet)).toEqual(['mslug', 'kof98', 'samsho2', 'garou']);
+    expect(neoGeoGames.every((g) => resolveGameBiosPath(g) === NEOGEO_BIOS_PATH)).toBe(true);
+    expect(neoGeoGames.every((g) => g.maxPlayers === 2 && g.netplaySupported === true)).toBe(true);
+
+    const saturnGames = RETRO_GAMES.filter((g) => g.core === 'segaSaturn');
+    expect(saturnGames).toHaveLength(4);
+    expect(saturnGames.every((g) => resolveGameBiosPath(g) === SATURN_BIOS_PATH)).toBe(true);
+  });
+
+  it('builds isolated iframe player URLs with core, game, title, bios, netplay, optional parent, and session nonce', () => {
     const sample = RETRO_GAMES[0];
     const url = buildEmulatorPlayerUrl(sample, { sessionNonce: 3 });
     expect(url.startsWith('/emulator/player.html?')).toBe(true);
@@ -111,8 +183,55 @@ describe('Retro Emulator config and catalog', () => {
     expect(parsed.searchParams.get('core')).toBe(sample.core);
     expect(parsed.searchParams.get('game')).toBe(sample.romPath);
     expect(parsed.searchParams.get('title')).toBe(sample.title);
+    expect(parsed.searchParams.get('gameId')).toBe(String(sample.gameId));
     expect(parsed.searchParams.get('dataPath')).toBe(EMULATOR_DATA_PATH);
     expect(parsed.searchParams.get('v')).toBe('3');
+
+    const neoGeoCloneUrl = buildEmulatorPlayerUrl(
+      {
+        id: 'neogeo-kof98h',
+        gameId: 9098,
+        title: "The King of Fighters '98 (Clone)",
+        platform: 'Neo Geo',
+        core: 'fbneo',
+        romPath: '/roms/neogeo/kof98h.zip',
+        romSet: 'kof98h',
+        gameParentUrl: '/roms/neogeo/kof98.zip',
+        maxPlayers: 2,
+        netplaySupported: true,
+      },
+      { netplayUrl: 'https://netplay.example.com' }
+    );
+    const parsedClone = new URL(neoGeoCloneUrl, 'http://localhost:3000');
+    expect(parsedClone.searchParams.get('core')).toBe('fbneo');
+    expect(parsedClone.searchParams.get('game')).toBe('/roms/neogeo/kof98h.zip');
+    expect(parsedClone.searchParams.get('gameId')).toBe('9098');
+    expect(parsedClone.searchParams.get('netplay')).toBe('1');
+    expect(parsedClone.searchParams.get('netplayUrl')).toBe('https://netplay.example.com');
+    expect(parsedClone.searchParams.get('bios')).toBe(NEOGEO_BIOS_PATH);
+    expect(parsedClone.searchParams.get('parent')).toBe('/roms/neogeo/kof98.zip');
+    expect(parsedClone.searchParams.get('romSet')).toBe('kof98h');
+
+    const saturnGame = RETRO_GAMES.find((g) => g.core === 'segaSaturn')!;
+    const saturnUrl = new URL(
+      buildEmulatorPlayerUrl(saturnGame, { netplayUrl: 'https://netplay.example.com' }),
+      'http://localhost:3000'
+    );
+    expect(saturnUrl.searchParams.get('core')).toBe('segaSaturn');
+    expect(saturnUrl.searchParams.get('bios')).toBe(SATURN_BIOS_PATH);
+    expect(saturnUrl.searchParams.get('netplay')).toBe('0');
+    expect(saturnUrl.searchParams.get('netplayUrl')).toBeNull();
+
+    const n64Game = RETRO_GAMES.find((g) => g.core === 'n64')!;
+    const n64Url = new URL(
+      buildEmulatorPlayerUrl(n64Game, { netplayUrl: 'https://netplay.example.com' }),
+      'http://localhost:3000'
+    );
+    expect(n64Url.searchParams.get('core')).toBe('n64');
+    expect(n64Url.searchParams.get('game')).toBe(n64Game.romPath);
+    expect(n64Url.searchParams.get('bios')).toBeNull();
+    expect(n64Url.searchParams.get('netplay')).toBe('0');
+    expect(n64Url.searchParams.get('netplayUrl')).toBeNull();
   });
 
   it('filters catalog games by platform and case-insensitive title search', () => {
@@ -120,8 +239,16 @@ describe('Retro Emulator config and catalog', () => {
     expect(ps1Only.length).toBeGreaterThan(0);
     expect(ps1Only.every((g) => g.platform === 'PS1')).toBe(true);
 
-    const byTitle = filterRetroGames(RETRO_GAMES, 'all', 'sonic');
-    expect(byTitle.some((g) => g.core === 'segaMD')).toBe(true);
+    const n64Only = filterRetroGames(RETRO_GAMES, 'Nintendo 64', '');
+    expect(n64Only).toHaveLength(6);
+    expect(n64Only.every((g) => g.core === 'n64')).toBe(true);
+
+    const saturnOnly = filterRetroGames(RETRO_GAMES, 'Sega Saturn', '');
+    expect(saturnOnly).toHaveLength(4);
+    expect(saturnOnly.every((g) => g.core === 'segaSaturn')).toBe(true);
+
+    const byTitle = filterRetroGames(RETRO_GAMES, 'all', 'metal slug');
+    expect(byTitle.some((g) => g.core === 'fbneo')).toBe(true);
 
     const empty = filterRetroGames(RETRO_GAMES, 'GBA', 'nonexistent-game-xyz');
     expect(empty).toHaveLength(0);
@@ -134,6 +261,13 @@ describe('Retro Emulator config and catalog', () => {
         type: 'retro-emulator:error',
         code: 'rom_not_found',
         message: 'Файл не найден',
+      })
+    ).toBe(true);
+    expect(
+      isEmulatorIframeMessage({
+        type: 'retro-emulator:error',
+        code: 'bios_not_found',
+        message: 'BIOS не найден',
       })
     ).toBe(true);
     expect(isEmulatorIframeMessage({ type: 'retro-emulator:status', status: 'unknown' })).toBe(
@@ -158,7 +292,19 @@ describe('Retro Emulator config and catalog', () => {
     expect(LIBRETRO_THUMBNAIL_REPOS.segaMD).toBe('Sega_-_Mega_Drive_-_Genesis');
     expect(LIBRETRO_THUMBNAIL_REPOS.gb).toBe('Nintendo_-_Game_Boy');
     expect(LIBRETRO_THUMBNAIL_REPOS.gba).toBe('Nintendo_-_Game_Boy_Advance');
+    expect(LIBRETRO_THUMBNAIL_REPOS.n64).toBe('Nintendo_-_Nintendo_64');
     expect(LIBRETRO_THUMBNAIL_REPOS.psx).toBe('Sony_-_PlayStation');
+    expect(LIBRETRO_THUMBNAIL_REPOS.fbneo).toBe('SNK_-_Neo_Geo');
+    expect(LIBRETRO_THUMBNAIL_REPOS.segaSaturn).toBe('Sega_-_Saturn');
+
+    expect(
+      getCoverUrl({
+        title: 'The Legend of Zelda: Ocarina of Time (USA)',
+        core: 'n64',
+      })
+    ).toBe(
+      'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/The%20Legend%20of%20Zelda_%20Ocarina%20of%20Time%20(USA).png'
+    );
 
     expect(sanitizeLibretroName('Castlevania: Symphony & Night* / <?>\\|`')).toBe(
       'Castlevania_ Symphony _ Night_ _ ______'
@@ -171,6 +317,25 @@ describe('Retro Emulator config and catalog', () => {
       })
     ).toBe(
       'https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation/master/Named_Boxarts/Castlevania_%20Symphony%20of%20the%20Night%20(USA).png'
+    );
+
+    // Neo Geo & Sega Saturn prioritize coverName for exact libretro boxarts
+    const kof98Cover = getCoverUrl({
+      title: "The King of Fighters '98",
+      coverName: "The King of Fighters '98 - The Slugfest",
+      core: 'fbneo',
+    });
+    expect(kof98Cover).toBe(
+      "https://raw.githubusercontent.com/libretro-thumbnails/SNK_-_Neo_Geo/master/Named_Boxarts/The%20King%20of%20Fighters%20'98%20-%20The%20Slugfest.png"
+    );
+
+    const saturnCover = getCoverUrl({
+      title: 'NiGHTS into Dreams...',
+      coverName: 'NiGHTS into Dreams... (USA)',
+      core: 'segaSaturn',
+    });
+    expect(saturnCover).toBe(
+      'https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Saturn/master/Named_Boxarts/NiGHTS%20into%20Dreams...%20(USA).png'
     );
 
     expect(
@@ -188,6 +353,80 @@ describe('Retro Emulator config and catalog', () => {
     expect(candidates[0]).toContain('Nintendo_-_Nintendo_Entertainment_System');
     expect(candidates.some((u) => u.endsWith('Super%20Mario%20Bros.%20(USA).png'))).toBe(true);
     expect(candidates.some((u) => u.endsWith('Super%20Mario%20Bros.%20(World).png'))).toBe(true);
+  });
+
+  it('generates GBC+GB multi-repo URLs, No-Intro title variants, extended regional tags, and caches resolved covers', () => {
+    expect(LIBRETRO_THUMBNAIL_REPO_LISTS.gb).toEqual([
+      'Nintendo_-_Game_Boy_Color',
+      'Nintendo_-_Game_Boy',
+    ]);
+
+    // GBC / GB dual-repo lookup
+    for (const title of ['Donkey Kong Country', 'Metal Gear Solid']) {
+      const gbCandidates = getCoverUrlCandidates({ title, core: 'gb' });
+      expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy_Color/'))).toBe(true);
+      expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy/'))).toBe(true);
+    }
+
+    // Colon -> ` - ` + `(USA, Australia)`
+    const fireEmblem = getCoverUrlCandidates({
+      title: 'Fire Emblem: The Sacred Stones',
+      core: 'gba',
+    });
+    expect(
+      fireEmblem.some((u) =>
+        u.endsWith('Fire%20Emblem%20-%20The%20Sacred%20Stones%20(USA%2C%20Australia).png')
+      )
+    ).toBe(true);
+
+    // Leading `The ` -> `, The` + `(World)`
+    const lionKing = getCoverUrlCandidates({
+      title: 'The Lion King',
+      core: 'segaMD',
+    });
+    expect(lionKing.some((u) => u.endsWith('Lion%20King%2C%20The%20(World).png'))).toBe(true);
+
+    // Leading `The ` before subtitle separator + `(USA, Europe)` across both GBC and GB repos
+    const zelda = getCoverUrlCandidates({
+      title: "The Legend of Zelda: Link's Awakening",
+      core: 'gb',
+    });
+    expect(
+      zelda.some(
+        (u) =>
+          u.includes('/Nintendo_-_Game_Boy/') &&
+          u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20(USA%2C%20Europe).png")
+      )
+    ).toBe(true);
+
+    // ` & ` -> ` - ` + colon -> ` - `
+    const spiderMan = getCoverUrlCandidates({
+      title: 'Spider-Man & Venom: Maximum Carnage',
+      core: 'snes',
+    });
+    expect(
+      spiderMan.some((u) =>
+        u.endsWith('Spider-Man%20-%20Venom%20-%20Maximum%20Carnage%20(USA).png')
+      )
+    ).toBe(true);
+
+    // `vs.` and ` / ` normalization
+    expect(buildNoIntroTitleVariants('Alien vs. Predator: The Last of His Clan')).toContain(
+      'Alien vs Predator - The Last of His Clan'
+    );
+    expect(buildNoIntroTitleVariants('Iron Man / X-O Manowar in Heavy Metal')).toContain(
+      'Iron Man X-O Manowar in Heavy Metal'
+    );
+
+    // Shared cover URL cache
+    resolvedCoverUrlCache.clear();
+    const sampleGame = { title: 'The Lion King', core: 'segaMD' as const };
+    expect(getCachedCoverUrl(sampleGame)).toBeUndefined();
+    setCachedCoverUrl(sampleGame, 'https://example.test/lion-king.png');
+    expect(getCachedCoverUrl(sampleGame)).toBe('https://example.test/lion-king.png');
+    setCachedCoverUrl(sampleGame, null);
+    expect(getCachedCoverUrl(sampleGame)).toBeNull();
+    resolvedCoverUrlCache.clear();
   });
 });
 
@@ -287,8 +526,58 @@ describe('Retro ROM upload service & Admin RBAC', () => {
       expect(created.file_exists).toBe(true);
       expect(created.source).toBe('admin');
 
+      // 5. Verify Neo Geo & Sega Saturn records persist with /bios/ paths
+      const createdNeoGeo = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Metal Slug',
+          platform: 'Neo Geo',
+          core: 'fbneo',
+          romPath: '/roms/neogeo/mslug.zip',
+          biosPath: NEOGEO_BIOS_PATH,
+          year: 1996,
+        },
+        tmpRomsRoot
+      );
+      expect(createdNeoGeo.core).toBe('fbneo');
+      expect(createdNeoGeo.biosPath).toBe(NEOGEO_BIOS_PATH);
+
+      const createdSaturn = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Radiant Silvergun',
+          platform: 'Sega Saturn',
+          core: 'segaSaturn',
+          romPath: '/roms/saturn/radiant-silvergun.chd',
+          biosPath: SATURN_BIOS_PATH,
+          year: 1998,
+        },
+        tmpRomsRoot
+      );
+      expect(createdSaturn.core).toBe('segaSaturn');
+      expect(createdSaturn.biosPath).toBe(SATURN_BIOS_PATH);
+
+      const createdN64 = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Super Mario 64',
+          platform: 'Nintendo 64',
+          core: 'n64',
+          romPath: '/roms/n64/super-mario-64.zip',
+          year: 1996,
+        },
+        tmpRomsRoot
+      );
+      expect(createdN64.core).toBe('n64');
+      expect(createdN64.biosPath).toBeUndefined();
+
       const catalog = listRetroGames(db, tmpRomsRoot);
-      expect(catalog[0].id).toBe(created.id);
+      expect(catalog.some((g) => g.id === created.id)).toBe(true);
+      expect(catalog.some((g) => g.core === 'n64' && g.title === 'Super Mario 64')).toBe(true);
+      expect(catalog.some((g) => g.core === 'fbneo' && g.romSet === 'mslug')).toBe(true);
 
       const deleted = deleteRetroGame(db, created.id, tmpRomsRoot);
       expect(deleted.deleted_file).toBe(true);

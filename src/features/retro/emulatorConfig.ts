@@ -1,4 +1,13 @@
-export type EmulatorCore = 'nes' | 'snes' | 'segaMD' | 'gb' | 'gba' | 'psx';
+export type EmulatorCore =
+  | 'nes'
+  | 'snes'
+  | 'segaMD'
+  | 'gb'
+  | 'gba'
+  | 'n64'
+  | 'psx'
+  | 'fbneo'
+  | 'segaSaturn';
 
 export type RetroPlatform =
   | 'NES'
@@ -6,24 +15,56 @@ export type RetroPlatform =
   | 'Sega Mega Drive'
   | 'Game Boy / Color'
   | 'GBA'
-  | 'PS1';
+  | 'Nintendo 64'
+  | 'PS1'
+  | 'Neo Geo'
+  | 'Sega Saturn';
 
 export interface RetroGameEntry {
   id: string;
+  /** Уникальный числовой ID игры (обязателен для сопоставления комнат EmulatorJS Netplay). */
+  gameId: number;
   title: string;
   platform: RetroPlatform;
   core: EmulatorCore;
   /**
    * Путь к ROM на вашем сервере (должен начинаться с `/`).
    * - Картриджные консоли (NES, SNES, Sega Mega Drive, GB/GBC, GBA): формат `.zip`
-   * - CD-образы (PS1): строго формат `.chd` (не `.zip`)
+   * - Neo Geo (FBNeo): формат `.zip`, имя файла должно точно совпадать с `romSet` (например, `/roms/neogeo/mslug.zip`)
+   * - CD-образы (PS1, Sega Saturn): предпочтительно формат `.chd` (не `.zip`, чтобы не распаковывать диск целиком в RAM)
    */
   romPath: string;
+  /** Максимальное число игроков (по умолчанию 1; для локального/сетевого коопа и файтингов — 2+). */
+  maxPlayers?: number;
+  /**
+   * Поддержка онлайн-мультиплеера EmulatorJS Netplay.
+   * Включается только для лёгких 2D-платформ (`nes`, `snes`, `segaMD`, `fbneo`, `gba`, `gb`);
+   * для тяжёлых 3D-платформ (`psx`, `segaSaturn`, `n64`) всегда `false`.
+   */
+  netplaySupported?: boolean;
+  /**
+   * Только для Neo Geo (`fbneo`): точное имя ROM-набора FBNeo (например, `'mslug'`, `'kof98'`, `'samsho2'`, `'garou'`).
+   * Имя файла в `romPath` должно совпадать с `${romSet}.zip`.
+   */
+  romSet?: string;
+  /**
+   * Полное название игры для поиска обложки в базе `libretro-thumbnails`
+   * (полезно для Neo Geo, где имя набора `mslug` отличается от названия обложки).
+   */
+  coverName?: string;
+  /**
+   * Необязательный путь к родительскому ROM-набору (передаётся в `EJS_gameParentUrl`)
+   * для клонов игр Neo Geo / FBNeo.
+   */
+  gameParentUrl?: string;
   /** Необязательная обложка игры (например, `/roms/covers/mario.webp`). */
   cover?: string;
   /** Необязательный размер файла в мегабайтах для отображения на карточке. */
   sizeMB?: number;
-  /** Необязательный путь к BIOS на сервере (например, `/roms/bios/scph5501.bin` для PS1). */
+  /**
+   * Необязательный путь к BIOS на сервере (например, `/bios/neogeo.zip`, `/bios/saturn_bios.bin`).
+   * Если не указан, для Neo Geo и Sega Saturn автоматически подставляется константа из `DEFAULT_BIOS_PATH_BY_CORE`.
+   */
   biosPath?: string;
   /** Необязательный год релиза. */
   year?: number;
@@ -31,20 +72,36 @@ export interface RetroGameEntry {
   description?: string;
 }
 
+export type Game = RetroGameEntry;
+
 /**
- * Путь к данным EmulatorJS (EJS_pathtodata).
+ * Пути к системным BIOS на сервере.
+ * ВАЖНО: сами файлы BIOS нужно положить на сервер вручную (в папку `public/bios/`):
+ * - Neo Geo (FBNeo): `public/bios/neogeo.zip` — хранится и передаётся ЦЕЛИКОМ как `.zip`-архив (не распаковывать!).
+ * - Sega Saturn (Yabause): `public/bios/saturn_bios.bin` (MD5: `af5828fdff51384f99b3c4926be27762`).
+ */
+export const NEOGEO_BIOS_PATH = '/bios/neogeo.zip';
+export const SATURN_BIOS_PATH = '/bios/saturn_bios.bin';
+
+/** BIOS по умолчанию для платформ, которым он обязателен для запуска. */
+export const DEFAULT_BIOS_PATH_BY_CORE: Partial<Record<EmulatorCore, string>> = {
+  fbneo: NEOGEO_BIOS_PATH,
+  segaSaturn: SATURN_BIOS_PATH,
+};
+
+/**
+ * Путь к данным EmulatorJS (`EJS_pathtodata`).
  *
- * Для превью используется официальный CDN:
- *   'https://cdn.emulatorjs.org/stable/data/'
+ * Используется официальный CDN (`https://cdn.emulatorjs.org/stable/data/`), который отдаёт
+ * актуальную стабильную ветку EmulatorJS (4.2.3+, с исправлением записи цельного архива BIOS
+ * вроде `neogeo.zip` в виртуальную ФС без распаковки).
  *
  * Переключение на локальную папку для продакшена:
- * 1. Разместите распакованную папку `data/` из релиза EmulatorJS в `public/static/emulatorjs/data/`.
+ * 1. Скачайте релиз EmulatorJS версии 4.2.3 или новее и распакуйте папку `data/` в `public/static/emulatorjs/data/`.
  * 2. Замените значение константы ниже на:
  *      export const EMULATOR_DATA_PATH = '/static/emulatorjs/data/';
- * 3. Для тяжёлых ядер (PS1 / N64) включите заголовки:
- *      Cross-Origin-Opener-Policy: same-origin
- *      Cross-Origin-Embedder-Policy: require-corp
- *    ТОЛЬКО для маршрута `/emulator/` (подробная инструкция в README.md и server.ts).
+ * 3. Заголовки COOP/COEP (`Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`)
+ *    включены строго для маршрута `/emulator/` (подробнее в `server.ts` и `README.md`).
  */
 export const EMULATOR_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/';
 
@@ -57,7 +114,10 @@ export const ALLOWED_EMULATOR_CORES: readonly EmulatorCore[] = [
   'segaMD',
   'gb',
   'gba',
+  'n64',
   'psx',
+  'fbneo',
+  'segaSaturn',
 ] as const;
 
 export interface RetroPlatformMeta {
@@ -69,6 +129,8 @@ export interface RetroPlatformMeta {
   accentHex: string;
   aspectHint: '4:3' | '3:2' | '10:9';
   controlsSummary: string;
+  requiresBios?: boolean;
+  performanceWarning?: string;
 }
 
 export const RETRO_PLATFORMS: readonly RetroPlatformMeta[] = [
@@ -123,6 +185,19 @@ export const RETRO_PLATFORMS: readonly RetroPlatformMeta[] = [
     controlsSummary: 'Крестовина, A / B, L / R, Start, Select',
   },
   {
+    platform: 'Nintendo 64',
+    shortLabel: 'N64',
+    core: 'n64',
+    expectedExt: '.zip',
+    mediaLabel: 'Картридж · ZIP / Z64',
+    accentHex: '#22C55E',
+    aspectHint: '4:3',
+    controlsSummary: 'Аналоговый стик, три рукоятки, кнопки C (↑↓←→), Z-триггер, A / B, L / R, Start',
+    requiresBios: false,
+    performanceWarning:
+      'Nintendo 64 тяжелее 8/16-битных консолей: на слабых телефонах возможны просадки FPS. На мобильных устройствах автоматически включается виртуальный геймпад EmulatorJS.',
+  },
+  {
     platform: 'PS1',
     shortLabel: 'PS1',
     core: 'psx',
@@ -131,6 +206,30 @@ export const RETRO_PLATFORMS: readonly RetroPlatformMeta[] = [
     accentHex: '#FB7185',
     aspectHint: '4:3',
     controlsSummary: 'Крестовина / стики, ✕ ○ □ △, L1/L2/R1/R2, Start, Select',
+  },
+  {
+    platform: 'Neo Geo',
+    shortLabel: 'Neo Geo',
+    core: 'fbneo',
+    expectedExt: '.zip',
+    mediaLabel: 'Картридж AES · ZIP',
+    accentHex: '#F59E0B',
+    aspectHint: '4:3',
+    controlsSummary: 'Джойстик, A / B / C / D, Coin (Select), Start',
+    requiresBios: true,
+  },
+  {
+    platform: 'Sega Saturn',
+    shortLabel: 'Saturn',
+    core: 'segaSaturn',
+    expectedExt: '.chd',
+    mediaLabel: 'CD-образ · CHD',
+    accentHex: '#EF4444',
+    aspectHint: '4:3',
+    controlsSummary: 'Крестовина, A / B / C / X / Y / Z, L / R, Start',
+    requiresBios: true,
+    performanceWarning:
+      'Sega Saturn (ядро Yabause) — ресурсоёмкая 32-битная платформа: на слабых и мобильных устройствах возможны просадки FPS. Рекомендуем запускать на десктопе.',
   },
 ] as const;
 
@@ -148,7 +247,50 @@ export function isValidEmulatorCore(value: string): value is EmulatorCore {
 }
 
 export function getExpectedRomExtension(core: EmulatorCore): '.zip' | '.chd' {
-  return core === 'psx' ? '.chd' : '.zip';
+  return core === 'psx' || core === 'segaSaturn' ? '.chd' : '.zip';
+}
+
+export function isDiscCore(core: EmulatorCore): core is 'psx' | 'segaSaturn' {
+  return core === 'psx' || core === 'segaSaturn';
+}
+
+/** Лёгкие 2D-ядра, на которых EmulatorJS Netplay работает стабильно. */
+export const NETPLAY_CAPABLE_CORES: readonly EmulatorCore[] = [
+  'nes',
+  'snes',
+  'segaMD',
+  'fbneo',
+  'gba',
+  'gb',
+] as const;
+
+export function isNetplayCapableCore(core: EmulatorCore): boolean {
+  return (NETPLAY_CAPABLE_CORES as readonly string[]).includes(core);
+}
+
+/** Детерминированный уникальный числовой ID для пользовательских записей из БД без явного gameId. */
+export function deriveDeterministicGameId(slug: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < slug.length; i += 1) {
+    hash ^= slug.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return 100000 + ((hash >>> 0) % 899999999);
+}
+
+/** Читает адрес сервера EmulatorJS Netplay из переменной окружения `VITE_NETPLAY_URL`. */
+export function getConfiguredNetplayUrl(): string {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const raw = env?.VITE_NETPLAY_URL;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+export function isGameNetplayActive(
+  game: Pick<RetroGameEntry, 'core' | 'netplaySupported'>,
+  netplayUrlOverride?: string
+): boolean {
+  const url = (netplayUrlOverride ?? getConfiguredNetplayUrl()).trim();
+  return Boolean(game.netplaySupported === true && isNetplayCapableCore(game.core) && url);
 }
 
 /**
@@ -166,7 +308,8 @@ export function isSafeRelativeAssetPath(value: string): boolean {
 
 export function validateGameRomPath(
   core: EmulatorCore,
-  romPath: string
+  romPath: string,
+  romSet?: string
 ): { ok: true } | { ok: false; reason: string } {
   if (!isSafeRelativeAssetPath(romPath)) {
     return {
@@ -175,6 +318,36 @@ export function validateGameRomPath(
     };
   }
   const cleanPath = romPath.split(/[?#]/)[0].toLowerCase();
+
+  if (core === 'segaSaturn') {
+    if (cleanPath.endsWith('.zip')) {
+      return {
+        ok: false,
+        reason:
+          'Для Sega Saturn архивы .zip не используются (они распаковываются целиком в RAM). Используйте сжатый образ .chd (или .cue).',
+      };
+    }
+    if (!cleanPath.endsWith('.chd') && !cleanPath.endsWith('.cue')) {
+      return {
+        ok: false,
+        reason: 'Для Sega Saturn поддерживаются образы дисков .chd (предпочтительно) или .cue.',
+      };
+    }
+    return { ok: true };
+  }
+
+  if (core === 'n64') {
+    const validN64Exts = ['.zip', '.z64', '.n64', '.v64'];
+    if (!validN64Exts.some((ext) => cleanPath.endsWith(ext))) {
+      return {
+        ok: false,
+        reason:
+          'Для Nintendo 64 поддерживаются файлы .zip (рекомендуется) или картриджи .z64 / .n64 / .v64.',
+      };
+    }
+    return { ok: true };
+  }
+
   const expectedExt = getExpectedRomExtension(core);
   if (!cleanPath.endsWith(expectedExt)) {
     if (core === 'psx') {
@@ -188,7 +361,34 @@ export function validateGameRomPath(
       reason: `Для этой консоли ожидается архив формата ${expectedExt}.`,
     };
   }
+
+  if (core === 'fbneo' && romSet) {
+    const cleanRomSet = romSet.trim().toLowerCase();
+    const fileName = cleanPath.slice(cleanPath.lastIndexOf('/') + 1);
+    if (cleanRomSet && fileName !== `${cleanRomSet}.zip`) {
+      return {
+        ok: false,
+        reason: `Для Neo Geo (FBNeo) имя файла должно точно совпадать с именем ROM-набора: ${cleanRomSet}.zip.`,
+      };
+    }
+  }
+
   return { ok: true };
+}
+
+/**
+ * Возвращает эффективный путь к BIOS для игры (явно заданный `game.biosPath`
+ * или системный путь по умолчанию для Neo Geo / Sega Saturn).
+ */
+export function resolveGameBiosPath(
+  game: Pick<RetroGameEntry, 'core' | 'biosPath'>
+): string | undefined {
+  const explicit = typeof game.biosPath === 'string' ? game.biosPath.trim() : '';
+  if (explicit && isSafeRelativeAssetPath(explicit)) {
+    return explicit;
+  }
+  const fallback = DEFAULT_BIOS_PATH_BY_CORE[game.core];
+  return fallback && isSafeRelativeAssetPath(fallback) ? fallback : undefined;
 }
 
 /**
@@ -196,15 +396,40 @@ export function validateGameRomPath(
  */
 export function buildEmulatorPlayerUrl(
   game: RetroGameEntry,
-  options?: { dataPath?: string; sessionNonce?: number }
+  options?: { dataPath?: string; sessionNonce?: number; netplayUrl?: string }
 ): string {
   const params = new URLSearchParams();
   params.set('core', game.core);
   params.set('game', game.romPath);
   params.set('title', game.title);
-  if (game.biosPath && isSafeRelativeAssetPath(game.biosPath)) {
-    params.set('bios', game.biosPath);
+
+  const numericGameId =
+    typeof game.gameId === 'number' && Number.isFinite(game.gameId) && game.gameId > 0
+      ? Math.trunc(game.gameId)
+      : deriveDeterministicGameId(game.id);
+  params.set('gameId', String(numericGameId));
+
+  const effectiveNetplayUrl = (options?.netplayUrl ?? getConfiguredNetplayUrl()).trim();
+  const enableNetplay =
+    game.netplaySupported === true &&
+    isNetplayCapableCore(game.core) &&
+    effectiveNetplayUrl.length > 0;
+  params.set('netplay', enableNetplay ? '1' : '0');
+  if (enableNetplay) {
+    params.set('netplayUrl', effectiveNetplayUrl);
   }
+
+  const effectiveBios = resolveGameBiosPath(game);
+  if (effectiveBios) {
+    params.set('bios', effectiveBios);
+  }
+  if (game.core === 'fbneo' && game.gameParentUrl && isSafeRelativeAssetPath(game.gameParentUrl)) {
+    params.set('parent', game.gameParentUrl);
+  }
+  if (game.core === 'fbneo' && game.romSet && game.romSet.trim()) {
+    params.set('romSet', game.romSet.trim());
+  }
+
   const effectiveDataPath = options?.dataPath ?? EMULATOR_DATA_PATH;
   if (effectiveDataPath) {
     params.set('dataPath', effectiveDataPath);
@@ -226,7 +451,7 @@ export function filterRetroGames(
       return false;
     }
     if (!normalizedQuery) return true;
-    const haystack = `${game.title} ${game.platform} ${game.description ?? ''}`.toLowerCase();
+    const haystack = `${game.title} ${game.platform} ${game.romSet ?? ''} ${game.description ?? ''}`.toLowerCase();
     return haystack.includes(normalizedQuery);
   });
 }
@@ -239,8 +464,37 @@ export type EmulatorIframeMessage =
     }
   | {
       type: 'retro-emulator:error';
-      code: 'invalid_params' | 'rom_not_found' | 'rom_invalid_type' | 'loader_failed' | 'runtime_error';
+      code:
+        | 'invalid_params'
+        | 'rom_not_found'
+        | 'bios_not_found'
+        | 'rom_invalid_type'
+        | 'loader_failed'
+        | 'runtime_error';
       message: string;
+    }
+  | {
+      type: 'EJS_READY';
+    }
+  | {
+      type: 'EJS_ERROR';
+      code?: string;
+      message?: string;
+    }
+  | {
+      type: 'EJS_STATE_DATA';
+      requestId: string;
+      buffer: ArrayBuffer;
+    }
+  | {
+      type: 'EJS_STATE_LOADED';
+      requestId: string;
+      ok: true;
+    }
+  | {
+      type: 'EJS_STATE_ERROR';
+      requestId: string;
+      error: string;
     };
 
 export function isEmulatorIframeMessage(data: unknown): data is EmulatorIframeMessage {
@@ -255,6 +509,21 @@ export function isEmulatorIframeMessage(data: unknown): data is EmulatorIframeMe
   }
   if (candidate.type === 'retro-emulator:error') {
     return typeof candidate.message === 'string' && typeof candidate.code === 'string';
+  }
+  if (candidate.type === 'EJS_READY') {
+    return true;
+  }
+  if (candidate.type === 'EJS_ERROR') {
+    return true;
+  }
+  if (candidate.type === 'EJS_STATE_DATA') {
+    return typeof candidate.requestId === 'string' && candidate.buffer instanceof ArrayBuffer;
+  }
+  if (candidate.type === 'EJS_STATE_LOADED') {
+    return typeof candidate.requestId === 'string' && candidate.ok === true;
+  }
+  if (candidate.type === 'EJS_STATE_ERROR') {
+    return typeof candidate.requestId === 'string' && typeof candidate.error === 'string';
   }
   return false;
 }

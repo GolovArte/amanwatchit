@@ -2,23 +2,46 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Cloud,
+  Globe,
+  HelpCircle,
   Maximize2,
   Minimize2,
   RotateCcw,
+  Users,
+  X,
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import {
   PLATFORM_META_BY_NAME,
   buildEmulatorPlayerUrl,
+  getConfiguredNetplayUrl,
   isEmulatorIframeMessage,
+  isNetplayCapableCore,
+  resolveGameBiosPath,
   validateGameRomPath,
   type RetroGameEntry,
 } from './emulatorConfig';
+import {
+  CLOUD_SAVE_MAX_TOTAL,
+  CloudSaveApiError,
+  deleteCloudSaveState,
+  downloadCloudSaveState,
+  listCloudSaveStates,
+  uploadCloudSaveState,
+  type CloudSaveStateMeta,
+} from './cloudSaveApi';
+import { RetroCloudSavesPanel, type CloudSaveFeedback } from './RetroCloudSavesPanel';
 import { RetroControlsGuide } from './RetroControlsGuide';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
 
 export interface RetroEmulatorPlayerProps {
   game: RetroGameEntry;
   gamepads: readonly ConnectedGamepadInfo[];
+  hiddenBehindIntro?: boolean;
+  backLabel?: string;
+  onEmulatorReady?: () => void;
+  onEmulatorError?: (message: string) => void;
   onBack: () => void;
 }
 
@@ -26,24 +49,149 @@ type PlayerLoadState = 'checking' | 'loading' | 'ready' | 'error';
 
 /**
  * Isolated EmulatorJS console screen.
- * Mounts `/emulator/player.html` inside a dedicated <iframe> only while a game is active,
- * and completely unmounts the <iframe> on exit or restart to release WASM memory and WebAudio.
+ * Mounts `/emulator/player.html` inside a dedicated <iframe> as soon as a game launch begins
+ * (initially hidden behind the 3D console animation) and unmounts cleanly on exit or restart.
  */
 export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   game,
   gamepads,
+  hiddenBehindIntro = false,
+  backLabel = 'Назад к списку',
+  onEmulatorReady,
+  onEmulatorError,
   onBack,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const iframeRespondedRef = useRef(false);
+  const hiddenBehindIntroRef = useRef(hiddenBehindIntro);
+  const onEmulatorReadyRef = useRef(onEmulatorReady);
+  const onEmulatorErrorRef = useRef(onEmulatorError);
 
+  useEffect(() => {
+    hiddenBehindIntroRef.current = hiddenBehindIntro;
+  }, [hiddenBehindIntro]);
+
+  useEffect(() => {
+    onEmulatorReadyRef.current = onEmulatorReady;
+  }, [onEmulatorReady]);
+
+  useEffect(() => {
+    onEmulatorErrorRef.current = onEmulatorError;
+  }, [onEmulatorError]);
+
+  const { user } = useAuth();
   const [sessionNonce, setSessionNonce] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showMultiplayerGuide, setShowMultiplayerGuide] = useState(false);
+  const [showCloudPanel, setShowCloudPanel] = useState(false);
+  const guideAnchorRef = useRef<HTMLDivElement | null>(null);
+  const cloudAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  const [cloudStates, setCloudStates] = useState<CloudSaveStateMeta[]>([]);
+  const [cloudTotalUsed, setCloudTotalUsed] = useState(0);
+  const [cloudMaxTotal, setCloudMaxTotal] = useState(CLOUD_SAVE_MAX_TOTAL);
+  const [cloudLoadingList, setCloudLoadingList] = useState(false);
+  const [cloudBusyAction, setCloudBusyAction] = useState<string | null>(null);
+  const [cloudFeedback, setCloudFeedback] = useState<CloudSaveFeedback | null>(null);
+
+  const pendingStateRequestsRef = useRef<
+    Map<
+      string,
+      {
+        resolve: (value: ArrayBuffer | undefined) => void;
+        reject: (err: Error) => void;
+        timer: number;
+      }
+    >
+  >(new Map());
+
+  const supportsLocalCoop = (game.maxPlayers ?? 1) >= 2;
+  const supportsNetplay = game.netplaySupported === true && isNetplayCapableCore(game.core);
+  const configuredNetplayUrl = useMemo(() => getConfiguredNetplayUrl(), []);
+
+  useEffect(() => {
+    if (!showMultiplayerGuide && !showCloudPanel) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowMultiplayerGuide(false);
+        setShowCloudPanel(false);
+      }
+    };
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        showMultiplayerGuide &&
+        guideAnchorRef.current &&
+        event.target instanceof Node &&
+        !guideAnchorRef.current.contains(event.target)
+      ) {
+        setShowMultiplayerGuide(false);
+      }
+      if (
+        showCloudPanel &&
+        cloudAnchorRef.current &&
+        event.target instanceof Node &&
+        !cloudAnchorRef.current.contains(event.target)
+      ) {
+        setShowCloudPanel(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [showMultiplayerGuide, showCloudPanel]);
+
+  const refreshCloudStates = useCallback(async () => {
+    if (!user) {
+      setCloudStates([]);
+      setCloudTotalUsed(0);
+      return;
+    }
+    setCloudLoadingList(true);
+    try {
+      const data = await listCloudSaveStates();
+      setCloudStates(data.states);
+      setCloudTotalUsed(data.totalUsed);
+      setCloudMaxTotal(data.maxTotal);
+    } catch (err) {
+      if (err instanceof CloudSaveApiError && err.status === 401) {
+        setCloudStates([]);
+        setCloudTotalUsed(0);
+      } else {
+        setCloudFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Не удалось загрузить список облачных сохранений.',
+        });
+      }
+    } finally {
+      setCloudLoadingList(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setCloudStates([]);
+      setCloudTotalUsed(0);
+      setShowCloudPanel(false);
+      return;
+    }
+    void refreshCloudStates();
+  }, [user, refreshCloudStates]);
+
+  // Clear inline feedback when switching games
+  useEffect(() => {
+    setCloudFeedback(null);
+  }, [game.id]);
 
   const romValidation = useMemo(
-    () => validateGameRomPath(game.core, game.romPath),
-    [game.core, game.romPath]
+    () => validateGameRomPath(game.core, game.romPath, game.romSet),
+    [game.core, game.romPath, game.romSet]
   );
 
   const [loadState, setLoadState] = useState<PlayerLoadState>(() =>
@@ -55,6 +203,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const [statusDetail, setStatusDetail] = useState<string>('Проверяем файл игры на сервере…');
 
   const platformMeta = PLATFORM_META_BY_NAME[game.platform];
+  const resolvedBiosPath = useMemo(() => resolveGameBiosPath(game), [game]);
 
   const iframeSrc = useMemo(() => {
     if (!romValidation.ok) return null;
@@ -66,6 +215,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     if (!romValidation.ok) {
       setLoadState('error');
       setErrorMessage(romValidation.reason);
+      onEmulatorErrorRef.current?.(romValidation.reason);
       return;
     }
     setLoadState('checking');
@@ -73,7 +223,18 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     setStatusDetail('Проверяем файл игры на сервере…');
   }, [game.id, romValidation, sessionNonce]);
 
-  // Receive status and error updates strictly from our same-origin emulator iframe
+  // Focus iframe cleanly once the 3D launch overlay reveals the live game
+  useEffect(() => {
+    if (!hiddenBehindIntro && loadState === 'ready') {
+      try {
+        iframeRef.current?.focus();
+      } catch {
+        // Ignore focus restrictions
+      }
+    }
+  }, [hiddenBehindIntro, loadState]);
+
+  // Receive status, EJS_READY, and error updates strictly from our same-origin emulator iframe
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -81,44 +242,263 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       if (!isEmulatorIframeMessage(event.data)) return;
       iframeRespondedRef.current = true;
 
-      if (event.data.type === 'retro-emulator:status') {
-        setLoadState(event.data.status);
-        if (event.data.detail) {
-          setStatusDetail(event.data.detail);
-        }
-        if (event.data.status === 'ready') {
-          setErrorMessage(null);
-          // Focus the iframe so keyboard controls work immediately
+      if (event.data.type === 'EJS_READY') {
+        setLoadState('ready');
+        setErrorMessage(null);
+        onEmulatorReadyRef.current?.();
+        if (!hiddenBehindIntroRef.current) {
           try {
             iframeRef.current?.focus();
           } catch {
             // Ignore focus restrictions
           }
         }
+      } else if (event.data.type === 'EJS_ERROR') {
+        const msg =
+          event.data.message ||
+          'Файл игры не найден на сервере или не поддерживается выбранным ядром.';
+        setLoadState('error');
+        setErrorMessage(msg);
+        onEmulatorErrorRef.current?.(msg);
+      } else if (event.data.type === 'retro-emulator:status') {
+        setLoadState(event.data.status);
+        if (event.data.detail) {
+          setStatusDetail(event.data.detail);
+        }
+        if (event.data.status === 'ready') {
+          setErrorMessage(null);
+          if (!hiddenBehindIntroRef.current) {
+            try {
+              iframeRef.current?.focus();
+            } catch {
+              // Ignore focus restrictions
+            }
+          }
+        }
       } else if (event.data.type === 'retro-emulator:error') {
         setLoadState('error');
         setErrorMessage(event.data.message);
+        onEmulatorErrorRef.current?.(event.data.message);
+      } else if (event.data.type === 'EJS_STATE_DATA') {
+        const pending = pendingStateRequestsRef.current.get(event.data.requestId);
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingStateRequestsRef.current.delete(event.data.requestId);
+          pending.resolve(event.data.buffer);
+        }
+      } else if (event.data.type === 'EJS_STATE_LOADED') {
+        const pending = pendingStateRequestsRef.current.get(event.data.requestId);
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingStateRequestsRef.current.delete(event.data.requestId);
+          pending.resolve(undefined);
+        }
+      } else if (event.data.type === 'EJS_STATE_ERROR') {
+        const pending = pendingStateRequestsRef.current.get(event.data.requestId);
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingStateRequestsRef.current.delete(event.data.requestId);
+          pending.reject(
+            new Error(event.data.error || 'Эмулятор не смог обработать состояние игры.')
+          );
+        }
       }
     };
 
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      for (const pending of pendingStateRequestsRef.current.values()) {
+        window.clearTimeout(pending.timer);
+        pending.reject(new Error('Плеер эмулятора был закрыт.'));
+      }
+      pendingStateRequestsRef.current.clear();
+    };
   }, []);
 
-  // Reset iframe response flag on game switch or restart
+  // Reset iframe response flag & cancel any stale state requests on game switch or restart
   useEffect(() => {
     iframeRespondedRef.current = false;
+    for (const pending of pendingStateRequestsRef.current.values()) {
+      window.clearTimeout(pending.timer);
+      pending.reject(new Error('Сессия эмулятора перезапущена.'));
+    }
+    pendingStateRequestsRef.current.clear();
   }, [game.id, sessionNonce]);
+
+  const requestEmulatorState = useCallback((): Promise<ArrayBuffer> => {
+    const contentWindow = iframeRef.current?.contentWindow;
+    if (!contentWindow) {
+      return Promise.reject(new Error('Окно эмулятора недоступно.'));
+    }
+    const requestId = `get-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingStateRequestsRef.current.delete(requestId);
+        reject(new Error('Эмулятор не ответил на запрос сохранения. Попробуйте ещё раз.'));
+      }, 15_000);
+      pendingStateRequestsRef.current.set(requestId, {
+        resolve: (value) => {
+          if (value instanceof ArrayBuffer && value.byteLength > 0) {
+            resolve(value);
+          } else {
+            reject(new Error('Эмулятор вернул пустое состояние игры.'));
+          }
+        },
+        reject,
+        timer,
+      });
+      contentWindow.postMessage(
+        { type: 'EJS_GET_STATE', requestId },
+        window.location.origin
+      );
+    });
+  }, []);
+
+  const loadEmulatorState = useCallback((buffer: ArrayBuffer): Promise<void> => {
+    const contentWindow = iframeRef.current?.contentWindow;
+    if (!contentWindow) {
+      return Promise.reject(new Error('Окно эмулятора недоступно.'));
+    }
+    const requestId = `load-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const transferableBuffer = buffer.slice(0);
+    return new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingStateRequestsRef.current.delete(requestId);
+        reject(new Error('Эмулятор не ответил на загрузку состояния. Попробуйте ещё раз.'));
+      }, 15_000);
+      pendingStateRequestsRef.current.set(requestId, {
+        resolve: () => resolve(),
+        reject,
+        timer,
+      });
+      contentWindow.postMessage(
+        { type: 'EJS_LOAD_STATE', requestId, buffer: transferableBuffer },
+        window.location.origin,
+        [transferableBuffer]
+      );
+    });
+  }, []);
+
+  const handleSaveCloudSlot = useCallback(
+    async (slot: 1 | 2) => {
+      if (!user || loadState !== 'ready' || cloudBusyAction !== null) return;
+      setCloudBusyAction(`save:${slot}`);
+      setCloudFeedback(null);
+      try {
+        const buffer = await requestEmulatorState();
+        const result = await uploadCloudSaveState({
+          gameId: game.id,
+          slot,
+          gameTitle: game.title,
+          platform: game.platform,
+          buffer,
+        });
+        setCloudTotalUsed(result.totalUsed);
+        setCloudMaxTotal(result.maxTotal);
+        setCloudStates((prev) => {
+          const filtered = prev.filter(
+            (item) => !(item.gameId === result.state.gameId && item.slot === result.state.slot)
+          );
+          return [result.state, ...filtered];
+        });
+        setCloudFeedback({
+          type: 'success',
+          message: `Состояние сохранено в облачный Слот ${slot}.`,
+        });
+      } catch (err) {
+        const isLimitError = err instanceof CloudSaveApiError && err.status === 409;
+        setCloudFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Не удалось сохранить состояние в облако.',
+          isLimitError,
+        });
+      } finally {
+        setCloudBusyAction(null);
+      }
+    },
+    [user, loadState, cloudBusyAction, requestEmulatorState, game.id, game.title, game.platform]
+  );
+
+  const handleLoadCloudSlot = useCallback(
+    async (slot: 1 | 2) => {
+      if (!user || loadState !== 'ready' || cloudBusyAction !== null) return;
+      setCloudBusyAction(`load:${slot}`);
+      setCloudFeedback(null);
+      try {
+        const buffer = await downloadCloudSaveState(game.id, slot);
+        await loadEmulatorState(buffer);
+        setCloudFeedback({
+          type: 'success',
+          message: `Слот ${slot} успешно загружен.`,
+        });
+        try {
+          iframeRef.current?.focus();
+        } catch {
+          // Ignore focus restrictions
+        }
+      } catch (err) {
+        setCloudFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Не удалось загрузить сохранение из облака.',
+        });
+      } finally {
+        setCloudBusyAction(null);
+      }
+    },
+    [user, loadState, cloudBusyAction, game.id, loadEmulatorState]
+  );
+
+  const handleDeleteCloudSlot = useCallback(
+    async (targetGameId: string, slot: 1 | 2) => {
+      if (!user || cloudBusyAction !== null) return;
+      setCloudBusyAction(`delete:${targetGameId}:${slot}`);
+      setCloudFeedback(null);
+      try {
+        const result = await deleteCloudSaveState(targetGameId, slot);
+        setCloudTotalUsed(result.totalUsed);
+        setCloudMaxTotal(result.maxTotal);
+        setCloudStates((prev) =>
+          prev.filter((item) => !(item.gameId === targetGameId && item.slot === slot))
+        );
+        setCloudFeedback({
+          type: 'success',
+          message:
+            targetGameId === game.id
+              ? `Слот ${slot} удалён из облака.`
+              : `Слот #${slot} удалён. Свободно: ${result.maxTotal - result.totalUsed} из ${result.maxTotal}.`,
+        });
+      } catch (err) {
+        setCloudFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Не удалось удалить облачное сохранение.',
+        });
+      } finally {
+        setCloudBusyAction(null);
+      }
+    },
+    [user, cloudBusyAction, game.id]
+  );
 
   // Watchdog: only trigger if the iframe itself never sends any status message at all
   useEffect(() => {
     if (loadState !== 'checking') return;
     const timer = window.setTimeout(() => {
       if (!iframeRespondedRef.current) {
+        const msg =
+          'Плеер эмулятора (/emulator/player.html) не ответил. Нажмите «Повторить» или обновите страницу.';
         setLoadState('error');
-        setErrorMessage(
-          'Плеер эмулятора (/emulator/player.html) не ответил. Нажмите «Повторить» или обновите страницу.'
-        );
+        setErrorMessage(msg);
+        onEmulatorErrorRef.current?.(msg);
       }
     }, 35000);
     return () => window.clearTimeout(timer);
@@ -169,6 +549,12 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             <span className="font-semibold text-[#D4A853]">{game.platform}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{game.core}</span>
+            {game.romSet && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[#D4D0C8]">{game.romSet}</span>
+              </>
+            )}
             {typeof game.sizeMB === 'number' && (
               <>
                 <span aria-hidden="true">·</span>
@@ -190,8 +576,164 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             className="inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-white/25 hover:text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-            <span>Назад к списку</span>
+            <span>{backLabel}</span>
           </button>
+
+          {user ? (
+            <div ref={cloudAnchorRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMultiplayerGuide(false);
+                  setShowCloudPanel((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      void refreshCloudStates();
+                    }
+                    return next;
+                  });
+                }}
+                aria-expanded={showCloudPanel}
+                aria-haspopup="dialog"
+                className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showCloudPanel
+                    ? 'border-[#D4A853]/60 bg-[#D4A853]/15 text-[#F5F3EE]'
+                    : 'border-white/12 bg-[#141419] text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853]'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
+                <span>
+                  Облако ({cloudTotalUsed}/{cloudMaxTotal})
+                </span>
+              </button>
+
+              {showCloudPanel && (
+                <RetroCloudSavesPanel
+                  currentGameId={game.id}
+                  currentGameTitle={game.title}
+                  emulatorReady={loadState === 'ready'}
+                  states={cloudStates}
+                  totalUsed={cloudTotalUsed}
+                  maxTotal={cloudMaxTotal}
+                  isLoadingList={cloudLoadingList}
+                  busyAction={cloudBusyAction}
+                  feedback={cloudFeedback}
+                  onRefresh={() => void refreshCloudStates()}
+                  onSaveSlot={(slot) => void handleSaveCloudSlot(slot)}
+                  onLoadSlot={(slot) => void handleLoadCloudSlot(slot)}
+                  onDeleteSlot={(targetGameId, slot) =>
+                    void handleDeleteCloudSlot(targetGameId, slot)
+                  }
+                  onClose={() => setShowCloudPanel(false)}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-white/[0.08] bg-[#141419]/70 text-[11px] text-[#9A968E] whitespace-nowrap shrink-0">
+              <Cloud className="w-3.5 h-3.5 shrink-0 text-[#78746C]" aria-hidden="true" />
+              <span>Войдите для облачных сохранений</span>
+            </div>
+          )}
+
+          <div ref={guideAnchorRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowCloudPanel(false);
+                setShowMultiplayerGuide((prev) => !prev);
+              }}
+              aria-expanded={showMultiplayerGuide}
+              aria-haspopup="dialog"
+              className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showMultiplayerGuide
+                  ? 'border-[#D4A853]/60 bg-[#D4A853]/15 text-[#F5F3EE]'
+                  : 'border-white/12 bg-[#141419] text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853]'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
+              <span>Как играть вдвоём?</span>
+            </button>
+
+            {showMultiplayerGuide && (
+              <div
+                role="dialog"
+                aria-label="Как играть вдвоём"
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(92vw,380px)] rounded-2xl border border-[#D4A853]/35 bg-[#14141B] p-4 shadow-[0_24px_60px_rgba(0,0,0,0.75)] space-y-3.5 text-left"
+              >
+                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-white/[0.08]">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[#F5F3EE]">
+                      Как играть вдвоём
+                    </h2>
+                    <p className="text-[11px] text-[#9A968E] mt-0.5">
+                      {supportsLocalCoop
+                        ? `Эта игра поддерживает до ${game.maxPlayers ?? 2} игроков`
+                        : 'В этой игре предусмотрен одиночный режим, но управление 2-го игрока настраивается в меню'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMultiplayerGuide(false)}
+                    aria-label="Закрыть подсказку"
+                    className="p-1 rounded-md text-[#9A968E] hover:text-[#F5F3EE] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3 text-xs leading-relaxed text-[#D4D0C8]">
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0E0E14] p-3 space-y-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#F5F3EE]">
+                      <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
+                      <span>За одним ПК</span>
+                    </div>
+                    <p className="text-[#A7A39A]">
+                      Подключите 2 геймпада или настройте клавиши{' '}
+                      <span className="text-[#F5F3EE] font-medium">Player 1 / Player 2</span> в меню
+                      управления эмулятора (иконка геймпада в нижней панели).
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0E0E14] p-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-[#F5F3EE]">
+                        <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
+                        <span>По сети (Netplay)</span>
+                      </div>
+                      <span
+                        className={`text-[10px] font-mono ${
+                          supportsNetplay ? 'text-[#34D399]' : 'text-[#9A968E]'
+                        }`}
+                      >
+                        {supportsNetplay ? 'Поддерживается' : 'Недоступно'}
+                      </span>
+                    </div>
+                    {supportsNetplay ? (
+                      <>
+                        <p className="text-[#A7A39A]">
+                          Нажмите значок <span className="text-[#F5F3EE] font-medium">Netplay</span>{' '}
+                          в нижней панели эмулятора → один игрок создаёт комнату, второй открывает
+                          эту же игру и подключается к комнате.
+                        </p>
+                        {!configuredNetplayUrl && (
+                          <p className="pt-1 text-[11px] text-[#E9CA86]">
+                            Для онлайн-комнат администратору нужно задать адрес сервера в переменной{' '}
+                            <code className="font-mono">VITE_NETPLAY_URL</code>.
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-[#A7A39A]">
+                        Сетевой режим Netplay отключён для одиночных игр и тяжёлых 3D-платформ
+                        (PS1, Sega Saturn, N64). Для совместной игры используйте локальный режим за
+                        одним ПК.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -219,13 +761,21 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         </div>
       </div>
 
-      {/* Isolated Emulator Viewport */}
+      {/* Heavy-platform desktop recommendation notice (e.g., Sega Saturn / Yabause) */}
+      {platformMeta.performanceWarning && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/30 bg-[#1B1214]/90 px-4 py-3 text-xs text-[#E8E6E0]">
+          <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">{platformMeta.performanceWarning}</p>
+        </div>
+      )}
+
+      {/* Isolated Emulator Viewport (pure game screen + docked emulator buttons below) */}
       <div
         ref={stageRef}
         className={`relative w-full overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0B0B0E] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
           isFullscreen
             ? 'h-screen rounded-none border-0'
-            : 'aspect-[4/3] max-h-[76vh] min-h-[340px] sm:min-h-[460px]'
+            : 'aspect-[4/3] max-h-[82vh] min-h-[390px] sm:min-h-[510px]'
         }`}
       >
         {iframeSrc && loadState !== 'error' && (
@@ -237,10 +787,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             allow="autoplay; fullscreen; gamepad"
             allowFullScreen
             onError={() => {
+              const msg =
+                'Не удалось открыть изолированный плеер эмулятора (/emulator/player.html).';
               setLoadState('error');
-              setErrorMessage(
-                'Не удалось открыть изолированный плеер эмулятора (/emulator/player.html).'
-              );
+              setErrorMessage(msg);
+              onEmulatorErrorRef.current?.(msg);
             }}
             className="block w-full h-full border-0 bg-[#0B0B0E]"
           />
@@ -280,8 +831,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                 </p>
               </div>
 
-              <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 px-3 py-2 text-xs font-mono text-[#D4A853] break-all">
-                {game.romPath}
+              <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 px-3 py-2 text-xs font-mono text-[#D4A853] break-all space-y-1">
+                <div>ROM: {game.romPath}</div>
+                {resolvedBiosPath && (
+                  <div className="text-[#9A968E]">BIOS: {resolvedBiosPath}</div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -301,7 +855,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                   className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Назад к списку</span>
+                  <span>{backLabel}</span>
                 </button>
               </div>
             </div>

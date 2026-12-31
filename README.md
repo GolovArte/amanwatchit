@@ -46,29 +46,45 @@ npm run build        # Сборка production-бандла
 
 1. Разместите файлы игр в папке `public/roms/`:
    - для картриджных консолей (`NES` → `nes`, `SNES` → `snes`, `Sega Mega Drive` → `segaMD`, `Game Boy / Color` → `gb`, `GBA` → `gba`) используйте архивы **`.zip`**;
-   - для CD-образов PlayStation 1 (`PS1` → `psx`) используйте **только `.chd`** (не `.zip`).
-2. Зарегистрируйте игры в массиве `RETRO_GAMES` в файле `src/features/retro/games.ts`.
+   - для **Nintendo 64** (`Nintendo 64` → `n64`) поддерживаются форматы **`.z64`**, **`.n64`**, **`.v64`**, но рекомендуется упаковывать картриджи в **`.zip`** в `public/roms/n64/` (образы 4–64 МБ хорошо сжимаются). **BIOS не требуется.** Ядро N64 тяжелее 8/16-битных консолей и на слабых телефонах может работать с просадками; для N64 предусмотрены раскладка клавиатуры (аналоговый стик, кнопки C, Z-триггер), маппинг аналогового стика через Gamepad API и автоматический виртуальный геймпад на мобильных устройствах;
+   - для CD-образов PlayStation 1 (`PS1` → `psx`) используйте **только `.chd`** (не `.zip`);
+   - для **Neo Geo** (`Neo Geo` → `fbneo`, FinalBurn Neo) разместите наборы ROM формата FBNeo в `public/roms/neogeo/` с **точным именем набора** (например, `mslug.zip`, `kof98.zip`, `samsho2.zip`, `garou.zip`). Требуется EmulatorJS **>= 4.2.3** (на `cdn.emulatorjs.org/stable/data/` включено по умолчанию). Для клонов можно задать `gameParentUrl` (`EJS_gameParentUrl`);
+   - для **Sega Saturn** (`Sega Saturn` → `segaSaturn`, Yabause) используйте образы дисков в формате **`.chd`** (предпочтительно) или **`.cue` + `.bin`** в `public/roms/saturn/`. **Не используйте `.zip`** для Saturn — распаковка CD-образа в RAM ломает запуск. Эмуляция Saturn ресурсоёмкая, рекомендуется десктоп.
+2. Разместите системные BIOS вручную в папке `public/bios/` (константы вынесены в `src/features/retro/emulatorConfig.ts`):
+   - **Neo Geo**: `public/bios/neogeo.zip` (`/bios/neogeo.zip`) — положите **целиком как `.zip`-архив, не распаковывая**;
+   - **Sega Saturn**: `public/bios/saturn_bios.bin` (`/bios/saturn_bios.bin`, MD5 `af5828fdff51384f99b3c4926be27762`). Перед запуском плеер проверяет наличие образа и BIOS `HEAD`-запросами и выводит понятную ошибку вместо чёрного экрана.
+3. Зарегистрируйте игры в массиве `RETRO_GAMES` в файле `src/features/retro/games.ts`.
 
 ### Переключение на локальные файлы EmulatorJS в продакшене
 
-По умолчанию в `src/features/retro/emulatorConfig.ts` используется CDN:
+По умолчанию в `src/features/retro/emulatorConfig.ts` используется CDN (EmulatorJS >= 4.2.3):
 `EMULATOR_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/'`.
 
 Чтобы перенести файлы ядра на свой сервер:
-1. Распакуйте папку `data/` из релиза EmulatorJS в `public/static/emulatorjs/data/`.
+1. Распакуйте папку `data/` из релиза EmulatorJS (>= 4.2.3) в `public/static/emulatorjs/data/`.
 2. Измените `EMULATOR_DATA_PATH` в `src/features/retro/emulatorConfig.ts` на `'/static/emulatorjs/data/'`.
 
-### Заголовки COOP / COEP для тяжёлых ядер (PS1 / N64)
+### Заголовки COOP / COEP для тяжёлых ядер (Nintendo 64 / Sega Saturn / PS1)
 
-Для многопоточных ядер WebAssembly (PS1, N64) браузеру требуются заголовки `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`. **Включайте их строго только для маршрута `/emulator/`**, а не для всего сайта (иначе на остальных страницах перестанут загружаться внешние постеры и встроенные медиа):
+Для многопоточных ядер WebAssembly (`SharedArrayBuffer`, требуется для тяжёлых ядер **Nintendo 64 (`n64`)**, **Sega Saturn (`segaSaturn`)** и полезно для **PS1 (`psx`)**) браузеру необходимы заголовки `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`. **Включайте их строго только для маршрута `/emulator/`**, а не для всего сайта (иначе на остальных страницах перестанут загружаться внешние постеры и встроенные медиа):
 
-- **Через Express (`server.ts`):** задайте `ENABLE_EMULATOR_COOP_COEP=true` в `.env` (рекомендуется использовать вместе с локальной папкой `/static/emulatorjs/data/`).
+- **Через Express (`server.ts`):** включены по умолчанию строго на `/emulator/` (отключение при необходимости через `DISABLE_EMULATOR_COOP_COEP=true`), а на `/roms/` и `/bios/` автоматически выставляется `Cross-Origin-Resource-Policy: same-origin`.
 - **Через Nginx (пример):**
 
 ```nginx
 location /emulator/ {
     add_header Cross-Origin-Opener-Policy "same-origin" always;
     add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    proxy_pass http://127.0.0.1:3000;
+}
+
+location /roms/ {
+    add_header Cross-Origin-Resource-Policy "same-origin" always;
+    proxy_pass http://127.0.0.1:3000;
+}
+
+location /bios/ {
+    add_header Cross-Origin-Resource-Policy "same-origin" always;
     proxy_pass http://127.0.0.1:3000;
 }
 ```

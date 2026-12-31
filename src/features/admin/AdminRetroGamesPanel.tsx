@@ -18,8 +18,11 @@ import {
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import {
+  NEOGEO_BIOS_PATH,
   PLATFORM_META_BY_NAME,
   RETRO_PLATFORMS,
+  SATURN_BIOS_PATH,
+  isDiscCore,
   type RetroPlatform,
 } from '../retro/emulatorConfig';
 import type { RetroGameDTO, RetroPlatformDTO } from '../../types';
@@ -30,16 +33,22 @@ const ACCEPT_BY_PLATFORM: Record<RetroPlatform, string> = {
   'Sega Mega Drive': '.zip,.md,.gen,.smd,.bin,.sg',
   'Game Boy / Color': '.zip,.gb,.gbc',
   GBA: '.zip,.gba',
+  'Nintendo 64': '.zip,.z64,.n64,.v64',
   PS1: '.chd',
+  'Neo Geo': '.zip',
+  'Sega Saturn': '.chd',
 };
 
 const FORMAT_HINT_BY_PLATFORM: Record<RetroPlatform, string> = {
-  NES: '.zip или .nes / .fds (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
-  SNES: '.zip или .sfc / .smc (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
-  'Sega Mega Drive': '.zip или .md / .gen / .bin / .smd (упакуется в .zip автоматически, до 64 МБ)',
-  'Game Boy / Color': '.zip или .gb / .gbc (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
-  GBA: '.zip или .gba (сырой ROM упакуется в .zip автоматически, до 64 МБ)',
+  NES: '.zip или .nes / .fds (сырой ROM упакуется в .zip автоматически, до 128 МБ)',
+  SNES: '.zip или .sfc / .smc (сырой ROM упакуется в .zip автоматически, до 128 МБ)',
+  'Sega Mega Drive': '.zip или .md / .gen / .bin / .smd (упакуется в .zip автоматически, до 128 МБ)',
+  'Game Boy / Color': '.zip или .gb / .gbc (сырой ROM упакуется в .zip автоматически, до 128 МБ)',
+  GBA: '.zip или .gba (сырой ROM упакуется в .zip автоматически, до 128 МБ)',
+  'Nintendo 64': '.zip (рекомендуется) или .z64 / .n64 / .v64 (упакуется в .zip автоматически, до 128 МБ). BIOS не требуется',
   PS1: 'Строго CD-образ .chd (архивы .zip для PS1 не допускаются, до 700 МБ)',
+  'Neo Geo': 'Набор ROM FBNeo в .zip с точным именем (mslug.zip, kof98.zip). Нужен BIOS /bios/neogeo.zip',
+  'Sega Saturn': 'CD-образ .chd (архивы .zip не допускаются, до 700 МБ). Нужен BIOS /bios/saturn_bios.bin',
 };
 
 export function AdminRetroGamesPanel() {
@@ -167,7 +176,11 @@ export function AdminRetroGamesPanel() {
         core: selectedMeta.core,
         romPath: romPath.trim(),
         cover: coverUrl.trim() || undefined,
-        biosPath: platform === 'PS1' && biosPath.trim() ? biosPath.trim() : undefined,
+        biosPath:
+          (platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') &&
+          biosPath.trim()
+            ? biosPath.trim()
+            : undefined,
         sizeMB,
         year: parsedYear,
         description: description.trim() || undefined,
@@ -279,7 +292,7 @@ export function AdminRetroGamesPanel() {
             <label className="block text-xs font-medium text-[#D4D0C8]">
               1. Выберите консоль
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {RETRO_PLATFORMS.map((meta) => {
                 const active = platform === meta.platform;
                 return (
@@ -321,7 +334,7 @@ export function AdminRetroGamesPanel() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-9 h-9 rounded-lg border border-white/10 bg-[#141419] flex items-center justify-center text-[#D4A853] shrink-0">
-                      {platform === 'PS1' ? (
+                      {isDiscCore(selectedMeta.core) ? (
                         <Disc3 className="w-4 h-4" />
                       ) : (
                         <FileArchive className="w-4 h-4" />
@@ -462,16 +475,22 @@ export function AdminRetroGamesPanel() {
             </div>
           </div>
 
-          {platform === 'PS1' && (
+          {(platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') && (
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#D4D0C8]">
-                Путь к BIOS на сервере (необязательно)
+                Путь к BIOS на сервере (по умолчанию подставляется из конфига)
               </label>
               <input
                 type="text"
                 value={biosPath}
                 onChange={(e) => setBiosPath(e.target.value)}
-                placeholder="/roms/bios/scph5501.bin"
+                placeholder={
+                  platform === 'Neo Geo'
+                    ? NEOGEO_BIOS_PATH
+                    : platform === 'Sega Saturn'
+                      ? SATURN_BIOS_PATH
+                      : '/roms/bios/scph5501.bin'
+                }
                 className="w-full px-3.5 py-2 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
               />
             </div>

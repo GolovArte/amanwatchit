@@ -98,6 +98,193 @@
         }
       }
     </style>
+    <style id="ejs-docked-bar-styles">
+      :root {
+        --ejs-dock-height: 50px;
+      }
+
+      /* Turn the EmulatorJS root into a vertical stack: game screen on top, control dock strictly below */
+      html body #game.ejs_parent.has-started {
+        display: flex !important;
+        flex-direction: column !important;
+        width: 100% !important;
+        height: 100% !important;
+        background: #0b0b0e !important;
+        overflow: hidden !important;
+      }
+
+      /* Pure game screen area above the docked control bar (zero button overlap) */
+      html body #game.ejs_parent.has-started > .ejs_game {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        width: 100% !important;
+        height: auto !important;
+        position: relative !important;
+        overflow: hidden !important;
+        background-color: #0b0b0e !important;
+      }
+
+      html body #game.ejs_parent .ejs_canvas_parent {
+        width: 100% !important;
+        height: 100% !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+      }
+
+      html body #game.ejs_parent .ejs_canvas {
+        max-width: 100% !important;
+        max-height: 100% !important;
+      }
+
+      /* Dedicated emulator button bar docked permanently below the game screen */
+      html body #game.ejs_parent.has-started .ejs_menu_bar,
+      html body #game.ejs_parent.ejs_big_screen.has-started .ejs_menu_bar,
+      html body #game.ejs_parent.ejs_small_screen.has-started .ejs_menu_bar {
+        position: relative !important;
+        left: auto !important;
+        right: auto !important;
+        bottom: auto !important;
+        top: auto !important;
+        flex: 0 0 auto !important;
+        width: 100% !important;
+        min-height: var(--ejs-dock-height) !important;
+        max-height: none !important;
+        margin: 0 !important;
+        padding: 7px 12px !important;
+        gap: 4px !important;
+        display: flex !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        justify-content: flex-start !important;
+        background: #13131a !important;
+        border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 0 !important;
+        color: #d4d0c8 !important;
+        overflow: visible !important;
+        z-index: 25 !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
+        transform: none !important;
+        transition: none !important;
+      }
+
+      /* Keep the docked bar permanently visible once the game starts (disable auto-hide fade/slide) */
+      html body #game.ejs_parent.has-started .ejs_menu_bar.ejs_menu_bar_hidden,
+      html body #game.ejs_parent.ejs_big_screen.has-started .ejs_menu_bar.ejs_menu_bar_hidden,
+      html body #game.ejs_parent.ejs_small_screen.has-started .ejs_menu_bar.ejs_menu_bar_hidden {
+        opacity: 1 !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
+        transform: none !important;
+      }
+
+      /* Keep buttons sleek, uniform, and tactile on both desktop and narrow screens */
+      html body #game.ejs_parent .ejs_menu_button,
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_button,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button {
+        width: auto !important;
+        min-width: 34px !important;
+        height: 34px !important;
+        margin: 0 !important;
+        padding: 7px !important;
+        border-radius: 8px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        color: #d4d0c8 !important;
+        background: transparent !important;
+        transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_button:hover,
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_button:hover,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:hover {
+        background: rgba(212, 168, 83, 0.18) !important;
+        color: #f5f3ee !important;
+        box-shadow: inset 0 0 0 1px rgba(212, 168, 83, 0.45) !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_button svg {
+        float: none !important;
+        width: 18px !important;
+        height: 18px !important;
+      }
+
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_bar_spacer {
+        display: block !important;
+        flex: 1 1 auto !important;
+      }
+
+      /* Crisp dark tooltips popping upward cleanly above the docked bar */
+      html body #game.ejs_parent .ejs_menu_text,
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_text,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_text {
+        position: absolute !important;
+        bottom: calc(100% + 8px) !important;
+        left: 0 !important;
+        margin-bottom: 0 !important;
+        padding: 4px 8px !important;
+        border-radius: 6px !important;
+        background: #1b1b24 !important;
+        border: 1px solid rgba(212, 168, 83, 0.35) !important;
+        color: #f5f3ee !important;
+        font-size: 12px !important;
+        line-height: 1.3 !important;
+        white-space: nowrap !important;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6) !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        transform: translateY(4px) !important;
+        transition: opacity 0.15s ease, transform 0.15s ease !important;
+        z-index: 40 !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_text::before,
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_text::before {
+        border-top-color: #1b1b24 !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_text_right,
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_text_right,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_text_right {
+        left: auto !important;
+        right: 0 !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_button:hover .ejs_menu_text,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:hover .ejs_menu_text {
+        opacity: 1 !important;
+        transform: translateY(0) !important;
+      }
+
+      /* Volume slider tidy inside the docked bar */
+      html body #game.ejs_parent .ejs_volume_parent {
+        max-width: 112px !important;
+        min-width: 72px !important;
+        padding: 0 8px 0 4px !important;
+      }
+
+      html body #game.ejs_parent.ejs_small_screen .ejs_volume_parent {
+        max-width: 88px !important;
+        min-width: 60px !important;
+      }
+
+      /* Keep Settings popup cleanly anchored above the docked bar */
+      html body #game.ejs_parent .ejs_settings_parent {
+        bottom: calc(100% + 10px) !important;
+        margin-bottom: 0 !important;
+        background: rgba(20, 20, 28, 0.96) !important;
+        border-color: rgba(212, 168, 83, 0.3) !important;
+        border-radius: 10px !important;
+      }
+
+      /* Keep mobile virtual touch gamepad above the docked bar */
+      html body #game.ejs_parent.has-started .ejs_virtualGamepad_parent {
+        bottom: calc(var(--ejs-dock-height) + 12px) !important;
+      }
+    </style>
   </head>
   <body>
     <div id="game"></div>
@@ -115,16 +302,23 @@
       (function () {
         'use strict';
 
-        // Trusted default CDN path for EmulatorJS data.
+        // Trusted default CDN path for EmulatorJS data (>= 4.2.3 required for FBNeo Neo Geo support).
         // Switch to '/static/emulatorjs/data/' in src/features/retro/emulatorConfig.ts for production.
         var DEFAULT_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/';
-        var ALLOWED_CORES = {
-          nes: '.zip',
-          snes: '.zip',
-          segaMD: '.zip',
-          gb: '.zip',
-          gba: '.zip',
-          psx: '.chd',
+        var ALLOWED_CORE_EXTS = {
+          nes: ['.zip'],
+          snes: ['.zip'],
+          segaMD: ['.zip'],
+          gb: ['.zip'],
+          gba: ['.zip'],
+          n64: ['.zip', '.z64', '.n64', '.v64'],
+          psx: ['.chd'],
+          fbneo: ['.zip'],
+          segaSaturn: ['.chd', '.cue'],
+        };
+        var REQUIRED_BIOS_BY_CORE = {
+          fbneo: '/bios/neogeo.zip',
+          segaSaturn: '/bios/saturn_bios.bin',
         };
 
         var overlayEl = document.getElementById('status-overlay');
@@ -136,18 +330,145 @@
         var gameRootEl = document.getElementById('game');
 
         var hasFailed = false;
+        var hasMountedUi = false;
         var hasSignaledReady = false;
         var readyObserver = null;
+        var gameStartFallbackTimer = null;
 
-        function postToParent(payload) {
+        function postToParent(payload, transferables) {
           try {
             if (window.parent && window.parent !== window) {
-              window.parent.postMessage(payload, window.location.origin);
+              if (Array.isArray(transferables) && transferables.length > 0) {
+                window.parent.postMessage(payload, window.location.origin, transferables);
+              } else {
+                window.parent.postMessage(payload, window.location.origin);
+              }
             }
           } catch (_err) {
             // Ignore cross-origin messaging errors
           }
         }
+
+        function toStandaloneArrayBuffer(rawState) {
+          if (rawState instanceof ArrayBuffer) {
+            return rawState.slice(0);
+          }
+          if (ArrayBuffer.isView(rawState)) {
+            return rawState.buffer.slice(
+              rawState.byteOffset,
+              rawState.byteOffset + rawState.byteLength
+            );
+          }
+          return null;
+        }
+
+        // Same-origin postMessage bridge for cloud save states (EJS_GET_STATE / EJS_LOAD_STATE)
+        window.addEventListener('message', function (event) {
+          if (event.origin !== window.location.origin) return;
+          if (window.parent && event.source !== window.parent) return;
+          var data = event.data;
+          if (!data || typeof data !== 'object') return;
+
+          var msgType = data.type;
+          if (msgType !== 'EJS_GET_STATE' && msgType !== 'EJS_LOAD_STATE') return;
+
+          var requestId = typeof data.requestId === 'string' ? data.requestId : '';
+          var gameManager = window.EJS_emulator && window.EJS_emulator.gameManager;
+
+          if (msgType === 'EJS_GET_STATE') {
+            if (!gameManager || typeof gameManager.getState !== 'function') {
+              postToParent({
+                type: 'EJS_STATE_ERROR',
+                requestId: requestId,
+                error: 'Эмулятор ещё не готов. Дождитесь запуска игры и повторите попытку.',
+              });
+              return;
+            }
+            try {
+              var maybeState = gameManager.getState();
+              Promise.resolve(maybeState)
+                .then(function (resolvedState) {
+                  var buffer = toStandaloneArrayBuffer(resolvedState);
+                  if (!buffer || buffer.byteLength === 0) {
+                    postToParent({
+                      type: 'EJS_STATE_ERROR',
+                      requestId: requestId,
+                      error: 'Не удалось получить данные состояния от эмулятора.',
+                    });
+                    return;
+                  }
+                  postToParent(
+                    {
+                      type: 'EJS_STATE_DATA',
+                      requestId: requestId,
+                      buffer: buffer,
+                    },
+                    [buffer]
+                  );
+                })
+                .catch(function (err) {
+                  postToParent({
+                    type: 'EJS_STATE_ERROR',
+                    requestId: requestId,
+                    error:
+                      (err && err.message) || 'Ошибка при чтении состояния из эмулятора.',
+                  });
+                });
+            } catch (err) {
+              postToParent({
+                type: 'EJS_STATE_ERROR',
+                requestId: requestId,
+                error: (err && err.message) || 'Ошибка при чтении состояния из эмулятора.',
+              });
+            }
+            return;
+          }
+
+          if (msgType === 'EJS_LOAD_STATE') {
+            if (!gameManager || typeof gameManager.loadState !== 'function') {
+              postToParent({
+                type: 'EJS_STATE_ERROR',
+                requestId: requestId,
+                error: 'Эмулятор ещё не готов к загрузке сохранения.',
+              });
+              return;
+            }
+            var incomingBuffer = toStandaloneArrayBuffer(data.buffer);
+            if (!incomingBuffer || incomingBuffer.byteLength === 0) {
+              postToParent({
+                type: 'EJS_STATE_ERROR',
+                requestId: requestId,
+                error: 'Передан пустой или повреждённый файл сохранения.',
+              });
+              return;
+            }
+            try {
+              var loadResult = gameManager.loadState(new Uint8Array(incomingBuffer));
+              Promise.resolve(loadResult)
+                .then(function () {
+                  postToParent({
+                    type: 'EJS_STATE_LOADED',
+                    requestId: requestId,
+                    ok: true,
+                  });
+                })
+                .catch(function (err) {
+                  postToParent({
+                    type: 'EJS_STATE_ERROR',
+                    requestId: requestId,
+                    error:
+                      (err && err.message) || 'Ошибка при загрузке состояния в эмулятор.',
+                  });
+                });
+            } catch (err) {
+              postToParent({
+                type: 'EJS_STATE_ERROR',
+                requestId: requestId,
+                error: (err && err.message) || 'Ошибка при загрузке состояния в эмулятор.',
+              });
+            }
+          }
+        });
 
         function setLoadingState(titleText, descText) {
           if (hasFailed) return;
@@ -161,6 +482,10 @@
 
         function showError(code, titleText, descText, romPathHint) {
           hasFailed = true;
+          if (gameStartFallbackTimer) {
+            window.clearTimeout(gameStartFallbackTimer);
+            gameStartFallbackTimer = null;
+          }
           if (readyObserver) {
             readyObserver.disconnect();
             readyObserver = null;
@@ -181,19 +506,56 @@
             code: code,
             message: descText,
           });
+          postToParent({
+            type: 'EJS_ERROR',
+            code: code,
+            message: descText,
+          });
         }
 
-        function markReady() {
-          if (hasFailed || hasSignaledReady) return;
-          hasSignaledReady = true;
-          if (readyObserver) {
-            readyObserver.disconnect();
-            readyObserver = null;
+        function ensureDockedBarPriority() {
+          var dockStyleEl = document.getElementById('ejs-docked-bar-styles');
+          if (dockStyleEl && document.head && document.head.lastElementChild !== dockStyleEl) {
+            document.head.appendChild(dockStyleEl);
           }
+          if (gameRootEl && gameRootEl.querySelector('.ejs_menu_bar')) {
+            gameRootEl.classList.add('has-docked-bar');
+          }
+        }
+
+        function markUiMounted() {
+          ensureDockedBarPriority();
+          if (hasFailed || hasMountedUi) return;
+          hasMountedUi = true;
           overlayEl.classList.add('hidden');
           postToParent({
             type: 'retro-emulator:status',
             status: 'ready',
+          });
+        }
+
+        function markReady() {
+          ensureDockedBarPriority();
+          if (gameRootEl) {
+            gameRootEl.classList.add('has-docked-bar');
+            gameRootEl.classList.add('has-started');
+          }
+          if (hasFailed || hasSignaledReady) return;
+          hasSignaledReady = true;
+          if (gameStartFallbackTimer) {
+            window.clearTimeout(gameStartFallbackTimer);
+            gameStartFallbackTimer = null;
+          }
+          if (readyObserver) {
+            readyObserver.disconnect();
+            readyObserver = null;
+          }
+          markUiMounted();
+          try {
+            window.dispatchEvent(new Event('resize'));
+          } catch (_resizeErr) {}
+          postToParent({
+            type: 'EJS_READY',
           });
         }
 
@@ -216,14 +578,35 @@
           return DEFAULT_DATA_PATH;
         }
 
+        function isSafeNetplayServerUrl(raw) {
+          if (typeof raw !== 'string') return false;
+          var trimmed = raw.trim();
+          if (!trimmed || /[\u0000-\u001F\u007F<>'"`\s]/.test(trimmed)) return false;
+          try {
+            var parsed = new URL(trimmed, window.location.origin);
+            return (
+              parsed.protocol === 'https:' ||
+              parsed.protocol === 'http:' ||
+              parsed.protocol === 'wss:' ||
+              parsed.protocol === 'ws:'
+            );
+          } catch (_e) {
+            return false;
+          }
+        }
+
         var params = new URLSearchParams(window.location.search);
         var core = (params.get('core') || '').trim();
         var gameUrl = (params.get('game') || '').trim();
         var gameTitle = (params.get('title') || '').trim() || 'Ретро-игра';
+        var gameIdParam = (params.get('gameId') || '').trim();
+        var netplayParam = (params.get('netplay') || '').trim();
+        var netplayUrlParam = (params.get('netplayUrl') || '').trim();
         var biosUrl = (params.get('bios') || '').trim();
+        var parentUrl = (params.get('parent') || '').trim();
         var dataPath = resolveTrustedDataPath(params.get('dataPath') || '');
 
-        if (!Object.prototype.hasOwnProperty.call(ALLOWED_CORES, core)) {
+        if (!Object.prototype.hasOwnProperty.call(ALLOWED_CORE_EXTS, core)) {
           showError(
             'invalid_params',
             'Неизвестное ядро консоли',
@@ -241,26 +624,101 @@
           return;
         }
 
-        var expectedExt = ALLOWED_CORES[core];
+        var allowedExts = ALLOWED_CORE_EXTS[core];
         var cleanGamePath = gameUrl.split(/[?#]/)[0].toLowerCase();
-        if (!cleanGamePath.endsWith(expectedExt)) {
-          showError(
-            'invalid_params',
-            'Неподдерживаемый формат файла',
-            core === 'psx'
-              ? 'Для PlayStation 1 (PS1) поддерживаются только CD-образы формата .chd (не .zip).'
-              : 'Для этой консоли требуется файл формата ' + expectedExt + '.',
-            gameUrl
-          );
+        var extMatched = false;
+        for (var extIdx = 0; extIdx < allowedExts.length; extIdx += 1) {
+          if (cleanGamePath.endsWith(allowedExts[extIdx])) {
+            extMatched = true;
+            break;
+          }
+        }
+        if (!extMatched) {
+          var extErrorMessage =
+            'Для этой консоли требуется файл формата ' + allowedExts.join(' / ') + '.';
+          if (core === 'psx') {
+            extErrorMessage =
+              'Для PlayStation 1 (PS1) поддерживаются только CD-образы формата .chd (не .zip).';
+          } else if (core === 'segaSaturn') {
+            extErrorMessage =
+              'Для Sega Saturn используйте CD-образы формата .chd (предпочтительно) или .cue. Не используйте .zip — распаковка диска в RAM ломает запуск.';
+          } else if (core === 'fbneo') {
+            extErrorMessage =
+              'Для Neo Geo (FBNeo) требуется целый ROM-набор .zip с точным именем набора (например, mslug.zip).';
+          } else if (core === 'n64') {
+            extErrorMessage =
+              'Для Nintendo 64 поддерживаются файлы .zip (рекомендуется) или .z64 / .n64 / .v64.';
+          }
+          showError('invalid_params', 'Неподдерживаемый формат файла', extErrorMessage, gameUrl);
           return;
         }
 
         if (biosUrl && !isSafeRelativePath(biosUrl)) {
           biosUrl = '';
         }
+        if (!biosUrl && Object.prototype.hasOwnProperty.call(REQUIRED_BIOS_BY_CORE, core)) {
+          biosUrl = REQUIRED_BIOS_BY_CORE[core];
+        }
+        if (parentUrl && !isSafeRelativePath(parentUrl)) {
+          parentUrl = '';
+        }
 
         function formatMb(bytes) {
           return (bytes / (1024 * 1024)).toFixed(1);
+        }
+
+        function probeAssetWithHead(url, opts) {
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var timeoutId = window.setTimeout(function () {
+            if (controller) {
+              try {
+                controller.abort();
+              } catch (_abortErr) {}
+            }
+          }, 10000);
+
+          return fetch(url, {
+            method: 'HEAD',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          })
+            .then(function (res) {
+              window.clearTimeout(timeoutId);
+              var contentType = (res.headers.get('content-type') || '').toLowerCase();
+              if (!res.ok) {
+                throw {
+                  code: opts.errorCode,
+                  title: opts.errorTitle,
+                  message: opts.missingMessage(res.status),
+                  pathHint: url,
+                };
+              }
+              if (contentType.indexOf('text/html') !== -1) {
+                throw {
+                  code: opts.errorCode,
+                  title: opts.errorTitle,
+                  message: opts.htmlFallbackMessage,
+                  pathHint: url,
+                };
+              }
+              return url;
+            })
+            .catch(function (err) {
+              window.clearTimeout(timeoutId);
+              if (err && err.code && err.message) {
+                throw err;
+              }
+              throw {
+                code: opts.errorCode,
+                title: opts.errorTitle,
+                message:
+                  'Не удалось проверить наличие файла на сервере (' +
+                  (err && err.name === 'AbortError' ? 'таймаут' : 'ошибка сети') +
+                  ').',
+                pathHint: url,
+              };
+            });
         }
 
         function fetchZipRomAsBlobUrl(url) {
@@ -291,6 +749,7 @@
                     '. Убедитесь, что файл загружен в папку public' +
                     url +
                     ' и путь в games.ts указан верно.',
+                  pathHint: url,
                 };
               }
               var contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -301,6 +760,7 @@
                   title: 'Файл игры не найден на сервере',
                   message:
                     'Вместо ROM-файла сервер вернул HTML-страницу. Проверьте наличие файла по указанному пути.',
+                  pathHint: url,
                 };
               }
 
@@ -359,6 +819,7 @@
                   code: 'rom_invalid_type',
                   title: 'Повреждённый ROM-файл',
                   message: 'Файл игры на сервере пуст или повреждён.',
+                  pathHint: url,
                 };
               }
               // Verify ZIP signature ('PK')
@@ -370,6 +831,7 @@
                     'Полученный файл не является корректным ZIP-архивом (ожидается сигнатура PK). Проверьте файл в папке public' +
                     url +
                     '.',
+                  pathHint: url,
                 };
               }
               var blob = new Blob([bytes], { type: 'application/zip' });
@@ -386,6 +848,7 @@
                   title: 'Превышено время загрузки ROM',
                   message:
                     'Не удалось скачать ROM-файл за отведённое время. Проверьте соединение и нажмите «Повторить».',
+                  pathHint: url,
                 };
               }
               throw {
@@ -395,6 +858,7 @@
                   'Ошибка сети при загрузке ROM-файла (' +
                   (err && err.message ? err.message : 'network error') +
                   ').',
+                pathHint: url,
               };
             });
         }
@@ -435,6 +899,7 @@
                     '. Убедитесь, что CD-образ .chd загружен в папку public' +
                     url +
                     '.',
+                  pathHint: url,
                 };
               }
               if (contentType.indexOf('text/html') !== -1) {
@@ -443,6 +908,7 @@
                   title: 'Файл игры не найден на сервере',
                   message:
                     'Вместо CD-образа .chd сервер вернул HTML-страницу. Проверьте наличие файла по указанному пути.',
+                  pathHint: url,
                 };
               }
               return url;
@@ -465,6 +931,10 @@
           var scriptEl = document.createElement('script');
           scriptEl.src = effectiveDataPath + 'loader.js';
           scriptEl.async = true;
+          if (effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
+            // Required so loader.js passes Cross-Origin-Embedder-Policy: require-corp
+            scriptEl.crossOrigin = 'anonymous';
+          }
 
           var fallbackTimer = null;
           function triggerFallbackOrError(reason) {
@@ -542,27 +1012,76 @@
           window.EJS_color = '#D4A853';
           window.EJS_backgroundColor = '#0B0B0E';
           window.EJS_language = 'ru-RU';
+          var isTouchDevice =
+            'ontouchstart' in window ||
+            (typeof navigator !== 'undefined' &&
+              ((navigator.maxTouchPoints && navigator.maxTouchPoints > 0) ||
+                /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')));
+          if (isTouchDevice) {
+            // Explicitly enable EmulatorJS virtual on-screen gamepad on mobile/touch devices (incl. N64)
+            window.EJS_disableVirtualGamepad = false;
+            window.EJS_defaultOptions = Object.assign({}, window.EJS_defaultOptions || {}, {
+              'virtual-gamepad': 'enabled',
+            });
+          }
           if (biosUrl) {
+            // Neo Geo BIOS (/bios/neogeo.zip) is passed whole as a .zip archive; Saturn BIOS is /bios/saturn_bios.bin
             window.EJS_biosUrl = biosUrl;
           }
+          if (parentUrl) {
+            // Optional parent ROM set for Neo Geo / FBNeo clone games
+            window.EJS_gameParentUrl = parentUrl;
+          }
+          // Configure EmulatorJS Netplay ONLY when explicitly enabled and a valid server URL is provided
+          var parsedGameId = Number(gameIdParam);
+          if (
+            netplayParam === '1' &&
+            netplayUrlParam &&
+            isSafeNetplayServerUrl(netplayUrlParam) &&
+            Number.isFinite(parsedGameId) &&
+            parsedGameId > 0
+          ) {
+            window.EJS_gameID = parsedGameId;
+            window.EJS_netplayServer = netplayUrlParam;
+            window.EJS_netplayICEServers = [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+            ];
+          }
           window.EJS_ready = function () {
-            markReady();
+            markUiMounted();
+            // Fallback in case a core fires EJS_ready with an active canvas before EJS_onGameStart
+            if (!hasSignaledReady && !gameStartFallbackTimer) {
+              gameStartFallbackTimer = window.setTimeout(function () {
+                gameStartFallbackTimer = null;
+                if (!hasSignaledReady && !hasFailed && gameRootEl && gameRootEl.querySelector('canvas')) {
+                  markReady();
+                }
+              }, 1200);
+            }
           };
           window.EJS_onGameStart = function () {
             markReady();
           };
 
-          // Reveal EmulatorJS as soon as it mounts its own UI/progress bar/canvas inside #game
+          // Hide internal spinner as soon as EmulatorJS mounts its UI, and watch for runtime errors
           if (typeof MutationObserver !== 'undefined' && gameRootEl) {
             readyObserver = new MutationObserver(function () {
+              var ejsErrorEl = gameRootEl.querySelector('.ejs_error_text');
+              if (ejsErrorEl && ejsErrorEl.textContent && ejsErrorEl.textContent.trim()) {
+                var errMsg = ejsErrorEl.textContent.trim();
+                showError('runtime_error', 'Ошибка запуска ядра эмулятора', errMsg, gameUrl);
+                return;
+              }
+              if (gameRootEl.querySelector('.ejs_menu_bar')) {
+                ensureDockedBarPriority();
+              }
               if (
-                gameRootEl.querySelector('canvas') ||
                 gameRootEl.querySelector('.ejs_parent') ||
                 gameRootEl.querySelector('.ejs_start_button') ||
-                gameRootEl.querySelector('.ejs_game') ||
-                gameRootEl.querySelector('.ejs_error_text')
+                gameRootEl.querySelector('.ejs_game')
               ) {
-                markReady();
+                markUiMounted();
               }
             });
             readyObserver.observe(gameRootEl, { childList: true, subtree: true });
@@ -591,12 +1110,152 @@
         postToParent({
           type: 'retro-emulator:status',
           status: 'checking',
-          detail: 'Загрузка файла игры…',
+          detail:
+            core === 'fbneo' || core === 'segaSaturn'
+              ? 'Проверяем образ игры и BIOS на сервере…'
+              : core === 'n64'
+                ? 'Проверяем файл картриджа Nintendo 64 на сервере…'
+                : 'Загрузка файла игры…',
         });
-        setLoadingState('Загружаем «' + gameTitle + '»…', 'Получаем ROM-файл с сервера.');
+        setLoadingState(
+          'Загружаем «' + gameTitle + '»…',
+          core === 'fbneo' || core === 'segaSaturn'
+            ? 'Проверяем наличие файла игры и системного BIOS на сервере.'
+            : core === 'n64'
+              ? 'Проверяем наличие ROM-файла Nintendo 64 на сервере перед запуском ядра.'
+              : 'Получаем ROM-файл с сервера.'
+        );
 
-        var prepareRomPromise =
-          expectedExt === '.zip' ? fetchZipRomAsBlobUrl(gameUrl) : probeChdFile(gameUrl);
+        var prepareRomPromise;
+        if (core === 'fbneo') {
+          // CRITICAL for FBNeo (Neo Geo):
+          // 1) Verify ROM set (.zip) and whole neogeo.zip BIOS (plus optional parent ROM) via HEAD.
+          // 2) Pass the original server URL (e.g. /roms/neogeo/mslug.zip) directly to EJS_gameUrl —
+          //    NEVER a blob: URL — because FBNeo identifies the game strictly by the .zip filename.
+          prepareRomPromise = probeAssetWithHead(gameUrl, {
+            errorCode: 'rom_not_found',
+            errorTitle: 'ROM-набор Neo Geo не найден на сервере',
+            missingMessage: function (status) {
+              return (
+                'Сервер вернул код ' +
+                status +
+                '. Разместите FBNeo ROM-набор (.zip с точным именем набора) в папке public' +
+                gameUrl +
+                '.'
+              );
+            },
+            htmlFallbackMessage:
+              'Вместо ROM-архива Neo Geo сервер вернул HTML-страницу. Проверьте наличие файла public' +
+              gameUrl +
+              '.',
+          })
+            .then(function () {
+              return probeAssetWithHead(biosUrl, {
+                errorCode: 'bios_not_found',
+                errorTitle: 'Не найден BIOS Neo Geo (neogeo.zip)',
+                missingMessage: function (status) {
+                  return (
+                    'Для запуска Neo Geo требуется цельный архив BIOS (не распаковывать!) по пути public' +
+                    biosUrl +
+                    ' (код ответа ' +
+                    status +
+                    ').'
+                  );
+                },
+                htmlFallbackMessage:
+                  'BIOS Neo Geo не найден. Положите цельный архив neogeo.zip в папку public' +
+                  biosUrl +
+                  ' (без распаковки).',
+              });
+            })
+            .then(function () {
+              if (!parentUrl) return gameUrl;
+              return probeAssetWithHead(parentUrl, {
+                errorCode: 'rom_not_found',
+                errorTitle: 'Не найден родительский ROM-набор Neo Geo',
+                missingMessage: function (status) {
+                  return (
+                    'Для клона игры требуется родительский архив public' +
+                    parentUrl +
+                    ' (код ответа ' +
+                    status +
+                    ').'
+                  );
+                },
+                htmlFallbackMessage:
+                  'Родительский ROM-набор Neo Geo не найден по пути public' + parentUrl + '.',
+              }).then(function () {
+                return gameUrl;
+              });
+            });
+        } else if (core === 'segaSaturn') {
+          // CRITICAL for Sega Saturn (Yabause):
+          // Verify BOTH disc image (.chd / .cue) AND saturn_bios.bin via HEAD before launching
+          // so the player shows a clear message instead of hanging on a black screen.
+          prepareRomPromise = probeAssetWithHead(gameUrl, {
+            errorCode: 'rom_not_found',
+            errorTitle: 'Образ диска Sega Saturn не найден',
+            missingMessage: function (status) {
+              return (
+                'Сервер вернул код ' +
+                status +
+                '. Разместите образ диска Sega Saturn (.chd или .cue + .bin) в папке public' +
+                gameUrl +
+                '.'
+              );
+            },
+            htmlFallbackMessage:
+              'Вместо образа диска Sega Saturn сервер вернул HTML-страницу. Проверьте наличие файла public' +
+              gameUrl +
+              '.',
+          })
+            .then(function () {
+              return probeAssetWithHead(biosUrl, {
+                errorCode: 'bios_not_found',
+                errorTitle: 'Не найден BIOS Sega Saturn (saturn_bios.bin)',
+                missingMessage: function (status) {
+                  return (
+                    'Для запуска Sega Saturn (Yabause) необходим BIOS saturn_bios.bin (MD5 af5828fdff51384f99b3c4926be27762) в папке public' +
+                    biosUrl +
+                    ' (код ответа ' +
+                    status +
+                    '). Без BIOS эмулятор покажет чёрный экран.'
+                  );
+                },
+                htmlFallbackMessage:
+                  'BIOS Sega Saturn не найден. Положите saturn_bios.bin (MD5 af5828fdff51384f99b3c4926be27762) в папку public' +
+                  biosUrl +
+                  '.',
+              });
+            })
+            .then(function () {
+              return gameUrl;
+            });
+        } else if (core === 'n64') {
+          // Verify N64 ROM (.zip / .z64 / .n64 / .v64) exists via HEAD before launching
+          // so missing cartridges show a clear Russian error instead of hanging in EmulatorJS.
+          prepareRomPromise = probeAssetWithHead(gameUrl, {
+            errorCode: 'rom_not_found',
+            errorTitle: 'Картридж Nintendo 64 не найден на сервере',
+            missingMessage: function (status) {
+              return (
+                'Сервер вернул код ' +
+                status +
+                '. Положите ROM Nintendo 64 (.zip рекомендуется, либо .z64 / .n64 / .v64) в папку public' +
+                gameUrl +
+                '.'
+              );
+            },
+            htmlFallbackMessage:
+              'Вместо ROM-файла Nintendo 64 сервер вернул HTML-страницу. Проверьте наличие файла public' +
+              gameUrl +
+              '.',
+          });
+        } else if (core === 'psx') {
+          prepareRomPromise = probeChdFile(gameUrl);
+        } else {
+          prepareRomPromise = fetchZipRomAsBlobUrl(gameUrl);
+        }
 
         prepareRomPromise
           .then(function (resolvedGameUrl) {
@@ -604,7 +1263,12 @@
           })
           .catch(function (err) {
             if (err && err.code && err.message) {
-              showError(err.code, err.title || 'Ошибка загрузки игры', err.message, gameUrl);
+              showError(
+                err.code,
+                err.title || 'Ошибка загрузки игры',
+                err.message,
+                err.pathHint || gameUrl
+              );
             } else {
               showError(
                 'rom_not_found',

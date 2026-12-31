@@ -1,0 +1,1950 @@
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+
+export const DRACO_DECODER_PATH = '/assets/draco/';
+export const PLAYSTATION_ONE_GLB_URL = '/assets/models/playstation_one.glb';
+export const NES_CONSOLE_GLB_URL = '/assets/models/nes_console.glb';
+export const SNES_CONSOLE_GLB_URL = '/assets/models/snes_console.glb';
+export const SEGA_MD_CONSOLE_GLB_URL = '/assets/models/sega_md_console.glb';
+export const N64_CONSOLE_GLB_URL = '/assets/models/nintendo64_console.glb';
+export const SEGA_SATURN_CONSOLE_GLB_URL = '/assets/models/sega_saturn_console.glb';
+export const GB_CONSOLE_GLB_URL = '/assets/models/gb_console.glb';
+export const GBA_CONSOLE_GLB_URL = '/assets/models/gba_console.glb';
+
+export const NES_CARTRIDGE_GLB_URL = '/assets/models/nes_cartridge.glb';
+export const SNES_CARTRIDGE_GLB_URL = '/assets/models/snes_cartridge.glb';
+export const SEGA_MD_CARTRIDGE_GLB_URL = '/assets/models/sega_md_cartridge.glb';
+export const N64_CARTRIDGE_GLB_URL = '/assets/models/nintendo64_cartridge.glb';
+export const GB_CARTRIDGE_GLB_URL = '/assets/models/gb_cartridge.glb';
+export const GBA_CARTRIDGE_GLB_URL = '/assets/models/gba_cartridge.glb';
+
+export type GlbCartridgeCore = 'nes' | 'snes' | 'segaMD' | 'n64' | 'gb' | 'gba';
+
+export const GLB_CARTRIDGE_CORES: readonly GlbCartridgeCore[] = [
+  'nes',
+  'snes',
+  'segaMD',
+  'n64',
+  'gb',
+  'gba',
+];
+
+export function isGlbCartridgeCore(core: string): core is GlbCartridgeCore {
+  return (GLB_CARTRIDGE_CORES as readonly string[]).includes(core);
+}
+
+const CARTRIDGE_GLB_URL_BY_CORE: Record<GlbCartridgeCore, string> = {
+  nes: NES_CARTRIDGE_GLB_URL,
+  snes: SNES_CARTRIDGE_GLB_URL,
+  segaMD: SEGA_MD_CARTRIDGE_GLB_URL,
+  n64: N64_CARTRIDGE_GLB_URL,
+  gb: GB_CARTRIDGE_GLB_URL,
+  gba: GBA_CARTRIDGE_GLB_URL,
+};
+
+export interface LoadedPlayStationGlb {
+  root: THREE.Group;
+  lidPivot: THREE.Group | null;
+  discWell: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    radius: number;
+  };
+  ledPosition: THREE.Vector3;
+  rearAvPort: THREE.Vector3;
+  dispose: () => void;
+}
+
+export interface LoadedNesGlb {
+  root: THREE.Group;
+  lidPivot: THREE.Group | null;
+  ledPosition: THREE.Vector3;
+  ledMaterial: THREE.MeshStandardMaterial | null;
+  slotBay: {
+    centerX: number;
+    centerY: number;
+    minZ: number;
+    maxZ: number;
+    width: number;
+    frontZ: number;
+  };
+  rearAvPort: THREE.Vector3;
+  dispose: () => void;
+}
+
+export interface LoadedSnesGlb {
+  root: THREE.Group;
+  ledPosition: THREE.Vector3;
+  ledMaterial: THREE.MeshStandardMaterial | null;
+  slot: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    width: number;
+  };
+  rearAvPort: THREE.Vector3;
+  dispose: () => void;
+}
+
+export interface LoadedTopSlotConsoleGlb {
+  root: THREE.Group;
+  slotFlapPivots?: Array<{ pivot: THREE.Group; openAngleX: number }>;
+  ledPosition: THREE.Vector3;
+  ledMaterial: THREE.MeshStandardMaterial | null;
+  screenMaterial?: THREE.MeshStandardMaterial | null;
+  slot: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    width: number;
+  };
+  rearAvPort: THREE.Vector3;
+  dispose: () => void;
+}
+
+export interface LoadedSegaSaturnGlb {
+  root: THREE.Group;
+  lidPivot: THREE.Group | null;
+  discWell: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    radius: number;
+  };
+  ledPosition: THREE.Vector3;
+  rearAvPort: THREE.Vector3;
+  dispose: () => void;
+}
+
+export interface GlbCartridgeShellPart {
+  geometry: THREE.BufferGeometry;
+  shelfMat: THREE.MeshStandardMaterial;
+  activeMat: THREE.MeshStandardMaterial;
+}
+
+export interface GlbCartridgeTemplate {
+  core: GlbCartridgeCore;
+  spineWidth: number;
+  height: number;
+  depth: number;
+  shellParts: GlbCartridgeShellPart[];
+  frontLabelGeometry: THREE.BufferGeometry;
+  spinePlaneGeometry: THREE.PlaneGeometry;
+  spinePlanePosition: THREE.Vector3;
+  setShelfDim: (dimFactor: number) => void;
+  dispose: () => void;
+}
+
+let sharedDracoLoader: DRACOLoader | null = null;
+let sharedGltfLoader: GLTFLoader | null = null;
+let templateEpoch = 0;
+const prefetchedBuffers = new Map<string, Promise<ArrayBuffer>>();
+const cachedCartridgeTemplates = new Map<GlbCartridgeCore, GlbCartridgeTemplate>();
+const pendingCartridgeTemplates = new Map<GlbCartridgeCore, Promise<GlbCartridgeTemplate>>();
+
+function getGltfLoader(): GLTFLoader {
+  if (!sharedDracoLoader) {
+    sharedDracoLoader = new DRACOLoader();
+    sharedDracoLoader.setDecoderPath(DRACO_DECODER_PATH);
+    sharedDracoLoader.preload();
+  }
+  if (!sharedGltfLoader) {
+    sharedGltfLoader = new GLTFLoader();
+    sharedGltfLoader.setDRACOLoader(sharedDracoLoader);
+  }
+  return sharedGltfLoader;
+}
+
+/**
+ * Предзагружает бинарный GLB-файл и инициализирует декодер Draco в фоне,
+ * чтобы модели консолей и картриджей загружались мгновенно.
+ */
+export function prefetchDracoGlb(url: string = PLAYSTATION_ONE_GLB_URL): Promise<ArrayBuffer> {
+  getGltfLoader();
+
+  const existing = prefetchedBuffers.get(url);
+  if (existing) return existing;
+
+  const promise = fetch(url)
+    .then((res) => {
+      if (!res.ok) {
+        throw new Error(`Failed to fetch GLB model (${res.status}): ${url}`);
+      }
+      return res.arrayBuffer();
+    })
+    .catch((err) => {
+      prefetchedBuffers.delete(url);
+      throw err;
+    });
+
+  prefetchedBuffers.set(url, promise);
+  return promise;
+}
+
+async function parseDracoGlb(url: string): Promise<GLTF> {
+  const loader = getGltfLoader();
+  const rawBuffer = await prefetchDracoGlb(url);
+  // Clone slice before passing to GLTFLoader.parse so cached ArrayBuffer is never detached by Draco Web Workers
+  const bufferCopy = rawBuffer.slice(0);
+  return new Promise<GLTF>((resolve, reject) => {
+    loader.parse(bufferCopy, '', resolve, reject);
+  });
+}
+
+/**
+ * Освобождает закэшированные GLB-шаблоны картриджей и воркеры DRACOLoader при размонтировании 3D-сцены.
+ */
+export function disposeSharedDracoLoader(): void {
+  templateEpoch += 1;
+  for (const tpl of cachedCartridgeTemplates.values()) {
+    tpl.dispose();
+  }
+  cachedCartridgeTemplates.clear();
+  pendingCartridgeTemplates.clear();
+
+  if (sharedDracoLoader) {
+    sharedDracoLoader.dispose();
+    sharedDracoLoader = null;
+  }
+  sharedGltfLoader = null;
+}
+
+function disposeMaterialTextures(mat: THREE.Material): void {
+  const std = mat as THREE.MeshStandardMaterial;
+  std.map?.dispose();
+  std.normalMap?.dispose();
+  std.roughnessMap?.dispose();
+  std.metalnessMap?.dispose();
+  std.aoMap?.dispose();
+  std.emissiveMap?.dispose();
+  std.alphaMap?.dispose();
+  std.bumpMap?.dispose();
+  std.displacementMap?.dispose();
+  std.lightMap?.dispose();
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+      disposedGeos.add(obj.geometry);
+      obj.geometry.dispose();
+    }
+    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of materials) {
+      if (!mat || disposedMats.has(mat)) continue;
+      disposedMats.add(mat);
+      disposeMaterialTextures(mat);
+      mat.dispose();
+    }
+  });
+}
+
+function buildSubGeometryFromFaces(
+  source: THREE.BufferGeometry,
+  faceIndices: number[]
+): THREE.BufferGeometry {
+  const indexAttr = source.getIndex();
+  const srcVertexCount = source.getAttribute('position').count;
+  const remap = new Int32Array(srcVertexCount).fill(-1);
+  const usedVerts: number[] = [];
+  const nextIndices: number[] = [];
+
+  for (let i = 0; i < faceIndices.length; i += 1) {
+    const f = faceIndices[i];
+    for (let k = 0; k < 3; k += 1) {
+      const oldIdx = indexAttr ? indexAttr.getX(f * 3 + k) : f * 3 + k;
+      let newIdx = remap[oldIdx];
+      if (newIdx === -1) {
+        newIdx = usedVerts.length;
+        remap[oldIdx] = newIdx;
+        usedVerts.push(oldIdx);
+      }
+      nextIndices.push(newIdx);
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  const attrNames = Object.keys(source.attributes);
+  for (let a = 0; a < attrNames.length; a += 1) {
+    const name = attrNames[a];
+    const srcAttr = source.getAttribute(name);
+    if (!(srcAttr instanceof THREE.BufferAttribute)) continue;
+    const itemSize = srcAttr.itemSize;
+    const dstArr = new Float32Array(usedVerts.length * itemSize);
+    for (let v = 0; v < usedVerts.length; v += 1) {
+      const oldV = usedVerts[v];
+      const base = v * itemSize;
+      dstArr[base] = srcAttr.getX(oldV);
+      if (itemSize >= 2) dstArr[base + 1] = srcAttr.getY(oldV);
+      if (itemSize >= 3) dstArr[base + 2] = srcAttr.getZ(oldV);
+      if (itemSize >= 4) dstArr[base + 3] = srcAttr.getW(oldV);
+    }
+    out.setAttribute(name, new THREE.BufferAttribute(dstArr, itemSize, false));
+  }
+  out.setIndex(nextIndices);
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+function tuneStandardMaterials(root: THREE.Object3D, isSoftwareGl: boolean, envIntensity = 0.72): void {
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    if (!isSoftwareGl) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const mat of mats) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.envMapIntensity = envIntensity;
+        if (isSoftwareGl && mat instanceof THREE.MeshPhysicalMaterial && mat.transmission > 0) {
+          // Avoid extra transmission render pass on software WebGL
+          mat.transmission = 0;
+          mat.transparent = true;
+          mat.opacity = Math.min(mat.opacity, 0.35);
+        }
+        mat.needsUpdate = true;
+      }
+    }
+  });
+}
+
+// ============================================================================
+// PlayStation 1 Console GLB
+// ============================================================================
+
+interface ExtractedLidResult {
+  lidPivot: THREE.Group;
+  discWell: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    radius: number;
+  };
+  ledPosition: THREE.Vector3 | null;
+}
+
+/**
+ * Разделяет меш `Disc_Tray_Lid` на связные компоненты (круглая крышка CD, кнопки POWER/RESET/OPEN и индикатор LED),
+ * чтобы при открытии привода поворачивалась только круглая крышка на задней петле, а кнопки оставались на корпусе.
+ */
+function extractPlayStationLidAndLed(
+  normalizedRoot: THREE.Group
+): ExtractedLidResult | null {
+  normalizedRoot.updateMatrixWorld(true);
+
+  let lidMesh: THREE.Mesh | null = null;
+  normalizedRoot.traverse((obj) => {
+    if (lidMesh) return;
+    if (obj instanceof THREE.Mesh) {
+      const parentName = obj.parent?.name ?? '';
+      if (/Disc_Tray_Lid/i.test(obj.name) || /Disc_Tray_Lid/i.test(parentName)) {
+        lidMesh = obj;
+      }
+    }
+  });
+
+  if (!lidMesh) return null;
+  const targetMesh = lidMesh as THREE.Mesh;
+  const geo = targetMesh.geometry;
+  const posAttr = geo.getAttribute('position');
+  if (!posAttr) return null;
+
+  const indexAttr = geo.getIndex();
+  const numPts = posAttr.count;
+  const numFaces = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(numPts / 3);
+  if (numFaces < 12) return null;
+
+  const parent = new Int32Array(numPts);
+  for (let i = 0; i < numPts; i += 1) parent[i] = i;
+  const find = (x: number): number => {
+    let curr = x;
+    while (parent[curr] !== curr) {
+      parent[curr] = parent[parent[curr]];
+      curr = parent[curr];
+    }
+    return curr;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  const posKey = new Map<string, number>();
+  for (let i = 0; i < numPts; i += 1) {
+    const key = `${Math.round(posAttr.getX(i) * 500)},${Math.round(
+      posAttr.getY(i) * 500
+    )},${Math.round(posAttr.getZ(i) * 500)}`;
+    const prev = posKey.get(key);
+    if (prev !== undefined) union(i, prev);
+    else posKey.set(key, i);
+  }
+
+  for (let f = 0; f < numFaces; f += 1) {
+    const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+    const b = indexAttr ? indexAttr.getX(f * 3 + 1) : f * 3 + 1;
+    const c = indexAttr ? indexAttr.getX(f * 3 + 2) : f * 3 + 2;
+    union(a, b);
+    union(b, c);
+  }
+
+  const rootInv = new THREE.Matrix4().copy(normalizedRoot.matrixWorld).invert();
+  const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetMesh.matrixWorld);
+  const tmpV = new THREE.Vector3();
+
+  interface IslandStats {
+    rootId: number;
+    faces: number[];
+    box: THREE.Box3;
+  }
+
+  const islands = new Map<number, IslandStats>();
+  for (let f = 0; f < numFaces; f += 1) {
+    const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+    const rootId = find(a);
+    let isl = islands.get(rootId);
+    if (!isl) {
+      isl = { rootId, faces: [], box: new THREE.Box3() };
+      islands.set(rootId, isl);
+    }
+    isl.faces.push(f);
+    for (let k = 0; k < 3; k += 1) {
+      const vi = indexAttr ? indexAttr.getX(f * 3 + k) : f * 3 + k;
+      tmpV.fromBufferAttribute(posAttr, vi).applyMatrix4(meshToRoot);
+      isl.box.expandByPoint(tmpV);
+    }
+  }
+
+  if (islands.size < 2) return null;
+
+  let lidIsland: IslandStats | null = null;
+  let ledIsland: IslandStats | null = null;
+  const centerTmp = new THREE.Vector3();
+  const sizeTmp = new THREE.Vector3();
+
+  for (const isl of islands.values()) {
+    isl.box.getCenter(centerTmp);
+    isl.box.getSize(sizeTmp);
+    const spanX = sizeTmp.x;
+    const spanZ = sizeTmp.z;
+
+    if (
+      Math.abs(centerTmp.x) < 0.25 &&
+      spanX > 1.1 &&
+      spanX < 2.1 &&
+      spanZ > 1.1 &&
+      (!lidIsland || isl.faces.length > lidIsland.faces.length)
+    ) {
+      lidIsland = isl;
+    }
+
+    if (centerTmp.x < -0.65 && centerTmp.z > 0.65 && spanX < 0.12 && spanZ < 0.18) {
+      ledIsland = isl;
+    }
+  }
+
+  if (!lidIsland) return null;
+
+  const restFaces: number[] = [];
+  for (const isl of islands.values()) {
+    if (isl !== lidIsland) {
+      for (let i = 0; i < isl.faces.length; i += 1) {
+        restFaces.push(isl.faces[i]);
+      }
+    }
+  }
+
+  const lidGeo = buildSubGeometryFromFaces(geo, lidIsland.faces);
+  const restGeo = buildSubGeometryFromFaces(geo, restFaces);
+
+  lidGeo.applyMatrix4(meshToRoot);
+  lidGeo.computeBoundingBox();
+
+  const lidBox = lidGeo.boundingBox ?? lidIsland.box;
+  const lidCenter = lidBox.getCenter(new THREE.Vector3());
+  const lidSize = lidBox.getSize(new THREE.Vector3());
+  const hingeY = lidBox.min.y + lidSize.y * 0.42;
+  const hingeZ = lidBox.min.z;
+
+  lidGeo.translate(-lidCenter.x, -hingeY, -hingeZ);
+  lidGeo.computeBoundingBox();
+  lidGeo.computeBoundingSphere();
+
+  const lidPivot = new THREE.Group();
+  lidPivot.name = 'psx-glb-lid-pivot';
+  lidPivot.position.set(lidCenter.x, hingeY, hingeZ);
+
+  const lidSubMesh = new THREE.Mesh(lidGeo, targetMesh.material);
+  lidSubMesh.castShadow = targetMesh.castShadow;
+  lidSubMesh.receiveShadow = targetMesh.receiveShadow;
+  lidPivot.add(lidSubMesh);
+  normalizedRoot.add(lidPivot);
+
+  geo.dispose();
+  targetMesh.geometry = restGeo;
+
+  const ledPosition = ledIsland
+    ? ledIsland.box.getCenter(new THREE.Vector3())
+    : null;
+
+  return {
+    lidPivot,
+    discWell: {
+      centerX: lidCenter.x,
+      topY: lidBox.min.y + 0.032,
+      centerZ: lidCenter.z,
+      radius: Math.min(lidSize.x, lidSize.z) * 0.46,
+    },
+    ledPosition,
+  };
+}
+
+/**
+ * Загружает и декодирует Draco-сжатую 3D-модель PlayStation 1 (`.glb`),
+ * нормализует её масштаб/центр, выделяет откидную круглую крышку CD-привода и возвращает готовый ресурс с `.dispose()`.
+ */
+export async function loadPlayStationGlbModel(
+  isSoftwareGl: boolean,
+  url: string = PLAYSTATION_ONE_GLB_URL
+): Promise<LoadedPlayStationGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+  model.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.68;
+  const maxHoriz = Math.max(rawSize.x, 0.001);
+  const scaleFactor = targetWidth / maxHoriz;
+
+  const root = new THREE.Group();
+  root.name = 'psx-glb-normalized';
+
+  model.scale.multiplyScalar(scaleFactor);
+  model.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(model);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.72);
+
+  root.updateMatrixWorld(true);
+  const normBox = new THREE.Box3().setFromObject(root);
+  const extracted = extractPlayStationLidAndLed(root);
+
+  const discWell = extracted?.discWell ?? {
+    centerX: 0,
+    topY: normBox.max.y - 0.04,
+    centerZ: -0.02,
+    radius: 0.76,
+  };
+
+  const ledPosition =
+    extracted?.ledPosition ??
+    new THREE.Vector3(-0.98, normBox.max.y - 0.06, normBox.max.z - 0.06);
+
+  const rearAvPort = new THREE.Vector3(0.42, normBox.max.y * 0.44, normBox.min.z - 0.02);
+
+  return {
+    root,
+    lidPivot: extracted?.lidPivot ?? null,
+    discWell,
+    ledPosition,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// NES Console GLB
+// ============================================================================
+
+/**
+ * Загружает Draco-сжатую 3D-модель консоли NES (`nes_console.glb`),
+ * удаляет встроенные в исходник демонстрационные картриджи (TMNT/Zelda),
+ * настраивает шарнир передней крышки `NES_Lid`, находит LED и отсек картриджа.
+ */
+export async function loadNesGlbModel(
+  isSoftwareGl: boolean,
+  url: string = NES_CONSOLE_GLB_URL
+): Promise<LoadedNesGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+
+  // Strip embedded demo cartridges (TMNT & gold Zelda) bundled inside the NES console GLB
+  const toRemove: THREE.Object3D[] = [];
+  const nesRootNode = model.getObjectByName('NES') ?? model;
+  for (const child of nesRootNode.children) {
+    if (!/NES_/i.test(child.name)) {
+      toRemove.push(child);
+    }
+  }
+  for (const obj of toRemove) {
+    obj.parent?.remove(obj);
+    disposeObjectTree(obj);
+  }
+
+  model.updateMatrixWorld(true);
+
+  // Compute console chassis bounding box excluding the open lid so scaling & centering stay exact
+  const bodyBox = new THREE.Box3();
+  model.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (/NES_Lid/i.test(obj.name) || /NES_Lid/i.test(obj.parent?.name ?? '')) return;
+    bodyBox.expandByObject(obj);
+  });
+
+  if (bodyBox.isEmpty()) {
+    bodyBox.setFromObject(model);
+  }
+
+  const bodySize = bodyBox.getSize(new THREE.Vector3());
+  const bodyCenter = bodyBox.getCenter(new THREE.Vector3());
+  const targetWidth = 2.74;
+  const scaleFactor = targetWidth / Math.max(bodySize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'nes-glb-normalized';
+
+  model.scale.multiplyScalar(scaleFactor);
+  model.position.set(
+    -bodyCenter.x * scaleFactor,
+    -bodyBox.min.y * scaleFactor,
+    -bodyCenter.z * scaleFactor
+  );
+  root.add(model);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.72);
+  root.updateMatrixWorld(true);
+
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  // Extract NES front cartridge bay door (`NES_Lid`) into a mechanical hinge pivot
+  let lidPivot: THREE.Group | null = null;
+  let lidMesh: THREE.Mesh | null = null;
+  let ledMesh: THREE.Mesh | null = null;
+  let cartBedMesh: THREE.Mesh | null = null;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const fullName = `${obj.parent?.name ?? ''}/${obj.name}`;
+    if (!lidMesh && /NES_Lid/i.test(fullName)) {
+      lidMesh = obj;
+    } else if (!ledMesh && /LED/i.test(fullName)) {
+      ledMesh = obj;
+    } else if (!cartBedMesh && /Cart_Bed_0/i.test(fullName)) {
+      cartBedMesh = obj;
+    }
+  });
+
+  if (lidMesh) {
+    const targetLid = lidMesh as THREE.Mesh;
+    const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetLid.matrixWorld);
+    const lidGeo = targetLid.geometry.clone();
+    lidGeo.applyMatrix4(meshToRoot);
+    lidGeo.computeBoundingBox();
+
+    const lidBox = lidGeo.boundingBox ?? new THREE.Box3();
+    const lidCenter = lidBox.getCenter(new THREE.Vector3());
+    // Hinge sits along the lower-rear edge of the open lid (raw Y≈8.70, Z≈6.65)
+    const hingeX = lidCenter.x;
+    const hingeY = lidBox.min.y + 0.31 * scaleFactor;
+    const hingeZ = lidBox.min.z + 0.08 * scaleFactor;
+
+    lidGeo.translate(-hingeX, -hingeY, -hingeZ);
+    lidGeo.computeBoundingBox();
+    lidGeo.computeBoundingSphere();
+
+    lidPivot = new THREE.Group();
+    lidPivot.name = 'nes-glb-lid-pivot';
+    lidPivot.position.set(hingeX, hingeY, hingeZ);
+    // Start closed flush against the front cartridge bay (+90 deg around X)
+    lidPivot.rotation.x = Math.PI * 0.5;
+
+    const pivotedMesh = new THREE.Mesh(lidGeo, targetLid.material);
+    pivotedMesh.castShadow = targetLid.castShadow;
+    pivotedMesh.receiveShadow = targetLid.receiveShadow;
+    lidPivot.add(pivotedMesh);
+    root.add(lidPivot);
+
+    targetLid.parent?.remove(targetLid);
+    targetLid.geometry.dispose();
+  }
+
+  // Locate & prepare real Power LED mesh on front-left panel
+  let ledMaterial: THREE.MeshStandardMaterial | null = null;
+  let ledPosition = new THREE.Vector3(-1.01, 0.28, 1.09);
+  if (ledMesh) {
+    const targetLed = ledMesh as THREE.Mesh;
+    const ledBox = new THREE.Box3().setFromObject(targetLed);
+    ledPosition = ledBox.getCenter(new THREE.Vector3());
+    if (targetLed.material instanceof THREE.MeshStandardMaterial) {
+      const clonedLedMat = targetLed.material.clone();
+      clonedLedMat.color.setHex(0x3a1010);
+      clonedLedMat.emissive.setHex(0xff2b2b);
+      clonedLedMat.emissiveIntensity = 0;
+      clonedLedMat.roughness = 0.2;
+      clonedLedMat.metalness = 0.08;
+      targetLed.material = clonedLedMat;
+      ledMaterial = clonedLedMat;
+    }
+  }
+
+  // Compute normalized body extents (excluding lid) for slot & rear AV coordinates
+  const normBodyBox = new THREE.Box3(
+    new THREE.Vector3(
+      (bodyBox.min.x - bodyCenter.x) * scaleFactor,
+      0,
+      (bodyBox.min.z - bodyCenter.z) * scaleFactor
+    ),
+    new THREE.Vector3(
+      (bodyBox.max.x - bodyCenter.x) * scaleFactor,
+      (bodyBox.max.y - bodyBox.min.y) * scaleFactor,
+      (bodyBox.max.z - bodyCenter.z) * scaleFactor
+    )
+  );
+
+  let slotBay = {
+    centerX: -0.22,
+    centerY: 0.54,
+    minZ: -0.62,
+    maxZ: 0.82,
+    width: 1.35,
+    frontZ: normBodyBox.max.z,
+  };
+
+  if (cartBedMesh) {
+    const bedBox = new THREE.Box3().setFromObject(cartBedMesh);
+    const bedCenter = bedBox.getCenter(new THREE.Vector3());
+    const bedSize = bedBox.getSize(new THREE.Vector3());
+    slotBay = {
+      centerX: bedCenter.x,
+      centerY: bedCenter.y + 0.13,
+      minZ: bedBox.min.z,
+      maxZ: bedBox.max.z,
+      width: bedSize.x,
+      frontZ: normBodyBox.max.z,
+    };
+  }
+
+  const rearAvPort = new THREE.Vector3(0.46, normBodyBox.max.y * 0.36, normBodyBox.min.z - 0.02);
+
+  return {
+    root,
+    lidPivot,
+    ledPosition,
+    ledMaterial,
+    slotBay,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// SNES Console GLB
+// ============================================================================
+
+/**
+ * Загружает Draco-сжатую 3D-модель консоли SNES (`snes_console.glb`),
+ * выравнивает её по осям (убирая встроенный поворот +12° по Y),
+ * нормализует масштаб и определяет точные координаты слота и LED.
+ */
+export async function loadSnesGlbModel(
+  isSoftwareGl: boolean,
+  url: string = SNES_CONSOLE_GLB_URL
+): Promise<LoadedSnesGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+
+  // Undo the +12 deg baked yaw inside snes_console.glb so front controller ports face +Z cleanly
+  const alignGroup = new THREE.Group();
+  alignGroup.name = 'snes-glb-align';
+  alignGroup.rotation.y = -THREE.MathUtils.degToRad(12);
+  alignGroup.add(model);
+  alignGroup.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(alignGroup);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.24;
+  const scaleFactor = targetWidth / Math.max(rawSize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'snes-glb-normalized';
+
+  alignGroup.scale.multiplyScalar(scaleFactor);
+  alignGroup.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(alignGroup);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.72);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+
+  let slotMesh: THREE.Mesh | null = null;
+  let ledMesh: THREE.Mesh | null = null;
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const fullName = `${obj.parent?.name ?? ''}/${obj.name}`;
+    if (!slotMesh && /SNES_TOP.*Black/i.test(fullName)) {
+      slotMesh = obj;
+    } else if (!ledMesh && /LED/i.test(fullName)) {
+      ledMesh = obj;
+    }
+  });
+
+  let slot = {
+    centerX: 0,
+    topY: normBox.max.y - 0.02,
+    centerZ: -0.23,
+    width: 1.52,
+  };
+  if (slotMesh) {
+    const slotBox = new THREE.Box3().setFromObject(slotMesh);
+    const slotCenter = slotBox.getCenter(new THREE.Vector3());
+    const slotSize = slotBox.getSize(new THREE.Vector3());
+    slot = {
+      centerX: slotCenter.x,
+      topY: slotBox.max.y,
+      centerZ: slotCenter.z,
+      width: slotSize.x,
+    };
+  }
+
+  let ledMaterial: THREE.MeshStandardMaterial | null = null;
+  let ledPosition = new THREE.Vector3(-0.92, normBox.max.y * 0.45, normBox.max.z - 0.02);
+  if (ledMesh) {
+    const targetLed = ledMesh as THREE.Mesh;
+    const ledBox = new THREE.Box3().setFromObject(targetLed);
+    ledPosition = ledBox.getCenter(new THREE.Vector3());
+    if (targetLed.material instanceof THREE.MeshStandardMaterial) {
+      const clonedLedMat = targetLed.material.clone();
+      clonedLedMat.color.setHex(0x3a1014);
+      clonedLedMat.emissive.setHex(0xff2b3a);
+      clonedLedMat.emissiveIntensity = 0;
+      clonedLedMat.roughness = 0.2;
+      clonedLedMat.metalness = 0.08;
+      targetLed.material = clonedLedMat;
+      ledMaterial = clonedLedMat;
+    }
+  }
+
+  const rearAvPort = new THREE.Vector3(0.32, normBox.max.y * 0.36, normBox.min.z - 0.02);
+
+  return {
+    root,
+    ledPosition,
+    ledMaterial,
+    slot,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Sega Mega Drive Console GLB
+// ============================================================================
+
+export async function loadSegaMdGlbModel(
+  isSoftwareGl: boolean,
+  url: string = SEGA_MD_CONSOLE_GLB_URL
+): Promise<LoadedTopSlotConsoleGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+  model.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.74;
+  const scaleFactor = targetWidth / Math.max(rawSize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'sega-md-glb-normalized';
+
+  model.scale.multiplyScalar(scaleFactor);
+  model.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(model);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.68);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+  const normSize = normBox.getSize(new THREE.Vector3());
+
+  const slot = {
+    centerX: 0.04,
+    topY: normBox.max.y - 0.04,
+    centerZ: -0.14,
+    width: normSize.x * 0.44,
+  };
+
+  const ledPosition = new THREE.Vector3(-0.78, normBox.max.y * 0.72, normBox.max.z * 0.66);
+  const rearAvPort = new THREE.Vector3(0.45, normBox.max.y * 0.36, normBox.min.z - 0.02);
+
+  return {
+    root,
+    ledPosition,
+    ledMaterial: null,
+    slot,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Nintendo 64 Console GLB
+// ============================================================================
+
+export async function loadN64GlbModel(
+  isSoftwareGl: boolean,
+  url: string = N64_CONSOLE_GLB_URL
+): Promise<LoadedTopSlotConsoleGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+
+  // Undo baked +16.08 deg yaw in nintendo64_console.glb so all 4 front controller ports align straight along +Z
+  const alignGroup = new THREE.Group();
+  alignGroup.name = 'n64-glb-align';
+  alignGroup.rotation.y = THREE.MathUtils.degToRad(16.08);
+  alignGroup.add(model);
+  alignGroup.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(alignGroup);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.64;
+  const scaleFactor = targetWidth / Math.max(rawSize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'n64-glb-normalized';
+
+  alignGroup.scale.multiplyScalar(scaleFactor);
+  alignGroup.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(alignGroup);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.66);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  const slotCovers: THREE.Mesh[] = [];
+  const portMeshes: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const fullName = `${obj.parent?.name ?? ''}/${obj.name}`;
+    if (/slot_cover_/i.test(fullName)) {
+      slotCovers.push(obj);
+    } else if (/controller_port_outer/i.test(fullName)) {
+      portMeshes.push(obj);
+    }
+  });
+
+  const combinedSlotBox = new THREE.Box3();
+  const slotFlapPivots: Array<{ pivot: THREE.Group; openAngleX: number }> = [];
+
+  for (let i = 0; i < slotCovers.length; i += 1) {
+    const coverMesh = slotCovers[i];
+    const meshBox = new THREE.Box3().setFromObject(coverMesh);
+    combinedSlotBox.union(meshBox);
+
+    const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, coverMesh.matrixWorld);
+    const flapGeo = coverMesh.geometry.clone();
+    flapGeo.applyMatrix4(meshToRoot);
+    flapGeo.computeBoundingBox();
+
+    const fBox = flapGeo.boundingBox ?? meshBox;
+    const fCenter = fBox.getCenter(new THREE.Vector3());
+    // Rear flap hinges on min.z (tilts downward into bay), front flap hinges on max.z
+    const isRearFlap = /slot_cover_1/i.test(`${coverMesh.parent?.name ?? ''}/${coverMesh.name}`);
+    const hingeZ = isRearFlap ? fBox.min.z : fBox.max.z;
+    const hingeY = fCenter.y;
+
+    flapGeo.translate(-fCenter.x, -hingeY, -hingeZ);
+    flapGeo.computeBoundingBox();
+    flapGeo.computeBoundingSphere();
+
+    const pivot = new THREE.Group();
+    pivot.name = isRearFlap ? 'n64-slot-flap-rear' : 'n64-slot-flap-front';
+    pivot.position.set(fCenter.x, hingeY, hingeZ);
+
+    const pivotedMesh = new THREE.Mesh(flapGeo, coverMesh.material);
+    pivotedMesh.castShadow = coverMesh.castShadow;
+    pivotedMesh.receiveShadow = coverMesh.receiveShadow;
+    pivot.add(pivotedMesh);
+    root.add(pivot);
+
+    coverMesh.parent?.remove(coverMesh);
+    coverMesh.geometry.dispose();
+
+    slotFlapPivots.push({
+      pivot,
+      openAngleX: isRearFlap ? 1.15 : -1.15,
+    });
+  }
+
+  let slot = {
+    centerX: 0,
+    topY: normBox.max.y - 0.14,
+    centerZ: -0.34,
+    width: 1.44,
+  };
+  if (!combinedSlotBox.isEmpty()) {
+    const slotCenter = combinedSlotBox.getCenter(new THREE.Vector3());
+    const slotSize = combinedSlotBox.getSize(new THREE.Vector3());
+    slot = {
+      centerX: slotCenter.x,
+      topY: combinedSlotBox.max.y + 0.04,
+      centerZ: slotCenter.z,
+      width: Math.max(0.85, slotSize.x),
+    };
+  }
+
+  let ledPosition = new THREE.Vector3(0, normBox.max.y * 0.56, normBox.max.z - 0.12);
+  if (portMeshes.length > 0) {
+    const portsBox = new THREE.Box3();
+    for (const pm of portMeshes) portsBox.expandByObject(pm);
+    const portsCenter = portsBox.getCenter(new THREE.Vector3());
+    ledPosition = new THREE.Vector3(
+      portsCenter.x,
+      portsBox.max.y + 0.08,
+      portsBox.max.z + 0.01
+    );
+  }
+
+  const rearAvPort = new THREE.Vector3(0, normBox.max.y * 0.36, normBox.min.z - 0.02);
+
+  return {
+    root,
+    slotFlapPivots,
+    ledPosition,
+    ledMaterial: null,
+    slot,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Sega Saturn Console GLB
+// ============================================================================
+
+/**
+ * Извлекает круглую верхнюю крышку CD-привода Sega Saturn (купол + ободок из двух мешей `pCube12`)
+ * в единый шарнир `lidPivot`, чтобы крышка открывалась при установке диска.
+ */
+function extractSegaSaturnLid(normalizedRoot: THREE.Group, normBox: THREE.Box3): {
+  lidPivot: THREE.Group;
+  discWell: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    radius: number;
+  };
+} | null {
+  normalizedRoot.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(normalizedRoot.matrixWorld).invert();
+  const maxY = normBox.max.y;
+
+  const candidateMeshes: THREE.Mesh[] = [];
+  normalizedRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (/pCube12/i.test(obj.parent?.name ?? '') || /Saturn_Outside/i.test((obj.material as THREE.Material)?.name ?? '')) {
+      const meshBox = new THREE.Box3().setFromObject(obj);
+      const size = meshBox.getSize(new THREE.Vector3());
+      if (size.x > 2.0 && size.z > 1.8) {
+        candidateMeshes.push(obj);
+      }
+    }
+  });
+
+  if (candidateMeshes.length === 0) return null;
+
+  const extractedParts: Array<{
+    targetMesh: THREE.Mesh;
+    lidGeo: THREE.BufferGeometry;
+    restGeo: THREE.BufferGeometry;
+    box: THREE.Box3;
+  }> = [];
+
+  const tmpV = new THREE.Vector3();
+  const centerTmp = new THREE.Vector3();
+  const sizeTmp = new THREE.Vector3();
+
+  for (const targetMesh of candidateMeshes) {
+    const geo = targetMesh.geometry;
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr) continue;
+    const indexAttr = geo.getIndex();
+    const numPts = posAttr.count;
+    const numFaces = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(numPts / 3);
+    if (numFaces < 24) continue;
+
+    const parent = new Int32Array(numPts);
+    for (let i = 0; i < numPts; i += 1) parent[i] = i;
+    const find = (x: number): number => {
+      let curr = x;
+      while (parent[curr] !== curr) {
+        parent[curr] = parent[parent[curr]];
+        curr = parent[curr];
+      }
+      return curr;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[ra] = rb;
+    };
+
+    const posKey = new Map<string, number>();
+    for (let i = 0; i < numPts; i += 1) {
+      const key = `${Math.round(posAttr.getX(i) * 20)},${Math.round(
+        posAttr.getY(i) * 20
+      )},${Math.round(posAttr.getZ(i) * 20)}`;
+      const prev = posKey.get(key);
+      if (prev !== undefined) union(i, prev);
+      else posKey.set(key, i);
+    }
+
+    for (let f = 0; f < numFaces; f += 1) {
+      const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+      const b = indexAttr ? indexAttr.getX(f * 3 + 1) : f * 3 + 1;
+      const c = indexAttr ? indexAttr.getX(f * 3 + 2) : f * 3 + 2;
+      union(a, b);
+      union(b, c);
+    }
+
+    const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetMesh.matrixWorld);
+    const islands = new Map<number, { faces: number[]; box: THREE.Box3 }>();
+    for (let f = 0; f < numFaces; f += 1) {
+      const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+      const rId = find(a);
+      let isl = islands.get(rId);
+      if (!isl) {
+        isl = { faces: [], box: new THREE.Box3() };
+        islands.set(rId, isl);
+      }
+      isl.faces.push(f);
+      for (let k = 0; k < 3; k += 1) {
+        const vi = indexAttr ? indexAttr.getX(f * 3 + k) : f * 3 + k;
+        tmpV.fromBufferAttribute(posAttr, vi).applyMatrix4(meshToRoot);
+        isl.box.expandByPoint(tmpV);
+      }
+    }
+
+    let bestLid: { faces: number[]; box: THREE.Box3 } | null = null;
+    for (const isl of islands.values()) {
+      isl.box.getCenter(centerTmp);
+      isl.box.getSize(sizeTmp);
+      // Match centered circular CD drive lid & its beveled rim on the top surface
+      if (
+        Math.abs(centerTmp.x) < 0.22 &&
+        sizeTmp.x > 1.25 &&
+        sizeTmp.x < 1.95 &&
+        sizeTmp.z > 1.15 &&
+        sizeTmp.z < 1.95 &&
+        isl.box.min.y > maxY * 0.62 &&
+        (!bestLid || isl.faces.length > bestLid.faces.length)
+      ) {
+        bestLid = isl;
+      }
+    }
+
+    if (!bestLid) continue;
+
+    const restFaces: number[] = [];
+    for (const isl of islands.values()) {
+      if (isl !== bestLid) {
+        for (let i = 0; i < isl.faces.length; i += 1) {
+          restFaces.push(isl.faces[i]);
+        }
+      }
+    }
+
+    const lidGeo = buildSubGeometryFromFaces(geo, bestLid.faces);
+    const restGeo = buildSubGeometryFromFaces(geo, restFaces);
+    lidGeo.applyMatrix4(meshToRoot);
+    lidGeo.computeBoundingBox();
+
+    extractedParts.push({
+      targetMesh,
+      lidGeo,
+      restGeo,
+      box: lidGeo.boundingBox ?? bestLid.box,
+    });
+  }
+
+  if (extractedParts.length === 0) return null;
+
+  const combinedLidBox = new THREE.Box3();
+  for (const part of extractedParts) {
+    combinedLidBox.union(part.box);
+  }
+  const lidCenter = combinedLidBox.getCenter(new THREE.Vector3());
+  const lidSize = combinedLidBox.getSize(new THREE.Vector3());
+  const hingeY = combinedLidBox.min.y + lidSize.y * 0.36;
+  const hingeZ = combinedLidBox.min.z;
+
+  const lidPivot = new THREE.Group();
+  lidPivot.name = 'saturn-glb-lid-pivot';
+  lidPivot.position.set(lidCenter.x, hingeY, hingeZ);
+
+  for (const part of extractedParts) {
+    part.lidGeo.translate(-lidCenter.x, -hingeY, -hingeZ);
+    part.lidGeo.computeBoundingBox();
+    part.lidGeo.computeBoundingSphere();
+
+    const lidMesh = new THREE.Mesh(part.lidGeo, part.targetMesh.material);
+    lidMesh.castShadow = part.targetMesh.castShadow;
+    lidMesh.receiveShadow = part.targetMesh.receiveShadow;
+    lidPivot.add(lidMesh);
+
+    part.targetMesh.geometry.dispose();
+    part.targetMesh.geometry = part.restGeo;
+  }
+
+  normalizedRoot.add(lidPivot);
+
+  return {
+    lidPivot,
+    discWell: {
+      centerX: lidCenter.x,
+      topY: combinedLidBox.min.y + 0.025,
+      centerZ: lidCenter.z,
+      radius: Math.min(lidSize.x, lidSize.z) * 0.45,
+    },
+  };
+}
+
+export async function loadSegaSaturnGlbModel(
+  isSoftwareGl: boolean,
+  url: string = SEGA_SATURN_CONSOLE_GLB_URL
+): Promise<LoadedSegaSaturnGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+  model.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.74;
+  const scaleFactor = targetWidth / Math.max(rawSize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'sega-saturn-glb-normalized';
+
+  model.scale.multiplyScalar(scaleFactor);
+  model.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(model);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.68);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+  const extracted = extractSegaSaturnLid(root, normBox);
+
+  const discWell = extracted?.discWell ?? {
+    centerX: 0,
+    topY: normBox.max.y - 0.06,
+    centerZ: 0.12,
+    radius: 0.74,
+  };
+
+  // Position LED beside the front-left power button (`pCylinder9`)
+  let ledPosition = new THREE.Vector3(-0.96, normBox.max.y * 0.74, normBox.max.z - 0.08);
+  const leftBtn = root.getObjectByName('pCylinder9');
+  if (leftBtn) {
+    const btnBox = new THREE.Box3().setFromObject(leftBtn);
+    const btnCenter = btnBox.getCenter(new THREE.Vector3());
+    ledPosition = new THREE.Vector3(btnCenter.x - 0.18, btnBox.max.y - 0.02, btnBox.max.z + 0.04);
+  }
+
+  const rearAvPort = new THREE.Vector3(0.45, normBox.max.y * 0.36, normBox.min.z - 0.02);
+
+  return {
+    root,
+    lidPivot: extracted?.lidPivot ?? null,
+    discWell,
+    ledPosition,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Game Boy Color Console GLB
+// ============================================================================
+
+export async function loadGbGlbModel(
+  isSoftwareGl: boolean,
+  url: string = GB_CONSOLE_GLB_URL
+): Promise<LoadedTopSlotConsoleGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+  model.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetHeight = 2.26;
+  const scaleFactor = targetHeight / Math.max(rawSize.y, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'gb-glb-normalized';
+
+  model.scale.multiplyScalar(scaleFactor);
+  model.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(model);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.65);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+  const normSize = normBox.getSize(new THREE.Vector3());
+
+  let screenMaterial: THREE.MeshStandardMaterial | null = null;
+  let ledPosition = new THREE.Vector3(-0.46, normBox.max.y * 0.72, normBox.max.z + 0.008);
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (/Plane001/i.test(obj.name) || /Plane001/i.test(obj.parent?.name ?? '')) {
+      const scrBox = new THREE.Box3().setFromObject(obj);
+      const scrCenter = scrBox.getCenter(new THREE.Vector3());
+      ledPosition = new THREE.Vector3(
+        scrBox.min.x + 0.12,
+        scrCenter.y + 0.06,
+        scrBox.max.z + 0.015
+      );
+      if (obj.material instanceof THREE.MeshStandardMaterial) {
+        const cloned = obj.material.clone();
+        cloned.emissive.setHex(0x88b04b);
+        cloned.emissiveIntensity = 0;
+        obj.material = cloned;
+        screenMaterial = cloned;
+      }
+    }
+  });
+
+  // Rear-top cartridge slot recess on -Z back of the Game Boy Color
+  const slot = {
+    centerX: 0,
+    topY: normBox.max.y,
+    centerZ: normBox.min.z + normSize.z * 0.24,
+    width: normSize.x * 0.76,
+  };
+
+  const rearAvPort = new THREE.Vector3(0.42, normBox.max.y * 0.16, normBox.min.z - 0.02);
+
+  return {
+    root,
+    ledPosition,
+    ledMaterial: null,
+    screenMaterial,
+    slot,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Game Boy Advance Console GLB
+// ============================================================================
+
+export async function loadGbaGlbModel(
+  isSoftwareGl: boolean,
+  url: string = GBA_CONSOLE_GLB_URL
+): Promise<LoadedTopSlotConsoleGlb> {
+  const gltf = await parseDracoGlb(url);
+  const model = gltf.scene;
+
+  // Rotate -90 deg around Y so front screen/controls (+X in source) face +Z toward viewer and body spans X
+  const alignGroup = new THREE.Group();
+  alignGroup.name = 'gba-glb-align';
+  alignGroup.rotation.y = -Math.PI / 2;
+  alignGroup.add(model);
+  alignGroup.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(alignGroup);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+  const targetWidth = 2.62;
+  const scaleFactor = targetWidth / Math.max(rawSize.x, 0.001);
+
+  const root = new THREE.Group();
+  root.name = 'gba-glb-normalized';
+
+  alignGroup.scale.multiplyScalar(scaleFactor);
+  alignGroup.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor
+  );
+  root.add(alignGroup);
+
+  tuneStandardMaterials(root, isSoftwareGl, 0.68);
+  root.updateMatrixWorld(true);
+
+  const normBox = new THREE.Box3().setFromObject(root);
+  const normSize = normBox.getSize(new THREE.Vector3());
+
+  const slot = {
+    centerX: 0,
+    topY: normBox.max.y,
+    centerZ: normBox.min.z + normSize.z * 0.34,
+    width: normSize.x * 0.42,
+  };
+
+  const ledPosition = new THREE.Vector3(
+    normSize.x * 0.25,
+    normBox.max.y * 0.74,
+    normBox.max.z + 0.008
+  );
+  const rearAvPort = new THREE.Vector3(0, normBox.max.y * 0.34, normBox.min.z - 0.02);
+
+  return {
+    root,
+    ledPosition,
+    ledMaterial: null,
+    slot,
+    rearAvPort,
+    dispose() {
+      disposeObjectTree(root);
+    },
+  };
+}
+
+// ============================================================================
+// Cartridge GLB Shared Templates (NES, SNES, Sega MD, N64, GB, GBA)
+// ============================================================================
+
+/**
+ * Разделяет меш этикетки GLB-картриджа на лицевую часть (нормали к `+X`) и верхний загиб,
+ * проецируя на лицевую геометрию чистые планарные UV `[0..1, 0..1]` под индивидуальную обложку игры.
+ */
+function splitAndProjectFrontLabel(
+  bakedLabelGeo: THREE.BufferGeometry
+): {
+  frontGeo: THREE.BufferGeometry;
+  wrapGeo: THREE.BufferGeometry | null;
+} {
+  const posAttr = bakedLabelGeo.getAttribute('position');
+  const indexAttr = bakedLabelGeo.getIndex();
+  const numFaces = indexAttr
+    ? Math.floor(indexAttr.count / 3)
+    : Math.floor(posAttr.count / 3);
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+
+  const frontFaces: number[] = [];
+  const flippedFrontFaces: number[] = [];
+  const wrapFaces: number[] = [];
+
+  for (let f = 0; f < numFaces; f += 1) {
+    const i0 = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+    const i1 = indexAttr ? indexAttr.getX(f * 3 + 1) : f * 3 + 1;
+    const i2 = indexAttr ? indexAttr.getX(f * 3 + 2) : f * 3 + 2;
+    a.fromBufferAttribute(posAttr, i0);
+    b.fromBufferAttribute(posAttr, i1);
+    c.fromBufferAttribute(posAttr, i2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    normal.crossVectors(ab, ac);
+    const len = normal.length();
+    if (len > 1e-8) {
+      normal.divideScalar(len);
+    }
+    if (normal.x > 0.62) {
+      frontFaces.push(f);
+    } else if (normal.x < -0.62) {
+      flippedFrontFaces.push(f);
+    } else {
+      wrapFaces.push(f);
+    }
+  }
+
+  const shouldFlipWinding = frontFaces.length === 0 && flippedFrontFaces.length > 0;
+  const chosenFrontFaces =
+    frontFaces.length > 0
+      ? frontFaces
+      : flippedFrontFaces.length > 0
+        ? flippedFrontFaces
+        : Array.from({ length: numFaces }, (_, i) => i);
+
+  const frontGeo = buildSubGeometryFromFaces(bakedLabelGeo, chosenFrontFaces);
+  if (shouldFlipWinding) {
+    const idx = frontGeo.getIndex();
+    if (idx) {
+      for (let i = 0; i < idx.count; i += 3) {
+        const bIdx = idx.getX(i + 1);
+        const cIdx = idx.getX(i + 2);
+        idx.setX(i + 1, cIdx);
+        idx.setX(i + 2, bIdx);
+      }
+      idx.needsUpdate = true;
+    }
+  }
+  frontGeo.computeBoundingBox();
+
+  const box = frontGeo.boundingBox ?? new THREE.Box3();
+  const spanZ = Math.max(box.max.z - box.min.z, 1e-4);
+  const spanY = Math.max(box.max.y - box.min.y, 1e-4);
+
+  const fPos = frontGeo.getAttribute('position');
+  const uvArr = new Float32Array(fPos.count * 2);
+  for (let i = 0; i < fPos.count; i += 1) {
+    // Nudge front label +0.0016 along +X to avoid any z-fighting against the cartridge recess
+    fPos.setX(i, fPos.getX(i) + 0.0016);
+    const z = fPos.getZ(i);
+    const y = fPos.getY(i);
+    // Viewing +X front with +Y up: +Z is viewer left (u=0), -Z is viewer right (u=1)
+    uvArr[i * 2] = THREE.MathUtils.clamp((box.max.z - z) / spanZ, 0, 1);
+    uvArr[i * 2 + 1] = THREE.MathUtils.clamp((y - box.min.y) / spanY, 0, 1);
+  }
+  fPos.needsUpdate = true;
+  frontGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  frontGeo.computeVertexNormals();
+  frontGeo.computeBoundingBox();
+  frontGeo.computeBoundingSphere();
+
+  const wrapGeo = wrapFaces.length > 0 ? buildSubGeometryFromFaces(bakedLabelGeo, wrapFaces) : null;
+  return { frontGeo, wrapGeo };
+}
+
+export function getCachedCartridgeGlbTemplate(
+  core: GlbCartridgeCore
+): GlbCartridgeTemplate | null {
+  return cachedCartridgeTemplates.get(core) ?? null;
+}
+
+export function prefetchCartridgeGlb(core: GlbCartridgeCore): Promise<ArrayBuffer> {
+  return prefetchDracoGlb(CARTRIDGE_GLB_URL_BY_CORE[core]);
+}
+
+/**
+ * Загружает, выравнивает и кэширует общий шаблон 3D-картриджа из `.glb`.
+ * Все картриджи одной платформы переиспользуют геометрию и общие затемняемые материалы корпуса.
+ */
+export function loadCartridgeGlbTemplate(
+  core: GlbCartridgeCore,
+  isSoftwareGl: boolean
+): Promise<GlbCartridgeTemplate> {
+  const cached = cachedCartridgeTemplates.get(core);
+  if (cached) return Promise.resolve(cached);
+
+  const pending = pendingCartridgeTemplates.get(core);
+  if (pending) return pending;
+
+  const url = CARTRIDGE_GLB_URL_BY_CORE[core];
+  const loadEpoch = templateEpoch;
+
+  const promise = parseDracoGlb(url)
+    .then((gltf) => {
+      const model = gltf.scene;
+
+      // Strip extraneous display table bundled inside sega_md_cartridge.glb before computing bounds
+      if (core === 'segaMD') {
+        const toStrip: THREE.Object3D[] = [];
+        model.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          const rawMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+          const matName = rawMat?.name ?? '';
+          const fullName = `${obj.parent?.name ?? ''}/${obj.name}`;
+          if (/Table/i.test(matName) || /Object_37|Object_39/i.test(fullName)) {
+            toStrip.push(obj);
+          }
+        });
+        for (const obj of toStrip) {
+          obj.parent?.remove(obj);
+          disposeObjectTree(obj);
+        }
+      }
+
+      // Orient model into exact CartridgeRig space:
+      // +X = front artwork face, +Y = bottom pins (y=0) to top grip, +Z = spine facing shelf viewer
+      const alignGroup = new THREE.Group();
+      if (core === 'nes') {
+        // Undo -9 deg baked XZ yaw, then stand upright (+Y front -> +X, -X top -> +Y, +Z left -> +Z)
+        const yawFix = new THREE.Group();
+        yawFix.rotation.y = THREE.MathUtils.degToRad(9);
+        yawFix.add(model);
+        alignGroup.rotation.z = -Math.PI / 2;
+        alignGroup.add(yawFix);
+      } else if (core === 'snes') {
+        // Compute exact un-rotation from the SNES_Cart node so localX -> -Z, localY -> +Y, localZ(front) -> +X
+        model.updateMatrixWorld(true);
+        let refQuat = new THREE.Quaternion();
+        model.traverse((obj) => {
+          if (/SNES_Cart\|Dupli/i.test(obj.name)) {
+            obj.getWorldQuaternion(refQuat);
+          }
+        });
+        const targetBasis = new THREE.Matrix4().makeBasis(
+          new THREE.Vector3(0, 0, -1),
+          new THREE.Vector3(0, 1, 0),
+          new THREE.Vector3(1, 0, 0)
+        );
+        const qTarget = new THREE.Quaternion().setFromRotationMatrix(targetBasis);
+        const qFix = qTarget.multiply(refQuat.clone().invert());
+        alignGroup.quaternion.copy(qFix);
+        alignGroup.add(model);
+      } else if (core === 'segaMD') {
+        // Dbt_Lablel faces [-0.9754, 0, +0.2204] (-X tilted +12.74 deg); rotate PI - 12.74 deg around Y -> dead +X
+        alignGroup.rotation.y = Math.PI - THREE.MathUtils.degToRad(12.74);
+        alignGroup.add(model);
+      } else if (core === 'n64') {
+        // Source model stands upright (+Y) with front label facing +Z and width along X -> rotate +90 deg Y
+        alignGroup.rotation.y = Math.PI / 2;
+        alignGroup.add(model);
+      } else if (core === 'gb') {
+        // gb_cartridge.glb has a baked -30 deg Z roll inside vertex data; straighten upright first, then +90 deg Y
+        const rollFix = new THREE.Group();
+        rollFix.rotation.z = Math.PI / 6;
+        rollFix.add(model);
+        alignGroup.rotation.y = Math.PI / 2;
+        alignGroup.add(rollFix);
+      } else {
+        // GBA cartridge lies flat: +Y = front label, -Z = raised top grip lip, +Z = bottom pins, X = width
+        // Right-handed basis: localX -> (0,0,-1), localY -> (1,0,0), localZ -> (0,-1,0)
+        const gbaBasis = new THREE.Matrix4().makeBasis(
+          new THREE.Vector3(0, 0, -1),
+          new THREE.Vector3(1, 0, 0),
+          new THREE.Vector3(0, -1, 0)
+        );
+        alignGroup.quaternion.setFromRotationMatrix(gbaBasis);
+        alignGroup.add(model);
+      }
+
+      alignGroup.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(alignGroup);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      const rawCenter = rawBox.getCenter(new THREE.Vector3());
+
+      // Uniformly scale to match authentic shelf proportions without distortion
+      let scaleFactor: number;
+      if (core === 'nes') {
+        scaleFactor = 1.92 / Math.max(rawSize.y, 0.001);
+      } else if (core === 'snes') {
+        scaleFactor = 2.02 / Math.max(rawSize.z, 0.001);
+      } else if (core === 'segaMD') {
+        scaleFactor = 1.72 / Math.max(rawSize.z, 0.001);
+      } else if (core === 'n64') {
+        scaleFactor = 1.96 / Math.max(rawSize.z, 0.001);
+      } else if (core === 'gb') {
+        scaleFactor = 1.26 / Math.max(rawSize.y, 0.001);
+      } else {
+        scaleFactor = 1.48 / Math.max(rawSize.z, 0.001);
+      }
+
+      const normRoot = new THREE.Group();
+      alignGroup.scale.multiplyScalar(scaleFactor);
+      alignGroup.position.set(
+        -rawCenter.x * scaleFactor,
+        -rawBox.min.y * scaleFactor,
+        -rawCenter.z * scaleFactor
+      );
+      normRoot.add(alignGroup);
+      normRoot.updateMatrixWorld(true);
+
+      const normBox = new THREE.Box3().setFromObject(normRoot);
+      const normSize = normBox.getSize(new THREE.Vector3());
+      const spineWidth = normSize.x;
+      const height = normSize.y;
+      const depth = normSize.z;
+
+      const rootInv = new THREE.Matrix4().copy(normRoot.matrixWorld).invert();
+      const shellParts: GlbCartridgeShellPart[] = [];
+      const dimmables: Array<{ mat: THREE.MeshStandardMaterial; baseColor: THREE.Color }> = [];
+      const ownedMaterials = new Set<THREE.MeshStandardMaterial>();
+      const sourceToClonedMat = new Map<
+        THREE.Material,
+        { shelfMat: THREE.MeshStandardMaterial; activeMat: THREE.MeshStandardMaterial }
+      >();
+
+      const getMatPair = (
+        srcMat: THREE.Material
+      ): { shelfMat: THREE.MeshStandardMaterial; activeMat: THREE.MeshStandardMaterial } => {
+        const existing = sourceToClonedMat.get(srcMat);
+        if (existing) return existing;
+
+        const baseStd =
+          srcMat instanceof THREE.MeshStandardMaterial
+            ? srcMat
+            : new THREE.MeshStandardMaterial({ color: 0x999999, roughness: 0.55, metalness: 0.08 });
+
+        const shelfMat = baseStd.clone();
+        shelfMat.emissive.setHex(0x000000);
+        shelfMat.emissiveIntensity = 0;
+        shelfMat.roughness = Math.min(0.65, Math.max(0.55, shelfMat.roughness));
+        shelfMat.envMapIntensity = 0.3;
+
+        // Prevent pitch-black or ultra-dark plastic shells from vanishing into dark walnut shelves
+        if (!shelfMat.map) {
+          const lum =
+            shelfMat.color.r * 0.2126 +
+            shelfMat.color.g * 0.7152 +
+            shelfMat.color.b * 0.0722;
+          if (lum < 0.03) {
+            if (core === 'gba') {
+              shelfMat.color.setHex(0x283464);
+            } else {
+              shelfMat.color.setHex(0x23262f);
+            }
+          }
+        }
+        if (isSoftwareGl && shelfMat instanceof THREE.MeshPhysicalMaterial && shelfMat.transmission > 0) {
+          shelfMat.transmission = 0;
+        }
+        shelfMat.needsUpdate = true;
+
+        const activeMat = shelfMat.clone();
+        activeMat.needsUpdate = true;
+
+        dimmables.push({ mat: shelfMat, baseColor: shelfMat.color.clone() });
+        ownedMaterials.add(shelfMat);
+        ownedMaterials.add(activeMat);
+
+        const pair = { shelfMat, activeMat };
+        sourceToClonedMat.set(srcMat, pair);
+        return pair;
+      };
+
+      let frontLabelGeometry: THREE.BufferGeometry | null = null;
+      const labelRegexByCore: Record<GlbCartridgeCore, RegExp> = {
+        nes: /Label_Godzilla/i,
+        snes: /Label_FFVI/i,
+        segaMD: /Dbt_Lablel|Object_12|Object_14/i,
+        n64: /LogoMaterial/i,
+        gb: /silver_label/i,
+        gba: /CardridgeLogo|Object_1|Object_5/i,
+      };
+      const labelNameRegex = labelRegexByCore[core];
+
+      const wrapColorByCore: Record<GlbCartridgeCore, number> = {
+        nes: 0x1e2028,
+        snes: 0x262238,
+        segaMD: 0x1b1e28,
+        n64: 0x2c303a,
+        gb: 0x2a2f3a,
+        gba: 0x232c52,
+      };
+
+      // Dedicated neutral dark wrap material for the curved top strip of the original sticker
+      const wrapShelfMat = new THREE.MeshStandardMaterial({
+        color: wrapColorByCore[core],
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.56,
+        metalness: 0.05,
+        envMapIntensity: 0.3,
+      });
+      const wrapActiveMat = wrapShelfMat.clone();
+      dimmables.push({ mat: wrapShelfMat, baseColor: wrapShelfMat.color.clone() });
+      ownedMaterials.add(wrapShelfMat);
+      ownedMaterials.add(wrapActiveMat);
+
+      normRoot.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const rawMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        const fullName = `${obj.parent?.name ?? ''}/${obj.name}/${rawMat?.name ?? ''}`;
+        const bakedGeo = obj.geometry.clone();
+        const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
+        bakedGeo.applyMatrix4(meshToRoot);
+        bakedGeo.computeBoundingBox();
+        bakedGeo.computeBoundingSphere();
+
+        if (!frontLabelGeometry && labelNameRegex.test(fullName)) {
+          const { frontGeo, wrapGeo } = splitAndProjectFrontLabel(bakedGeo);
+          bakedGeo.dispose();
+          frontLabelGeometry = frontGeo;
+          if (wrapGeo) {
+            shellParts.push({
+              geometry: wrapGeo,
+              shelfMat: wrapShelfMat,
+              activeMat: wrapActiveMat,
+            });
+          }
+          return;
+        }
+
+        const { shelfMat, activeMat } = getMatPair(rawMat);
+        shellParts.push({
+          geometry: bakedGeo,
+          shelfMat,
+          activeMat,
+        });
+      });
+
+      // Dispose original parsed GLTF scene (all cloned materials keep their own textures or share safely)
+      // Note: .clone() shares texture references, so dispose ONLY geometries and unreferenced materials on `model`.
+      const clonedTextures = new Set<THREE.Texture>();
+      for (const m of ownedMaterials) {
+        if (m.map) clonedTextures.add(m.map);
+        if (m.normalMap) clonedTextures.add(m.normalMap);
+        if (m.roughnessMap) clonedTextures.add(m.roughnessMap);
+        if (m.metalnessMap) clonedTextures.add(m.metalnessMap);
+        if (m.aoMap) clonedTextures.add(m.aoMap);
+      }
+      const disposedSrcGeos = new Set<THREE.BufferGeometry>();
+      const disposedSrcMats = new Set<THREE.Material>();
+      model.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        if (obj.geometry && !disposedSrcGeos.has(obj.geometry)) {
+          disposedSrcGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || disposedSrcMats.has(m)) continue;
+          disposedSrcMats.add(m);
+          const std = m as THREE.MeshStandardMaterial;
+          const texList = [
+            std.map,
+            std.normalMap,
+            std.roughnessMap,
+            std.metalnessMap,
+            std.aoMap,
+            std.emissiveMap,
+            std.alphaMap,
+            std.bumpMap,
+          ];
+          for (const t of texList) {
+            if (t && !clonedTextures.has(t)) {
+              t.dispose();
+            }
+          }
+          m.dispose();
+        }
+      });
+
+      if (!frontLabelGeometry) {
+        // Fallback flat plane if label mesh was not found
+        const fallbackW = core === 'nes' ? depth * 0.54 : depth * 0.68;
+        const fallbackH = core === 'nes' ? height * 0.68 : height * 0.56;
+        const fallbackGeo = new THREE.PlaneGeometry(fallbackW, fallbackH);
+        fallbackGeo.rotateY(Math.PI / 2);
+        fallbackGeo.translate(spineWidth * 0.5 + 0.004, height * 0.54, core === 'nes' ? -0.2 : 0);
+        frontLabelGeometry = fallbackGeo;
+      }
+
+      const spineHeightRatio =
+        core === 'nes' ? 0.78 : core === 'gba' ? 0.64 : core === 'gb' ? 0.72 : 0.74;
+      const spinePlaneGeometry = new THREE.PlaneGeometry(
+        Math.max(0.11, spineWidth * 0.72),
+        height * spineHeightRatio
+      );
+      const spinePlanePosition = new THREE.Vector3(
+        0,
+        height * (core === 'nes' ? 0.54 : 0.5),
+        normBox.max.z + 0.004
+      );
+
+      let lastDim = -1;
+      const template: GlbCartridgeTemplate = {
+        core,
+        spineWidth,
+        height,
+        depth,
+        shellParts,
+        frontLabelGeometry,
+        spinePlaneGeometry,
+        spinePlanePosition,
+        setShelfDim(dimFactor: number) {
+          const clamped = Math.max(0, Math.min(1, dimFactor));
+          if (Math.abs(clamped - lastDim) < 0.004) return;
+          lastDim = clamped;
+          const brightness = 1 - clamped * 0.62;
+          for (let i = 0; i < dimmables.length; i += 1) {
+            const entry = dimmables[i];
+            entry.mat.color.copy(entry.baseColor).multiplyScalar(brightness);
+          }
+        },
+        dispose() {
+          for (let i = 0; i < shellParts.length; i += 1) {
+            shellParts[i].geometry.dispose();
+          }
+          frontLabelGeometry?.dispose();
+          spinePlaneGeometry.dispose();
+          for (const t of clonedTextures) {
+            t.dispose();
+          }
+          for (const m of ownedMaterials) {
+            m.dispose();
+          }
+        },
+      };
+
+      if (loadEpoch !== templateEpoch) {
+        template.dispose();
+        throw new Error('Cartridge template load cancelled after scene unmount');
+      }
+
+      cachedCartridgeTemplates.set(core, template);
+      pendingCartridgeTemplates.delete(core);
+      return template;
+    })
+    .catch((err) => {
+      pendingCartridgeTemplates.delete(core);
+      throw err;
+    });
+
+  pendingCartridgeTemplates.set(core, promise);
+  return promise;
+}

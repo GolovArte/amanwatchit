@@ -2113,8 +2113,8 @@ export function runMigrations(db: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS retro_games (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
-      platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'PS1')),
-      core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'psx')),
+      platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Sega Saturn')),
+      core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'n64', 'psx', 'fbneo', 'segaSaturn')),
       rom_path TEXT NOT NULL,
       cover_url TEXT,
       bios_path TEXT,
@@ -2137,7 +2137,57 @@ export function runMigrations(db: AppDatabase): void {
       size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS emulator_save_states (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id TEXT NOT NULL,
+      game_title TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      slot INTEGER NOT NULL CHECK (slot IN (1, 2)),
+      file_path TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      updated_at TEXT NOT NULL,
+      UNIQUE(user_id, game_id, slot)
+    );
+    CREATE INDEX IF NOT EXISTS idx_emulator_save_states_user_id
+      ON emulator_save_states(user_id);
   `);
+
+  // Idempotent migration to expand retro_games CHECK constraints for Neo Geo (fbneo), Sega Saturn (segaSaturn) & Nintendo 64 (n64)
+  const retroGamesSchemaRow = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'retro_games'`)
+    .get() as { sql?: string } | undefined;
+  if (
+    retroGamesSchemaRow?.sql &&
+    (!retroGamesSchemaRow.sql.includes("'fbneo'") || !retroGamesSchemaRow.sql.includes("'n64'"))
+  ) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE retro_games_new (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Sega Saturn')),
+        core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'n64', 'psx', 'fbneo', 'segaSaturn')),
+        rom_path TEXT NOT NULL,
+        cover_url TEXT,
+        bios_path TEXT,
+        size_mb REAL CHECK (size_mb IS NULL OR size_mb >= 0),
+        release_year INTEGER CHECK (release_year IS NULL OR (release_year >= 1970 AND release_year <= 2100)),
+        description TEXT,
+        is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
+        created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO retro_games_new SELECT * FROM retro_games;
+      DROP TABLE retro_games;
+      ALTER TABLE retro_games_new RENAME TO retro_games;
+      CREATE INDEX IF NOT EXISTS idx_retro_games_created_at
+        ON retro_games(created_at DESC);
+      COMMIT;
+    `);
+  }
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries
   // before enforcing the partial unique index.

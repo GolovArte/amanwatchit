@@ -8,6 +8,8 @@ import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
 import {
   PLATFORM_META_BY_NAME,
+  deriveDeterministicGameId,
+  isDiscCore,
   isSafeRelativeAssetPath,
   isValidEmulatorCore,
   validateGameRomPath,
@@ -21,16 +23,21 @@ import type {
   RetroRomUploadResponseDTO,
 } from '../../src/types/index.ts';
 
-const MAX_CARTRIDGE_ROM_BYTES = 64 * 1024 * 1024; // 64 MB
-const MAX_PS1_CHD_BYTES = 700 * 1024 * 1024; // 700 MB
+const MAX_CARTRIDGE_ROM_BYTES = 128 * 1024 * 1024; // 128 MB (covers large Neo Geo ROM sets too)
+const MAX_DISC_CHD_BYTES = 700 * 1024 * 1024; // 700 MB
 const MAX_COVER_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-const RAW_ROM_EXTENSIONS_BY_CORE: Record<Exclude<EmulatorCore, 'psx'>, ReadonlySet<string>> = {
+const RAW_ROM_EXTENSIONS_BY_CORE: Record<
+  Exclude<EmulatorCore, 'psx' | 'segaSaturn'>,
+  ReadonlySet<string>
+> = {
   nes: new Set(['.nes', '.unf', '.unif', '.fds']),
   snes: new Set(['.sfc', '.smc', '.fig', '.swc']),
   segaMD: new Set(['.md', '.gen', '.smd', '.bin', '.sg']),
   gb: new Set(['.gb', '.gbc']),
   gba: new Set(['.gba']),
+  n64: new Set(['.z64', '.n64', '.v64']),
+  fbneo: new Set([]), // Neo Geo requires exact FBNeo ROM set .zip (never auto-zipped raw files)
 };
 
 const VALID_PLATFORMS = new Set<string>(Object.keys(PLATFORM_META_BY_NAME));
@@ -189,13 +196,19 @@ export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Bu
   return Buffer.concat([localHeader, nameBuf, compressed, centralHeader, nameBuf, eocd]);
 }
 
+const BUILTIN_BY_ID = new Map(RETRO_GAMES.map((entry) => [entry.id, entry]));
+
 function mapRowToDto(row: RetroGameRow, romsRootDir?: string): RetroGameDTO {
+  const builtinMatch = BUILTIN_BY_ID.get(row.id);
   return {
     id: row.id,
+    gameId: builtinMatch?.gameId ?? deriveDeterministicGameId(row.id),
     title: row.title,
     platform: row.platform,
     core: row.core,
     romPath: row.rom_path,
+    maxPlayers: builtinMatch?.maxPlayers ?? 1,
+    netplaySupported: builtinMatch?.netplaySupported ?? false,
     cover: row.cover_url ?? undefined,
     biosPath: row.bios_path ?? undefined,
     sizeMB: typeof row.size_mb === 'number' ? row.size_mb : undefined,
@@ -232,12 +245,18 @@ export function listRetroGames(
     }
     builtinGames.push({
       id: entry.id,
+      gameId: entry.gameId,
       title: entry.title,
       platform: entry.platform,
       core: entry.core,
       romPath: entry.romPath,
+      maxPlayers: entry.maxPlayers,
+      netplaySupported: entry.netplaySupported,
+      romSet: entry.romSet,
+      coverName: entry.coverName,
       cover: entry.cover,
       biosPath: entry.biosPath,
+      gameParentUrl: entry.gameParentUrl,
       sizeMB: entry.sizeMB,
       year: entry.year,
       description: entry.description,
@@ -293,8 +312,8 @@ function assertValidOptionalBiosPath(rawBios: unknown): string | null {
   if (bios.length > 260) {
     throw new AppError(400, 'Слишком длинный путь к BIOS.');
   }
-  if (!isSafeRelativeAssetPath(bios) || !bios.startsWith('/roms/')) {
-    throw new AppError(400, 'Путь к BIOS должен указывать на файл внутри /roms/.');
+  if (!isSafeRelativeAssetPath(bios) || (!bios.startsWith('/bios/') && !bios.startsWith('/roms/'))) {
+    throw new AppError(400, 'Путь к BIOS должен указывать на файл внутри /bios/ или /roms/.');
   }
   return bios;
 }
@@ -576,17 +595,24 @@ export async function saveUploadedRetroRomStream(
   const ext = path.extname(originalBaseName).toLowerCase();
 
   let autoZipNeeded = false;
-  if (core === 'psx') {
+  if (isDiscCore(core)) {
     if (ext !== '.chd') {
       throw new AppError(
         400,
-        'Для PlayStation 1 (PS1) поддерживаются только CD-образы формата .chd (архивы .zip не допускаются).'
+        core === 'segaSaturn'
+          ? 'Для Sega Saturn загружайте CD-образы формата .chd (архивы .zip не допускаются).'
+          : 'Для PlayStation 1 (PS1) поддерживаются только CD-образы формата .chd (архивы .zip не допускаются).'
       );
     }
   } else if (ext === '.zip') {
     autoZipNeeded = false;
   } else if (RAW_ROM_EXTENSIONS_BY_CORE[core].has(ext)) {
     autoZipNeeded = true;
+  } else if (core === 'fbneo') {
+    throw new AppError(
+      400,
+      'Для Neo Geo (FBNeo) поддерживаются только готовые ROM-наборы .zip с точным именем набора (например, mslug.zip).'
+    );
   } else {
     const allowedRaw = Array.from(RAW_ROM_EXTENSIONS_BY_CORE[core]).join(', ');
     throw new AppError(
@@ -595,7 +621,7 @@ export async function saveUploadedRetroRomStream(
     );
   }
 
-  const maxBytes = core === 'psx' ? MAX_PS1_CHD_BYTES : MAX_CARTRIDGE_ROM_BYTES;
+  const maxBytes = isDiscCore(core) ? MAX_DISC_CHD_BYTES : MAX_CARTRIDGE_ROM_BYTES;
   if (
     typeof options.declaredContentLength === 'number' &&
     Number.isFinite(options.declaredContentLength) &&
@@ -609,7 +635,8 @@ export async function saveUploadedRetroRomStream(
 
   const uploadsDir = getUploadedRomsDir(options.romsRootDir);
   const tmpDir = path.resolve(uploadsDir, '.tmp');
-  const coreFolder = core === 'segaMD' ? 'sega-md' : core;
+  const coreFolder =
+    core === 'segaMD' ? 'sega-md' : core === 'segaSaturn' ? 'saturn' : core === 'fbneo' ? 'neogeo' : core;
   const targetDir = path.resolve(uploadsDir, coreFolder);
 
   if (!tmpDir.startsWith(uploadsDir + path.sep) || !targetDir.startsWith(uploadsDir + path.sep)) {
@@ -669,7 +696,7 @@ export async function saveUploadedRetroRomStream(
       fs.closeSync(fd);
     }
 
-    if (core === 'psx') {
+    if (isDiscCore(core)) {
       const chdMagic = headerBuf.subarray(0, 8).toString('ascii');
       if (chdMagic !== 'MComprHD') {
         throw new AppError(
@@ -687,9 +714,14 @@ export async function saveUploadedRetroRomStream(
       }
     }
 
-    const baseSlug = buildSafeSlug(path.basename(originalBaseName, ext), coreFolder);
-    const finalExt = core === 'psx' ? '.chd' : '.zip';
-    const finalFileName = `${baseSlug}-${crypto.randomBytes(4).toString('hex')}${finalExt}`;
+    const rawStem = path.basename(originalBaseName, ext);
+    const baseSlug = buildSafeSlug(rawStem, coreFolder);
+    const finalExt = isDiscCore(core) ? '.chd' : '.zip';
+    // FBNeo strictly matches ROM set filename (e.g. mslug.zip), so preserve exact alphanumeric stem without random suffix
+    const finalFileName =
+      core === 'fbneo'
+        ? `${rawStem.toLowerCase().replace(/[^a-z0-9_-]/g, '') || baseSlug}${finalExt}`
+        : `${baseSlug}-${crypto.randomBytes(4).toString('hex')}${finalExt}`;
     const finalPath = resolveConfinedFilePath(targetDir, finalFileName);
     if (!finalPath) {
       throw new AppError(500, 'Не удалось сформировать безопасный путь для ROM-файла.');

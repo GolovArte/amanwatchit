@@ -125,9 +125,9 @@ async function startServer() {
 
   // Isolated Retro Emulator static routes (shared across dev and production):
   // - `/emulator/*`: isolated iframe player (`/emulator/player.html`).
-  //   For heavy cores (PS1 / N64) using SharedArrayBuffer, enable COOP/COEP ONLY on `/emulator/`
-  //   by setting ENABLE_EMULATOR_COOP_COEP=true (recommended together with local `/static/emulatorjs/data/`).
-  //   Never enable COEP site-wide, as it breaks external posters and third-party embeds on other pages.
+  //   COOP/COEP are enabled STRICTLY on `/emulator/` (never site-wide!) so SharedArrayBuffer
+  //   multi-threading works for heavy cores like Nintendo 64 (n64), Sega Saturn (Yabause), and PlayStation 1.
+  //   Set DISABLE_EMULATOR_COOP_COEP=true only if an intermediate proxy strips CORP headers.
   const requireAdminForRetroAssets: express.RequestHandler = (req, res, next) => {
     const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const sessionCtx = getSessionContextByToken(db, token);
@@ -143,7 +143,7 @@ async function startServer() {
   };
 
   const enableEmulatorCoopCoep =
-    String(process.env.ENABLE_EMULATOR_COOP_COEP ?? '').toLowerCase() === 'true';
+    String(process.env.DISABLE_EMULATOR_COOP_COEP ?? '').toLowerCase() !== 'true';
   const publicEmulatorDir = path.resolve(process.cwd(), 'public', 'emulator');
   app.use('/emulator', requireAdminForRetroAssets, (req, res, next) => {
     if (enableEmulatorCoopCoep) {
@@ -251,10 +251,8 @@ async function startServer() {
   // Serve server-hosted ROMs directly from `public/roms/` (admin-only) and return a clean HTTP 404
   // when a ROM is missing instead of falling through to the SPA `index.html`.
   const publicRomsDir = path.resolve(process.cwd(), 'public', 'roms');
-  app.use('/roms', requireAdminForRetroAssets, (req, res, next) => {
-    if (enableEmulatorCoopCoep) {
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    }
+  app.use('/roms', requireAdminForRetroAssets, (_req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=3600');
     next();
@@ -272,6 +270,30 @@ async function startServer() {
   }
   app.use('/roms', (_req, res) => {
     res.status(404).json({ detail: 'ROM-файл не найден на сервере.' });
+  });
+
+  // Serve console BIOS files from `public/bios/` (e.g. /bios/neogeo.zip, /bios/saturn_bios.bin).
+  // Placed manually by the site owner; returns a real HTTP 404 when missing so HEAD checks work.
+  const publicBiosDir = path.resolve(process.cwd(), 'public', 'bios');
+  app.use('/bios', requireAdminForRetroAssets, (_req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    next();
+  });
+  if (fs.existsSync(publicBiosDir)) {
+    app.use(
+      '/bios',
+      express.static(publicBiosDir, {
+        etag: true,
+        acceptRanges: true,
+        dotfiles: 'deny',
+        maxAge: '1d',
+      })
+    );
+  }
+  app.use('/bios', (_req, res) => {
+    res.status(404).json({ detail: 'Файл BIOS не найден на сервере.' });
   });
 
   // Optional local production assets for EmulatorJS (`EJS_pathtodata = '/static/emulatorjs/data/'`)

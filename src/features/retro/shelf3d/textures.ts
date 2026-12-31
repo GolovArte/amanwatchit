@@ -1,23 +1,33 @@
 import * as THREE from 'three';
 import type { EmulatorCore, RetroGameEntry } from '../emulatorConfig';
-import { getCoverUrlCandidates } from '../coverArt';
+import {
+  getCachedCoverUrl,
+  getCoverUrlCandidates,
+  setCachedCoverUrl,
+} from '../coverArt';
 import nesShelfBackdropUrl from '../../../assets/images/retro_shelf_nes_1798667514517.jpg';
 import snesShelfBackdropUrl from '../../../assets/images/retro_shelf_snes_1798667516855.jpg';
 import segaMdShelfBackdropUrl from '../../../assets/images/retro_shelf_segamd_1798667515087.jpg';
 import gbShelfBackdropUrl from '../../../assets/images/retro_shelf_gb_1798667517022.jpg';
 import gbaShelfBackdropUrl from '../../../assets/images/retro_shelf_gba_1798667518873.jpg';
 import psxShelfBackdropUrl from '../../../assets/images/retro_shelf_psx_1798667517689.jpg';
+import neogeoShelfBackdropUrl from '../../../assets/images/retro_shelf_neogeo_1798705809700.jpg';
+import saturnShelfBackdropUrl from '../../../assets/images/retro_shelf_saturn_1798705809938.jpg';
+import n64ShelfBackdropUrl from '../../../assets/images/retro_shelf_n64_1798706524556.jpg';
 
-export const SHELF_BACKDROP_URLS: Record<EmulatorCore, string> = {
+const SHELF_BACKDROP_URLS: Record<EmulatorCore, string> = {
   nes: nesShelfBackdropUrl,
   snes: snesShelfBackdropUrl,
   segaMD: segaMdShelfBackdropUrl,
   gb: gbShelfBackdropUrl,
   gba: gbaShelfBackdropUrl,
+  n64: n64ShelfBackdropUrl,
   psx: psxShelfBackdropUrl,
+  fbneo: neogeoShelfBackdropUrl,
+  segaSaturn: saturnShelfBackdropUrl,
 };
 
-export interface ConsoleVisualTheme {
+interface ConsoleVisualTheme {
   badge: string;
   shortBadge: string;
   shellHex: number;
@@ -36,9 +46,9 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
   nes: {
     badge: 'NINTENDO ENTERTAINMENT SYSTEM',
     shortBadge: 'NES',
-    shellHex: 0x8e9199,
-    shellAccentHex: 0x6f737c,
-    shellRoughness: 0.72,
+    shellHex: 0x7e828c,
+    shellAccentHex: 0x60646e,
+    shellRoughness: 0.62,
     labelBgTop: '#1b1d26',
     labelBgBottom: '#0d0e14',
     stripeHex: '#dc2626',
@@ -50,9 +60,9 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
   snes: {
     badge: 'SUPER NINTENDO',
     shortBadge: 'SNES',
-    shellHex: 0xb9b8c2,
-    shellAccentHex: 0x9796a4,
-    shellRoughness: 0.68,
+    shellHex: 0x9897a4,
+    shellAccentHex: 0x787785,
+    shellRoughness: 0.6,
     labelBgTop: '#241e3a',
     labelBgBottom: '#131022',
     stripeHex: '#7c3aed',
@@ -66,7 +76,7 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
     shortBadge: 'SEGA MD',
     shellHex: 0x1c1d22,
     shellAccentHex: 0x121318,
-    shellRoughness: 0.56,
+    shellRoughness: 0.58,
     labelBgTop: '#101828',
     labelBgBottom: '#080b13',
     stripeHex: '#ef4444',
@@ -78,9 +88,9 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
   gb: {
     badge: 'GAME BOY',
     shortBadge: 'GB',
-    shellHex: 0xbcbab3,
-    shellAccentHex: 0x9d9b93,
-    shellRoughness: 0.74,
+    shellHex: 0x9a9890,
+    shellAccentHex: 0x7b7972,
+    shellRoughness: 0.62,
     labelBgTop: '#1d2b24',
     labelBgBottom: '#0f1814',
     stripeHex: '#10b981',
@@ -94,7 +104,7 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
     shortBadge: 'GBA',
     shellHex: 0x3b3f4c,
     shellAccentHex: 0x2a2d38,
-    shellRoughness: 0.62,
+    shellRoughness: 0.6,
     labelBgTop: '#122238',
     labelBgBottom: '#091220',
     stripeHex: '#0ea5e9',
@@ -102,6 +112,20 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
     spineBg: '#141d2e',
     spineText: '#f0f9ff',
     spineAccent: '#38bdf8',
+  },
+  n64: {
+    badge: 'NINTENDO 64 · 64-BIT',
+    shortBadge: 'N64',
+    shellHex: 0x7a7e8a,
+    shellAccentHex: 0x5c606c,
+    shellRoughness: 0.6,
+    labelBgTop: '#16241f',
+    labelBgBottom: '#0b1216',
+    stripeHex: '#22c55e',
+    secondaryStripeHex: '#3b82f6',
+    spineBg: '#1a1c24',
+    spineText: '#f8fafc',
+    spineAccent: '#22c55e',
   },
   psx: {
     badge: 'PlayStation',
@@ -116,6 +140,34 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
     spineBg: '#0b0b0f',
     spineText: '#ffffff',
     spineAccent: '#fb7185',
+  },
+  fbneo: {
+    badge: 'SNK NEO GEO · MAX 330 MEGA',
+    shortBadge: 'NEO GEO',
+    shellHex: 0x16171c,
+    shellAccentHex: 0x0e0f14,
+    shellRoughness: 0.56,
+    labelBgTop: '#241b0b',
+    labelBgBottom: '#0c0b10',
+    stripeHex: '#f59e0b',
+    secondaryStripeHex: '#fde047',
+    spineBg: '#121318',
+    spineText: '#fef3c7',
+    spineAccent: '#f59e0b',
+  },
+  segaSaturn: {
+    badge: 'SEGA SATURN',
+    shortBadge: 'SATURN',
+    shellHex: 0x181a22,
+    shellAccentHex: 0x0f1117,
+    shellRoughness: 0.4,
+    labelBgTop: '#151c2e',
+    labelBgBottom: '#0a0e18',
+    stripeHex: '#dc2626',
+    secondaryStripeHex: '#f87171',
+    spineBg: '#f3f2ee',
+    spineText: '#11131a',
+    spineAccent: '#dc2626',
   },
 };
 
@@ -164,13 +216,18 @@ function getLabelCanvasDimensions(core: EmulatorCore): { width: number; height: 
   // Exact 1:1 aspect ratio match with each console's 3D front label PlaneGeometry
   switch (core) {
     case 'psx':
+    case 'segaSaturn':
       return { width: 540, height: 522 };
+    case 'fbneo':
+      return { width: 616, height: 482 };
     case 'snes':
-      return { width: 600, height: 416 };
+      return { width: 640, height: 300 };
     case 'gba':
       return { width: 628, height: 400 };
     case 'gb':
       return { width: 480, height: 446 };
+    case 'n64':
+      return { width: 466, height: 536 };
     case 'segaMD':
       return { width: 460, height: 616 };
     case 'nes':
@@ -222,23 +279,32 @@ export function createFallbackLabelTexture(
   }
 
   // Decorative console-specific graphic accent
-  if (game.core === 'psx') {
-    // Classic PlayStation black left spine bar on jewel case cover
+  if (game.core === 'psx' || game.core === 'segaSaturn') {
+    // Classic PlayStation black left bar OR Japanese Sega Saturn white/red obi left strip
+    const isSaturn = game.core === 'segaSaturn';
     const barW = Math.round(width * 0.14);
-    ctx.fillStyle = '#09090d';
+    ctx.fillStyle = isSaturn ? '#f3f2ee' : '#09090d';
     ctx.fillRect(0, 0, barW, height);
     ctx.fillStyle = theme.stripeHex;
-    ctx.fillRect(barW - 3, 0, 3, height);
+    ctx.fillRect(barW - (isSaturn ? 8 : 3), 0, isSaturn ? 8 : 3, height);
 
     ctx.save();
-    ctx.translate(barW * 0.5, height * 0.5);
+    ctx.translate((barW - (isSaturn ? 4 : 0)) * 0.5, height * 0.5);
     ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = '#f5f3ee';
-    ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = isSaturn ? '#11131a' : '#f5f3ee';
+    ctx.font = '800 20px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('PlayStation', 0, 0);
+    ctx.fillText(isSaturn ? 'SEGA SATURN' : 'PlayStation', 0, 0);
     ctx.restore();
+  } else if (game.core === 'fbneo') {
+    // Iconic Neo Geo AES gold arcade banner & diagonal pro-gear spec stripes
+    ctx.fillStyle = '#0d0d11';
+    ctx.fillRect(0, 0, width, 24);
+    ctx.fillStyle = theme.stripeHex;
+    ctx.fillRect(0, 0, width, 16);
+    ctx.fillStyle = theme.secondaryStripeHex;
+    ctx.fillRect(0, 16, width, 4);
   } else if (game.core === 'segaMD') {
     // Iconic Sega Genesis / Mega Drive diagonal speed stripes + grid
     ctx.save();
@@ -255,6 +321,19 @@ export function createFallbackLabelTexture(
       ctx.stroke();
     }
     ctx.restore();
+  } else if (game.core === 'n64') {
+    // Classic 4-color Nintendo 64 ribbon (red, blue, green, yellow) along top edge
+    const segW = Math.ceil(width / 4);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(0, 0, segW, 18);
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillRect(segW, 0, segW, 18);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(segW * 2, 0, segW, 18);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(segW * 3, 0, width - segW * 3, 18);
+    ctx.fillStyle = '#0b0b0e';
+    ctx.fillRect(0, 18, width, 4);
   } else {
     // Top signature stripe + geometric framing
     ctx.fillStyle = theme.stripeHex;
@@ -264,7 +343,8 @@ export function createFallbackLabelTexture(
   }
 
   // Warm ambient glow behind emblem
-  const cx = game.core === 'psx' ? width * 0.57 : width * 0.5;
+  const hasLeftBar = game.core === 'psx' || game.core === 'segaSaturn';
+  const cx = hasLeftBar ? width * 0.57 : width * 0.5;
   const glow = ctx.createRadialGradient(cx, height * 0.44, 10, cx, height * 0.44, width * 0.44);
   glow.addColorStop(0, `${theme.stripeHex}44`);
   glow.addColorStop(1, 'rgba(0,0,0,0)');
@@ -272,7 +352,7 @@ export function createFallbackLabelTexture(
   ctx.fillRect(0, 0, width, height);
 
   // Subtle inner frame border
-  const leftMargin = game.core === 'psx' ? Math.round(width * 0.18) : 22;
+  const leftMargin = hasLeftBar ? Math.round(width * 0.18) : 22;
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = 2;
   ctx.strokeRect(leftMargin, 34, width - leftMargin - 22, height - 56);
@@ -326,14 +406,14 @@ export function createFallbackLabelTexture(
 }
 
 /**
- * Создаёт графическую fallback-текстуру корешка (без текстового названия)
- * до загрузки обложки или если обложка недоступна.
+ * Создаёт общую графическую fallback-текстуру корешка для платформы (без текстового названия)
+ * до загрузки обложки или если обложка недоступна. Переиспользуется всеми картриджами ядра.
  */
-export function createSpineTexture(
-  game: RetroGameEntry,
+export function createFallbackSpineTexture(
+  core: EmulatorCore,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const theme = CONSOLE_THEMES[game.core];
+  const theme = CONSOLE_THEMES[core];
   const width = 144;
   const height = 576;
   const canvas = document.createElement('canvas');
@@ -390,37 +470,333 @@ export function createSpineTexture(
 }
 
 /**
- * Процедурная текстура тёмного орехового дерева для полки коллекционера.
+ * Создаёт аутентичную японскую spine-карточку (obi) для Sega Saturn CD Jewel Case:
+ * фирменная красная полоса Saturn, логотип вверху и вертикальное название игры.
  */
-export function createWoodShelfTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createSaturnSpineCardTexture(
+  game: RetroGameEntry,
+  maxAnisotropy: number,
+  coverImg?: HTMLImageElement
+): THREE.CanvasTexture {
+  const width = 144;
+  const height = 576;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#2d1c13';
-    ctx.fillRect(0, 0, 512, 256);
-
-    for (let y = 0; y < 256; y += 2) {
-      const wave = Math.sin(y * 0.08) * 7 + Math.cos(y * 0.025) * 4;
-      const shade = Math.floor(30 + ((y * 13 + Math.abs(wave) * 6) % 20));
-      ctx.fillStyle = `rgb(${shade + 22}, ${shade + 5}, ${Math.max(8, shade - 8)})`;
-      ctx.fillRect(0, y, 512, 2);
-    }
-
-    // Subtle dark wood pores
-    ctx.fillStyle = 'rgba(8, 4, 2, 0.34)';
-    for (let i = 0; i < 180; i += 1) {
-      const px = (i * 73) % 512;
-      const py = (i * 41) % 256;
-      const len = 18 + (i % 46);
-      ctx.fillRect(px, py, len, 1.5);
-    }
+  if (!ctx) {
+    return configureColorTexture(canvas, maxAnisotropy);
   }
-  const tex = configureColorTexture(canvas, maxAnisotropy);
+
+  // Clean Japanese jewel-case paper obi base
+  ctx.fillStyle = '#f3f2ed';
+  ctx.fillRect(0, 0, width, height);
+
+  // Signature Sega Saturn vertical red stripe running down the right side of the spine
+  const redStripeW = 24;
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(width - redStripeW, 0, redStripeW, height);
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillRect(width - redStripeW, 0, 3, height);
+
+  // Top Japanese Saturn logo cap (bold red block + planetary ring mark)
+  const headerH = 92;
+  ctx.fillStyle = '#141722';
+  ctx.fillRect(0, 0, width - redStripeW, headerH);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, headerH - 8, width, 8);
+
+  // Minimalist Saturn planet ring icon
+  ctx.save();
+  ctx.translate((width - redStripeW) * 0.5, 32);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.ellipse(0, 1, 24, 7, -0.28, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 15px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SATURN', (width - redStripeW) * 0.5, 68);
+
+  // Optional mini artwork inset right below header when cover image has loaded
+  let titleTopY = headerH + 14;
+  if (coverImg && coverImg.naturalWidth > 0 && coverImg.naturalHeight > 0) {
+    const thumbH = 74;
+    const thumbW = width - redStripeW - 14;
+    ctx.drawImage(coverImg, 7, headerH + 8, thumbW, thumbH);
+    ctx.strokeStyle = 'rgba(17, 19, 26, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(7, headerH + 8, thumbW, thumbH);
+    titleTopY = headerH + thumbH + 18;
+  }
+
+  // Bottom Japanese SEGA catalog footer block
+  const footerH = 68;
+  const footerY = height - footerH;
+  ctx.fillStyle = '#181b26';
+  ctx.fillRect(0, footerY, width - redStripeW, footerH);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, footerY, width, 4);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '900 18px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SEGA', (width - redStripeW) * 0.5, footerY + 26);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 11px ui-monospace, SFMono-Regular, monospace';
+  const yearTag = typeof game.year === 'number' ? `GS-${game.year}` : 'GS-9001';
+  ctx.fillText(yearTag, (width - redStripeW) * 0.5, footerY + 49);
+
+  // Crisp vertical game title rotated along the white obi strip
+  const cleanTitle = game.title.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || game.title;
+  const titleAreaH = Math.max(120, footerY - titleTopY - 12);
+  const titleCenterX = (width - redStripeW) * 0.5;
+  const titleCenterY = titleTopY + titleAreaH * 0.5;
+
+  ctx.save();
+  ctx.translate(titleCenterX, titleCenterY);
+  ctx.rotate(Math.PI / 2);
+  ctx.fillStyle = '#11131a';
+  let fontSize = 26;
+  ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  while (fontSize > 15 && ctx.measureText(cleanTitle).width > titleAreaH) {
+    fontSize -= 1;
+    ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  }
+  let displayTitle = cleanTitle;
+  while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > titleAreaH) {
+    displayTitle = `${displayTitle.slice(0, -2)}…`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(displayTitle, 0, 0);
+  ctx.restore();
+
+  // Subtle translucent jewel-case side reflection & edge bevel
+  const sideGrad = ctx.createLinearGradient(0, 0, width, 0);
+  sideGrad.addColorStop(0, 'rgba(0,0,0,0.28)');
+  sideGrad.addColorStop(0.12, 'rgba(255,255,255,0.12)');
+  sideGrad.addColorStop(0.86, 'rgba(255,255,255,0.04)');
+  sideGrad.addColorStop(1, 'rgba(0,0,0,0.34)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  return configureColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Создаёт узкий корешок картриджа Nintendo 64 с 4-цветным акцентом N64
+ * и чётким вертикальным названием игры для удобного чтения при хранении боком.
+ */
+export function createN64SpineTexture(
+  game: RetroGameEntry,
+  maxAnisotropy: number,
+  coverImg?: HTMLImageElement
+): THREE.CanvasTexture {
+  const width = 144;
+  const height = 576;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return configureColorTexture(canvas, maxAnisotropy);
+  }
+
+  // Collector end-label dark charcoal base framed by cool N64 gray border
+  ctx.fillStyle = '#8b8e98';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#181a22';
+  ctx.fillRect(8, 8, width - 16, height - 16);
+
+  // Iconic 4-color N64 quad bar at the top cap (red, blue, green, yellow)
+  const innerX = 8;
+  const innerW = width - 16;
+  const segW = innerW / 4;
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(innerX, 8, segW, 16);
+  ctx.fillStyle = '#3b82f6';
+  ctx.fillRect(innerX + segW, 8, segW, 16);
+  ctx.fillStyle = '#22c55e';
+  ctx.fillRect(innerX + segW * 2, 8, segW, 16);
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(innerX + segW * 3, 8, segW, 16);
+
+  // N64 monogram header block
+  const headerH = 74;
+  ctx.fillStyle = '#101218';
+  ctx.fillRect(innerX, 24, innerW, headerH - 24);
+  ctx.fillStyle = '#22c55e';
+  ctx.fillRect(innerX, headerH, innerW, 4);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 26px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('N64', width * 0.5, 50);
+
+  // Optional mini cover art inset right below the N64 badge once artwork loads
+  let titleTopY = headerH + 14;
+  if (coverImg && coverImg.naturalWidth > 0 && coverImg.naturalHeight > 0) {
+    const thumbH = 72;
+    const thumbW = innerW - 14;
+    ctx.drawImage(coverImg, innerX + 7, headerH + 10, thumbW, thumbH);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(innerX + 7, headerH + 10, thumbW, thumbH);
+    titleTopY = headerH + thumbH + 20;
+  }
+
+  // Bottom NUS-006 serial stamp
+  const footerH = 52;
+  const footerY = height - 8 - footerH;
+  ctx.fillStyle = '#11131a';
+  ctx.fillRect(innerX, footerY, innerW, footerH);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.fillRect(innerX, footerY, innerW, 2);
+
+  ctx.fillStyle = '#a3a8b5';
+  ctx.font = '700 13px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const serialTag = typeof game.year === 'number' ? `NUS · ${game.year}` : 'NUS-006';
+  ctx.fillText(serialTag, width * 0.5, footerY + footerH * 0.5);
+
+  // Crisp vertical game title along the narrow spine
+  const cleanTitle = game.title.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || game.title;
+  const titleAreaH = Math.max(120, footerY - titleTopY - 12);
+  const titleCenterY = titleTopY + titleAreaH * 0.5;
+
+  ctx.save();
+  ctx.translate(width * 0.5, titleCenterY);
+  ctx.rotate(Math.PI / 2);
+  ctx.fillStyle = '#f8fafc';
+  let fontSize = 27;
+  ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  while (fontSize > 15 && ctx.measureText(cleanTitle).width > titleAreaH) {
+    fontSize -= 1;
+    ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  }
+  let displayTitle = cleanTitle;
+  while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > titleAreaH) {
+    displayTitle = `${displayTitle.slice(0, -2)}…`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(displayTitle, 0, 0);
+  ctx.restore();
+
+  // Subtle 3D side shading for cylindrical cartridge edge realism
+  const sideGrad = ctx.createLinearGradient(0, 0, width, 0);
+  sideGrad.addColorStop(0, 'rgba(0,0,0,0.34)');
+  sideGrad.addColorStop(0.14, 'rgba(255,255,255,0.09)');
+  sideGrad.addColorStop(0.86, 'rgba(255,255,255,0.04)');
+  sideGrad.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  return configureColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Создаёт деликатную бесшовную монохромную текстуру микрошума (alpha 3–5%, без полос и волн)
+ * для сатинового тёмного графита / благородного тёмного венге полок и боковин.
+ * Предназначена для умножения на базовый цвет материала (`#221c18` / `#1b1a1c`).
+ */
+export function createDarkSatinShelfTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    // Neutral off-white base so material.color defines the exact dark satin graphite/wenge hue
+    ctx.fillStyle = '#f6f6f6';
+    ctx.fillRect(0, 0, size, size);
+
+    // Very fine monochrome micro-grain (3–5% opacity, zero stripes or sine waves)
+    const imgData = ctx.getImageData(0, 0, size, size);
+    const data = imgData.data;
+    let seed = 133742;
+    for (let i = 0; i < data.length; i += 4) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const rand = (seed >>> 24) / 255; // [0..1]
+      // +/- 4% subtle monochrome variation around 244
+      const delta = Math.round((rand - 0.5) * 20);
+      const v = Math.max(228, Math.min(255, 244 + delta));
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 1);
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+  tex.repeat.set(4, 2);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Создаёт общую полупрозрачную текстуру лёгкой виньетки только по самым краям ниши полки:
+ * центр остаётся полностью чистым и ярким, а к боковым стенкам и стыкам полок идёт мягкое затемнение.
+ */
+export function createBackdropVignetteTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const width = 512;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, width, height);
+
+    // Subtle left & right edge shadow strictly near the cabinet side walls
+    const horiz = ctx.createLinearGradient(0, 0, width, 0);
+    horiz.addColorStop(0, 'rgba(6, 7, 13, 0.56)');
+    horiz.addColorStop(0.11, 'rgba(6, 7, 13, 0.14)');
+    horiz.addColorStop(0.22, 'rgba(6, 7, 13, 0)');
+    horiz.addColorStop(0.78, 'rgba(6, 7, 13, 0)');
+    horiz.addColorStop(0.89, 'rgba(6, 7, 13, 0.14)');
+    horiz.addColorStop(1, 'rgba(6, 7, 13, 0.56)');
+    ctx.fillStyle = horiz;
+    ctx.fillRect(0, 0, width, height);
+
+    // Gentle top/bottom contact AO along the upper & lower wooden shelf planks
+    const vert = ctx.createLinearGradient(0, 0, 0, height);
+    vert.addColorStop(0, 'rgba(6, 7, 13, 0.42)');
+    vert.addColorStop(0.14, 'rgba(6, 7, 13, 0.05)');
+    vert.addColorStop(0.25, 'rgba(6, 7, 13, 0)');
+    vert.addColorStop(0.76, 'rgba(6, 7, 13, 0)');
+    vert.addColorStop(0.88, 'rgba(6, 7, 13, 0.08)');
+    vert.addColorStop(1, 'rgba(6, 7, 13, 0.46)');
+    ctx.fillStyle = vert;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -505,19 +881,29 @@ const CARTRIDGE_SERIAL_PREFIX: Record<EmulatorCore, string> = {
   segaMD: 'MK-1600',
   gb: 'DMG-01',
   gba: 'AGB-002',
+  n64: 'NUS-006',
   psx: 'SLUS-00',
+  fbneo: 'NGH-001',
+  segaSaturn: 'GS-9001',
 };
+
+let sharedSampleCanvas: HTMLCanvasElement | null = null;
+let sharedSampleCtx: CanvasRenderingContext2D | null = null;
 
 function sampleArtworkPalette(
   img: HTMLImageElement,
   fallbackHex: string
 ): { darkBg: string; edgeBg: string } {
   try {
-    const sample = document.createElement('canvas');
-    sample.width = 16;
-    sample.height = 16;
-    const sctx = sample.getContext('2d');
+    if (!sharedSampleCanvas) {
+      sharedSampleCanvas = document.createElement('canvas');
+      sharedSampleCanvas.width = 16;
+      sharedSampleCanvas.height = 16;
+      sharedSampleCtx = sharedSampleCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const sctx = sharedSampleCtx;
     if (!sctx) return { darkBg: fallbackHex, edgeBg: fallbackHex };
+    sctx.clearRect(0, 0, 16, 16);
     sctx.drawImage(img, 0, 0, 16, 16);
     const data = sctx.getImageData(0, 0, 16, 16).data;
     let r = 0;
@@ -729,15 +1115,6 @@ function drawCoverImageOntoLabelCanvas(
     ctx.fillText(footerMeta, 22, height - 18);
   }
 
-  // Subtle realistic glossy sticker laminate sheen & ultra-fine paper edge
-  const sheen = ctx.createLinearGradient(0, 0, width, height);
-  sheen.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
-  sheen.addColorStop(0.28, 'rgba(255, 255, 255, 0)');
-  sheen.addColorStop(0.84, 'rgba(0, 0, 0, 0)');
-  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(0, 0, width, height);
-
   return configureColorTexture(canvas, maxAnisotropy);
 }
 
@@ -746,6 +1123,14 @@ function drawCoverImageOntoSpineCanvas(
   game: RetroGameEntry,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
+  // Sega Saturn Japanese CD Jewel Case keeps its signature obi spine card (game title + red Saturn stripe)
+  if (game.core === 'segaSaturn') {
+    return createSaturnSpineCardTexture(game, maxAnisotropy, img);
+  }
+  // Nintendo 64 collector spine keeps the crisp vertical game title clearly readable when stored sideways
+  if (game.core === 'n64') {
+    return createN64SpineTexture(game, maxAnisotropy, img);
+  }
   const theme = CONSOLE_THEMES[game.core];
   const width = 144;
   const height = 576;
@@ -801,7 +1186,7 @@ function drawCoverImageOntoSpineCanvas(
   return configureColorTexture(canvas, maxAnisotropy);
 }
 
-export interface LoadedCartridgeCoverTextures {
+interface LoadedCartridgeCoverTextures {
   frontTexture: THREE.CanvasTexture;
   spineTexture: THREE.CanvasTexture;
 }
@@ -815,12 +1200,30 @@ export async function loadCoverTexturesAsync(
   maxAnisotropy: number,
   signal: AbortSignal
 ): Promise<LoadedCartridgeCoverTextures | null> {
+  const cached = getCachedCoverUrl(game);
+  if (cached === null) {
+    return null;
+  }
+  if (typeof cached === 'string') {
+    try {
+      const img = await loadImageWithCors(cached, signal);
+      if (signal.aborted) return null;
+      return {
+        frontTexture: drawCoverImageOntoLabelCanvas(img, game, maxAnisotropy),
+        spineTexture: drawCoverImageOntoSpineCanvas(img, game, maxAnisotropy),
+      };
+    } catch {
+      if (signal.aborted) return null;
+    }
+  }
+
   const candidates = getCoverUrlCandidates(game);
   for (const url of candidates) {
     if (signal.aborted) return null;
     try {
       const img = await loadImageWithCors(url, signal);
       if (signal.aborted) return null;
+      setCachedCoverUrl(game, url);
       return {
         frontTexture: drawCoverImageOntoLabelCanvas(img, game, maxAnisotropy),
         spineTexture: drawCoverImageOntoSpineCanvas(img, game, maxAnisotropy),
@@ -829,82 +1232,56 @@ export async function loadCoverTexturesAsync(
       // Try next candidate or gracefully fall back to canvas label
     }
   }
+
+  if (!signal.aborted) {
+    setCachedCoverUrl(game, null);
+  }
   return null;
 }
 
 /**
  * Загружает тематический фон задней стенки для полки конкретной консоли
- * и аккуратно вписывает его в пропорции полки с мягкой виньеткой по бокам.
+ * с точным cover-масштабированием через texture.repeat и texture.offset —
+ * изображение занимает всю ширину и высоту ниши без пустых чёрных зон и искажения пропорций.
  */
 export async function loadShelfBackdropTextureAsync(
   core: EmulatorCore,
   panelAspect: number,
   maxAnisotropy: number,
   signal: AbortSignal
-): Promise<THREE.CanvasTexture | null> {
+): Promise<THREE.Texture | null> {
   const url = SHELF_BACKDROP_URLS[core];
   if (!url) return null;
   try {
     const img = await loadImageWithCors(url, signal);
     if (signal.aborted) return null;
 
-    const clampedAspect = Math.max(1.8, Math.min(6, panelAspect));
-    const height = 512;
-    const width = Math.min(2048, Math.max(960, Math.round(height * clampedAspect)));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return configureColorTexture(canvas, maxAnisotropy);
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
 
-    // Base deep obsidian matching the cabinet interior
-    ctx.fillStyle = '#0e0f17';
-    ctx.fillRect(0, 0, width, height);
-
-    // Keep artwork crisp & unstretched, zoomed gently (1.14x) so full height fills shelf cleanly
-    const imgRatio = img.naturalWidth / img.naturalHeight;
-    const drawH = height * 1.14;
-    const drawW = drawH * imgRatio;
-    const drawX = (width - drawW) * 0.5;
-    const drawY = (height - drawH) * 0.5;
-
-    ctx.drawImage(img, drawX, drawY, drawW, drawH);
-
-    // Feather left & right wings seamlessly into the dark cabinet back wall
-    const leftEdge = Math.max(0, drawX);
-    const rightEdge = Math.min(width, drawX + drawW);
-    const fadeW = Math.min(220, drawW * 0.24);
-
-    if (leftEdge > 0) {
-      ctx.fillStyle = '#0e0f17';
-      ctx.fillRect(0, 0, leftEdge + 2, height);
+    // Exact CSS object-fit: cover mapping via repeat & offset (zero black side gaps, preserved aspect ratio)
+    const safePanelAspect = Math.max(0.5, panelAspect);
+    const imgAspect = img.naturalWidth / img.naturalHeight;
+    if (safePanelAspect > imgAspect) {
+      // Shelf niche is wider than the artwork: span 100% width and crop top/bottom evenly
+      const repeatY = imgAspect / safePanelAspect;
+      tex.repeat.set(1, repeatY);
+      tex.offset.set(0, (1 - repeatY) * 0.5);
+    } else {
+      // Shelf niche is taller than the artwork: span 100% height and crop left/right evenly
+      const repeatX = safePanelAspect / imgAspect;
+      tex.repeat.set(repeatX, 1);
+      tex.offset.set((1 - repeatX) * 0.5, 0);
     }
-    const leftFade = ctx.createLinearGradient(leftEdge, 0, leftEdge + fadeW, 0);
-    leftFade.addColorStop(0, 'rgba(14, 15, 23, 1)');
-    leftFade.addColorStop(1, 'rgba(14, 15, 23, 0)');
-    ctx.fillStyle = leftFade;
-    ctx.fillRect(leftEdge, 0, fadeW, height);
 
-    if (rightEdge < width) {
-      ctx.fillStyle = '#0e0f17';
-      ctx.fillRect(rightEdge - 2, 0, width - rightEdge + 2, height);
-    }
-    const rightFade = ctx.createLinearGradient(rightEdge - fadeW, 0, rightEdge, 0);
-    rightFade.addColorStop(0, 'rgba(14, 15, 23, 0)');
-    rightFade.addColorStop(1, 'rgba(14, 15, 23, 1)');
-    ctx.fillStyle = rightFade;
-    ctx.fillRect(rightEdge - fadeW, 0, fadeW, height);
-
-    // Gentle top/bottom ambient occlusion shadow under upper shelf & along plank seam
-    const vertAo = ctx.createLinearGradient(0, 0, 0, height);
-    vertAo.addColorStop(0, 'rgba(6, 7, 12, 0.58)');
-    vertAo.addColorStop(0.18, 'rgba(6, 7, 12, 0.08)');
-    vertAo.addColorStop(0.82, 'rgba(6, 7, 12, 0.08)');
-    vertAo.addColorStop(1, 'rgba(6, 7, 12, 0.62)');
-    ctx.fillStyle = vertAo;
-    ctx.fillRect(0, 0, width, height);
-
-    return configureColorTexture(canvas, maxAnisotropy);
+    tex.needsUpdate = true;
+    return tex;
   } catch {
     return null;
   }

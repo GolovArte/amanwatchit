@@ -1408,7 +1408,16 @@ export interface YearRecapImageUploadResponseDTO {
   size_bytes: number;
 }
 
-export type RetroEmulatorCoreDTO = 'nes' | 'snes' | 'segaMD' | 'gb' | 'gba' | 'psx';
+export type RetroEmulatorCoreDTO =
+  | 'nes'
+  | 'snes'
+  | 'segaMD'
+  | 'gb'
+  | 'gba'
+  | 'n64'
+  | 'psx'
+  | 'fbneo'
+  | 'segaSaturn';
 
 export type RetroPlatformDTO =
   | 'NES'
@@ -1416,14 +1425,23 @@ export type RetroPlatformDTO =
   | 'Sega Mega Drive'
   | 'Game Boy / Color'
   | 'GBA'
-  | 'PS1';
+  | 'Nintendo 64'
+  | 'PS1'
+  | 'Neo Geo'
+  | 'Sega Saturn';
 
 export interface RetroGameDTO {
   id: string;
+  gameId: number;
   title: string;
   platform: RetroPlatformDTO;
   core: RetroEmulatorCoreDTO;
   romPath: string;
+  maxPlayers?: number;
+  netplaySupported?: boolean;
+  romSet?: string;
+  coverName?: string;
+  gameParentUrl?: string;
   cover?: string;
   biosPath?: string;
   sizeMB?: number;

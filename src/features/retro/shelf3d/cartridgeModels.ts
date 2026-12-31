@@ -1,10 +1,25 @@
 import * as THREE from 'three';
 import type { EmulatorCore, RetroGameEntry } from '../emulatorConfig';
 import {
+  getCachedCartridgeGlbTemplate,
+  GLB_CARTRIDGE_CORES,
+  isGlbCartridgeCore,
+  type GlbCartridgeTemplate,
+} from './dracoGltfLoader';
+import {
   CONSOLE_THEMES,
   createFallbackLabelTexture,
-  createSpineTexture,
+  createFallbackSpineTexture,
+  createN64SpineTexture,
+  createSaturnSpineCardTexture,
 } from './textures';
+
+// Боковые наклейки/корешки отображаются только для коробок Sega Saturn, Neo Geo и PlayStation.
+const SPINE_COVER_CORES: ReadonlySet<EmulatorCore> = new Set([
+  'segaSaturn',
+  'fbneo',
+  'psx',
+]);
 
 export interface CartridgeRig {
   gameId: string;
@@ -16,29 +31,55 @@ export interface CartridgeRig {
   depth: number;
   setFrontCoverTexture: (texture: THREE.Texture) => void;
   setSpineTexture: (texture: THREE.Texture) => void;
+  applyGlbTemplate: (template: GlbCartridgeTemplate) => void;
+  setHighlighted: (highlighted: boolean) => void;
   setDimmed: (dimFactor: number) => void;
   dispose: () => void;
 }
 
-interface ResourceBag {
-  geometries: THREE.BufferGeometry[];
-  materials: THREE.Material[];
-  textures: THREE.Texture[];
+interface CoreDimensions {
+  spineWidth: number;
+  height: number;
+  depth: number;
 }
 
-function trackGeo<T extends THREE.BufferGeometry>(bag: ResourceBag, g: T): T {
-  bag.geometries.push(g);
-  return g;
+interface CoreMaterialPair {
+  shell: THREE.MeshStandardMaterial;
+  accent: THREE.MeshStandardMaterial;
+  stripe?: THREE.MeshStandardMaterial;
+  disc?: THREE.MeshStandardMaterial;
+  glass?: THREE.Material;
+  rail?: THREE.MeshStandardMaterial;
 }
 
-function trackMat<T extends THREE.Material>(bag: ResourceBag, m: T): T {
-  bag.materials.push(m);
-  return m;
+interface CorePoolEntry {
+  dims: CoreDimensions;
+  geometries: Record<string, THREE.BufferGeometry>;
+  shelfMats: CoreMaterialPair;
+  activeMats: CoreMaterialPair;
+  fallbackSpineTex: THREE.CanvasTexture;
 }
 
-function trackTex<T extends THREE.Texture>(bag: ResourceBag, t: T): T {
-  bag.textures.push(t);
-  return t;
+interface SwappableMeshBinding {
+  mesh: THREE.Mesh;
+  shelfMat: THREE.Material;
+  activeMat: THREE.Material;
+}
+
+interface DimmableEntry {
+  mat: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+}
+
+export interface CartridgeResourcePool {
+  readonly isSoftwareGl: boolean;
+  readonly maxAnisotropy: number;
+  readonly hitMat: THREE.MeshBasicMaterial;
+  readonly shelfDarkMat: THREE.MeshStandardMaterial;
+  readonly activeDarkMat: THREE.MeshStandardMaterial;
+  getCorePool: (core: EmulatorCore) => CorePoolEntry;
+  setShelfDim: (dimFactor: number) => void;
+  dispose: () => void;
 }
 
 function createExtrudedSideProfile(
@@ -64,666 +105,819 @@ function createExtrudedSideProfile(
   return geo;
 }
 
-function addFrontArtworkPlane(
-  group: THREE.Group,
-  bag: ResourceBag,
-  widthZ: number,
-  heightY: number,
-  posX: number,
-  posY: number,
-  posZ: number,
-  frontMat: THREE.MeshStandardMaterial
-): THREE.Mesh {
-  const planeGeo = trackGeo(bag, new THREE.PlaneGeometry(widthZ, heightY));
-  const mesh = new THREE.Mesh(planeGeo, frontMat);
-  mesh.rotation.y = Math.PI / 2;
-  mesh.position.set(posX, posY, posZ);
-  group.add(mesh);
-  return mesh;
+function buildCoreGeometryKit(core: EmulatorCore): {
+  dims: CoreDimensions;
+  geometries: Record<string, THREE.BufferGeometry>;
+} {
+  switch (core) {
+    case 'nes': {
+      const spineWidth = 0.26;
+      const height = 1.92;
+      const depth = 1.75;
+      const lowerH = 0.26;
+      const upperH = height - lowerH;
+      const columnW = 0.42;
+      const labelW = 1.06;
+      const labelH = 1.38;
+
+      const arrow = new THREE.ConeGeometry(0.075, 0.09, 3);
+      arrow.rotateZ(Math.PI);
+      arrow.rotateY(Math.PI / 2);
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          main: new THREE.BoxGeometry(spineWidth, upperH, depth),
+          base: new THREE.BoxGeometry(spineWidth * 0.9, lowerH, depth * 0.84),
+          pcb: new THREE.BoxGeometry(spineWidth * 0.42, 0.04, depth * 0.68),
+          columnBack: new THREE.BoxGeometry(0.03, height - 0.36, columnW),
+          rib: new THREE.BoxGeometry(0.026, 0.055, columnW - 0.05),
+          bezel: new THREE.BoxGeometry(0.014, labelH + 0.024, labelW + 0.024),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          wrapTop: new THREE.BoxGeometry(spineWidth * 0.72, 0.012, labelW),
+          arrow,
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.82, upperH - 0.14),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'snes': {
+      const spineWidth = 0.34;
+      const height = 1.32;
+      const depth = 2.02;
+      const halfZ = depth / 2;
+      const r = 0.14;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.06, 0.04);
+      shape.lineTo(halfZ - 0.06, 0.04);
+      shape.lineTo(halfZ - 0.04, height - r - 0.08);
+      shape.quadraticCurveTo(halfZ - 0.04, height - 0.06, halfZ - r - 0.12, height - 0.04);
+      shape.quadraticCurveTo(0, height + 0.04, -halfZ + r + 0.12, height - 0.04);
+      shape.quadraticCurveTo(-halfZ + 0.04, height - 0.06, -halfZ + 0.04, height - r - 0.08);
+      shape.closePath();
+
+      const labelW = 1.46;
+      const labelH = 0.76;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.035, 0.035),
+          connector: new THREE.BoxGeometry(spineWidth * 0.72, 0.06, depth * 0.78),
+          shoulder: new THREE.BoxGeometry(0.035, height - 0.24, 0.18),
+          frame: new THREE.BoxGeometry(0.014, labelH + 0.028, labelW + 0.028),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          groove: new THREE.BoxGeometry(0.025, 0.12, 0.36),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.76, height - 0.22),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'segaMD': {
+      const spineWidth = 0.34;
+      const height = 1.74;
+      const depth = 1.56;
+      const halfZ = depth / 2;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.08, 0.03);
+      shape.lineTo(halfZ - 0.08, 0.03);
+      shape.lineTo(halfZ - 0.05, 0.38);
+      shape.lineTo(halfZ - 0.03, height - 0.24);
+      shape.quadraticCurveTo(halfZ - 0.03, height - 0.05, halfZ - 0.26, height - 0.02);
+      shape.quadraticCurveTo(0, height + 0.05, -halfZ + 0.26, height - 0.02);
+      shape.quadraticCurveTo(-halfZ + 0.03, height - 0.05, -halfZ + 0.03, height - 0.24);
+      shape.lineTo(-halfZ + 0.05, 0.38);
+      shape.closePath();
+
+      const labelW = 1.06;
+      const labelH = 1.42;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.03, 0.032),
+          grip: new THREE.BoxGeometry(spineWidth * 0.7, 0.035, 0.03),
+          bezel: new THREE.BoxGeometry(0.014, labelH + 0.026, labelW + 0.026),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          stripe: new THREE.BoxGeometry(spineWidth * 0.56, 0.018, labelW * 0.92),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.76, height - 0.34),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'gb': {
+      const spineWidth = 0.24;
+      const height = 1.26;
+      const depth = 1.12;
+      const halfZ = depth / 2;
+      const notch = 0.18;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.03, 0.02);
+      shape.lineTo(halfZ - 0.03, 0.02);
+      shape.lineTo(halfZ - 0.03, height - notch);
+      shape.lineTo(halfZ - notch, height - 0.02);
+      shape.lineTo(-halfZ + 0.03, height - 0.02);
+      shape.closePath();
+
+      const labelW = 0.84;
+      const labelH = 0.78;
+      const arrow = new THREE.ConeGeometry(0.055, 0.065, 3);
+      arrow.rotateZ(Math.PI);
+      arrow.rotateY(Math.PI / 2);
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.022, 0.024),
+          grip: new THREE.BoxGeometry(0.016, 0.022, depth - 0.22),
+          header: new THREE.BoxGeometry(0.016, 0.095, depth * 0.64),
+          frame: new THREE.BoxGeometry(0.012, labelH + 0.022, labelW + 0.022),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          arrow,
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.78, height - 0.16),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'gba': {
+      const bodySpineW = 0.22;
+      const spineWidth = bodySpineW + 0.04;
+      const height = 1.0;
+      const depth = 1.38;
+      const halfZ = depth / 2;
+      const baseHalfW = halfZ - 0.08;
+      const shape = new THREE.Shape();
+      shape.moveTo(-baseHalfW, 0.02);
+      shape.lineTo(baseHalfW, 0.02);
+      shape.lineTo(baseHalfW, height - 0.2);
+      shape.lineTo(halfZ - 0.02, height - 0.16);
+      shape.lineTo(halfZ - 0.02, height - 0.04);
+      shape.quadraticCurveTo(0, height + 0.02, -halfZ + 0.02, height - 0.04);
+      shape.lineTo(-halfZ + 0.02, height - 0.16);
+      shape.lineTo(-baseHalfW, height - 0.2);
+      shape.closePath();
+
+      const labelW = 1.1;
+      const labelH = 0.7;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, bodySpineW, 0.02, 0.022),
+          gripLip: new THREE.BoxGeometry(bodySpineW + 0.045, 0.14, depth - 0.02),
+          frame: new THREE.BoxGeometry(0.012, labelH + 0.024, labelW + 0.024),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          spinePlane: new THREE.PlaneGeometry(bodySpineW * 0.78, height - 0.18),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'n64': {
+      // Classic Nintendo 64 cartridge: wide cool-gray body, subtle top beveled slope & arched crest,
+      // recessed bottom connector notch, vertical front sticker, and narrow titled spine.
+      const spineWidth = 0.3;
+      const height = 1.6;
+      const depth = 2.04;
+      const halfZ = depth / 2;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.14, 0.03);
+      shape.lineTo(halfZ - 0.14, 0.03);
+      shape.lineTo(halfZ - 0.11, 0.14);
+      shape.lineTo(halfZ - 0.04, 0.16);
+      shape.lineTo(halfZ - 0.04, height - 0.24);
+      // Characteristic N64 beveled upper shoulders sloping gently into a softly curved crown
+      shape.quadraticCurveTo(halfZ - 0.04, height - 0.07, halfZ - 0.26, height - 0.02);
+      shape.quadraticCurveTo(0, height + 0.035, -halfZ + 0.26, height - 0.02);
+      shape.quadraticCurveTo(-halfZ + 0.04, height - 0.07, -halfZ + 0.04, height - 0.24);
+      shape.lineTo(-halfZ + 0.04, 0.16);
+      shape.lineTo(-halfZ + 0.11, 0.14);
+      shape.closePath();
+
+      const labelW = 1.08;
+      const labelH = 1.24;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.032, 0.032),
+          connector: new THREE.BoxGeometry(spineWidth * 0.62, 0.055, depth * 0.72),
+          sideFlank: new THREE.BoxGeometry(0.022, height - 0.42, 0.34),
+          topGroove: new THREE.BoxGeometry(spineWidth * 0.52, 0.016, depth * 0.56),
+          bezel: new THREE.BoxGeometry(0.014, labelH + 0.028, labelW + 0.028),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.78, 1.14),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'fbneo': {
+      // Iconic SNK Neo Geo AES home cartridge: chunky black rectangular body, ribbed upper grip, wide front sticker
+      const spineWidth = 0.42;
+      const height = 2.2;
+      const depth = 1.92;
+      const halfZ = depth / 2;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.04, 0.03);
+      shape.lineTo(halfZ - 0.04, 0.03);
+      shape.lineTo(halfZ - 0.03, height - 0.08);
+      shape.quadraticCurveTo(halfZ - 0.03, height - 0.02, halfZ - 0.1, height - 0.02);
+      shape.lineTo(-halfZ + 0.1, height - 0.02);
+      shape.quadraticCurveTo(-halfZ + 0.03, height - 0.02, -halfZ + 0.03, height - 0.08);
+      shape.closePath();
+
+      const labelW = 1.56;
+      const labelH = 1.22;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.028, 0.03),
+          baseConnector: new THREE.BoxGeometry(spineWidth * 0.78, 0.08, depth * 0.84),
+          pcb: new THREE.BoxGeometry(spineWidth * 0.4, 0.035, depth * 0.72),
+          topRibPanel: new THREE.BoxGeometry(0.018, 0.56, depth - 0.18),
+          topRib: new THREE.BoxGeometry(0.026, 0.034, depth - 0.24),
+          bezel: new THREE.BoxGeometry(0.014, labelH + 0.032, labelW + 0.032),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          stripe: new THREE.BoxGeometry(spineWidth * 0.66, 0.018, labelW * 0.88),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.82, height - 0.18),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'segaSaturn': {
+      // Japanese-style Sega Saturn CD Jewel Case: slim crystal acrylic case, dark tray, red Saturn accent bar, obi spine card
+      const spineWidth = 0.23;
+      const height = 1.88;
+      const depth = 1.98;
+      const disc = new THREE.CylinderGeometry(0.76, 0.76, 0.016, 28);
+      disc.rotateZ(Math.PI / 2);
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          tray: new THREE.BoxGeometry(spineWidth * 0.6, height - 0.06, depth - 0.06),
+          disc,
+          frontPlane: new THREE.PlaneGeometry(depth - 0.14, height - 0.1),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.84, height - 0.08),
+          shell: new THREE.BoxGeometry(spineWidth, height, depth),
+          rail: new THREE.BoxGeometry(spineWidth + 0.004, 0.026, depth + 0.004),
+          rib: new THREE.BoxGeometry(0.012, height - 0.12, 0.018),
+          saturnStripe: new THREE.BoxGeometry(0.018, height - 0.06, 0.03),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
+    case 'psx':
+    default: {
+      const spineWidth = 0.25;
+      const height = 1.88;
+      const depth = 1.98;
+      const disc = new THREE.CylinderGeometry(0.76, 0.76, 0.016, 28);
+      disc.rotateZ(Math.PI / 2);
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          tray: new THREE.BoxGeometry(spineWidth * 0.62, height - 0.06, depth - 0.06),
+          disc,
+          frontPlane: new THREE.PlaneGeometry(depth - 0.14, height - 0.1),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.82, height - 0.1),
+          shell: new THREE.BoxGeometry(spineWidth, height, depth),
+          rail: new THREE.BoxGeometry(spineWidth + 0.004, 0.028, depth + 0.004),
+          rib: new THREE.BoxGeometry(0.012, height - 0.12, 0.02),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+  }
 }
 
-function addSpineArtworkPlane(
-  group: THREE.Group,
-  bag: ResourceBag,
-  widthX: number,
-  heightY: number,
-  posY: number,
-  posZ: number,
-  spineMat: THREE.MeshStandardMaterial
-): THREE.Mesh {
-  const planeGeo = trackGeo(bag, new THREE.PlaneGeometry(widthX, heightY));
-  const mesh = new THREE.Mesh(planeGeo, spineMat);
-  mesh.position.set(0, posY, posZ);
-  group.add(mesh);
-  return mesh;
-}
+function createCoreMaterialSet(core: EmulatorCore, isSoftwareGl: boolean): CoreMaterialPair {
+  const theme = CONSOLE_THEMES[core];
+  const isJewelCase = core === 'psx' || core === 'segaSaturn';
+  const shellRoughness = isJewelCase
+    ? theme.shellRoughness
+    : Math.min(0.65, Math.max(0.55, theme.shellRoughness));
 
-function buildNesCartridge(
-  group: THREE.Group,
-  bag: ResourceBag,
-  shellMat: THREE.MeshStandardMaterial,
-  accentMat: THREE.MeshStandardMaterial,
-  darkMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial,
-  stripeColorHex: string
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.34;
-  const height = 2.06;
-  const depth = 1.62;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
+  const shell = new THREE.MeshStandardMaterial({
+    color: theme.shellHex,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: shellRoughness,
+    metalness: 0.06,
+    envMapIntensity: 0.3,
+  });
+  const accent = new THREE.MeshStandardMaterial({
+    color: theme.shellAccentHex,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: isJewelCase ? Math.min(0.6, shellRoughness + 0.08) : Math.min(0.65, shellRoughness + 0.04),
+    metalness: 0.05,
+    envMapIntensity: 0.28,
+  });
 
-  // Main upper shell body (sits above narrower connector lip)
-  const lowerH = 0.28;
-  const upperH = height - lowerH;
-  const mainGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth, upperH, depth));
-  const mainMesh = new THREE.Mesh(mainGeo, shellMat);
-  mainMesh.position.set(0, lowerH + upperH / 2, 0);
-  group.add(mainMesh);
+  const pair: CoreMaterialPair = { shell, accent };
 
-  // Narrower lower connector housing (iconic NES stepped base)
-  const baseGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.9, lowerH, depth * 0.84));
-  const baseMesh = new THREE.Mesh(baseGeo, accentMat);
-  baseMesh.position.set(0, lowerH / 2, 0);
-  group.add(baseMesh);
-
-  // Dark PCB connector slot peeking at bottom
-  const pcbGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.42, 0.04, depth * 0.68));
-  const pcbMesh = new THREE.Mesh(pcbGeo, darkMat);
-  pcbMesh.position.set(0, 0.02, 0);
-  group.add(pcbMesh);
-
-  // Signature vertical recessed column on the left side of front (+X, near +Z spine)
-  const columnW = 0.42;
-  const columnCenterZ = halfZ - 0.08 - columnW / 2;
-  const columnBackGeo = trackGeo(bag, new THREE.BoxGeometry(0.03, height - 0.36, columnW));
-  const columnBack = new THREE.Mesh(columnBackGeo, accentMat);
-  columnBack.position.set(halfX - 0.005, lowerH + (height - 0.36) / 2, columnCenterZ);
-  group.add(columnBack);
-
-  // Iconic horizontal grip ribs along the left recessed column
-  const ribGeo = trackGeo(bag, new THREE.BoxGeometry(0.026, 0.055, columnW - 0.05));
-  for (let i = 0; i < 6; i += 1) {
-    const rib = new THREE.Mesh(ribGeo, darkMat);
-    rib.position.set(halfX + 0.006, height - 0.16 - i * 0.115, columnCenterZ);
-    group.add(rib);
+  if (core === 'nes' || core === 'segaMD' || core === 'fbneo' || core === 'segaSaturn') {
+    pair.stripe = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(theme.stripeHex),
+      roughness: core === 'fbneo' ? 0.32 : core === 'nes' ? 0.42 : 0.35,
+      metalness: core === 'fbneo' ? 0.45 : core === 'nes' ? 0.05 : 0.1,
+    });
   }
 
-  // Front label bezel border (right side of front face, toward -Z; ratio 0.716 matches NES boxart)
-  const labelW = 1.06;
-  const labelH = 1.48;
-  const labelZ = -halfZ + 0.06 + labelW / 2;
-  const labelY = lowerH + 0.24 + labelH / 2;
-
-  const bezelGeo = trackGeo(bag, new THREE.BoxGeometry(0.014, labelH + 0.024, labelW + 0.024));
-  const bezelMesh = new THREE.Mesh(bezelGeo, darkMat);
-  bezelMesh.position.set(halfX + 0.002, labelY, labelZ);
-  group.add(bezelMesh);
-
-  addFrontArtworkPlane(group, bag, labelW, labelH, halfX + 0.012, labelY, labelZ, frontMat);
-
-  // Signature wrap-over top-edge sticker strip (NES cartridges wrap onto the top edge)
-  const wrapMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color(stripeColorHex),
-      roughness: 0.42,
-      metalness: 0.05,
-    })
-  );
-  const wrapTopGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.72, 0.012, labelW));
-  const wrapTop = new THREE.Mesh(wrapTopGeo, wrapMat);
-  wrapTop.position.set(0.01, height + 0.005, labelZ);
-  group.add(wrapTop);
-
-  // Embossed downward grip arrow near bottom of front face
-  const arrowGeo = trackGeo(bag, new THREE.ConeGeometry(0.075, 0.09, 3));
-  arrowGeo.rotateZ(Math.PI);
-  arrowGeo.rotateY(Math.PI / 2);
-  const arrow = new THREE.Mesh(arrowGeo, accentMat);
-  arrow.position.set(halfX + 0.004, lowerH + 0.09, labelZ);
-  group.add(arrow);
-
-  // Crisp spine facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.84,
-    upperH - 0.14,
-    lowerH + upperH / 2,
-    halfZ + 0.004,
-    spineMat
-  );
-
-  return { spineWidth, height, depth };
-}
-
-function buildSnesCartridge(
-  group: THREE.Group,
-  bag: ResourceBag,
-  shellMat: THREE.MeshStandardMaterial,
-  accentMat: THREE.MeshStandardMaterial,
-  darkMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.36;
-  const height = 1.48;
-  const depth = 2.02;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
-
-  // Wide SNES body with gentle rounded/arched upper edge (PAL/Super Famicom / curved top silhouette)
-  const shape = new THREE.Shape();
-  const r = 0.14;
-  shape.moveTo(-halfZ + 0.06, 0.04);
-  shape.lineTo(halfZ - 0.06, 0.04);
-  shape.lineTo(halfZ - 0.04, height - r - 0.08);
-  shape.quadraticCurveTo(halfZ - 0.04, height - 0.06, halfZ - r - 0.12, height - 0.04);
-  shape.quadraticCurveTo(0, height + 0.04, -halfZ + r + 0.12, height - 0.04);
-  shape.quadraticCurveTo(-halfZ + 0.04, height - 0.06, -halfZ + 0.04, height - r - 0.08);
-  shape.closePath();
-
-  const bodyGeo = trackGeo(bag, createExtrudedSideProfile(shape, spineWidth, 0.035, 0.035));
-  const bodyMesh = new THREE.Mesh(bodyGeo, shellMat);
-  group.add(bodyMesh);
-
-  // Darker lower connector lip
-  const connectorGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.72, 0.06, depth * 0.78));
-  const connector = new THREE.Mesh(connectorGeo, darkMat);
-  connector.position.set(0, 0.03, 0);
-  group.add(connector);
-
-  // Front recessed framing bay + twin vertical shoulder moldings
-  const shoulderGeo = trackGeo(bag, new THREE.BoxGeometry(0.035, height - 0.24, 0.18));
-  for (const sign of [-1, 1]) {
-    const shoulder = new THREE.Mesh(shoulderGeo, accentMat);
-    shoulder.position.set(halfX - 0.004, height * 0.48, sign * (halfZ - 0.16));
-    group.add(shoulder);
-  }
-
-  // Front recessed label frame (ratio 1.442 matches SNES boxart edge-to-edge)
-  const labelW = 1.5;
-  const labelH = 1.04;
-  const labelY = height * 0.54;
-  const frameGeo = trackGeo(bag, new THREE.BoxGeometry(0.014, labelH + 0.028, labelW + 0.028));
-  const frame = new THREE.Mesh(frameGeo, accentMat);
-  frame.position.set(halfX + 0.002, labelY, 0);
-  group.add(frame);
-
-  addFrontArtworkPlane(group, bag, labelW, labelH, halfX + 0.012, labelY, 0, frontMat);
-
-  // Bottom lock groove detail
-  const grooveGeo = trackGeo(bag, new THREE.BoxGeometry(0.025, 0.12, 0.36));
-  const groove = new THREE.Mesh(grooveGeo, darkMat);
-  groove.position.set(halfX + 0.002, 0.15, 0);
-  group.add(groove);
-
-  // Spine facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.76,
-    height - 0.22,
-    height * 0.49,
-    halfZ + 0.003,
-    spineMat
-  );
-
-  return { spineWidth, height, depth };
-}
-
-function buildSegaMdCartridge(
-  group: THREE.Group,
-  bag: ResourceBag,
-  shellMat: THREE.MeshStandardMaterial,
-  accentMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial,
-  stripeColorHex: string
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.34;
-  const height = 1.74;
-  const depth = 1.56;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
-
-  // Iconic Sega Mega Drive / Genesis black shell with curved arched top dome
-  const shape = new THREE.Shape();
-  shape.moveTo(-halfZ + 0.08, 0.03);
-  shape.lineTo(halfZ - 0.08, 0.03);
-  shape.lineTo(halfZ - 0.05, 0.38);
-  shape.lineTo(halfZ - 0.03, height - 0.24);
-  shape.quadraticCurveTo(halfZ - 0.03, height - 0.05, halfZ - 0.26, height - 0.02);
-  shape.quadraticCurveTo(0, height + 0.05, -halfZ + 0.26, height - 0.02);
-  shape.quadraticCurveTo(-halfZ + 0.03, height - 0.05, -halfZ + 0.03, height - 0.24);
-  shape.lineTo(-halfZ + 0.05, 0.38);
-  shape.closePath();
-
-  const bodyGeo = trackGeo(bag, createExtrudedSideProfile(shape, spineWidth, 0.03, 0.032));
-  const body = new THREE.Mesh(bodyGeo, shellMat);
-  group.add(body);
-
-  // Subtle side grip ridge moldings
-  const gripGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.7, 0.035, 0.03));
-  for (let i = 0; i < 4; i += 1) {
-    const grip = new THREE.Mesh(gripGeo, accentMat);
-    grip.position.set(0, 0.56 + i * 0.09, -halfZ + 0.005);
-    group.add(grip);
-  }
-
-  // Front glossy sticker (portrait ratio 0.746 matches Genesis/Mega Drive boxart edge-to-edge)
-  const labelW = 1.06;
-  const labelH = 1.42;
-  const labelY = 0.96;
-
-  const bezelGeo = trackGeo(bag, new THREE.BoxGeometry(0.014, labelH + 0.026, labelW + 0.026));
-  const bezel = new THREE.Mesh(bezelGeo, accentMat);
-  bezel.position.set(halfX + 0.002, labelY, 0);
-  group.add(bezel);
-
-  addFrontArtworkPlane(group, bag, labelW, labelH, halfX + 0.012, labelY, 0, frontMat);
-
-  // Colored Mega Drive accent stripe wrapping top edge
-  const stripeMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color(stripeColorHex),
-      roughness: 0.35,
-      metalness: 0.1,
-    })
-  );
-  const stripeGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.56, 0.018, labelW * 0.92));
-  const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-  stripe.position.set(0.01, height + 0.016, 0);
-  group.add(stripe);
-
-  // Spine facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.76,
-    height - 0.34,
-    height * 0.48,
-    halfZ + 0.003,
-    spineMat
-  );
-
-  return { spineWidth, height, depth };
-}
-
-function buildGameBoyCartridge(
-  group: THREE.Group,
-  bag: ResourceBag,
-  shellMat: THREE.MeshStandardMaterial,
-  accentMat: THREE.MeshStandardMaterial,
-  darkMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.24;
-  const height = 1.26;
-  const depth = 1.12;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
-
-  // Compact square Game Boy silhouette with iconic cut-off upper-right corner
-  // (Shape +X maps to -Z, which becomes viewer RIGHT when cartridge faces camera)
-  const notch = 0.18;
-  const shape = new THREE.Shape();
-  shape.moveTo(-halfZ + 0.03, 0.02);
-  shape.lineTo(halfZ - 0.03, 0.02);
-  shape.lineTo(halfZ - 0.03, height - notch);
-  shape.lineTo(halfZ - notch, height - 0.02);
-  shape.lineTo(-halfZ + 0.03, height - 0.02);
-  shape.closePath();
-
-  const bodyGeo = trackGeo(bag, createExtrudedSideProfile(shape, spineWidth, 0.022, 0.024));
-  const body = new THREE.Mesh(bodyGeo, shellMat);
-  group.add(body);
-
-  // Iconic horizontal grip bars across top front band
-  const gripGeo = trackGeo(bag, new THREE.BoxGeometry(0.016, 0.022, depth - 0.22));
-  for (let i = 0; i < 3; i += 1) {
-    const grip = new THREE.Mesh(gripGeo, accentMat);
-    grip.position.set(halfX + 0.004, height - 0.08 - i * 0.045, -0.02);
-    group.add(grip);
-  }
-
-  // Recessed oval "GAME BOY" header bar
-  const headerGeo = trackGeo(bag, new THREE.BoxGeometry(0.016, 0.095, depth * 0.64));
-  const header = new THREE.Mesh(headerGeo, accentMat);
-  header.position.set(halfX + 0.002, height - 0.24, 0.02);
-  group.add(header);
-
-  // Square recessed front label (ratio 1.077 matches Game Boy boxart edge-to-edge)
-  const labelW = 0.84;
-  const labelH = 0.78;
-  const labelY = 0.56;
-  const frameGeo = trackGeo(bag, new THREE.BoxGeometry(0.012, labelH + 0.022, labelW + 0.022));
-  const frame = new THREE.Mesh(frameGeo, darkMat);
-  frame.position.set(halfX + 0.002, labelY, 0);
-  group.add(frame);
-
-  addFrontArtworkPlane(group, bag, labelW, labelH, halfX + 0.011, labelY, 0, frontMat);
-
-  // Iconic bottom embossed arrow
-  const arrowGeo = trackGeo(bag, new THREE.ConeGeometry(0.055, 0.065, 3));
-  arrowGeo.rotateZ(Math.PI);
-  arrowGeo.rotateY(Math.PI / 2);
-  const arrow = new THREE.Mesh(arrowGeo, accentMat);
-  arrow.position.set(halfX + 0.004, 0.11, 0);
-  group.add(arrow);
-
-  // Spine facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.78,
-    height - 0.16,
-    height * 0.49,
-    halfZ + 0.002,
-    spineMat
-  );
-
-  return { spineWidth, height, depth };
-}
-
-function buildGbaCartridge(
-  group: THREE.Group,
-  bag: ResourceBag,
-  shellMat: THREE.MeshStandardMaterial,
-  accentMat: THREE.MeshStandardMaterial,
-  darkMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.22;
-  const height = 1.0;
-  const depth = 1.38;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
-
-  // Compact GBA cartridge silhouette with flared top thumb-grip ears
-  const shape = new THREE.Shape();
-  const baseHalfW = halfZ - 0.08;
-  shape.moveTo(-baseHalfW, 0.02);
-  shape.lineTo(baseHalfW, 0.02);
-  shape.lineTo(baseHalfW, height - 0.2);
-  shape.lineTo(halfZ - 0.02, height - 0.16);
-  shape.lineTo(halfZ - 0.02, height - 0.04);
-  shape.quadraticCurveTo(0, height + 0.02, -halfZ + 0.02, height - 0.04);
-  shape.lineTo(-halfZ + 0.02, height - 0.16);
-  shape.lineTo(-baseHalfW, height - 0.2);
-  shape.closePath();
-
-  const bodyGeo = trackGeo(bag, createExtrudedSideProfile(shape, spineWidth, 0.02, 0.022));
-  const body = new THREE.Mesh(bodyGeo, shellMat);
-  group.add(body);
-
-  // Prominent protruding top thumb-grip lip (distinctive GBA ridge)
-  const gripLipGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth + 0.045, 0.14, depth - 0.02));
-  const gripLip = new THREE.Mesh(gripLipGeo, accentMat);
-  gripLip.position.set(0, height - 0.09, 0);
-  group.add(gripLip);
-
-  // Recessed front wide label filling the GBA faceplate cleanly (ratio 1.571)
-  const labelW = 1.1;
-  const labelH = 0.7;
-  const labelY = 0.43;
-  const frameGeo = trackGeo(bag, new THREE.BoxGeometry(0.012, labelH + 0.024, labelW + 0.024));
-  const frame = new THREE.Mesh(frameGeo, darkMat);
-  frame.position.set(halfX + 0.002, labelY, 0);
-  group.add(frame);
-
-  addFrontArtworkPlane(group, bag, labelW, labelH, halfX + 0.011, labelY, 0, frontMat);
-
-  // Spine facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.78,
-    height - 0.18,
-    height * 0.46,
-    halfZ - 0.056,
-    spineMat
-  );
-
-  return { spineWidth: spineWidth + 0.04, height, depth };
-}
-
-function buildPs1JewelCase(
-  group: THREE.Group,
-  bag: ResourceBag,
-  darkMat: THREE.MeshStandardMaterial,
-  frontMat: THREE.MeshStandardMaterial,
-  spineMat: THREE.MeshStandardMaterial,
-  isSoftwareGl: boolean
-): { spineWidth: number; height: number; depth: number } {
-  const spineWidth = 0.25;
-  const height = 1.88;
-  const depth = 1.98;
-  const halfX = spineWidth / 2;
-  const halfZ = depth / 2;
-
-  // Inner matte-black CD jewel tray (back half of case + spine tray)
-  const trayGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth * 0.62, height - 0.06, depth - 0.06));
-  const tray = new THREE.Mesh(trayGeo, darkMat);
-  tray.position.set(-spineWidth * 0.16, height / 2, 0);
-  group.add(tray);
-
-  // Metallic compact disc rim visible subtly through transparent edge
-  const discMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: 0xd8dce8,
+  if (core === 'psx' || core === 'segaSaturn') {
+    pair.disc = new THREE.MeshStandardMaterial({
+      color: core === 'segaSaturn' ? 0xdbe4f4 : 0xd8dce8,
       metalness: 0.88,
-      roughness: 0.22,
-    })
-  );
-  const discGeo = trackGeo(bag, new THREE.CylinderGeometry(0.76, 0.76, 0.016, 28));
-  discGeo.rotateZ(Math.PI / 2);
-  const disc = new THREE.Mesh(discGeo, discMat);
-  disc.position.set(0.01, height / 2, -0.05);
-  group.add(disc);
-
-  // Square PlayStation front booklet artwork sitting directly behind clear lid (ratio 1.034)
-  const artW = depth - 0.14;
-  const artH = height - 0.1;
-  addFrontArtworkPlane(group, bag, artW, artH, halfX - 0.022, height / 2, 0, frontMat);
-
-  // Crisp black PS1 spine inlay facing +Z
-  addSpineArtworkPlane(
-    group,
-    bag,
-    spineWidth * 0.82,
-    height - 0.1,
-    height / 2,
-    halfZ - 0.012,
-    spineMat
-  );
-
-  // Translucent crystal-acrylic Jewel Case outer shell & hinged lid
-  const glassMat = trackMat(
-    bag,
-    isSoftwareGl
+      roughness: 0.2,
+    });
+    pair.glass = isSoftwareGl
       ? new THREE.MeshStandardMaterial({
-          color: 0xeaf2ff,
-          roughness: 0.12,
-          metalness: 0.15,
+          color: 0xffffff,
+          roughness: 0.15,
+          metalness: 0.05,
+          envMapIntensity: 0.25,
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.1,
           depthWrite: false,
         })
       : new THREE.MeshPhysicalMaterial({
-          color: 0xf4f8ff,
-          roughness: 0.08,
+          color: 0xffffff,
+          roughness: 0.15,
           metalness: 0.02,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.06,
-          reflectivity: 0.9,
+          envMapIntensity: 0.25,
+          clearcoat: 0.35,
+          clearcoatRoughness: 0.15,
+          reflectivity: 0.35,
           transparent: true,
-          opacity: 0.26,
+          opacity: 0.1,
           depthWrite: false,
-        })
-  );
-
-  const shellGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth, height, depth));
-  const shell = new THREE.Mesh(shellGeo, glassMat);
-  shell.position.set(0, height / 2, 0);
-  shell.renderOrder = 2;
-  group.add(shell);
-
-  // Subtle crisp acrylic edge rim frames (top & bottom crystal rails)
-  const railMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
+        });
+    pair.rail = new THREE.MeshStandardMaterial({
       color: 0xcbd5e1,
       roughness: 0.2,
-      metalness: 0.25,
+      metalness: 0.2,
+      envMapIntensity: 0.25,
       transparent: true,
-      opacity: 0.45,
-    })
-  );
-  const railGeo = trackGeo(bag, new THREE.BoxGeometry(spineWidth + 0.004, 0.028, depth + 0.004));
-  const topRail = new THREE.Mesh(railGeo, railMat);
-  topRail.position.set(0, height - 0.014, 0);
-  group.add(topRail);
-
-  const bottomRail = new THREE.Mesh(railGeo, railMat);
-  bottomRail.position.set(0, 0.014, 0);
-  group.add(bottomRail);
-
-  // Spine vertical ribbed texture detail on front-left of jewel case
-  const ribGeo = trackGeo(bag, new THREE.BoxGeometry(0.012, height - 0.12, 0.02));
-  for (let i = 0; i < 3; i += 1) {
-    const rib = new THREE.Mesh(ribGeo, railMat);
-    rib.position.set(halfX - 0.004, height / 2, halfZ - 0.045 - i * 0.036);
-    group.add(rib);
+      opacity: 0.28,
+    });
   }
 
-  return { spineWidth, height, depth };
+  return pair;
+}
+
+/**
+ * Создаёт общий пул геометрий, материалов корпусов и fallback-текстур корешков
+ * на время жизни 3D-сцены: все картриджи одной платформы переиспользуют общие буферы и материалы.
+ */
+export function createCartridgeResourcePool(
+  maxAnisotropy: number,
+  isSoftwareGl: boolean
+): CartridgeResourcePool {
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+  const shelfDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x101116,
+    roughness: 0.62,
+    metalness: 0.08,
+    envMapIntensity: 0.4,
+  });
+  const activeDarkMat = shelfDarkMat.clone();
+
+  const coreCache = new Map<EmulatorCore, CorePoolEntry>();
+  const shelfDimmables: DimmableEntry[] = [
+    { mat: shelfDarkMat, baseColor: shelfDarkMat.color.clone() },
+  ];
+  let lastShelfDim = -1;
+
+  const registerDimmable = (mat: THREE.MeshStandardMaterial | undefined) => {
+    if (!mat) return;
+    shelfDimmables.push({ mat, baseColor: mat.color.clone() });
+    if (lastShelfDim > 0) {
+      const brightness = 1 - lastShelfDim * 0.62;
+      mat.color.copy(shelfDimmables[shelfDimmables.length - 1].baseColor).multiplyScalar(brightness);
+    }
+  };
+
+  const getCorePool = (core: EmulatorCore): CorePoolEntry => {
+    const existing = coreCache.get(core);
+    if (existing) return existing;
+
+    const { dims, geometries } = buildCoreGeometryKit(core);
+    const shelfMats = createCoreMaterialSet(core, isSoftwareGl);
+    const activeMats = createCoreMaterialSet(core, isSoftwareGl);
+    const fallbackSpineTex = createFallbackSpineTexture(core, maxAnisotropy);
+
+    registerDimmable(shelfMats.shell);
+    registerDimmable(shelfMats.accent);
+    registerDimmable(shelfMats.stripe);
+    registerDimmable(shelfMats.disc);
+    registerDimmable(shelfMats.rail);
+
+    const entry: CorePoolEntry = {
+      dims,
+      geometries,
+      shelfMats,
+      activeMats,
+      fallbackSpineTex,
+    };
+    coreCache.set(core, entry);
+    return entry;
+  };
+
+  const setShelfDim = (dimFactor: number) => {
+    const clamped = Math.max(0, Math.min(1, dimFactor));
+    if (Math.abs(clamped - lastShelfDim) < 0.004) return;
+    lastShelfDim = clamped;
+    const brightness = 1 - clamped * 0.62;
+    for (let i = 0; i < shelfDimmables.length; i += 1) {
+      const entry = shelfDimmables[i];
+      entry.mat.color.copy(entry.baseColor).multiplyScalar(brightness);
+    }
+    for (let i = 0; i < GLB_CARTRIDGE_CORES.length; i += 1) {
+      getCachedCartridgeGlbTemplate(GLB_CARTRIDGE_CORES[i])?.setShelfDim(clamped);
+    }
+  };
+
+  const disposePair = (pair: CoreMaterialPair) => {
+    pair.shell.dispose();
+    pair.accent.dispose();
+    pair.stripe?.dispose();
+    pair.disc?.dispose();
+    pair.glass?.dispose();
+    pair.rail?.dispose();
+  };
+
+  const dispose = () => {
+    for (const entry of coreCache.values()) {
+      for (const geo of Object.values(entry.geometries)) {
+        geo.dispose();
+      }
+      disposePair(entry.shelfMats);
+      disposePair(entry.activeMats);
+      entry.fallbackSpineTex.dispose();
+    }
+    coreCache.clear();
+    shelfDimmables.length = 0;
+    hitMat.dispose();
+    shelfDarkMat.dispose();
+    activeDarkMat.dispose();
+  };
+
+  return {
+    isSoftwareGl,
+    maxAnisotropy,
+    hitMat,
+    shelfDarkMat,
+    activeDarkMat,
+    getCorePool,
+    setShelfDim,
+    dispose,
+  };
 }
 
 /**
  * Создаёт процедурную 3D-модель картриджа (или CD Jewel Case для PS1)
  * с опорной точкой внизу по центру (`y = 0`), корешком к `+Z` и лицевой обложкой к `+X`.
+ * Переиспользует все геометрии и материалы корпуса из общего пула `pool`.
  */
 export function createCartridgeModel(
   game: RetroGameEntry,
-  maxAnisotropy: number,
-  isSoftwareGl: boolean
+  pool: CartridgeResourcePool
 ): CartridgeRig {
-  const theme = CONSOLE_THEMES[game.core];
-  const bag: ResourceBag = {
-    geometries: [],
-    materials: [],
-    textures: [],
-  };
+  const corePool = pool.getCorePool(game.core);
+  const { dims, geometries: g, shelfMats: sm, activeMats: am } = corePool;
 
   const group = new THREE.Group();
   group.name = `cartridge-${game.id}`;
 
-  const shellMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: theme.shellHex,
-      roughness: theme.shellRoughness,
-      metalness: 0.08,
-      envMapIntensity: 0.55,
-    })
-  );
+  const visualGroup = new THREE.Group();
+  visualGroup.name = `cartridge-visual-${game.id}`;
+  group.add(visualGroup);
 
-  const accentMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: theme.shellAccentHex,
-      roughness: Math.min(0.9, theme.shellRoughness + 0.08),
-      metalness: 0.06,
-      envMapIntensity: 0.45,
-    })
-  );
+  const swappables: SwappableMeshBinding[] = [];
+  const addSwappable = (
+    geo: THREE.BufferGeometry,
+    shelfMat: THREE.Material,
+    activeMat: THREE.Material,
+    x: number,
+    y: number,
+    z: number
+  ): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geo, shelfMat);
+    mesh.position.set(x, y, z);
+    visualGroup.add(mesh);
+    swappables.push({ mesh, shelfMat, activeMat });
+    return mesh;
+  };
 
-  const darkMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      color: 0x101116,
-      roughness: 0.62,
-      metalness: 0.08,
-      envMapIntensity: 0.4,
-    })
-  );
+  const fallbackFrontTex = createFallbackLabelTexture(game, pool.maxAnisotropy);
+  const initialCustomSpineTex =
+    game.core === 'segaSaturn'
+      ? createSaturnSpineCardTexture(game, pool.maxAnisotropy)
+      : game.core === 'n64'
+        ? createN64SpineTexture(game, pool.maxAnisotropy)
+        : null;
+  const initialSpineTex = initialCustomSpineTex ?? corePool.fallbackSpineTex;
 
-  const fallbackFrontTex = trackTex(bag, createFallbackLabelTexture(game, maxAnisotropy));
-  const spineTex = trackTex(bag, createSpineTexture(game, maxAnisotropy));
+  fallbackFrontTex.colorSpace = THREE.SRGBColorSpace;
+  initialSpineTex.colorSpace = THREE.SRGBColorSpace;
 
-  const frontMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      map: fallbackFrontTex,
-      roughness: 0.36,
-      metalness: 0.04,
-      envMapIntensity: 0.45,
-      color: 0xffffff,
-    })
-  );
+  const frontMat = new THREE.MeshStandardMaterial({
+    map: fallbackFrontTex,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.75,
+    metalness: 0.0,
+    envMapIntensity: 0.12,
+    color: 0xffffff,
+  });
 
-  const spineMat = trackMat(
-    bag,
-    new THREE.MeshStandardMaterial({
-      map: spineTex,
-      roughness: 0.42,
-      metalness: 0.04,
-      envMapIntensity: 0.45,
-      color: 0xffffff,
-    })
-  );
+  const spineMat = new THREE.MeshStandardMaterial({
+    map: initialSpineTex,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.75,
+    metalness: 0.0,
+    envMapIntensity: 0.12,
+    color: 0xffffff,
+  });
 
-  let dims: { spineWidth: number; height: number; depth: number };
+  const addFrontPlane = (x: number, y: number, z: number) => {
+    const mesh = new THREE.Mesh(g.frontPlane, frontMat);
+    mesh.rotation.y = Math.PI / 2;
+    mesh.position.set(x, y, z);
+    visualGroup.add(mesh);
+  };
 
-  switch (game.core) {
-    case 'nes':
-      dims = buildNesCartridge(
-        group,
-        bag,
-        shellMat,
-        accentMat,
-        darkMat,
-        frontMat,
-        spineMat,
-        theme.stripeHex
+  const showSpineCover = SPINE_COVER_CORES.has(game.core);
+  const addSpinePlane = (y: number, z: number) => {
+    if (!showSpineCover) return;
+    const mesh = new THREE.Mesh(g.spinePlane, spineMat);
+    mesh.position.set(0, y, z);
+    visualGroup.add(mesh);
+  };
+
+  const { spineWidth, height, depth } = dims;
+  const halfZ = depth / 2;
+
+  let isHighlighted = false;
+
+  const mountGlbVisuals = (template: GlbCartridgeTemplate) => {
+    visualGroup.clear();
+    swappables.length = 0;
+
+    for (let i = 0; i < template.shellParts.length; i += 1) {
+      const part = template.shellParts[i];
+      const mesh = new THREE.Mesh(part.geometry, isHighlighted ? part.activeMat : part.shelfMat);
+      if (!pool.isSoftwareGl) {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      }
+      visualGroup.add(mesh);
+      swappables.push({ mesh, shelfMat: part.shelfMat, activeMat: part.activeMat });
+    }
+
+    const frontMesh = new THREE.Mesh(template.frontLabelGeometry, frontMat);
+    if (!pool.isSoftwareGl) {
+      frontMesh.castShadow = true;
+      frontMesh.receiveShadow = true;
+    }
+    visualGroup.add(frontMesh);
+
+    if (showSpineCover) {
+      const spineMesh = new THREE.Mesh(template.spinePlaneGeometry, spineMat);
+      spineMesh.position.copy(template.spinePlanePosition);
+      if (!pool.isSoftwareGl) {
+        spineMesh.castShadow = true;
+        spineMesh.receiveShadow = true;
+      }
+      visualGroup.add(spineMesh);
+    }
+  };
+
+  const cachedGlbTemplate = isGlbCartridgeCore(game.core)
+    ? getCachedCartridgeGlbTemplate(game.core)
+    : null;
+
+  if (cachedGlbTemplate) {
+    mountGlbVisuals(cachedGlbTemplate);
+  } else {
+    switch (game.core) {
+      case 'nes': {
+        const halfX = spineWidth / 2;
+        const lowerH = 0.26;
+        const upperH = height - lowerH;
+        const columnW = 0.42;
+        const columnCenterZ = halfZ - 0.08 - columnW / 2;
+        const labelW = 1.06;
+        const labelH = 1.38;
+        const labelZ = -halfZ + 0.06 + labelW / 2;
+        const labelY = lowerH + 0.22 + labelH / 2;
+
+      addSwappable(g.main, sm.shell, am.shell, 0, lowerH + upperH / 2, 0);
+      addSwappable(g.base, sm.accent, am.accent, 0, lowerH / 2, 0);
+      addSwappable(g.pcb, pool.shelfDarkMat, pool.activeDarkMat, 0, 0.02, 0);
+      addSwappable(
+        g.columnBack,
+        sm.accent,
+        am.accent,
+        halfX - 0.005,
+        lowerH + (height - 0.36) / 2,
+        columnCenterZ
       );
+      for (let i = 0; i < 6; i += 1) {
+        addSwappable(
+          g.rib,
+          pool.shelfDarkMat,
+          pool.activeDarkMat,
+          halfX + 0.006,
+          height - 0.16 - i * 0.115,
+          columnCenterZ
+        );
+      }
+      addSwappable(g.bezel, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.002, labelY, labelZ);
+      addFrontPlane(halfX + 0.012, labelY, labelZ);
+      if (sm.stripe && am.stripe) {
+        addSwappable(g.wrapTop, sm.stripe, am.stripe, 0.01, height + 0.005, labelZ);
+      }
+      addSwappable(g.arrow, sm.accent, am.accent, halfX + 0.004, lowerH + 0.09, labelZ);
+      addSpinePlane(lowerH + upperH / 2, halfZ + 0.004);
       break;
-    case 'snes':
-      dims = buildSnesCartridge(group, bag, shellMat, accentMat, darkMat, frontMat, spineMat);
+    }
+
+    case 'snes': {
+      const halfX = spineWidth / 2;
+      const labelY = height * 0.54;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      addSwappable(g.connector, pool.shelfDarkMat, pool.activeDarkMat, 0, 0.03, 0);
+      for (const sign of [-1, 1]) {
+        addSwappable(g.shoulder, sm.accent, am.accent, halfX - 0.004, height * 0.48, sign * (halfZ - 0.16));
+      }
+      addSwappable(g.frame, sm.accent, am.accent, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.012, labelY, 0);
+      addSwappable(g.groove, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.002, 0.15, 0);
+      addSpinePlane(height * 0.49, halfZ + 0.003);
       break;
-    case 'segaMD':
-      dims = buildSegaMdCartridge(
-        group,
-        bag,
-        shellMat,
-        accentMat,
-        frontMat,
-        spineMat,
-        theme.stripeHex
-      );
+    }
+
+    case 'segaMD': {
+      const halfX = spineWidth / 2;
+      const labelY = 0.96;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      for (let i = 0; i < 4; i += 1) {
+        addSwappable(g.grip, sm.accent, am.accent, 0, 0.56 + i * 0.09, -halfZ + 0.005);
+      }
+      addSwappable(g.bezel, sm.accent, am.accent, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.012, labelY, 0);
+      if (sm.stripe && am.stripe) {
+        addSwappable(g.stripe, sm.stripe, am.stripe, 0.01, height + 0.016, 0);
+      }
+      addSpinePlane(height * 0.48, halfZ + 0.003);
       break;
-    case 'gb':
-      dims = buildGameBoyCartridge(group, bag, shellMat, accentMat, darkMat, frontMat, spineMat);
+    }
+
+    case 'gb': {
+      const halfX = spineWidth / 2;
+      const labelY = 0.56;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      for (let i = 0; i < 3; i += 1) {
+        addSwappable(g.grip, sm.accent, am.accent, halfX + 0.004, height - 0.08 - i * 0.045, -0.02);
+      }
+      addSwappable(g.header, sm.accent, am.accent, halfX + 0.002, height - 0.24, 0.02);
+      addSwappable(g.frame, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.011, labelY, 0);
+      addSwappable(g.arrow, sm.accent, am.accent, halfX + 0.004, 0.11, 0);
+      addSpinePlane(height * 0.49, halfZ + 0.002);
       break;
-    case 'gba':
-      dims = buildGbaCartridge(group, bag, shellMat, accentMat, darkMat, frontMat, spineMat);
+    }
+
+    case 'gba': {
+      const bodySpineW = 0.22;
+      const halfX = bodySpineW / 2;
+      const labelY = 0.43;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      addSwappable(g.gripLip, sm.accent, am.accent, 0, height - 0.09, 0);
+      addSwappable(g.frame, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.011, labelY, 0);
+      addSpinePlane(height * 0.46, halfZ - 0.056);
       break;
+    }
+
+    case 'n64': {
+      const halfX = spineWidth / 2;
+      const labelY = 0.84;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      addSwappable(g.connector, pool.shelfDarkMat, pool.activeDarkMat, 0, 0.03, 0);
+      // Molded flanking side grip panels characteristic of the wide N64 cartridge shell
+      for (const sign of [-1, 1]) {
+        addSwappable(g.sideFlank, sm.accent, am.accent, halfX - 0.002, 0.78, sign * (halfZ - 0.25));
+      }
+      addSwappable(g.topGroove, sm.accent, am.accent, 0, height + 0.012, 0);
+      addSwappable(g.bezel, sm.accent, am.accent, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.012, labelY, 0);
+      addSpinePlane(0.76, halfZ - 0.004);
+      break;
+    }
+
+    case 'fbneo': {
+      const halfX = spineWidth / 2;
+      const labelY = 0.84;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      addSwappable(g.baseConnector, sm.accent, am.accent, 0, 0.05, 0);
+      addSwappable(g.pcb, pool.shelfDarkMat, pool.activeDarkMat, 0, 0.02, 0);
+      // Molded horizontal ribbed grip upper section characteristic of Neo Geo AES cartridges
+      addSwappable(g.topRibPanel, sm.accent, am.accent, halfX - 0.002, height - 0.36, 0);
+      for (let i = 0; i < 6; i += 1) {
+        addSwappable(
+          g.topRib,
+          pool.shelfDarkMat,
+          pool.activeDarkMat,
+          halfX + 0.008,
+          height - 0.14 - i * 0.088,
+          0
+        );
+      }
+      addSwappable(g.bezel, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.002, labelY, 0);
+      addFrontPlane(halfX + 0.012, labelY, 0);
+      if (sm.stripe && am.stripe) {
+        addSwappable(g.stripe, sm.stripe, am.stripe, 0, height - 0.002, 0);
+      }
+      addSpinePlane(height * 0.5, halfZ + 0.003);
+      break;
+    }
+
+    case 'segaSaturn': {
+      const halfX = spineWidth / 2;
+
+      addSwappable(g.tray, pool.shelfDarkMat, pool.activeDarkMat, -spineWidth * 0.16, height / 2, 0);
+      if (sm.disc && am.disc) {
+        addSwappable(g.disc, sm.disc, am.disc, 0.01, height / 2, -0.05);
+      }
+      addFrontPlane(halfX - 0.022, height / 2, 0);
+      addSpinePlane(height / 2, halfZ - 0.012);
+      if (sm.stripe && am.stripe) {
+        // Signature red Sega Saturn stripe on the front-right edge of the Japanese jewel case
+        addSwappable(g.saturnStripe, sm.stripe, am.stripe, halfX - 0.01, height / 2, halfZ - 0.022);
+      }
+      if (sm.glass && am.glass) {
+        const shell = addSwappable(g.shell, sm.glass, am.glass, 0, height / 2, 0);
+        shell.renderOrder = 2;
+      }
+      if (sm.rail && am.rail) {
+        addSwappable(g.rail, sm.rail, am.rail, 0, height - 0.013, 0);
+        addSwappable(g.rail, sm.rail, am.rail, 0, 0.013, 0);
+        for (let i = 0; i < 3; i += 1) {
+          addSwappable(g.rib, sm.rail, am.rail, halfX - 0.004, height / 2, halfZ - 0.045 - i * 0.036);
+        }
+      }
+      break;
+    }
+
     case 'psx':
-    default:
-      dims = buildPs1JewelCase(group, bag, darkMat, frontMat, spineMat, isSoftwareGl);
+    default: {
+      const halfX = spineWidth / 2;
+
+      addSwappable(g.tray, pool.shelfDarkMat, pool.activeDarkMat, -spineWidth * 0.16, height / 2, 0);
+      if (sm.disc && am.disc) {
+        addSwappable(g.disc, sm.disc, am.disc, 0.01, height / 2, -0.05);
+      }
+      addFrontPlane(halfX - 0.022, height / 2, 0);
+      addSpinePlane(height / 2, halfZ - 0.012);
+      if (sm.glass && am.glass) {
+        const shell = addSwappable(g.shell, sm.glass, am.glass, 0, height / 2, 0);
+        shell.renderOrder = 2;
+      }
+      if (sm.rail && am.rail) {
+        addSwappable(g.rail, sm.rail, am.rail, 0, height - 0.014, 0);
+        addSwappable(g.rail, sm.rail, am.rail, 0, 0.014, 0);
+        for (let i = 0; i < 3; i += 1) {
+          addSwappable(g.rib, sm.rail, am.rail, halfX - 0.004, height / 2, halfZ - 0.045 - i * 0.036);
+        }
+      }
       break;
+    }
+  }
   }
 
   // Enable lightweight shadows on opaque cartridge parts (hardware WebGL only)
-  if (!isSoftwareGl) {
-    group.traverse((obj) => {
+  if (!pool.isSoftwareGl) {
+    visualGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mat = obj.material;
         const isTransparent = !Array.isArray(mat) && mat.transparent;
@@ -735,80 +929,75 @@ export function createCartridgeModel(
     });
   }
 
-  // Simplified invisible bounding-box hit mesh on layer 1 for fast raycasting
-  const hitGeo = trackGeo(
-    bag,
-    new THREE.BoxGeometry(dims.spineWidth + 0.08, dims.height + 0.08, dims.depth + 0.08)
-  );
-  const hitMat = trackMat(
-    bag,
-    new THREE.MeshBasicMaterial({
-      visible: false,
-    })
-  );
-  const hitMesh = new THREE.Mesh(hitGeo, hitMat);
-  hitMesh.position.set(0, dims.height / 2, 0);
+  // Simplified invisible bounding-box hit mesh on layer 1 for fast raycasting (shared geo & mat)
+  const hitMesh = new THREE.Mesh(g.hit, pool.hitMat);
+  hitMesh.position.set(0, height / 2, 0);
   hitMesh.layers.set(1);
   hitMesh.userData.gameId = game.id;
   group.add(hitMesh);
 
-  // Track base colors for subtle background dimming when another cartridge is inspected
-  const dimmableMaterials: Array<{ mat: THREE.MeshStandardMaterial; baseColor: THREE.Color }> = [];
-  for (const m of bag.materials) {
-    if (m instanceof THREE.MeshStandardMaterial) {
-      dimmableMaterials.push({ mat: m, baseColor: m.color.clone() });
-    }
-  }
   let lastDim = -1;
-  let activeFrontTex: THREE.Texture = fallbackFrontTex;
-  let activeSpineTex: THREE.Texture = spineTex;
+  let ownedFrontTex: THREE.Texture | null = fallbackFrontTex;
+  let ownedSpineTex: THREE.Texture | null = initialCustomSpineTex;
 
   return {
     gameId: game.id,
     core: game.core,
     group,
     hitMesh,
-    spineWidth: dims.spineWidth,
-    height: dims.height,
-    depth: dims.depth,
+    spineWidth,
+    height,
+    depth,
     setFrontCoverTexture(texture: THREE.Texture) {
-      if (activeFrontTex && activeFrontTex !== texture) {
-        activeFrontTex.dispose();
-        const idx = bag.textures.indexOf(activeFrontTex);
-        if (idx >= 0) bag.textures.splice(idx, 1);
+      if (ownedFrontTex && ownedFrontTex !== texture) {
+        ownedFrontTex.dispose();
       }
-      activeFrontTex = texture;
-      bag.textures.push(texture);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      ownedFrontTex = texture;
       frontMat.map = texture;
       frontMat.needsUpdate = true;
     },
     setSpineTexture(texture: THREE.Texture) {
-      if (activeSpineTex && activeSpineTex !== texture) {
-        activeSpineTex.dispose();
-        const idx = bag.textures.indexOf(activeSpineTex);
-        if (idx >= 0) bag.textures.splice(idx, 1);
+      if (ownedSpineTex && ownedSpineTex !== texture) {
+        ownedSpineTex.dispose();
       }
-      activeSpineTex = texture;
-      bag.textures.push(texture);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      ownedSpineTex = texture;
       spineMat.map = texture;
       spineMat.needsUpdate = true;
+    },
+    applyGlbTemplate(template: GlbCartridgeTemplate) {
+      mountGlbVisuals(template);
+    },
+    setHighlighted(next: boolean) {
+      if (next === isHighlighted) return;
+      isHighlighted = next;
+      for (let i = 0; i < swappables.length; i += 1) {
+        const binding = swappables[i];
+        binding.mesh.material = next ? binding.activeMat : binding.shelfMat;
+      }
     },
     setDimmed(dimFactor: number) {
       const clamped = Math.max(0, Math.min(1, dimFactor));
       if (Math.abs(clamped - lastDim) < 0.004) return;
       lastDim = clamped;
       const brightness = 1 - clamped * 0.62;
-      for (const entry of dimmableMaterials) {
-        entry.mat.color.copy(entry.baseColor).multiplyScalar(brightness);
-      }
+      frontMat.color.setScalar(brightness);
+      spineMat.color.setScalar(brightness);
     },
     dispose() {
-      for (const g of bag.geometries) g.dispose();
-      for (const m of bag.materials) m.dispose();
-      for (const t of bag.textures) t.dispose();
-      bag.geometries.length = 0;
-      bag.materials.length = 0;
-      bag.textures.length = 0;
+      frontMat.dispose();
+      spineMat.dispose();
+      if (ownedFrontTex) {
+        ownedFrontTex.dispose();
+        ownedFrontTex = null;
+      }
+      if (ownedSpineTex) {
+        ownedSpineTex.dispose();
+        ownedSpineTex = null;
+      }
     },
   };
 }

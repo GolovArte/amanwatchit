@@ -6,27 +6,66 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FastForward,
+  Globe,
   Play,
   RotateCcw,
+  Users,
 } from 'lucide-react';
 import {
   PLATFORM_META_BY_NAME,
   RETRO_PLATFORMS,
+  isNetplayCapableCore,
+  type EmulatorCore,
   type RetroGameEntry,
   type RetroPlatformMeta,
 } from '../emulatorConfig';
-import { createCartridgeModel, type CartridgeRig } from './cartridgeModels';
 import {
-  createPlatformPlaqueTexture,
-  createWoodShelfTexture,
+  createCartridgeModel,
+  createCartridgeResourcePool,
+  type CartridgeRig,
+} from './cartridgeModels';
+import {
+  createConsoleModelAsync,
+  prefetchConsoleModel,
+  type ConsoleRig,
+} from './consoleModels';
+import {
+  disposeSharedDracoLoader,
+  getCachedCartridgeGlbTemplate,
+  isGlbCartridgeCore,
+  loadCartridgeGlbTemplate,
+  type GlbCartridgeCore,
+} from './dracoGltfLoader';
+import {
+  playConsoleEjectSound,
+  playConsoleInsertSound,
+  playCrtPowerOffSound,
+  playCrtPowerOnSound,
+  unlockRetroLaunchAudio,
+} from './launchAudio';
+import {
+  createPlatformPlaquePool,
+} from './platformPlaques';
+import {
+  createBackdropVignetteTexture,
+  createDarkSatinShelfTexture,
   loadCoverTexturesAsync,
   loadShelfBackdropTextureAsync,
 } from './textures';
 
-export interface RetroCartridgeShelf3DProps {
+export type RetroLaunchPhase = 'shelf' | 'inserting' | 'playing' | 'ejecting';
+
+interface RetroCartridgeShelf3DProps {
   games: readonly RetroGameEntry[];
+  launchPhase?: RetroLaunchPhase;
+  ejectingGame?: RetroGameEntry | null;
   paused?: boolean;
+  isEmulatorReadyRef?: React.MutableRefObject<boolean>;
+  isEmulatorErrorRef?: React.MutableRefObject<boolean>;
+  onLaunchStart?: (game: RetroGameEntry) => void;
   onLaunchGame: (game: RetroGameEntry) => void;
+  onEjectComplete?: () => void;
 }
 
 interface SlotMeta {
@@ -45,9 +84,69 @@ interface PlatformTierGroup {
 const TIER_STEP = 2.68;
 const TIER_PLANK_THICKNESS = 0.18;
 
+// Adaptive 4-phase launch timeline constants (read exclusively inside RAF)
+const PHASE1_END_SEC = 0.6;
+const PHASE2_END_SEC = 1.5;
+const PHASE3_MIN_WAIT_SEC = 0.8;
+const PHASE3_MAX_WAIT_SEC = 8.0;
+const PHASE4_DURATION_SEC = 0.48;
+
+// Reverse 3-phase eject timeline constants (total 1.5 s, read exclusively inside RAF)
+const EJECT_PHASE1_END_SEC = 0.35;
+const EJECT_PHASE2_END_SEC = 1.0;
+const EJECT_DURATION_SEC = 1.5;
+
+// Базовый витринный угол покоя на полке («ёлочкой»): 65° к плоскости полки вместо строгого бокового 90°.
+// При rotation.y = 0° корешок (+Z) смотрит прямо в камеру, а при -90° в камеру смотрит обложка (+X).
+const SHELF_REST_ROTATION_Y = -THREE.MathUtils.degToRad(90 - 65);
+// Дополнительный доворот в сторону камеры при наведении мыши (12° → суммарно 53° к полке).
+const SHELF_HOVER_ROTATION_OFFSET_Y = -THREE.MathUtils.degToRad(12);
+
 // Pre-allocated math helpers at module scope to keep RAF GC-free
 const _raycaster = new THREE.Raycaster();
 const _pointerNdc = new THREE.Vector2(99, 99);
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
+const _q1 = new THREE.Quaternion();
+const _qShelfRest = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(0, 1, 0),
+  SHELF_REST_ROTATION_Y
+);
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function easeOutCubic(t: number): number {
+  const k = 1 - t;
+  return 1 - k * k * k;
+}
+
+function easeInCubic(t: number): number {
+  return t * t * t;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function easeOutQuad(t: number): number {
+  return 1 - (1 - t) * (1 - t);
+}
+
+function easeInOutQuad(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+function easeOutQuart(t: number): number {
+  return 1 - Math.pow(1 - t, 4);
+}
+
+function easeInOutQuart(t: number): number {
+  return t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+}
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -87,19 +186,45 @@ function groupGamesByPlatform(games: readonly RetroGameEntry[]): PlatformTierGro
 
 export function RetroCartridgeShelf3D({
   games,
+  launchPhase = 'shelf',
+  ejectingGame = null,
   paused = false,
+  isEmulatorReadyRef,
+  isEmulatorErrorRef,
+  onLaunchStart,
   onLaunchGame,
+  onEjectComplete,
 }: RetroCartridgeShelf3DProps) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [canScrollX, setCanScrollX] = useState(false);
   const [canScrollY, setCanScrollY] = useState(false);
 
+  const isInserting = launchPhase === 'inserting';
+  const isEjecting = launchPhase === 'ejecting';
+  const isAnimatingTransition = isInserting || isEjecting;
+
   // Refs read exclusively inside RAF (never trigger React re-renders on frame/pointermove)
+  const fallbackReadyRef = useRef<boolean>(true);
+  const fallbackErrorRef = useRef<boolean>(false);
+  const externalReadyRefHolder = useRef<React.MutableRefObject<boolean>>(
+    isEmulatorReadyRef ?? fallbackReadyRef
+  );
+  const externalErrorRefHolder = useRef<React.MutableRefObject<boolean>>(
+    isEmulatorErrorRef ?? fallbackErrorRef
+  );
+  externalReadyRefHolder.current = isEmulatorReadyRef ?? fallbackReadyRef;
+  externalErrorRefHolder.current = isEmulatorErrorRef ?? fallbackErrorRef;
+
   const selectedIdRef = useRef<string | null>(null);
   const hoveredIdRef = useRef<string | null>(null);
   const pausedRef = useRef<boolean>(paused);
+  const isInsertingRef = useRef<boolean>(isInserting);
+  const isEjectingRef = useRef<boolean>(isEjecting);
+  const onLaunchGameRef = useRef(onLaunchGame);
+  const onEjectCompleteRef = useRef(onEjectComplete);
   const pointerActiveRef = useRef<boolean>(false);
   const raycastDirtyRef = useRef<boolean>(false);
 
@@ -116,13 +241,36 @@ export function RetroCartridgeShelf3D({
   const viewportWidthRef = useRef<number>(1024);
   const viewportHeightRef = useRef<number>(640);
 
-  // Imperative DOM refs for the right-hand hover preview card (zero React setState on mousemove/RAF)
+  // Imperative DOM refs for the right-hand hover preview card & CRT power-on effect (zero setState in RAF)
   const gamesByIdRef = useRef<Map<string, RetroGameEntry>>(new Map());
   const hoverCardRef = useRef<HTMLDivElement | null>(null);
   const hoverPlatformRef = useRef<HTMLSpanElement | null>(null);
   const hoverMetaRef = useRef<HTMLSpanElement | null>(null);
   const hoverTitleRef = useRef<HTMLHeadingElement | null>(null);
   const hoverDescRef = useRef<HTMLParagraphElement | null>(null);
+  const crtOverlayRef = useRef<HTMLDivElement | null>(null);
+  const crtBeamRef = useRef<HTMLDivElement | null>(null);
+  const crtScanlinesRef = useRef<HTMLDivElement | null>(null);
+
+  const resetCrtOverlayDom = useCallback(() => {
+    if (sectionRef.current) {
+      sectionRef.current.style.opacity = '1';
+    }
+    if (mountRef.current) {
+      mountRef.current.style.opacity = '1';
+    }
+    if (crtOverlayRef.current) {
+      crtOverlayRef.current.style.opacity = '0';
+      crtOverlayRef.current.style.backgroundColor = 'rgba(7, 8, 12, 0)';
+    }
+    if (crtBeamRef.current) {
+      crtBeamRef.current.style.opacity = '0';
+      crtBeamRef.current.style.transform = 'scale(0.02, 0.012)';
+    }
+    if (crtScanlinesRef.current) {
+      crtScanlinesRef.current.style.opacity = '0';
+    }
+  }, []);
 
   const syncHoverCardDom = useCallback((gameId: string | null) => {
     const card = hoverCardRef.current;
@@ -164,6 +312,13 @@ export function RetroCartridgeShelf3D({
     rebuildBookcase: (list: readonly RetroGameEntry[]) => void;
     nudgeScrollX: (delta: number) => void;
     nudgeScrollY: (delta: number) => void;
+    focusGameX: (gameId: string) => void;
+    preloadConsole: (core: EmulatorCore) => void;
+    startLaunch: (game: RetroGameEntry) => boolean;
+    skipLaunch: () => void;
+    startEject: (game: RetroGameEntry) => boolean;
+    skipEject: () => void;
+    wakeLoop: () => void;
     pauseLoop: () => void;
     resumeLoopIfNeeded: () => void;
   } | null>(null);
@@ -172,6 +327,21 @@ export function RetroCartridgeShelf3D({
     () => (selectedGameId ? games.find((g) => g.id === selectedGameId) ?? null : null),
     [games, selectedGameId]
   );
+
+  const selectedShelfGames = useMemo(
+    () => (selectedGame ? games.filter((g) => g.platform === selectedGame.platform) : []),
+    [games, selectedGame]
+  );
+
+  const selectedShelfIndex = useMemo(() => {
+    if (!selectedGame) return -1;
+    return selectedShelfGames.findIndex((g) => g.id === selectedGame.id);
+  }, [selectedGame, selectedShelfGames]);
+
+  const selectedShelfGamesRef = useRef<readonly RetroGameEntry[]>([]);
+  useEffect(() => {
+    selectedShelfGamesRef.current = selectedShelfGames;
+  }, [selectedShelfGames]);
 
   const tierCount = useMemo(() => groupGamesByPlatform(games).length, [games]);
 
@@ -193,8 +363,45 @@ export function RetroCartridgeShelf3D({
     selectedIdRef.current = selectedGameId;
     if (selectedGameId) {
       syncHoverCardDom(null);
+      const selected = gamesByIdRef.current.get(selectedGameId);
+      if (selected) {
+        // Preload console GLB + warm up GPU shaders/textures in background while user inspects the cover
+        sceneApiRef.current?.preloadConsole(selected.core);
+      }
     }
+    sceneApiRef.current?.wakeLoop();
   }, [selectedGameId, syncHoverCardDom]);
+
+  useEffect(() => {
+    onLaunchGameRef.current = onLaunchGame;
+  }, [onLaunchGame]);
+
+  useEffect(() => {
+    onEjectCompleteRef.current = onEjectComplete;
+  }, [onEjectComplete]);
+
+  useEffect(() => {
+    isInsertingRef.current = isInserting;
+    isEjectingRef.current = isEjecting;
+    if (launchPhase === 'playing') {
+      setSelectedGameId(null);
+      resetCrtOverlayDom();
+    }
+  }, [isInserting, isEjecting, launchPhase, resetCrtOverlayDom]);
+
+  // Trigger reverse 3D eject animation immediately when exiting from the emulator
+  useEffect(() => {
+    if (launchPhase !== 'ejecting') return;
+    if (!ejectingGame) {
+      onEjectCompleteRef.current?.();
+      return;
+    }
+    pausedRef.current = false;
+    const started = sceneApiRef.current?.startEject(ejectingGame) ?? false;
+    if (!started) {
+      onEjectCompleteRef.current?.();
+    }
+  }, [launchPhase, ejectingGame]);
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -206,7 +413,45 @@ export function RetroCartridgeShelf3D({
   }, [paused]);
 
   const handleReturnToShelf = useCallback(() => {
+    if (isInsertingRef.current || isEjectingRef.current) return;
     setSelectedGameId(null);
+  }, []);
+
+  const handlePlaySelected = useCallback(
+    (game: RetroGameEntry) => {
+      if (isInsertingRef.current || isEjectingRef.current) return;
+      // Unlock Web Audio synchronously inside user click gesture
+      unlockRetroLaunchAudio();
+      const started = sceneApiRef.current?.startLaunch(game) ?? false;
+      if (started) {
+        // React state transition #1: enter 'inserting' phase
+        onLaunchStart?.(game);
+      } else {
+        onLaunchGame(game);
+      }
+    },
+    [onLaunchGame, onLaunchStart]
+  );
+
+  const handleSkipLaunch = useCallback(() => {
+    if (isEjectingRef.current) {
+      sceneApiRef.current?.skipEject();
+    } else {
+      sceneApiRef.current?.skipLaunch();
+    }
+  }, []);
+
+  const handleStepOnShelf = useCallback((direction: -1 | 1) => {
+    if (isInsertingRef.current || isEjectingRef.current) return;
+    const shelfList = selectedShelfGamesRef.current;
+    const currentId = selectedIdRef.current;
+    if (!currentId || shelfList.length <= 1) return;
+    const currentIdx = shelfList.findIndex((g) => g.id === currentId);
+    if (currentIdx < 0) return;
+    const nextIdx = (currentIdx + direction + shelfList.length) % shelfList.length;
+    const nextGame = shelfList[nextIdx];
+    setSelectedGameId(nextGame.id);
+    sceneApiRef.current?.focusGameX(nextGame.id);
   }, []);
 
   const handleScrollX = useCallback((direction: -1 | 1) => {
@@ -217,7 +462,7 @@ export function RetroCartridgeShelf3D({
     sceneApiRef.current?.nudgeScrollY(direction * TIER_STEP);
   }, []);
 
-  // Keyboard navigation (Escape dismisses cartridge; arrows scroll shelves)
+  // Keyboard navigation (Escape skips intro/eject or dismisses cartridge; arrows switch/scroll)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -231,30 +476,57 @@ export function RetroCartridgeShelf3D({
         return;
       }
 
-      if (e.key === 'Escape' && selectedIdRef.current) {
-        e.preventDefault();
-        setSelectedGameId(null);
+      if (isEjectingRef.current) {
+        if (e.key === 'Escape' || e.key === ' ' || e.code === 'Space') {
+          e.preventDefault();
+          sceneApiRef.current?.skipEject();
+        }
         return;
       }
 
-      if (!selectedIdRef.current) {
-        if (e.key === 'ArrowLeft') {
-          sceneApiRef.current?.nudgeScrollX(-1.8);
-        } else if (e.key === 'ArrowRight') {
-          sceneApiRef.current?.nudgeScrollX(1.8);
-        } else if (e.key === 'ArrowUp') {
+      if (isInsertingRef.current) {
+        if (e.key === 'Escape' || e.key === ' ' || e.code === 'Space') {
           e.preventDefault();
-          sceneApiRef.current?.nudgeScrollY(-TIER_STEP);
-        } else if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          sceneApiRef.current?.nudgeScrollY(TIER_STEP);
+          sceneApiRef.current?.skipLaunch();
         }
+        return;
+      }
+
+      if (selectedIdRef.current) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSelectedGameId(null);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleStepOnShelf(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleStepOnShelf(1);
+          return;
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        sceneApiRef.current?.nudgeScrollX(-1.8);
+      } else if (e.key === 'ArrowRight') {
+        sceneApiRef.current?.nudgeScrollX(1.8);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        sceneApiRef.current?.nudgeScrollY(-TIER_STEP);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        sceneApiRef.current?.nudgeScrollY(TIER_STEP);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleStepOnShelf]);
 
   // Main Three.js scene lifecycle (mounts once, rebuilds bookcase tiers cleanly when `games` changes)
   useEffect(() => {
@@ -285,7 +557,7 @@ export function RetroCartridgeShelf3D({
     renderer.setSize(initW, initH);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 0.95;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -300,28 +572,29 @@ export function RetroCartridgeShelf3D({
     const maxAnisotropy = isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy();
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x09090e);
-    scene.fog = new THREE.FogExp2(0x09090e, 0.032);
+    scene.background = new THREE.Color(0x090a0f);
+    scene.fog = new THREE.FogExp2(0x090a0f, 0.02);
 
     const camera = new THREE.PerspectiveCamera(38, initW / initH, 0.1, 65);
     camera.position.set(0, 0, 7.6);
     camera.lookAt(0, 0, 0);
 
-    // Subtle specular environment reflections (kept low so directional & shelf lights carve real depth!)
+    // Restrained RoomEnvironment IBL via PMREMGenerator so brass & plaques shimmer without washing out plastics
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.2;
+    const envTexture = envTarget.texture;
+    scene.environment = envTexture;
+    scene.environmentIntensity = 0.25;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // Rich 3-point + under-shelf cabinet lighting
-    const hemiLight = new THREE.HemisphereLight(0x6c84b5, 0x160e09, 0.26);
+    // High-contrast gallery showcase lighting (deep shadows + saturated cartridge colors)
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x2a1f18, 0.25);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffe7c2, 2.35);
-    keyLight.position.set(5.2, 3.4, 8.4);
+    const keyLight = new THREE.DirectionalLight(0xfff3e0, 0.9);
+    keyLight.position.set(4.4, 5.4, 8.8);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
@@ -337,13 +610,13 @@ export function RetroCartridgeShelf3D({
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x5b82d6, 0.78);
-    rimLight.position.set(-5.8, 3.0, -2.0);
+    const rimLight = new THREE.DirectionalLight(0x7aa4ee, 0.28);
+    rimLight.position.set(-5.6, 3.2, -1.8);
     scene.add(rimLight);
 
-    // Warm dedicated light illuminating the rotated front cover art during inspection
+    // Soft off-axis inspection light illuminating the pulled-out cover art without head-on glare
     const inspectLight = new THREE.DirectionalLight(0xfff5e4, 0);
-    inspectLight.position.set(1.2, 2.4, 8.5);
+    inspectLight.position.set(4.5, 5.6, 6.2);
     scene.add(inspectLight);
 
     // Shared static bookcase materials (disposed on unmount)
@@ -351,64 +624,71 @@ export function RetroCartridgeShelf3D({
     const staticMats: THREE.Material[] = [];
     const staticTextures: THREE.Texture[] = [];
 
-    const woodTex = createWoodShelfTexture(maxAnisotropy);
-    staticTextures.push(woodTex);
+    const satinShelfTex = createDarkSatinShelfTexture(maxAnisotropy);
+    staticTextures.push(satinShelfTex);
 
     const woodMat = new THREE.MeshStandardMaterial({
-      map: woodTex,
-      roughness: 0.62,
-      metalness: 0.06,
-      envMapIntensity: 0.35,
-      color: 0x9b7454,
+      color: 0x221c18,
+      map: satinShelfTex,
+      roughness: 0.65,
+      metalness: 0.12,
+      envMapIntensity: 0.3,
     });
     staticMats.push(woodMat);
 
     const darkWoodMat = new THREE.MeshStandardMaterial({
-      map: woodTex,
-      roughness: 0.72,
-      metalness: 0.05,
-      envMapIntensity: 0.25,
-      color: 0x5c4230,
+      color: 0x1b1a1c,
+      map: satinShelfTex,
+      roughness: 0.68,
+      metalness: 0.12,
+      envMapIntensity: 0.28,
     });
     staticMats.push(darkWoodMat);
 
     const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd4a853,
-      roughness: 0.32,
-      metalness: 0.82,
-      envMapIntensity: 0.85,
+      color: 0xdcb45c,
+      roughness: 0.25,
+      metalness: 0.85,
+      envMapIntensity: 1.2,
     });
     staticMats.push(brassMat);
 
     const backWallMat = new THREE.MeshStandardMaterial({
-      color: 0x141520,
-      roughness: 0.88,
+      color: 0x12131c,
+      roughness: 0.84,
       metalness: 0.06,
-      envMapIntensity: 0.18,
+      envMapIntensity: 0.25,
     });
     staticMats.push(backWallMat);
 
-    const ledStripMat = new THREE.MeshBasicMaterial({
-      color: 0xffd78a,
+    const ledStripMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8eb,
+      emissive: 0xfff1d6,
+      emissiveIntensity: 1.3,
+      roughness: 0.24,
+      metalness: 0.08,
+      envMapIntensity: 0.35,
     });
     staticMats.push(ledStripMat);
 
-    const contactShadowMat = new THREE.MeshBasicMaterial({
-      color: 0x040305,
+    const backdropVignetteTex = createBackdropVignetteTexture(maxAnisotropy);
+    staticTextures.push(backdropVignetteTex);
+    const backdropVignetteMat = new THREE.MeshBasicMaterial({
+      map: backdropVignetteTex,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.92,
       depthWrite: false,
     });
-    staticMats.push(contactShadowMat);
+    staticMats.push(backdropVignetteMat);
 
     // Bookcase root group (translated smoothly by scrollX & scrollY)
     const bookcaseGroup = new THREE.Group();
     scene.add(bookcaseGroup);
 
-    // Pool of 3 warm under-shelf amber PointLights that follow visible shelf tiers
+    // Pool of 3 soft local under-shelf PointLights (decay: 2, no shadows) focusing on the active shelf niche
     const shelfPointLights: THREE.PointLight[] = [];
     for (let i = 0; i < 3; i += 1) {
-      const pt = new THREE.PointLight(0xffc978, 0, 9.2, 2.0);
+      const pt = new THREE.PointLight(0xffe6c4, 0, 8.8, 2.0);
       pt.castShadow = false;
       bookcaseGroup.add(pt);
       shelfPointLights.push(pt);
@@ -429,6 +709,10 @@ export function RetroCartridgeShelf3D({
     veilMesh.renderOrder = 1;
     scene.add(veilMesh);
 
+    // Shared geometry, console material & fallback spine pool (persists across platform filter rebuilds)
+    const cartridgePool = createCartridgeResourcePool(maxAnisotropy, isSoftwareGl);
+    const plaquePool = createPlatformPlaquePool(maxAnisotropy);
+
     // Dynamic bookcase resources rebuilt whenever `games` filter changes
     let dynamicGeos: THREE.BufferGeometry[] = [];
     let dynamicMats: THREE.Material[] = [];
@@ -443,10 +727,82 @@ export function RetroCartridgeShelf3D({
     let targetCameraZ = 7.6;
     let coverAbortController: AbortController | null = null;
 
+    // Active 3D launch sequence state (mutated strictly inside RAF, zero React setState)
+    interface LaunchSequenceState {
+      game: RetroGameEntry;
+      slot: SlotMeta;
+      consoleRig: ConsoleRig;
+      startTime: number | null;
+      phase4StartTime: number | null;
+      consoleStartPos: THREE.Vector3;
+      consoleTargetPos: THREE.Vector3;
+      consoleStartRotX: number;
+      consoleStartRotY: number;
+      consoleTargetScale: number;
+      fitScale: number;
+      cartStartPos: THREE.Vector3;
+      cartStartQuat: THREE.Quaternion;
+      cartStartScale: number;
+      cartStagePos: THREE.Vector3;
+      cartStageQuat: THREE.Quaternion;
+      discCasePos: THREE.Vector3;
+      discCaseQuat: THREE.Quaternion;
+      recoilPos: number;
+      recoilVel: number;
+      insertTriggered: boolean;
+      crtSoundTriggered: boolean;
+    }
+    let activeLaunch: LaunchSequenceState | null = null;
+    let pendingLaunchGame: RetroGameEntry | null = null;
+    let launchToken = 0;
+
+    // Active reverse 3D eject sequence state (mutated strictly inside RAF, zero React setState)
+    interface EjectSequenceState {
+      game: RetroGameEntry;
+      slot: SlotMeta;
+      consoleRig: ConsoleRig;
+      startTime: number | null;
+      consoleStartPos: THREE.Vector3;
+      consoleTargetPos: THREE.Vector3;
+      consoleExitRotX: number;
+      consoleExitRotY: number;
+      consoleTargetScale: number;
+      fitScale: number;
+      cartStagePos: THREE.Vector3;
+      cartStageQuat: THREE.Quaternion;
+      discCasePos: THREE.Vector3;
+      discCaseQuat: THREE.Quaternion;
+      recoilPos: number;
+      recoilVel: number;
+      powerOffSoundTriggered: boolean;
+      ejectSoundTriggered: boolean;
+    }
+    let activeEject: EjectSequenceState | null = null;
+    let pendingEjectGame: RetroGameEntry | null = null;
+    let ejectToken = 0;
+
+    // Persistent per-platform console rig cache (Map<EmulatorCore, ConsoleRig>) with GPU warm-up
+    const consoleRigCache = new Map<EmulatorCore, ConsoleRig>();
+    const consoleRigPromises = new Map<EmulatorCore, Promise<ConsoleRig>>();
+
+    const resetConsoleRigVisualState = (rig: ConsoleRig) => {
+      rig.setLidOpen(0);
+      rig.setLedIntensity(0);
+      rig.setCablePulse(0, false);
+      if (rig.discGroup) {
+        rig.discGroup.visible = false;
+        rig.discGroup.rotation.set(0, 0, 0);
+        rig.discGroup.scale.setScalar(1);
+      }
+    };
+
     const recalcScrollBounds = () => {
       const fovRad = THREE.MathUtils.degToRad(camera.fov);
       const visibleH = 2 * Math.tan(fovRad / 2) * targetCameraZ;
       const visibleW = visibleH * camera.aspect;
+      // Front edge of shelf planks & platform plaques sits at z = +1.35 (closer to camera),
+      // so compute vertical scroll bounds against the front-edge frustum height so bottom plaques never clip.
+      const frontVisibleH = 2 * Math.tan(fovRad / 2) * Math.max(2.5, targetCameraZ - 1.35);
 
       // Horizontal bounds
       const overflowX = Math.max(0, (maxRowWidth - visibleW * 0.76) * 0.5);
@@ -459,10 +815,11 @@ export function RetroCartridgeShelf3D({
       scrollXRef.current = THREE.MathUtils.clamp(scrollXRef.current, -overflowX, overflowX);
       setCanScrollX(overflowX > 0.15);
 
-      // Vertical bounds across stacked platform shelves
+      // Vertical bounds across stacked platform shelves (with generous bottom breathing room)
       const totalH = bookcaseTopY - bookcaseBottomY;
-      const margin = 0.22;
-      if (totalH <= visibleH - margin * 2) {
+      const topMargin = 0.16;
+      const bottomMargin = 0.24;
+      if (totalH <= frontVisibleH - (topMargin + bottomMargin)) {
         const centerY = -(bookcaseTopY + bookcaseBottomY) * 0.5;
         minScrollYRef.current = centerY;
         maxScrollYRef.current = centerY;
@@ -470,8 +827,8 @@ export function RetroCartridgeShelf3D({
         scrollYRef.current = centerY;
         setCanScrollY(false);
       } else {
-        const topAlignedY = visibleH * 0.5 - margin - bookcaseTopY;
-        const bottomAlignedY = -visibleH * 0.5 + margin - bookcaseBottomY;
+        const topAlignedY = frontVisibleH * 0.5 - topMargin - bookcaseTopY;
+        const bottomAlignedY = -frontVisibleH * 0.5 + bottomMargin - bookcaseBottomY;
         minScrollYRef.current = Math.min(topAlignedY, bottomAlignedY);
         maxScrollYRef.current = Math.max(topAlignedY, bottomAlignedY);
         targetScrollYRef.current = THREE.MathUtils.clamp(
@@ -489,6 +846,32 @@ export function RetroCartridgeShelf3D({
     };
 
     const disposeDynamicBookcase = () => {
+      launchToken += 1;
+      pendingLaunchGame = null;
+      ejectToken += 1;
+      pendingEjectGame = null;
+      if (activeLaunch) {
+        resetConsoleRigVisualState(activeLaunch.consoleRig);
+        activeLaunch.consoleRig.group.visible = false;
+        if (activeLaunch.slot.rig.group.parent === scene) {
+          scene.remove(activeLaunch.slot.rig.group);
+        }
+        activeLaunch = null;
+        isInsertingRef.current = false;
+        bookcaseGroup.position.z = 0;
+        resetCrtOverlayDom();
+      }
+      if (activeEject) {
+        resetConsoleRigVisualState(activeEject.consoleRig);
+        activeEject.consoleRig.group.visible = false;
+        if (activeEject.slot.rig.group.parent === scene) {
+          scene.remove(activeEject.slot.rig.group);
+        }
+        activeEject = null;
+        isEjectingRef.current = false;
+        bookcaseGroup.position.z = 0;
+        resetCrtOverlayDom();
+      }
       if (coverAbortController) {
         coverAbortController.abort();
         coverAbortController = null;
@@ -522,7 +905,25 @@ export function RetroCartridgeShelf3D({
       coverAbortController = controller;
 
       const tiers = groupGamesByPlatform(list);
-      const gap = 0.16;
+      const sinRest = Math.abs(Math.sin(SHELF_REST_ROTATION_Y));
+      const cosRest = Math.abs(Math.cos(SHELF_REST_ROTATION_Y));
+      const baseClearGap = 0.3;
+      const getHalfExtentX = (rig: CartridgeRig): number =>
+        rig.spineWidth * 0.5 * cosRest + rig.depth * 0.5 * sinRest;
+      const getHalfExtentZ = (rig: CartridgeRig): number =>
+        rig.spineWidth * 0.5 * sinRest + rig.depth * 0.5 * cosRest;
+      // Шаг расстановки с учётом толщины, глубины обложки и угла поворота:
+      // исключает пересечения в покое и при hover-довороте, открывая яркую полосу обложки.
+      const getSlotPitch = (a: CartridgeRig, b: CartridgeRig): number => {
+        const halfThicknessSum = (a.spineWidth + b.spineWidth) * 0.5;
+        const avgDepth = (a.depth + b.depth) * 0.5;
+        const minNoOverlap = halfThicknessSum / Math.max(cosRest, 0.25);
+        const coverPeek = avgDepth * sinRest * 0.34;
+        return Math.max(
+          minNoOverlap + baseClearGap,
+          halfThicknessSum * cosRest + coverPeek + baseClearGap
+        );
+      };
 
       // Measure widest platform row to size the uniform bookcase cabinet
       const tierBuiltRigs: Array<{ tier: PlatformTierGroup; rigs: CartridgeRig[]; width: number }> =
@@ -530,13 +931,13 @@ export function RetroCartridgeShelf3D({
       let widestRow = 0;
 
       for (const tier of tiers) {
-        const rigs = tier.games.map((game) =>
-          createCartridgeModel(game, maxAnisotropy, isSoftwareGl)
-        );
+        const rigs = tier.games.map((game) => createCartridgeModel(game, cartridgePool));
         let rowW = 0;
-        for (let i = 0; i < rigs.length; i += 1) {
-          rowW += rigs[i].spineWidth;
-          if (i < rigs.length - 1) rowW += gap;
+        if (rigs.length > 0) {
+          rowW = getHalfExtentX(rigs[0]) + getHalfExtentX(rigs[rigs.length - 1]);
+          for (let i = 0; i < rigs.length - 1; i += 1) {
+            rowW += getSlotPitch(rigs[i], rigs[i + 1]);
+          }
         }
         if (rowW > widestRow) widestRow = rowW;
         tierBuiltRigs.push({ tier, rigs, width: rowW });
@@ -544,17 +945,15 @@ export function RetroCartridgeShelf3D({
 
       maxRowWidth = widestRow;
       const shelfWidth = Math.max(9.6, widestRow + 3.6);
-      woodTex.repeat.set(Math.max(2, Math.round(shelfWidth / 3.2)), 1);
+      satinShelfTex.repeat.set(Math.max(3, Math.round(shelfWidth / 2.4)), 2);
 
       const plankGeo = new THREE.BoxGeometry(shelfWidth, TIER_PLANK_THICKNESS, 2.52);
       const brassLipGeo = new THREE.BoxGeometry(shelfWidth, 0.04, 0.05);
-      const ledGeo = new THREE.BoxGeometry(shelfWidth - 0.55, 0.024, 0.048);
-      const bookendGeo = new THREE.BoxGeometry(0.11, 1.04, 1.24);
-      const plaqueGeo = new THREE.PlaneGeometry(1.75, 0.24);
-      const backdropH = TIER_STEP - TIER_PLANK_THICKNESS - 0.02;
-      const backdropW = shelfWidth - 0.04;
+      const ledGeo = new THREE.BoxGeometry(shelfWidth - 0.14, 0.026, 0.055);
+      const backdropH = TIER_STEP - TIER_PLANK_THICKNESS;
+      const backdropW = shelfWidth;
       const backdropGeo = new THREE.PlaneGeometry(backdropW, backdropH);
-      dynamicGeos.push(plankGeo, brassLipGeo, ledGeo, bookendGeo, plaqueGeo, backdropGeo);
+      dynamicGeos.push(plankGeo, brassLipGeo, ledGeo, backdropGeo);
 
       const addStatic = (obj: THREE.Object3D) => {
         bookcaseGroup.add(obj);
@@ -589,42 +988,36 @@ export function RetroCartridgeShelf3D({
         lip.position.set(0, tierY - 0.035, 1.31);
         addStatic(lip);
 
-        // Engraved platform nameplate plaque centered on the front wood edge
-        const plaqueTex = createPlatformPlaqueTexture(
-          tier.meta.platform,
+        // Multi-layer museum-grade acrylic/metal nameplate plaque centered on the front shelf edge
+        const plaqueGroup = plaquePool.createPlaqueGroup(
+          tier.meta.core,
           tier.games.length,
-          tier.meta.accentHex,
-          maxAnisotropy
+          wakeLoop
         );
-        dynamicTextures.push(plaqueTex);
-        const plaqueMat = new THREE.MeshStandardMaterial({
-          map: plaqueTex,
-          roughness: 0.42,
-          metalness: 0.2,
-          envMapIntensity: 0.45,
-        });
-        dynamicMats.push(plaqueMat);
-        const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
-        plaque.position.set(0, tierY - TIER_PLANK_THICKNESS * 0.5, 1.345);
-        addStatic(plaque);
+        plaqueGroup.position.set(0, tierY - 0.16, 1.315);
+        addStatic(plaqueGroup);
 
-        // Warm amber LED light bar under the shelf directly above this tier
+        // Warm-white gallery LED strip tucked under the upper shelf across the full niche width
         const ledBar = new THREE.Mesh(ledGeo, ledStripMat);
-        ledBar.position.set(0, tierY + TIER_STEP - TIER_PLANK_THICKNESS - 0.016, 0.92);
+        ledBar.position.set(0, tierY + TIER_STEP - TIER_PLANK_THICKNESS - 0.015, 0.94);
         addStatic(ledBar);
 
-        // Per-platform themed artwork backdrop mounted cleanly on this tier's back wall
+        // Full-width, full-height platform artwork backdrop with cover scaling & edge-only vignette
         const backdropMat = new THREE.MeshStandardMaterial({
-          color: 0x0e0f17,
-          roughness: 0.84,
+          color: 0x131520,
+          roughness: 0.78,
           metalness: 0.04,
-          envMapIntensity: 0.14,
+          envMapIntensity: 0.25,
         });
         dynamicMats.push(backdropMat);
         const backdropPlane = new THREE.Mesh(backdropGeo, backdropMat);
-        backdropPlane.position.set(0, tierY + backdropH * 0.5 + 0.01, -1.16);
+        backdropPlane.position.set(0, tierY + backdropH * 0.5, -1.16);
         backdropPlane.receiveShadow = !isSoftwareGl;
         addStatic(backdropPlane);
+
+        const backdropVignettePlane = new THREE.Mesh(backdropGeo, backdropVignetteMat);
+        backdropVignettePlane.position.set(0, tierY + backdropH * 0.5, -1.152);
+        addStatic(backdropVignettePlane);
 
         void loadShelfBackdropTextureAsync(
           tier.meta.core,
@@ -638,49 +1031,30 @@ export function RetroCartridgeShelf3D({
             return;
           }
           dynamicTextures.push(tex);
-          backdropMat.color.setHex(0xd8d6d0);
+          backdropMat.color.setHex(0xeae8e2);
           backdropMat.map = tex;
           backdropMat.emissive.setHex(0xffffff);
           backdropMat.emissiveMap = tex;
-          backdropMat.emissiveIntensity = 0.34;
+          backdropMat.emissiveIntensity = 0.35;
           backdropMat.needsUpdate = true;
+          wakeLoop();
         });
 
-        // Soft contact shadow directly beneath this tier's cartridges
-        const contactGeo = new THREE.PlaneGeometry(Math.max(1.0, width + 0.36), 1.85);
-        dynamicGeos.push(contactGeo);
-        const contactMesh = new THREE.Mesh(contactGeo, contactShadowMat);
-        contactMesh.rotation.x = -Math.PI / 2;
-        contactMesh.position.set(0, tierY + 0.004, 0.04);
-        addStatic(contactMesh);
-
-        // Flanking brass bookends
-        const bookendX = width * 0.5 + 0.22;
-        const leftBookend = new THREE.Mesh(bookendGeo, brassMat);
-        leftBookend.position.set(-bookendX, tierY + 0.52, 0.14);
-        leftBookend.castShadow = !isSoftwareGl;
-        leftBookend.receiveShadow = !isSoftwareGl;
-        addStatic(leftBookend);
-
-        const rightBookend = new THREE.Mesh(bookendGeo, brassMat);
-        rightBookend.position.set(bookendX, tierY + 0.52, 0.14);
-        rightBookend.castShadow = !isSoftwareGl;
-        rightBookend.receiveShadow = !isSoftwareGl;
-        addStatic(rightBookend);
-
-        // Place each cartridge on this platform's shelf
-        let cursorX = -width * 0.5;
+        // Place each cartridge on this platform's shelf angled for herringbone spine + cover visibility
+        let centerX = rigs.length > 0 ? -width * 0.5 + getHalfExtentX(rigs[0]) : 0;
         for (let i = 0; i < rigs.length; i += 1) {
           const rig = rigs[i];
           const game = tier.games[i];
-          const centerX = cursorX + rig.spineWidth * 0.5;
-          cursorX += rig.spineWidth + gap;
+          const slotX = centerX;
+          if (i < rigs.length - 1) {
+            centerX += getSlotPitch(rig, rigs[i + 1]);
+          }
 
-          const baseZ = 0.9 - rig.depth * 0.5;
+          const baseZ = 0.95 - getHalfExtentZ(rig);
           const baseY = tierY;
 
-          rig.group.position.set(centerX, baseY, baseZ);
-          rig.group.rotation.set(0, 0, 0);
+          rig.group.position.set(slotX, baseY, baseZ);
+          rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
           bookcaseGroup.add(rig.group);
 
           const inspectScale =
@@ -690,11 +1064,15 @@ export function RetroCartridgeShelf3D({
                 ? 1.38
                 : game.core === 'snes'
                   ? 1.2
-                  : 1.12;
+                  : game.core === 'n64'
+                    ? 1.18
+                    : game.core === 'fbneo'
+                      ? 1.04
+                      : 1.12;
 
           slots.push({
             rig,
-            baseX: centerX,
+            baseX: slotX,
             baseY,
             baseZ,
             inspectScale,
@@ -710,16 +1088,55 @@ export function RetroCartridgeShelf3D({
             }
             rig.setFrontCoverTexture(loaded.frontTexture);
             rig.setSpineTexture(loaded.spineTexture);
+            wakeLoop();
           });
         }
       }
 
-      // Full-height dark obsidian back wall and walnut side panels framing the bookcase
+      // Asynchronously upgrade cartridges with Draco GLB models on the shelf
+      const glbCartCores = new Set<GlbCartridgeCore>();
+      for (let t = 0; t < tierBuiltRigs.length; t += 1) {
+        const c = tierBuiltRigs[t].tier.meta.core;
+        if (isGlbCartridgeCore(c)) {
+          glbCartCores.add(c);
+        }
+      }
+      for (const glbCore of glbCartCores) {
+        if (getCachedCartridgeGlbTemplate(glbCore)) continue;
+        void loadCartridgeGlbTemplate(glbCore, isSoftwareGl)
+          .then((template) => {
+            if (controller.signal.aborted) return;
+            template.setShelfDim(dimFactorRef.current);
+            for (let i = 0; i < slots.length; i += 1) {
+              if (slots[i].rig.core === glbCore) {
+                slots[i].rig.applyGlbTemplate(template);
+              }
+            }
+            wakeLoop();
+          })
+          .catch((err) => {
+            if (!controller.signal.aborted) {
+              console.warn(`[RetroShelf3D] Не удалось загрузить GLB картриджа ${glbCore}:`, err);
+            }
+          });
+      }
+
+      // Full-height dark obsidian back wall, walnut side panels, and lower base plinth framing the bookcase
       const totalTiers = Math.max(1, tiers.length);
+      const lastTierPlankBottomY = -(totalTiers - 1) * TIER_STEP - TIER_PLANK_THICKNESS;
+      const basePlinthH = 0.34;
       bookcaseTopY = TIER_STEP + 0.08;
-      bookcaseBottomY = -(totalTiers - 1) * TIER_STEP - TIER_PLANK_THICKNESS - 0.12;
+      // Extra bottom scene clearance so the last console nameplate plaque and wooden base plinth sit fully inside view
+      bookcaseBottomY = lastTierPlankBottomY - basePlinthH - 0.24;
       const wallHeight = bookcaseTopY - bookcaseBottomY + 0.4;
       const wallCenterY = (bookcaseTopY + bookcaseBottomY) * 0.5;
+
+      const plinthGeo = new THREE.BoxGeometry(shelfWidth + 0.04, basePlinthH, 2.34);
+      dynamicGeos.push(plinthGeo);
+      const basePlinth = new THREE.Mesh(plinthGeo, darkWoodMat);
+      basePlinth.position.set(0, lastTierPlankBottomY - basePlinthH * 0.5, -0.02);
+      basePlinth.receiveShadow = !isSoftwareGl;
+      addStatic(basePlinth);
 
       const backWallGeo = new THREE.BoxGeometry(shelfWidth + 0.36, wallHeight, 0.14);
       dynamicGeos.push(backWallGeo);
@@ -741,7 +1158,7 @@ export function RetroCartridgeShelf3D({
       addStatic(rightWall);
 
       // Frame camera snugly for 1 platform tier or show ~2 full shelves for multi-platform bookcase
-      targetCameraZ = totalTiers === 1 ? 6.2 : 7.8;
+      targetCameraZ = totalTiers === 1 ? 6.55 : 7.8;
       camera.position.set(0, 0, targetCameraZ);
       camera.lookAt(0, 0, 0);
       veilMesh.position.z = 1.75;
@@ -752,6 +1169,19 @@ export function RetroCartridgeShelf3D({
       // Start aligned cleanly at the top shelf
       targetScrollYRef.current = minScrollYRef.current;
       scrollYRef.current = minScrollYRef.current;
+      wakeLoop();
+    };
+
+    const focusGameX = (gameId: string) => {
+      if (maxScrollXRef.current <= 0.05) return;
+      const slot = slots.find((s) => s.rig.gameId === gameId);
+      if (!slot) return;
+      targetScrollXRef.current = THREE.MathUtils.clamp(
+        slot.baseX,
+        -maxScrollXRef.current,
+        maxScrollXRef.current
+      );
+      wakeLoop();
     };
 
     const nudgeScrollX = (delta: number) => {
@@ -761,6 +1191,7 @@ export function RetroCartridgeShelf3D({
         -maxScrollXRef.current,
         maxScrollXRef.current
       );
+      wakeLoop();
     };
 
     const nudgeScrollY = (delta: number) => {
@@ -770,6 +1201,577 @@ export function RetroCartridgeShelf3D({
         minScrollYRef.current,
         maxScrollYRef.current
       );
+      wakeLoop();
+    };
+
+    const warmUpConsoleRig = (rig: ConsoleRig) => {
+      if (disposed) return;
+      resetConsoleRigVisualState(rig);
+      if (rig.group.parent !== scene) {
+        scene.add(rig.group);
+      }
+
+      // Disable frustum culling during warm-up and upload every texture to VRAM upfront
+      const savedCulling: Array<{ obj: THREE.Object3D; culled: boolean }> = [];
+      const uploadedTextures = new Set<THREE.Texture>();
+      const textureKeys = [
+        'map',
+        'normalMap',
+        'roughnessMap',
+        'metalnessMap',
+        'aoMap',
+        'emissiveMap',
+        'alphaMap',
+        'bumpMap',
+        'displacementMap',
+        'envMap',
+        'specularMap',
+        'clearcoatMap',
+        'clearcoatRoughnessMap',
+        'clearcoatNormalMap',
+      ] as const;
+
+      const initMaterialTextures = (mat: THREE.Material) => {
+        const record = mat as unknown as Record<string, unknown>;
+        for (const key of textureKeys) {
+          const tex = record[key];
+          if (tex instanceof THREE.Texture && !uploadedTextures.has(tex)) {
+            uploadedTextures.add(tex);
+            try {
+              renderer.initTexture(tex);
+            } catch {
+              // Ignore texture upload errors if WebGL context is temporarily lost
+            }
+          }
+        }
+      };
+
+      rig.group.traverse((obj) => {
+        savedCulling.push({ obj, culled: obj.frustumCulled });
+        obj.frustumCulled = false;
+        if (obj instanceof THREE.Mesh) {
+          if (Array.isArray(obj.material)) {
+            for (const mat of obj.material) {
+              initMaterialTextures(mat);
+            }
+          } else if (obj.material) {
+            initMaterialTextures(obj.material);
+          }
+        }
+      });
+
+      // Keep console visible for shader pre-compilation, then hide immediately
+      rig.group.position.set(0, -1.6, 2.2);
+      rig.group.scale.setScalar(0.001);
+      rig.group.visible = true;
+      if (rig.discGroup) {
+        rig.discGroup.visible = true;
+      }
+      rig.group.updateMatrixWorld(true);
+
+      if (!isSoftwareGl) {
+        try {
+          renderer.compile(scene, camera);
+        } catch {
+          // Ignore compile errors on lost WebGL contexts
+        }
+      }
+
+      if (rig.discGroup) {
+        rig.discGroup.visible = false;
+      }
+      rig.group.visible = false;
+      for (const entry of savedCulling) {
+        entry.obj.frustumCulled = entry.culled;
+      }
+    };
+
+    const ensureConsoleRig = (core: EmulatorCore): Promise<ConsoleRig> => {
+      const cached = consoleRigCache.get(core);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+      const inflight = consoleRigPromises.get(core);
+      if (inflight) {
+        return inflight;
+      }
+      const promise = createConsoleModelAsync(core, isSoftwareGl)
+        .then((rig) => {
+          consoleRigPromises.delete(core);
+          if (disposed) {
+            rig.dispose();
+            throw new Error('Scene disposed');
+          }
+          warmUpConsoleRig(rig);
+          consoleRigCache.set(core, rig);
+          return rig;
+        })
+        .catch((err) => {
+          consoleRigPromises.delete(core);
+          throw err;
+        });
+      consoleRigPromises.set(core, promise);
+      return promise;
+    };
+
+    const preloadConsole = (core: EmulatorCore) => {
+      if (disposed) return;
+      prefetchConsoleModel(core);
+      void ensureConsoleRig(core).catch(() => {
+        // Non-fatal background preload failure; startLaunch handles fallback cleanly
+      });
+    };
+
+    const disposeLaunchSequence = (restoreCartridge: boolean) => {
+      launchToken += 1;
+      pendingLaunchGame = null;
+      if (!activeLaunch) {
+        resetCrtOverlayDom();
+        return;
+      }
+      const launch = activeLaunch;
+      activeLaunch = null;
+      isInsertingRef.current = false;
+
+      // Keep cached console rig mounted in scene (hidden & reset) for instant zero-freeze reuse
+      resetConsoleRigVisualState(launch.consoleRig);
+      launch.consoleRig.group.visible = false;
+
+      if (restoreCartridge) {
+        const { rig, baseX, baseY, baseZ } = launch.slot;
+        if (rig.group.parent === scene) {
+          scene.remove(rig.group);
+          bookcaseGroup.add(rig.group);
+        }
+        rig.group.position.set(baseX, baseY, baseZ);
+        rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
+        rig.group.scale.setScalar(1);
+        rig.group.visible = true;
+      }
+
+      bookcaseGroup.position.z = 0;
+      camera.position.set(0, 0, targetCameraZ);
+      camera.lookAt(0, 0, 0);
+      resetCrtOverlayDom();
+    };
+
+    const completeLaunch = () => {
+      const finishedGame = activeLaunch?.game ?? pendingLaunchGame;
+      if (!finishedGame) return;
+      cancelScheduledTick();
+      disposeLaunchSequence(true);
+      isInsertingRef.current = false;
+      // React state transition #2: reveal live EmulatorJS iframe and pause Three.js loop
+      onLaunchGameRef.current(finishedGame);
+    };
+
+    const beginLaunchWithConsole = (
+      game: RetroGameEntry,
+      slot: SlotMeta,
+      consoleRig: ConsoleRig
+    ) => {
+      const consoleWorldZ = 2.65;
+      const dist = Math.max(3.2, targetCameraZ - consoleWorldZ);
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const visH = 2 * Math.tan(fovRad * 0.5) * dist;
+      const visW = visH * camera.aspect;
+      const fitScale = Math.min(1.06, (visW * 0.62) / 2.95, (visH * 0.56) / 2.35);
+      const consoleTargetScale = consoleRig.showcaseScale * fitScale;
+      const consoleTargetY =
+        game.core === 'gb'
+          ? -1.04 * consoleTargetScale
+          : game.core === 'gba'
+            ? -0.74 * consoleTargetScale
+            : -0.56 * consoleTargetScale;
+
+      const consoleTargetPos = new THREE.Vector3(0, consoleTargetY, consoleWorldZ);
+      const consoleStartPos = new THREE.Vector3(0, consoleTargetY - 2.65, 0.35);
+      const consoleStartRotX = consoleRig.showcaseRotX + 0.36;
+      const consoleStartRotY = consoleRig.showcaseRotY - 0.52;
+
+      resetConsoleRigVisualState(consoleRig);
+      if (consoleRig.group.parent !== scene) {
+        scene.add(consoleRig.group);
+      }
+      consoleRig.group.position.copy(consoleStartPos);
+      consoleRig.group.rotation.set(consoleStartRotX, consoleStartRotY, 0);
+      consoleRig.group.scale.setScalar(consoleTargetScale * 0.72);
+      consoleRig.group.visible = true;
+      consoleRig.group.updateMatrixWorld(true);
+
+      // Reparent selected cartridge directly to scene (preserving exact world transform) so bookcase can recede cleanly
+      slot.rig.group.updateMatrixWorld(true);
+      scene.attach(slot.rig.group);
+      slot.rig.setHighlighted(true);
+      slot.rig.setDimmed(0);
+
+      const cartStartPos = slot.rig.group.position.clone();
+      const cartStartQuat = slot.rig.group.quaternion.clone();
+      const cartStartScale = slot.rig.group.scale.x;
+
+      // Poised staging spot above the rising console for Phase 1
+      const cartStagePos =
+        consoleRig.mediaType === 'disc'
+          ? new THREE.Vector3(-1.42 * fitScale, consoleTargetY + 1.16 * fitScale, consoleWorldZ + 0.35)
+          : new THREE.Vector3(0, consoleTargetY + 1.38 * fitScale, consoleWorldZ + 0.45);
+      const cartStageQuat = new THREE.Quaternion().setFromEuler(
+        consoleRig.mediaType === 'disc'
+          ? new THREE.Euler(0.18, -Math.PI / 2 + 0.48, -0.14)
+          : new THREE.Euler(0.08, -Math.PI / 2, 0)
+      );
+
+      const discCasePos = new THREE.Vector3(
+        -1.56 * fitScale,
+        consoleTargetY + 1.24 * fitScale,
+        consoleWorldZ + 0.32
+      );
+      const discCaseQuat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0.26, -Math.PI / 2 + 0.62, -0.22)
+      );
+
+      syncHoverCardDom(null);
+      resetCrtOverlayDom();
+      canvas.style.cursor = 'pointer';
+
+      // startTime is stamped on the very first RAF frame so the animation strictly begins at t = 0
+      activeLaunch = {
+        game,
+        slot,
+        consoleRig,
+        startTime: null,
+        phase4StartTime: null,
+        consoleStartPos,
+        consoleTargetPos,
+        consoleStartRotX,
+        consoleStartRotY,
+        consoleTargetScale,
+        fitScale,
+        cartStartPos,
+        cartStartQuat,
+        cartStartScale,
+        cartStagePos,
+        cartStageQuat,
+        discCasePos,
+        discCaseQuat,
+        recoilPos: 0,
+        recoilVel: 0,
+        insertTriggered: false,
+        crtSoundTriggered: false,
+      };
+      pendingLaunchGame = null;
+      isInsertingRef.current = true;
+      wakeLoop();
+    };
+
+    const startLaunch = (game: RetroGameEntry): boolean => {
+      if (activeLaunch || pendingLaunchGame) return true;
+      const slot = slots.find((s) => s.rig.gameId === game.id);
+      if (!slot) return false;
+
+      const myToken = ++launchToken;
+      pendingLaunchGame = game;
+      isInsertingRef.current = true;
+      syncHoverCardDom(null);
+      resetCrtOverlayDom();
+      canvas.style.cursor = 'pointer';
+
+      // Fast path: model already preloaded & GPU-warmed when user clicked the cartridge
+      const cachedRig = consoleRigCache.get(game.core);
+      if (cachedRig) {
+        beginLaunchWithConsole(game, slot, cachedRig);
+        return true;
+      }
+
+      // If user clicked "Играть" immediately before preload finished, await model readiness first,
+      // and ONLY THEN begin timeline from t = 0 (never popping in mid-animation).
+      void ensureConsoleRig(game.core)
+        .then((consoleRig) => {
+          if (disposed || myToken !== launchToken) {
+            return;
+          }
+          beginLaunchWithConsole(game, slot, consoleRig);
+        })
+        .catch(() => {
+          if (disposed || myToken !== launchToken) return;
+          completeLaunch();
+        });
+
+      return true;
+    };
+
+    const skipLaunch = () => {
+      if (activeLaunch || pendingLaunchGame) {
+        completeLaunch();
+      }
+    };
+
+    const disposeEjectSequence = (restoreCartridge: boolean) => {
+      ejectToken += 1;
+      pendingEjectGame = null;
+      if (!activeEject) {
+        resetCrtOverlayDom();
+        return;
+      }
+      const eject = activeEject;
+      activeEject = null;
+      isEjectingRef.current = false;
+
+      // Keep cached console rig mounted in scene (hidden & reset, never disposed) for instant reuse
+      resetConsoleRigVisualState(eject.consoleRig);
+      eject.consoleRig.group.visible = false;
+
+      if (restoreCartridge) {
+        const { rig, baseX, baseY, baseZ } = eject.slot;
+        if (rig.group.parent === scene) {
+          scene.remove(rig.group);
+          bookcaseGroup.add(rig.group);
+        }
+        rig.group.position.set(baseX, baseY, baseZ);
+        rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
+        rig.group.scale.setScalar(1);
+        rig.group.visible = true;
+        rig.setHighlighted(false);
+        rig.setDimmed(0);
+      }
+
+      for (let i = 0; i < slots.length; i += 1) {
+        slots[i].rig.setHighlighted(false);
+        slots[i].rig.setDimmed(0);
+      }
+
+      bookcaseGroup.position.z = 0;
+      dimFactorRef.current = 0;
+      cartridgePool.setShelfDim(0);
+      veilMat.opacity = 0;
+      veilMesh.visible = false;
+      keyLight.intensity = 2.35;
+      hemiLight.intensity = 0.26;
+      inspectLight.intensity = 0;
+      camera.position.set(0, 0, targetCameraZ);
+      camera.lookAt(0, 0, 0);
+      resetCrtOverlayDom();
+    };
+
+    const completeEject = () => {
+      if (!activeEject && !pendingEjectGame) return;
+      disposeEjectSequence(true);
+      selectedIdRef.current = null;
+      hoveredIdRef.current = null;
+      isEjectingRef.current = false;
+      isPointerDown = false;
+      didDrag = false;
+      raycastDirtyRef.current = true;
+      canvas.style.cursor = 'grab';
+      // React state transition #2: return cleanly to normal interactive 'shelf' mode
+      onEjectCompleteRef.current?.();
+      wakeLoop();
+    };
+
+    const beginEjectWithConsole = (
+      game: RetroGameEntry,
+      slot: SlotMeta,
+      consoleRig: ConsoleRig
+    ) => {
+      // Sync canvas size immediately in case viewport resized while hidden during gameplay
+      if (container.clientWidth >= 10 && container.clientHeight >= 10) {
+        const w = Math.max(Math.floor(container.clientWidth), 280);
+        const h = Math.max(Math.floor(container.clientHeight), 360);
+        if (w !== viewportWidthRef.current || h !== viewportHeightRef.current) {
+          viewportWidthRef.current = w;
+          viewportHeightRef.current = h;
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h);
+          recalcScrollBounds();
+        }
+      }
+
+      const consoleWorldZ = 2.65;
+      const dist = Math.max(3.2, targetCameraZ - consoleWorldZ);
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const visH = 2 * Math.tan(fovRad * 0.5) * dist;
+      const visW = visH * camera.aspect;
+      const fitScale = Math.min(1.06, (visW * 0.62) / 2.95, (visH * 0.56) / 2.35);
+      const consoleTargetScale = consoleRig.showcaseScale * fitScale;
+      const consoleTargetY =
+        game.core === 'gb'
+          ? -1.04 * consoleTargetScale
+          : game.core === 'gba'
+            ? -0.74 * consoleTargetScale
+            : -0.56 * consoleTargetScale;
+
+      const consoleTargetPos = new THREE.Vector3(0, consoleTargetY, consoleWorldZ);
+      const consoleStartPos = new THREE.Vector3(0, consoleTargetY - 2.65, 0.35);
+      const consoleExitRotX = consoleRig.showcaseRotX + 0.36;
+      const consoleExitRotY = consoleRig.showcaseRotY - 0.52;
+
+      resetConsoleRigVisualState(consoleRig);
+      if (consoleRig.group.parent !== scene) {
+        scene.add(consoleRig.group);
+      }
+
+      // Start in powered-on playing pose: console centered, LED glowing, cartridge/disc seated
+      consoleRig.group.position.copy(consoleTargetPos);
+      consoleRig.group.rotation.set(consoleRig.showcaseRotX, consoleRig.showcaseRotY, 0);
+      consoleRig.group.scale.setScalar(consoleTargetScale);
+      consoleRig.group.visible = true;
+      consoleRig.setLedIntensity(1);
+      consoleRig.setCablePulse(0, false);
+      if (consoleRig.mediaType === 'cartridge' && consoleRig.core !== 'nes') {
+        consoleRig.setLidOpen(1);
+      } else {
+        consoleRig.setLidOpen(0);
+      }
+      consoleRig.group.updateMatrixWorld(true);
+
+      // Keep bookcase recessed & dimmed behind console at t = 0
+      scrollXRef.current = targetScrollXRef.current;
+      scrollYRef.current = targetScrollYRef.current;
+      bookcaseGroup.position.set(-scrollXRef.current, scrollYRef.current, -4.2);
+      cartridgePool.setShelfDim(1);
+      for (let i = 0; i < slots.length; i += 1) {
+        slots[i].rig.setHighlighted(false);
+        slots[i].rig.setDimmed(slots[i] === slot ? 0 : 1);
+      }
+      veilMat.opacity = 0.9;
+      veilMesh.visible = true;
+      keyLight.intensity = 2.3;
+      hemiLight.intensity = 0.32;
+      inspectLight.intensity = 2.4;
+
+      // Reparent active cartridge to scene in its seated position inside the console
+      if (slot.rig.group.parent !== scene) {
+        scene.attach(slot.rig.group);
+      }
+      slot.rig.setHighlighted(true);
+      slot.rig.setDimmed(0);
+
+      if (consoleRig.mediaType === 'cartridge') {
+        _v3.copy(consoleRig.slotSeatedLocal).applyMatrix4(consoleRig.group.matrixWorld);
+        _q1.copy(consoleRig.group.quaternion).multiply(consoleRig.slotCartridgeQuat);
+        slot.rig.group.position.copy(_v3);
+        slot.rig.group.quaternion.copy(_q1);
+        slot.rig.group.scale.setScalar(consoleRig.slotCartridgeScale * consoleTargetScale);
+        slot.rig.group.visible = true;
+      } else {
+        slot.rig.group.visible = false;
+        if (consoleRig.discGroup && consoleRig.spindleSeatedLocal) {
+          consoleRig.discGroup.visible = true;
+          consoleRig.discGroup.position.copy(consoleRig.spindleSeatedLocal);
+          consoleRig.discGroup.scale.setScalar(1);
+        }
+      }
+
+      const cartStagePos =
+        consoleRig.mediaType === 'disc'
+          ? new THREE.Vector3(-1.42 * fitScale, consoleTargetY + 1.16 * fitScale, consoleWorldZ + 0.35)
+          : new THREE.Vector3(0, consoleTargetY + 1.38 * fitScale, consoleWorldZ + 0.45);
+      const cartStageQuat = new THREE.Quaternion().setFromEuler(
+        consoleRig.mediaType === 'disc'
+          ? new THREE.Euler(0.18, -Math.PI / 2 + 0.48, -0.14)
+          : new THREE.Euler(0.08, -Math.PI / 2, 0)
+      );
+
+      const discCasePos = new THREE.Vector3(
+        -1.56 * fitScale,
+        consoleTargetY + 1.24 * fitScale,
+        consoleWorldZ + 0.32
+      );
+      const discCaseQuat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0.26, -Math.PI / 2 + 0.62, -0.22)
+      );
+
+      // Start camera zoomed toward the TV screen & show glowing CRT ready to collapse
+      camera.position.set(0, 0.22, targetCameraZ - 1.75);
+      camera.lookAt(0, consoleTargetPos.y + 0.48, 2.35);
+
+      syncHoverCardDom(null);
+      if (sectionRef.current) {
+        sectionRef.current.style.opacity = '1';
+      }
+      if (mountRef.current) {
+        mountRef.current.style.opacity = '1';
+      }
+      if (crtOverlayRef.current) {
+        crtOverlayRef.current.style.opacity = '1';
+        crtOverlayRef.current.style.backgroundColor = 'rgba(7, 8, 12, 0.94)';
+      }
+      if (crtBeamRef.current) {
+        crtBeamRef.current.style.opacity = '1';
+        crtBeamRef.current.style.transform = 'scale(1, 1)';
+      }
+      if (crtScanlinesRef.current) {
+        crtScanlinesRef.current.style.opacity = '0.42';
+      }
+      canvas.style.cursor = 'pointer';
+
+      activeEject = {
+        game,
+        slot,
+        consoleRig,
+        startTime: null,
+        consoleStartPos,
+        consoleTargetPos,
+        consoleExitRotX,
+        consoleExitRotY,
+        consoleTargetScale,
+        fitScale,
+        cartStagePos,
+        cartStageQuat,
+        discCasePos,
+        discCaseQuat,
+        recoilPos: 0,
+        recoilVel: 0,
+        powerOffSoundTriggered: false,
+        ejectSoundTriggered: false,
+      };
+      pendingEjectGame = null;
+      isEjectingRef.current = true;
+
+      // Render frame 0 immediately so the first visible paint has zero stale shelf flash
+      renderer.render(scene, camera);
+      wakeLoop();
+    };
+
+    const startEject = (game: RetroGameEntry): boolean => {
+      if (activeEject || pendingEjectGame) return true;
+      if (activeLaunch || pendingLaunchGame) {
+        disposeLaunchSequence(true);
+      }
+      const slot = slots.find((s) => s.rig.gameId === game.id);
+      if (!slot) return false;
+
+      const myToken = ++ejectToken;
+      pendingEjectGame = game;
+      isEjectingRef.current = true;
+      pausedRef.current = false;
+      syncHoverCardDom(null);
+      canvas.style.cursor = 'pointer';
+
+      // Fast path: console is already cached & GPU-warmed in consoleRigCache
+      const cachedRig = consoleRigCache.get(game.core);
+      if (cachedRig) {
+        beginEjectWithConsole(game, slot, cachedRig);
+        return true;
+      }
+
+      void ensureConsoleRig(game.core)
+        .then((consoleRig) => {
+          if (disposed || myToken !== ejectToken) return;
+          beginEjectWithConsole(game, slot, consoleRig);
+        })
+        .catch(() => {
+          if (disposed || myToken !== ejectToken) return;
+          completeEject();
+        });
+
+      return true;
+    };
+
+    const skipEject = () => {
+      if (activeEject || pendingEjectGame) {
+        completeEject();
+      }
     };
 
     // Pointer interaction: hover raycast, drag-to-scroll (X & Y), click-to-inspect, click-anywhere-to-dismiss
@@ -787,10 +1789,19 @@ export function RetroCartridgeShelf3D({
       _pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       pointerActiveRef.current = true;
       raycastDirtyRef.current = true;
+      wakeLoop();
     };
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
+      if (activeEject || pendingEjectGame) {
+        completeEject();
+        return;
+      }
+      if (activeLaunch || pendingLaunchGame) {
+        completeLaunch();
+        return;
+      }
       updatePointerNdc(e.clientX, e.clientY);
       isPointerDown = true;
       didDrag = false;
@@ -802,6 +1813,7 @@ export function RetroCartridgeShelf3D({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame) return;
       updatePointerNdc(e.clientX, e.clientY);
       if (isPointerDown && !selectedIdRef.current) {
         const dx = e.clientX - dragStartX;
@@ -833,6 +1845,7 @@ export function RetroCartridgeShelf3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame) return;
       if (!isPointerDown) return;
       isPointerDown = false;
       if (canvas.hasPointerCapture(e.pointerId)) {
@@ -862,10 +1875,12 @@ export function RetroCartridgeShelf3D({
     };
 
     const onPointerLeave = () => {
+      if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame) return;
       pointerActiveRef.current = false;
       if (hoveredIdRef.current !== null) {
         hoveredIdRef.current = null;
         syncHoverCardDom(null);
+        wakeLoop();
       }
       _pointerNdc.set(99, 99);
       if (!isPointerDown) {
@@ -874,7 +1889,7 @@ export function RetroCartridgeShelf3D({
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (selectedIdRef.current) return;
+      if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame || selectedIdRef.current) return;
       const canY = maxScrollYRef.current - minScrollYRef.current > 0.05;
       const canX = maxScrollXRef.current > 0.05;
       if (!canY && !canX) return;
@@ -915,6 +1930,7 @@ export function RetroCartridgeShelf3D({
 
     const onContextRestored = () => {
       setWebglError(null);
+      wakeLoop();
     };
 
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -926,8 +1942,11 @@ export function RetroCartridgeShelf3D({
     canvas.addEventListener('webglcontextlost', onContextLost);
     canvas.addEventListener('webglcontextrestored', onContextRestored);
 
-      const resizeObserver = new ResizeObserver((entries) => {
+    const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
+        if (entry.contentRect.width < 10 || entry.contentRect.height < 10) {
+          continue;
+        }
         const w = Math.max(Math.floor(entry.contentRect.width), 280);
         const h = Math.max(Math.floor(entry.contentRect.height), 360);
         viewportWidthRef.current = w;
@@ -936,15 +1955,28 @@ export function RetroCartridgeShelf3D({
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
         recalcScrollBounds();
+        wakeLoop();
       }
     });
     resizeObserver.observe(container);
 
-    // Animation loop (strictly zero setState inside RAF; pauses completely when `paused` is true)
+    // On-demand render loop with automatic idle sleep (zero GPU/CPU cost when static,
+    // strictly zero setState inside RAF, WebGL2 fence sync pacing on software WebGL)
     let disposed = false;
     let frameHandle: number | null = null;
     let timerHandle: number | null = null;
+    let activeSync: WebGLSync | null = null;
     let prevTime = performance.now();
+
+    const clearPendingSync = () => {
+      if (activeSync) {
+        const gl = renderer.getContext();
+        if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
+          gl.deleteSync(activeSync);
+        }
+        activeSync = null;
+      }
+    };
 
     const cancelScheduledTick = () => {
       if (frameHandle !== null) {
@@ -955,19 +1987,63 @@ export function RetroCartridgeShelf3D({
         window.clearTimeout(timerHandle);
         timerHandle = null;
       }
+      clearPendingSync();
+    };
+
+    const afterDraw = (cb: () => void) => {
+      const gl = renderer.getContext();
+      if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
+        clearPendingSync();
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (sync) {
+          activeSync = sync;
+          gl.flush();
+          const poll = () => {
+            timerHandle = null;
+            if (disposed || pausedRef.current) {
+              clearPendingSync();
+              return;
+            }
+            const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+            if (state === gl.UNSIGNALED) {
+              timerHandle = window.setTimeout(poll, 6);
+            } else {
+              clearPendingSync();
+              timerHandle = window.setTimeout(() => {
+                timerHandle = null;
+                cb();
+              }, 60);
+            }
+          };
+          timerHandle = window.setTimeout(poll, 6);
+          return;
+        }
+      }
+      timerHandle = window.setTimeout(() => {
+        timerHandle = null;
+        cb();
+      }, 60);
     };
 
     const scheduleNextTick = () => {
       if (disposed || pausedRef.current) return;
       if (isSoftwareGl) {
-        timerHandle = window.setTimeout(() => {
-          timerHandle = null;
+        afterDraw(() => {
+          if (disposed || pausedRef.current) return;
           frameHandle = requestAnimationFrame(animate);
-        }, 42);
+        });
       } else {
         frameHandle = requestAnimationFrame(animate);
       }
     };
+
+    function wakeLoop() {
+      if (disposed || pausedRef.current) return;
+      if (frameHandle === null && timerHandle === null) {
+        prevTime = performance.now();
+        frameHandle = requestAnimationFrame(animate);
+      }
+    }
 
     const animate = (now: number) => {
       frameHandle = null;
@@ -975,6 +2051,568 @@ export function RetroCartridgeShelf3D({
 
       const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
       prevTime = now;
+
+      // Dedicated adaptive 4-phase launch sequence (strictly zero setState inside RAF)
+      if (activeLaunch) {
+        const launch = activeLaunch;
+        if (launch.startTime === null) {
+          launch.startTime = now;
+        }
+        const t = Math.max(0, (now - launch.startTime) / 1000);
+        const { consoleRig, slot } = launch;
+        const cartGroup = slot.rig.group;
+
+        // Phase 1 (0.0 – 0.6 s): Shelf recedes & darkens, preloaded console glides smoothly into foreground
+        const pArrive = easeOutCubic(clamp01(t / PHASE1_END_SEC));
+        bookcaseGroup.position.z = -4.2 * pArrive;
+        cartridgePool.setShelfDim(1);
+        veilMat.opacity = 0.62 + 0.28 * pArrive;
+        veilMesh.visible = true;
+        keyLight.intensity = 1.25 + 1.05 * pArrive;
+        hemiLight.intensity = 0.22 + 0.1 * pArrive;
+        inspectLight.intensity = 1.95 + 0.45 * pArrive;
+
+        // Damped spring recoil integration on media insertion/latch
+        const springDt = Math.min(dt, 0.033);
+        const springAcc = -210 * launch.recoilPos - 15.5 * launch.recoilVel;
+        launch.recoilVel += springAcc * springDt;
+        launch.recoilPos += launch.recoilVel * springDt;
+
+        _v1.lerpVectors(launch.consoleStartPos, launch.consoleTargetPos, pArrive);
+        if (consoleRig.recoilAxis === 'y') {
+          _v1.y += launch.recoilPos * 0.18;
+        } else {
+          _v1.z += launch.recoilPos * 0.18;
+        }
+
+        const cRotX =
+          THREE.MathUtils.lerp(launch.consoleStartRotX, consoleRig.showcaseRotX, pArrive) +
+          launch.recoilPos * 0.14;
+        const cRotY = THREE.MathUtils.lerp(
+          launch.consoleStartRotY,
+          consoleRig.showcaseRotY,
+          pArrive
+        );
+        const cScale = THREE.MathUtils.lerp(
+          launch.consoleTargetScale * 0.72,
+          launch.consoleTargetScale,
+          pArrive
+        );
+
+        consoleRig.group.position.copy(_v1);
+        consoleRig.group.rotation.set(cRotX, cRotY, 0);
+        consoleRig.group.scale.setScalar(cScale);
+        consoleRig.group.updateMatrixWorld(true);
+
+        // Phase 2 (0.6 – 1.5 s): Media insertion (cartridge plunge OR disc drive open -> CD drop -> close)
+        if (consoleRig.mediaType === 'cartridge') {
+          // Hinged front door (NES) or dust flap (SNES / Neo Geo)
+          if (consoleRig.core === 'nes') {
+            if (t < 1.28) {
+              consoleRig.setLidOpen(easeOutCubic(clamp01((t - 0.28) / 0.36)));
+            } else {
+              consoleRig.setLidOpen(1 - easeInOutCubic(clamp01((t - 1.28) / 0.2)));
+            }
+          } else {
+            consoleRig.setLidOpen(easeOutCubic(clamp01((t - 0.5) / 0.3)));
+          }
+
+          // Compute live world-space slot entry & seated coordinates (moves in lockstep with recoil!)
+          _v2.copy(consoleRig.slotEntryLocal).applyMatrix4(consoleRig.group.matrixWorld);
+          _v3.copy(consoleRig.slotSeatedLocal).applyMatrix4(consoleRig.group.matrixWorld);
+          _q1.copy(consoleRig.group.quaternion).multiply(consoleRig.slotCartridgeQuat);
+          const slotCartWorldScale = consoleRig.slotCartridgeScale * cScale;
+
+          if (t < 0.6) {
+            const pStage = easeInOutQuad(clamp01(t / 0.6));
+            cartGroup.position.lerpVectors(launch.cartStartPos, launch.cartStagePos, pStage);
+            cartGroup.quaternion.slerpQuaternions(launch.cartStartQuat, launch.cartStageQuat, pStage);
+            cartGroup.scale.setScalar(
+              THREE.MathUtils.lerp(launch.cartStartScale, slotCartWorldScale * 1.12, pStage)
+            );
+          } else if (t < 1.04) {
+            const pAlign = easeInOutCubic(clamp01((t - 0.6) / 0.44));
+            cartGroup.position.lerpVectors(launch.cartStagePos, _v2, pAlign);
+            cartGroup.position.y += Math.sin(pAlign * Math.PI) * 0.26 * launch.fitScale;
+            cartGroup.quaternion.slerpQuaternions(launch.cartStageQuat, _q1, pAlign);
+            cartGroup.scale.setScalar(
+              THREE.MathUtils.lerp(slotCartWorldScale * 1.12, slotCartWorldScale, pAlign)
+            );
+          } else if (t < 1.28) {
+            const pInsert = easeInCubic(clamp01((t - 1.04) / 0.24));
+            cartGroup.position.lerpVectors(_v2, _v3, pInsert);
+            cartGroup.quaternion.copy(_q1);
+            cartGroup.scale.setScalar(slotCartWorldScale);
+          } else {
+            // Seated inside slot — moves physically with console spring recoil
+            cartGroup.position.copy(_v3);
+            cartGroup.quaternion.copy(_q1);
+            cartGroup.scale.setScalar(slotCartWorldScale);
+
+            if (!launch.insertTriggered) {
+              launch.insertTriggered = true;
+              launch.recoilVel = consoleRig.recoilAxis === 'y' ? -2.35 : -2.0;
+              playConsoleInsertSound(launch.game.core);
+            }
+          }
+
+          if (t >= 1.28) {
+            consoleRig.setLedIntensity(easeOutQuad(clamp01((t - 1.28) / 0.22)));
+          }
+        } else {
+          // Disc consoles (PS1 / Sega Saturn): lid opens -> CD emerges from case & drops -> lid closes
+          if (t < 1.24) {
+            consoleRig.setLidOpen(easeOutCubic(clamp01((t - 0.28) / 0.4)));
+          } else {
+            consoleRig.setLidOpen(1 - easeInOutCubic(clamp01((t - 1.24) / 0.2)));
+          }
+
+          // Jewel case moves to upper-left staging pose, then gently exits after releasing CD
+          if (t < 0.62) {
+            const pCase = easeInOutCubic(clamp01(t / 0.62));
+            cartGroup.position.lerpVectors(launch.cartStartPos, launch.discCasePos, pCase);
+            cartGroup.quaternion.slerpQuaternions(launch.cartStartQuat, launch.discCaseQuat, pCase);
+            cartGroup.scale.setScalar(
+              THREE.MathUtils.lerp(launch.cartStartScale, 0.72 * launch.fitScale, pCase)
+            );
+          } else if (t < 1.18) {
+            const pExit = easeInCubic(clamp01((t - 0.82) / 0.36));
+            cartGroup.position.set(
+              launch.discCasePos.x - pExit * 1.45,
+              launch.discCasePos.y + pExit * 0.45,
+              launch.discCasePos.z - pExit * 0.4
+            );
+            cartGroup.quaternion.copy(launch.discCaseQuat);
+            cartGroup.scale.setScalar(
+              THREE.MathUtils.lerp(0.72 * launch.fitScale, 0.01, pExit)
+            );
+            cartGroup.visible = pExit < 0.98;
+          } else {
+            cartGroup.visible = false;
+          }
+
+          // Animated metallic CD disc emerging from jewel case -> hovering over well -> seating on spindle
+          const disc = consoleRig.discGroup;
+          const entryLocal = consoleRig.spindleEntryLocal;
+          const seatedLocal = consoleRig.spindleSeatedLocal;
+          if (disc && entryLocal && seatedLocal) {
+            if (t < 0.62) {
+              disc.visible = false;
+            } else if (t < 1.04) {
+              const pFly = easeInOutCubic(clamp01((t - 0.62) / 0.42));
+              disc.visible = true;
+              _v4.copy(launch.discCasePos);
+              _v4.y += 0.68 * launch.fitScale;
+              consoleRig.group.worldToLocal(_v4);
+
+              disc.position.lerpVectors(_v4, entryLocal, pFly);
+              disc.position.y += Math.sin(pFly * Math.PI) * 0.48;
+              disc.rotation.set(0, pFly * Math.PI * 1.5, (1 - pFly) * (Math.PI * 0.46));
+              disc.scale.setScalar(THREE.MathUtils.lerp(0.62, 1, pFly));
+            } else if (t < 1.24) {
+              const pDrop = easeInCubic(clamp01((t - 1.04) / 0.2));
+              disc.visible = true;
+              disc.position.lerpVectors(entryLocal, seatedLocal, pDrop);
+              disc.rotation.set(0, disc.rotation.y + dt * 4, 0);
+              disc.scale.setScalar(1);
+            } else {
+              disc.visible = true;
+              disc.position.copy(seatedLocal);
+              disc.scale.setScalar(1);
+              consoleRig.advanceDiscSpin(dt);
+            }
+          }
+
+          if (t >= 1.38) {
+            if (!launch.insertTriggered) {
+              launch.insertTriggered = true;
+              launch.recoilVel = -1.75;
+              playConsoleInsertSound(launch.game.core);
+            }
+            consoleRig.setLedIntensity(easeOutQuad(clamp01((t - 1.38) / 0.12)));
+          }
+        }
+
+        // Phase 3 (t >= 1.5 s): Adaptive waiting phase (min 0.8 s, safety timeout 8 s)
+        // Smoothly loops AV cable signal pulse & CRT warm-up until EJS_READY arrives
+        const phase3Elapsed = Math.max(0, t - PHASE2_END_SEC);
+        if (t >= PHASE2_END_SEC) {
+          if (launch.phase4StartTime === null) {
+            const isEmulatorReady = externalReadyRefHolder.current.current;
+            const isEmulatorError = externalErrorRefHolder.current.current;
+            const minWaitMet = phase3Elapsed >= PHASE3_MIN_WAIT_SEC;
+            const timedOut = phase3Elapsed >= PHASE3_MAX_WAIT_SEC;
+            if ((minWaitMet && isEmulatorReady) || isEmulatorError || timedOut) {
+              launch.phase4StartTime = t;
+            }
+          }
+
+          if (launch.phase4StartTime === null) {
+            // Looping luminous AV cable signal pulse while emulator boots in background
+            const pulseCycle = (phase3Elapsed % 0.92) / 0.92;
+            consoleRig.setCablePulse(easeInOutQuad(pulseCycle), true);
+          } else {
+            consoleRig.setCablePulse(0, false);
+          }
+        } else {
+          consoleRig.setCablePulse(0, false);
+        }
+
+        // Camera smoothly pushes toward the screen during Phase 3, with gentle living breath if waiting
+        const pCam = easeInOutCubic(clamp01(phase3Elapsed / 0.85));
+        const waitDrift =
+          phase3Elapsed > 0.85 && launch.phase4StartTime === null
+            ? Math.sin((phase3Elapsed - 0.85) * 1.8) * 0.04
+            : 0;
+        camera.position.set(
+          waitDrift * 0.4,
+          THREE.MathUtils.lerp(0, 0.22, pCam) + waitDrift * 0.25,
+          THREE.MathUtils.lerp(targetCameraZ, targetCameraZ - 1.75, pCam) + waitDrift * 0.6
+        );
+        camera.lookAt(
+          0,
+          THREE.MathUtils.lerp(0, launch.consoleTargetPos.y + 0.48, pCam),
+          THREE.MathUtils.lerp(0, 2.35, pCam)
+        );
+
+        // Imperative DOM updates for Phase 3 subtle CRT warm-up & Phase 4 flash/dissolve (zero setState!)
+        const overlayEl = crtOverlayRef.current;
+        const beamEl = crtBeamRef.current;
+        const scanEl = crtScanlinesRef.current;
+        const sectionEl = sectionRef.current;
+
+        if (launch.phase4StartTime === null) {
+          // Subtle CRT warm-up scanline shimmer while holding in Phase 3
+          if (t >= PHASE2_END_SEC && overlayEl && scanEl) {
+            const warmIn = easeOutQuad(clamp01(phase3Elapsed / 0.45));
+            const pulseGlow = 0.5 + 0.5 * Math.sin(phase3Elapsed * 6.8);
+            overlayEl.style.opacity = '1';
+            overlayEl.style.backgroundColor = `rgba(7, 8, 12, ${(warmIn * (0.14 + 0.06 * pulseGlow)).toFixed(3)})`;
+            scanEl.style.opacity = (warmIn * (0.16 + 0.08 * pulseGlow)).toFixed(3);
+            if (beamEl) {
+              beamEl.style.opacity = '0';
+            }
+          }
+        } else {
+          // Phase 4 (Finale): Crisp CRT TV flash + smooth fade of 3D layer to opacity: 0
+          const p4 = clamp01((t - launch.phase4StartTime) / PHASE4_DURATION_SEC);
+          if (!launch.crtSoundTriggered) {
+            launch.crtSoundTriggered = true;
+            playCrtPowerOnSound();
+          }
+          if (overlayEl && beamEl) {
+            if (p4 < 0.34) {
+              const pH = easeOutQuart(p4 / 0.34);
+              overlayEl.style.opacity = '1';
+              overlayEl.style.backgroundColor = `rgba(7, 8, 12, ${(0.2 + 0.72 * pH).toFixed(3)})`;
+              beamEl.style.opacity = '1';
+              beamEl.style.transform = `scale(${(0.04 + 0.96 * pH).toFixed(4)}, 0.015)`;
+              if (scanEl) scanEl.style.opacity = '0.2';
+            } else if (p4 < 0.62) {
+              const pV = easeInOutQuart((p4 - 0.34) / 0.28);
+              overlayEl.style.opacity = '1';
+              overlayEl.style.backgroundColor = 'rgba(7, 8, 12, 0.94)';
+              beamEl.style.opacity = '1';
+              beamEl.style.transform = `scale(1, ${(0.015 + 0.985 * pV).toFixed(4)})`;
+              if (scanEl) scanEl.style.opacity = (0.2 + pV * 0.32).toFixed(3);
+            } else {
+              const pFade = easeInOutQuad((p4 - 0.62) / 0.38);
+              if (sectionEl) {
+                sectionEl.style.opacity = (1 - pFade).toFixed(3);
+              }
+              if (mountRef.current) {
+                mountRef.current.style.opacity = (1 - pFade).toFixed(3);
+              }
+              overlayEl.style.opacity = (1 - pFade * 0.65).toFixed(3);
+              overlayEl.style.backgroundColor = 'rgba(9, 9, 14, 1)';
+              beamEl.style.opacity = (1 - pFade).toFixed(3);
+              beamEl.style.transform = 'scale(1, 1)';
+              if (scanEl) scanEl.style.opacity = ((1 - pFade) * 0.45).toFixed(3);
+            }
+          }
+
+          if (p4 >= 1) {
+            completeLaunch();
+            return;
+          }
+        }
+
+        renderer.render(scene, camera);
+        scheduleNextTick();
+        return;
+      }
+
+      // Dedicated reverse 3-phase exit animation (1.5 s total, strictly zero setState inside RAF)
+      if (activeEject) {
+        const eject = activeEject;
+        if (eject.startTime === null) {
+          eject.startTime = now;
+        }
+        const t = Math.max(0, (now - eject.startTime) / 1000);
+        const { consoleRig, slot } = eject;
+        const cartGroup = slot.rig.group;
+
+        if (t >= EJECT_DURATION_SEC) {
+          completeEject();
+          return;
+        }
+
+        // Phase 1 (0.0 – 0.35 s): CRT screen collapses into a thin bright line & vanishes; console LED fades off
+        if (!eject.powerOffSoundTriggered) {
+          eject.powerOffSoundTriggered = true;
+          playCrtPowerOffSound();
+        }
+        consoleRig.setLedIntensity(1 - easeOutQuad(clamp01(t / 0.32)));
+
+        const overlayEl = crtOverlayRef.current;
+        const beamEl = crtBeamRef.current;
+        const scanEl = crtScanlinesRef.current;
+        if (overlayEl && beamEl) {
+          if (t < 0.16) {
+            // Vertical collapse into crisp horizontal scan line
+            const pV = easeInCubic(t / 0.16);
+            overlayEl.style.opacity = '1';
+            overlayEl.style.backgroundColor = `rgba(7, 8, 12, ${(0.94 - 0.18 * pV).toFixed(3)})`;
+            beamEl.style.opacity = '1';
+            beamEl.style.transform = `scale(1, ${(1 - 0.985 * pV).toFixed(4)})`;
+            if (scanEl) scanEl.style.opacity = (0.42 * (1 - pV)).toFixed(3);
+          } else if (t < 0.28) {
+            // Horizontal collapse into bright center dot
+            const pH = easeOutQuart((t - 0.16) / 0.12);
+            overlayEl.style.opacity = (1 - 0.55 * pH).toFixed(3);
+            overlayEl.style.backgroundColor = `rgba(7, 8, 12, ${(0.76 * (1 - pH)).toFixed(3)})`;
+            beamEl.style.opacity = (1 - 0.25 * pH).toFixed(3);
+            beamEl.style.transform = `scale(${(1 - 0.97 * pH).toFixed(4)}, 0.014)`;
+            if (scanEl) scanEl.style.opacity = '0';
+          } else if (t < EJECT_PHASE1_END_SEC) {
+            // Center dot fades cleanly to reveal the 3D console
+            const pOff = easeOutQuad((t - 0.28) / (EJECT_PHASE1_END_SEC - 0.28));
+            overlayEl.style.opacity = ((1 - pOff) * 0.45).toFixed(3);
+            overlayEl.style.backgroundColor = 'rgba(7, 8, 12, 0)';
+            beamEl.style.opacity = ((1 - pOff) * 0.75).toFixed(3);
+            beamEl.style.transform = `scale(${(0.03 * (1 - pOff)).toFixed(4)}, 0.012)`;
+            if (scanEl) scanEl.style.opacity = '0';
+          } else {
+            overlayEl.style.opacity = '0';
+            beamEl.style.opacity = '0';
+            if (scanEl) scanEl.style.opacity = '0';
+          }
+        }
+
+        // Camera smoothly pulls back from zoomed CRT framing to standard shelf distance
+        const pCamBack = easeOutCubic(clamp01((t - 0.05) / 0.48));
+        camera.position.set(
+          0,
+          THREE.MathUtils.lerp(0.22, 0, pCamBack),
+          THREE.MathUtils.lerp(targetCameraZ - 1.75, targetCameraZ, pCamBack)
+        );
+        camera.lookAt(
+          0,
+          THREE.MathUtils.lerp(eject.consoleTargetPos.y + 0.48, 0, pCamBack),
+          THREE.MathUtils.lerp(2.35, 0, pCamBack)
+        );
+
+        // Damped spring recoil on cartridge release / CD lid pop
+        const springDt = Math.min(dt, 0.033);
+        const springAcc = -210 * eject.recoilPos - 15.5 * eject.recoilVel;
+        eject.recoilVel += springAcc * springDt;
+        eject.recoilPos += eject.recoilVel * springDt;
+
+        // Phase 3 progress (1.0 – 1.5 s): Console glides away & hides, bookcase returns from dim
+        const pReturn = easeInOutCubic(
+          clamp01((t - EJECT_PHASE2_END_SEC) / (EJECT_DURATION_SEC - EJECT_PHASE2_END_SEC))
+        );
+        const shelfDim = 1 - pReturn;
+        bookcaseGroup.position.set(
+          -scrollXRef.current,
+          scrollYRef.current,
+          THREE.MathUtils.lerp(-4.2, 0, easeOutCubic(pReturn))
+        );
+        cartridgePool.setShelfDim(shelfDim);
+        for (let i = 0; i < slots.length; i += 1) {
+          if (slots[i] !== slot) {
+            slots[i].rig.setDimmed(shelfDim);
+          }
+        }
+        veilMat.opacity = 0.9 * shelfDim;
+        veilMesh.visible = veilMat.opacity > 0.01;
+        keyLight.intensity = THREE.MathUtils.lerp(2.3, 2.35, pReturn);
+        hemiLight.intensity = THREE.MathUtils.lerp(0.32, 0.26, pReturn);
+        inspectLight.intensity = 2.4 * shelfDim;
+
+        // Console position/scale/rotation (stays steady during Phases 1-2, recedes cleanly in Phase 3)
+        _v1.lerpVectors(eject.consoleTargetPos, eject.consoleStartPos, pReturn);
+        if (consoleRig.recoilAxis === 'y') {
+          _v1.y += eject.recoilPos * 0.16;
+        } else {
+          _v1.z += eject.recoilPos * 0.16;
+        }
+        const cRotX =
+          THREE.MathUtils.lerp(consoleRig.showcaseRotX, eject.consoleExitRotX, pReturn) +
+          eject.recoilPos * 0.12;
+        const cRotY = THREE.MathUtils.lerp(
+          consoleRig.showcaseRotY,
+          eject.consoleExitRotY,
+          pReturn
+        );
+        const cScale = THREE.MathUtils.lerp(
+          eject.consoleTargetScale,
+          eject.consoleTargetScale * 0.72,
+          pReturn
+        );
+
+        consoleRig.group.position.copy(_v1);
+        consoleRig.group.rotation.set(cRotX, cRotY, 0);
+        consoleRig.group.scale.setScalar(cScale);
+        consoleRig.group.visible = pReturn < 0.96;
+        consoleRig.group.updateMatrixWorld(true);
+
+        // Compute world-space destination of the cartridge's original shelf slot
+        const slotWorldX = slot.baseX + bookcaseGroup.position.x;
+        const slotWorldY = slot.baseY + bookcaseGroup.position.y;
+        const slotWorldZ = slot.baseZ + bookcaseGroup.position.z;
+
+        // Phase 2 (0.35 – 1.0 s) & Phase 3 (1.0 – 1.5 s): Media extraction & return to shelf
+        if (consoleRig.mediaType === 'cartridge') {
+          if (consoleRig.core === 'nes') {
+            if (t < 0.78) {
+              consoleRig.setLidOpen(easeOutCubic(clamp01((t - 0.24) / 0.2)));
+            } else {
+              consoleRig.setLidOpen(1 - easeInOutCubic(clamp01((t - 0.78) / 0.2)));
+            }
+          } else {
+            consoleRig.setLidOpen(1 - easeInOutCubic(clamp01((t - 0.76) / 0.22)));
+          }
+
+          _v2.copy(consoleRig.slotEntryLocal).applyMatrix4(consoleRig.group.matrixWorld);
+          _v3.copy(consoleRig.slotSeatedLocal).applyMatrix4(consoleRig.group.matrixWorld);
+          _q1.copy(consoleRig.group.quaternion).multiply(consoleRig.slotCartridgeQuat);
+          const slotCartWorldScale = consoleRig.slotCartridgeScale * cScale;
+
+          if (t < EJECT_PHASE1_END_SEC) {
+            // Still seated firmly inside console while CRT shuts down
+            cartGroup.position.copy(_v3);
+            cartGroup.quaternion.copy(_q1);
+            cartGroup.scale.setScalar(slotCartWorldScale);
+            cartGroup.visible = true;
+          } else if (t < 0.68) {
+            // Pop upward/forward out of the slot with spring impulse & mechanical click
+            if (!eject.ejectSoundTriggered) {
+              eject.ejectSoundTriggered = true;
+              eject.recoilVel = consoleRig.recoilAxis === 'y' ? 2.15 : 1.85;
+              playConsoleEjectSound(eject.game.core);
+            }
+            const pPop = easeOutCubic(clamp01((t - EJECT_PHASE1_END_SEC) / 0.33));
+            const springBump = Math.sin(pPop * Math.PI) * 0.14 * eject.fitScale;
+            cartGroup.position.lerpVectors(_v3, _v2, pPop);
+            if (consoleRig.recoilAxis === 'y') {
+              cartGroup.position.y += springBump;
+            } else {
+              cartGroup.position.z += springBump;
+            }
+            cartGroup.quaternion.copy(_q1);
+            cartGroup.scale.setScalar(slotCartWorldScale);
+          } else if (t < EJECT_PHASE2_END_SEC) {
+            // Float smoothly from slot mouth to poised staging pose above console
+            const pFloat = easeInOutCubic(clamp01((t - 0.68) / 0.32));
+            cartGroup.position.lerpVectors(_v2, eject.cartStagePos, pFloat);
+            cartGroup.position.y += Math.sin(pFloat * Math.PI) * 0.2 * eject.fitScale;
+            cartGroup.quaternion.slerpQuaternions(_q1, eject.cartStageQuat, pFloat);
+            cartGroup.scale.setScalar(
+              THREE.MathUtils.lerp(slotCartWorldScale, slotCartWorldScale * 1.08, pFloat)
+            );
+          } else {
+            // Phase 3 (1.0 – 1.5 s): Rotate sideways & glide cleanly back into its shelf row slot
+            const startScale = consoleRig.slotCartridgeScale * eject.consoleTargetScale * 1.08;
+            _v4.set(slotWorldX, slotWorldY, slotWorldZ);
+            cartGroup.position.lerpVectors(eject.cartStagePos, _v4, pReturn);
+            cartGroup.position.z += Math.sin(pReturn * Math.PI) * 0.32;
+            cartGroup.quaternion.slerpQuaternions(eject.cartStageQuat, _qShelfRest, pReturn);
+            cartGroup.scale.setScalar(THREE.MathUtils.lerp(startScale, 1, pReturn));
+            slot.rig.setHighlighted(pReturn < 0.7);
+          }
+        } else {
+          // Disc consoles (PS1 / Sega Saturn): spin down -> lid opens -> CD returns to case -> lid closes -> case returns to shelf
+          const disc = consoleRig.discGroup;
+          const entryLocal = consoleRig.spindleEntryLocal;
+          const seatedLocal = consoleRig.spindleSeatedLocal;
+
+          if (t < 0.78) {
+            consoleRig.setLidOpen(easeOutCubic(clamp01((t - 0.32) / 0.22)));
+          } else {
+            consoleRig.setLidOpen(1 - easeInOutCubic(clamp01((t - 0.78) / 0.22)));
+          }
+
+          if (t >= 0.35 && !eject.ejectSoundTriggered) {
+            eject.ejectSoundTriggered = true;
+            eject.recoilVel = 1.45;
+            playConsoleEjectSound(eject.game.core);
+          }
+
+          // Jewel case glides back in to receive the CD (0.44 – 0.68 s), then returns to shelf in Phase 3
+          if (t < 0.44) {
+            cartGroup.visible = false;
+          } else if (t < 0.68) {
+            const pCaseIn = easeOutCubic(clamp01((t - 0.44) / 0.24));
+            cartGroup.visible = true;
+            cartGroup.position.set(
+              eject.discCasePos.x - (1 - pCaseIn) * 1.45,
+              eject.discCasePos.y + (1 - pCaseIn) * 0.45,
+              eject.discCasePos.z - (1 - pCaseIn) * 0.4
+            );
+            cartGroup.quaternion.copy(eject.discCaseQuat);
+            cartGroup.scale.setScalar(THREE.MathUtils.lerp(0.01, 0.72 * eject.fitScale, pCaseIn));
+          } else if (t < EJECT_PHASE2_END_SEC) {
+            cartGroup.visible = true;
+            cartGroup.position.copy(eject.discCasePos);
+            cartGroup.quaternion.copy(eject.discCaseQuat);
+            cartGroup.scale.setScalar(0.72 * eject.fitScale);
+          } else {
+            cartGroup.visible = true;
+            _v4.set(slotWorldX, slotWorldY, slotWorldZ);
+            cartGroup.position.lerpVectors(eject.discCasePos, _v4, pReturn);
+            cartGroup.position.z += Math.sin(pReturn * Math.PI) * 0.32;
+            cartGroup.quaternion.slerpQuaternions(eject.discCaseQuat, _qShelfRest, pReturn);
+            cartGroup.scale.setScalar(THREE.MathUtils.lerp(0.72 * eject.fitScale, 1, pReturn));
+            slot.rig.setHighlighted(pReturn < 0.7);
+          }
+
+          // CD lifts off spindle & arcs back into the open jewel case
+          if (disc && entryLocal && seatedLocal) {
+            if (t < 0.5) {
+              disc.visible = true;
+              disc.position.copy(seatedLocal);
+              disc.scale.setScalar(1);
+              const spinFactor = 1 - clamp01(t / 0.35);
+              if (spinFactor > 0.01) {
+                consoleRig.advanceDiscSpin(dt * spinFactor);
+              }
+            } else if (t < 0.66) {
+              const pLift = easeOutCubic(clamp01((t - 0.5) / 0.16));
+              disc.visible = true;
+              disc.position.lerpVectors(seatedLocal, entryLocal, pLift);
+              disc.scale.setScalar(1);
+            } else if (t < 0.92) {
+              const pFlyBack = easeInOutCubic(clamp01((t - 0.66) / 0.26));
+              disc.visible = true;
+              _v4.copy(eject.discCasePos);
+              _v4.y += 0.68 * eject.fitScale;
+              consoleRig.group.worldToLocal(_v4);
+
+              disc.position.lerpVectors(entryLocal, _v4, pFlyBack);
+              disc.position.y += Math.sin(pFlyBack * Math.PI) * 0.44;
+              disc.rotation.set(0, (1 - pFlyBack) * Math.PI * 1.5, pFlyBack * (Math.PI * 0.46));
+              disc.scale.setScalar(THREE.MathUtils.lerp(1, 0.58, pFlyBack));
+            } else {
+              disc.visible = false;
+            }
+          }
+        }
+
+        renderer.render(scene, camera);
+        scheduleNextTick();
+        return;
+      }
 
       const selectedId = selectedIdRef.current;
 
@@ -1020,47 +2658,54 @@ export function RetroCartridgeShelf3D({
       bookcaseGroup.position.x = -scrollXRef.current;
       bookcaseGroup.position.y = scrollYRef.current;
 
-      // 3. Dim background bookcase smoothly when a cartridge is opened
+      // 3. Dim background bookcase & pooled cartridge shells once per frame in O(6)
       const targetDim = selectedId ? 1 : 0;
       dimFactorRef.current = THREE.MathUtils.damp(dimFactorRef.current, targetDim, 7.5, dt);
+      if (Math.abs(dimFactorRef.current - targetDim) < 0.0005) {
+        dimFactorRef.current = targetDim;
+      }
       const dim = dimFactorRef.current;
 
+      cartridgePool.setShelfDim(dim);
       veilMat.opacity = dim * 0.62;
       veilMesh.visible = dim > 0.01;
-      keyLight.intensity = 2.35 - dim * 1.15;
-      hemiLight.intensity = 0.26 - dim * 0.1;
-      inspectLight.intensity = dim * 1.95;
+      keyLight.intensity = 0.9 - dim * 0.38;
+      hemiLight.intensity = 0.25 - dim * 0.1;
+      inspectLight.intensity = dim * 0.85;
 
-      // Position the 3 pooled warm under-shelf PointLights on the visible tiers nearest camera center
+      // Position soft local under-shelf PointLights prioritizing the active visible shelf niche
       const viewCenterLocalY = -bookcaseGroup.position.y;
-      const tierLightIntensity = (1 - dim * 0.68) * 7.5;
+      const activeTierLightIntensity = (1 - dim * 0.65) * 2.2;
+      let nearestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < tierYs.length; i += 1) {
+        const dist = Math.abs(tierYs[i] + 1.1 - viewCenterLocalY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearestIdx = i;
+        }
+      }
+
       if (tierYs.length <= shelfPointLights.length) {
         for (let i = 0; i < shelfPointLights.length; i += 1) {
           const pt = shelfPointLights[i];
           if (i < tierYs.length) {
-            pt.position.set(scrollXRef.current, tierYs[i] + TIER_STEP - 0.34, 1.05);
-            pt.intensity = tierLightIntensity;
+            pt.position.set(scrollXRef.current, tierYs[i] + TIER_STEP - 0.32, 0.85);
+            pt.intensity =
+              i === nearestIdx ? activeTierLightIntensity : activeTierLightIntensity * 0.55;
           } else {
             pt.intensity = 0;
           }
         }
       } else {
-        // Pick the closest tier index to current vertical scroll view and light it + immediate neighbors
-        let nearestIdx = 0;
-        let bestDist = Infinity;
-        for (let i = 0; i < tierYs.length; i += 1) {
-          const dist = Math.abs(tierYs[i] + 1.1 - viewCenterLocalY);
-          if (dist < bestDist) {
-            bestDist = dist;
-            nearestIdx = i;
-          }
-        }
         const startIdx = Math.max(0, Math.min(tierYs.length - 3, nearestIdx - 1));
         for (let i = 0; i < 3; i += 1) {
           const pt = shelfPointLights[i];
-          const ty = tierYs[startIdx + i];
-          pt.position.set(scrollXRef.current, ty + TIER_STEP - 0.34, 1.05);
-          pt.intensity = tierLightIntensity;
+          const tierIdx = startIdx + i;
+          const ty = tierYs[tierIdx];
+          pt.position.set(scrollXRef.current, ty + TIER_STEP - 0.32, 0.85);
+          pt.intensity =
+            tierIdx === nearestIdx ? activeTierLightIntensity : activeTierLightIntensity * 0.55;
         }
       }
 
@@ -1110,6 +2755,13 @@ export function RetroCartridgeShelf3D({
         : 0;
       const idleBreath = Math.sin(now * 0.0018) * 0.025;
 
+      let needsMoreFrames =
+        Boolean(selectedId) ||
+        raycastDirtyRef.current ||
+        Math.abs(scrollXRef.current - targetScrollXRef.current) > 0.0005 ||
+        Math.abs(scrollYRef.current - targetScrollYRef.current) > 0.0005 ||
+        Math.abs(dim - targetDim) > 0.0005;
+
       for (let i = 0; i < slots.length; i += 1) {
         const slot = slots[i];
         const g = slot.rig.group;
@@ -1120,7 +2772,7 @@ export function RetroCartridgeShelf3D({
         let targetY = slot.baseY;
         let targetZ = slot.baseZ;
         let targetRotX = 0;
-        let targetRotY = 0;
+        let targetRotY = SHELF_REST_ROTATION_Y;
         let targetRotZ = 0;
         let targetScale = 1;
 
@@ -1139,14 +2791,18 @@ export function RetroCartridgeShelf3D({
           targetRotY = -Math.PI / 2 + pointerTiltX * 0.22;
           targetRotX = -pointerTiltY * 0.12;
           targetRotZ = -pointerTiltX * 0.025;
+          slot.rig.setHighlighted(true);
           slot.rig.setDimmed(0);
         } else if (isHovered) {
-          targetZ = slot.baseZ + 0.44;
-          targetY = slot.baseY + 0.14;
+          targetZ = slot.baseZ + 0.62;
+          targetY = slot.baseY + 0.16;
           targetRotX = -0.05;
+          targetRotY = SHELF_REST_ROTATION_Y + SHELF_HOVER_ROTATION_OFFSET_Y;
           targetScale = 1.03;
+          slot.rig.setHighlighted(true);
           slot.rig.setDimmed(0);
         } else {
+          slot.rig.setHighlighted(false);
           slot.rig.setDimmed(dim);
         }
 
@@ -1161,17 +2817,36 @@ export function RetroCartridgeShelf3D({
 
         const nextScale = THREE.MathUtils.damp(g.scale.x, targetScale, speed, dt);
         g.scale.setScalar(nextScale);
+
+        if (!needsMoreFrames) {
+          const moving =
+            Math.abs(g.position.x - targetX) > 0.0005 ||
+            Math.abs(g.position.y - targetY) > 0.0005 ||
+            Math.abs(g.position.z - targetZ) > 0.0005 ||
+            Math.abs(g.rotation.x - targetRotX) > 0.0005 ||
+            Math.abs(g.rotation.y - targetRotY) > 0.0005 ||
+            Math.abs(g.rotation.z - targetRotZ) > 0.0005 ||
+            Math.abs(nextScale - targetScale) > 0.0005;
+          if (moving) {
+            needsMoreFrames = true;
+          } else {
+            g.position.set(targetX, targetY, targetZ);
+            g.rotation.set(targetRotX, targetRotY, targetRotZ);
+            g.scale.setScalar(targetScale);
+          }
+        }
+      }
+
+      if (!needsMoreFrames) {
+        scrollXRef.current = targetScrollXRef.current;
+        scrollYRef.current = targetScrollYRef.current;
+        bookcaseGroup.position.x = -scrollXRef.current;
+        bookcaseGroup.position.y = scrollYRef.current;
       }
 
       renderer.render(scene, camera);
-      scheduleNextTick();
-    };
-
-    const resumeLoopIfNeeded = () => {
-      if (disposed || pausedRef.current) return;
-      if (frameHandle === null && timerHandle === null) {
-        prevTime = performance.now();
-        frameHandle = requestAnimationFrame(animate);
+      if (needsMoreFrames) {
+        scheduleNextTick();
       }
     };
 
@@ -1179,19 +2854,31 @@ export function RetroCartridgeShelf3D({
       rebuildBookcase,
       nudgeScrollX,
       nudgeScrollY,
+      focusGameX,
+      preloadConsole,
+      startLaunch,
+      skipLaunch,
+      startEject,
+      skipEject,
+      wakeLoop,
       pauseLoop: cancelScheduledTick,
-      resumeLoopIfNeeded,
+      resumeLoopIfNeeded: wakeLoop,
     };
 
     rebuildBookcase(games);
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
 
     if (!pausedRef.current) {
-      frameHandle = requestAnimationFrame(animate);
+      wakeLoop();
     }
 
     return () => {
       disposed = true;
       cancelScheduledTick();
+      disposeLaunchSequence(false);
+      disposeEjectSequence(false);
       sceneApiRef.current = null;
       resizeObserver.disconnect();
 
@@ -1205,10 +2892,23 @@ export function RetroCartridgeShelf3D({
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
       disposeDynamicBookcase();
+      for (const rig of consoleRigCache.values()) {
+        if (rig.group.parent === scene) {
+          scene.remove(rig.group);
+        }
+        rig.dispose();
+      }
+      consoleRigCache.clear();
+      consoleRigPromises.clear();
+
+      cartridgePool.dispose();
+      plaquePool.dispose();
+      disposeSharedDracoLoader();
 
       for (const g of staticGeos) g.dispose();
       for (const m of staticMats) m.dispose();
       for (const t of staticTextures) t.dispose();
+      envTexture.dispose();
       envTarget.dispose();
       scene.environment = null;
       renderer.dispose();
@@ -1244,6 +2944,7 @@ export function RetroCartridgeShelf3D({
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Интерактивная 3D-полка картриджей"
       className="relative rounded-2xl border border-white/[0.09] bg-[#09090E] overflow-hidden select-none"
     >
@@ -1253,8 +2954,52 @@ export function RetroCartridgeShelf3D({
         className="w-full h-[552px] sm:h-[624px] lg:h-[672px]"
       />
 
+      {/* Imperative CRT television power-on/off beam & phosphor overlay (updated in RAF, zero setState) */}
+      <div
+        ref={crtOverlayRef}
+        aria-hidden="true"
+        onClick={isAnimatingTransition ? handleSkipLaunch : undefined}
+        style={{ opacity: 0 }}
+        className={`absolute inset-0 flex items-center justify-center overflow-hidden z-10 ${
+          isAnimatingTransition ? 'cursor-pointer' : 'pointer-events-none'
+        }`}
+      >
+        <div
+          ref={crtBeamRef}
+          style={{
+            opacity: 0,
+            transform: 'scale(0.02, 0.012)',
+            boxShadow: '0 0 36px 10px rgba(255, 255, 255, 0.85), 0 0 80px 20px rgba(186, 230, 253, 0.55)',
+          }}
+          className="w-full h-full bg-[#F8FAFC] origin-center will-change-transform"
+        />
+        <div
+          ref={crtScanlinesRef}
+          style={{
+            opacity: 0,
+            backgroundImage:
+              'repeating-linear-gradient(0deg, rgba(0,0,0,0.28) 0px, rgba(0,0,0,0.28) 1px, transparent 1px, transparent 4px)',
+          }}
+          className="pointer-events-none absolute inset-0"
+        />
+      </div>
+
+      {/* Skip control during 3D console insertion / ejection animation */}
+      {isAnimatingTransition && (
+        <div className="absolute right-4 bottom-14 z-20 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSkipLaunch}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-white/20 bg-[#121218]/94 text-xs font-semibold text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] transition-colors shadow-xl cursor-pointer"
+          >
+            <FastForward className="w-3.5 h-3.5 shrink-0" />
+            <span>Пропустить</span>
+          </button>
+        </div>
+      )}
+
       {/* Horizontal scroll arrows when a platform shelf overflows sideways */}
-      {!selectedGame && canScrollX && (
+      {!selectedGame && !isAnimatingTransition && canScrollX && (
         <>
           <button
             type="button"
@@ -1276,7 +3021,7 @@ export function RetroCartridgeShelf3D({
       )}
 
       {/* Vertical shelf navigation buttons when multiple platform shelves stack */}
-      {!selectedGame && canScrollY && (
+      {!selectedGame && !isAnimatingTransition && canScrollY && (
         <div className="absolute right-3 top-3 flex flex-col gap-1.5">
           <button
             type="button"
@@ -1325,28 +3070,63 @@ export function RetroCartridgeShelf3D({
         </div>
       </div>
 
+      {/* Left / Right game switcher arrows within the same platform shelf while a cartridge is open */}
+      {selectedGame && !isAnimatingTransition && selectedShelfGames.length > 1 && (
+        <>
+          <button
+            type="button"
+            onClick={() => handleStepOnShelf(-1)}
+            aria-label="Предыдущая игра на этой полке"
+            className="absolute left-3 top-[34%] md:top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl border border-[#D4A853]/35 bg-[#121218]/94 text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleStepOnShelf(1)}
+            aria-label="Следующая игра на этой полке"
+            className="absolute right-3 md:right-[356px] lg:right-[386px] top-[34%] md:top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl border border-[#D4A853]/35 bg-[#121218]/94 text-[#F5F3EE] hover:border-[#D4A853] hover:text-[#D4A853] flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        </>
+      )}
+
       {/* Selected cartridge inspection HUD (solid dark surface — no backdrop-blur over WebGL) */}
-      {selectedGame && selectedMeta && (
+      {selectedGame && selectedMeta && !isAnimatingTransition && (
         <aside
           aria-label={`Выбранная игра: ${selectedGame.title}`}
           className="absolute inset-x-3 bottom-3 md:inset-x-auto md:right-5 md:top-1/2 md:bottom-auto md:-translate-y-1/2 md:w-[320px] lg:w-[350px] rounded-2xl border border-[#D4A853]/40 bg-[#121218]/96 p-5 shadow-2xl space-y-4"
         >
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E]">
-              <span className="font-semibold" style={{ color: selectedMeta.accentHex }}>
-                {selectedGame.platform}
-              </span>
-              {typeof selectedGame.year === 'number' && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{selectedGame.year}</span>
-                </>
-              )}
-              {typeof selectedGame.sizeMB === 'number' && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{selectedGame.sizeMB} МБ</span>
-                </>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9A968E]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold" style={{ color: selectedMeta.accentHex }}>
+                  {selectedGame.platform}
+                </span>
+                {selectedGame.romSet && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-[#D4D0C8]">{selectedGame.romSet}</span>
+                  </>
+                )}
+                {typeof selectedGame.year === 'number' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{selectedGame.year}</span>
+                  </>
+                )}
+                {typeof selectedGame.sizeMB === 'number' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{selectedGame.sizeMB} МБ</span>
+                  </>
+                )}
+              </div>
+              {selectedShelfGames.length > 1 && selectedShelfIndex >= 0 && (
+                <span className="font-mono tabular-nums text-[11px] text-[#D4A853]">
+                  {selectedShelfIndex + 1} / {selectedShelfGames.length}
+                </span>
               )}
             </div>
 
@@ -1359,12 +3139,48 @@ export function RetroCartridgeShelf3D({
                 {selectedGame.description}
               </p>
             )}
+
+            {((selectedGame.maxPlayers ?? 1) >= 2 ||
+              (selectedGame.netplaySupported === true &&
+                isNetplayCapableCore(selectedGame.core))) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {(selectedGame.maxPlayers ?? 1) >= 2 && (
+                  <span
+                    title="Локально за одним ПК / 2 геймпада"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-2.5 py-1 text-[11px] font-medium text-[#E9CA86]"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
+                    <span>
+                      {(selectedGame.maxPlayers ?? 1) > 2
+                        ? `До ${selectedGame.maxPlayers} игроков`
+                        : '2 игрока'}
+                    </span>
+                  </span>
+                )}
+                {selectedGame.netplaySupported === true &&
+                  isNetplayCapableCore(selectedGame.core) && (
+                    <span
+                      title="Онлайн-мультиплеер через EmulatorJS Netplay"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-1 text-[11px] font-medium text-[#6EE7B7]"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
+                      <span>Онлайн (Netplay)</span>
+                    </span>
+                  )}
+              </div>
+            )}
+
+            {selectedMeta.performanceWarning && (
+              <p className="rounded-lg border border-[#EF4444]/30 bg-[#1B1214]/90 px-3 py-2 text-[11px] leading-snug text-[#FCA5A5]">
+                {selectedMeta.performanceWarning}
+              </p>
+            )}
           </div>
 
           <div className="pt-2 border-t border-white/[0.08] flex flex-col sm:flex-row md:flex-col gap-2.5">
             <button
               type="button"
-              onClick={() => onLaunchGame(selectedGame)}
+              onClick={() => handlePlaySelected(selectedGame)}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#D4A853] text-[#0B0B0E] text-sm font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current shrink-0" />
@@ -1393,11 +3209,17 @@ export function RetroCartridgeShelf3D({
           <strong className="font-mono tabular-nums text-[#F5F3EE]">{games.length}</strong>
         </span>
         <span className="text-[#7E7A72]">
-          {selectedGame
-            ? 'Нажмите в любом месте на полке, чтобы убрать картридж обратно'
-            : `Наведите на картридж · Кликните, чтобы достать${
-                canScrollY || canScrollX ? ' · Листайте полки колёсиком или мышью' : ''
-              }`}
+          {isEjecting
+            ? 'Клик в любом месте, Space или Esc — сразу вернуться на полку'
+            : isInserting
+              ? 'Клик в любом месте, Space или Esc — пропустить заставку'
+              : selectedGame
+                ? selectedShelfGames.length > 1
+                  ? 'Стрелки ← / → переключают игры на этой полке · Клик по полке убирает картридж'
+                  : 'Нажмите в любом месте на полке, чтобы убрать картридж обратно'
+                : `Наведите на картридж · Кликните, чтобы достать${
+                    canScrollY || canScrollX ? ' · Листайте полки колёсиком или мышью' : ''
+                  }`}
         </span>
       </div>
     </section>

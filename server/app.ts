@@ -309,6 +309,12 @@ import {
   saveUploadedRetroRomStream,
   updateRetroGame,
 } from './services/retroGamesService.ts';
+import {
+  deleteUserSaveState,
+  listUserSaveStates,
+  loadUserSaveState,
+  saveUserSaveState,
+} from './services/emulatorSaveStateService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -325,6 +331,7 @@ export interface CreateAppOptions {
   proxyFetchFn?: typeof fetch;
   realtimeHub?: RealtimeHub;
   getVersion?: () => AppVersionInfo;
+  saveStatesRootDir?: string;
 }
 
 function parsePositiveIntParam(raw: string | string[] | undefined, label: string): number {
@@ -498,6 +505,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const proxyFetchFn = options.proxyFetchFn ?? fetch;
   const getVersion = options.getVersion ?? getCurrentAppVersion;
   const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
+  const saveStatesRootDir = options.saveStatesRootDir;
 
   app.disable('x-powered-by');
   app.set('trust proxy', resolveTrustProxySetting());
@@ -618,8 +626,14 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     message: 'Слишком много запросов к играм Замка. Подождите немного.',
   });
 
+  const emulatorSaveStateRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Слишком много операций с облачными сохранениями. Подождите немного.',
+  });
+
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
-  app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
+  const apiCorsAndCsrfMiddleware = (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (origin && isAllowedOriginUrl(origin, req)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -627,7 +641,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, X-Requested-With, X-Audio-Filename, X-Rom-Filename, X-Rom-Core'
+        'Content-Type, X-Requested-With, X-Audio-Filename, X-Rom-Filename, X-Rom-Core, X-Game-Title, X-Game-Platform'
       );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
@@ -644,7 +658,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
     res.setHeader('Cache-Control', 'no-store');
     next();
-  });
+  };
+
+  app.use('/api/v1', apiCorsAndCsrfMiddleware);
+  app.use('/api/emulator', apiCorsAndCsrfMiddleware);
 
   // Attach authenticated user from HttpOnly session cookie
   const attachUser = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
@@ -4115,6 +4132,143 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   });
 
   app.use('/api/v1', router);
+
+  // Cloud Emulator Save States API (`/api/emulator/states*`)
+  // Uses the same session-cookie authentication (`requireAuth` -> 401 when unauthenticated)
+  // and strict CSRF/Origin guard mounted on `/api/emulator`.
+  const emulatorStatesRouter = express.Router();
+  emulatorStatesRouter.use(attachUser);
+  emulatorStatesRouter.use(requireTermsAccepted);
+
+  emulatorStatesRouter.get(
+    '/states',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const rawGameId =
+          typeof req.query.gameId === 'string' && req.query.gameId.trim().length > 0
+            ? req.query.gameId.trim()
+            : undefined;
+        const result = listUserSaveStates(db, req.currentUser!.id, rawGameId);
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  emulatorStatesRouter.put(
+    '/states/:gameId/:slot',
+    requireAuth,
+    emulatorSaveStateRateLimiter,
+    express.raw({
+      type: 'application/octet-stream',
+      limit: '25mb',
+    }),
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const gameId = Array.isArray(req.params.gameId)
+          ? req.params.gameId[0]
+          : String(req.params.gameId ?? '');
+        const slot = Array.isArray(req.params.slot)
+          ? req.params.slot[0]
+          : String(req.params.slot ?? '');
+
+        const headerTitle = req.headers['x-game-title'];
+        const queryTitle = typeof req.query.gameTitle === 'string' ? req.query.gameTitle : undefined;
+        const rawTitle =
+          typeof headerTitle === 'string' && headerTitle.trim().length > 0
+            ? headerTitle
+            : queryTitle;
+
+        const headerPlatform = req.headers['x-game-platform'];
+        const queryPlatform =
+          typeof req.query.platform === 'string' ? req.query.platform : undefined;
+        const rawPlatform =
+          typeof headerPlatform === 'string' && headerPlatform.trim().length > 0
+            ? headerPlatform
+            : queryPlatform;
+
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const saved = saveUserSaveState(db, {
+          userId: req.currentUser!.id,
+          gameId,
+          slot,
+          gameTitle: rawTitle,
+          platform: rawPlatform,
+          rawBuffer: rawBody,
+          saveStatesRootDir,
+        });
+        res.json(saved);
+      } catch (err) {
+        if (isAppError(err) && err.statusCode === 409) {
+          res.status(409).json({ error: err.detail, detail: err.detail });
+          return;
+        }
+        next(err);
+      }
+    }
+  );
+
+  emulatorStatesRouter.get(
+    '/states/:gameId/:slot',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const gameId = Array.isArray(req.params.gameId)
+          ? req.params.gameId[0]
+          : String(req.params.gameId ?? '');
+        const slot = Array.isArray(req.params.slot)
+          ? req.params.slot[0]
+          : String(req.params.slot ?? '');
+
+        const { buffer } = loadUserSaveState(db, {
+          userId: req.currentUser!.id,
+          gameId,
+          slot,
+          saveStatesRootDir,
+        });
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Length', String(buffer.byteLength));
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.status(200).send(buffer);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  emulatorStatesRouter.delete(
+    '/states/:gameId/:slot',
+    requireAuth,
+    emulatorSaveStateRateLimiter,
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const gameId = Array.isArray(req.params.gameId)
+          ? req.params.gameId[0]
+          : String(req.params.gameId ?? '');
+        const slot = Array.isArray(req.params.slot)
+          ? req.params.slot[0]
+          : String(req.params.slot ?? '');
+
+        const deleted = deleteUserSaveState(db, {
+          userId: req.currentUser!.id,
+          gameId,
+          slot,
+          saveStatesRootDir,
+        });
+        res.json(deleted);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.use('/api/emulator', emulatorStatesRouter);
+  app.use('/api/emulator', (_req, res) => {
+    res.status(404).json({ detail: 'Запрошенный API endpoint эмулятора не найден.' });
+  });
 
   // SSRF-hardened cover image proxies for MangaDex & Comic Vine (strict host + path + magic-bytes allowlists)
   app.get(
