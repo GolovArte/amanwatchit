@@ -14,9 +14,9 @@ import {
   type MiniGameRunResultDTO,
 } from '../../../types';
 import type { MiniGameComponentProps } from '../registry';
-import eldoriaDawnUrl from '../../../assets/images/flappy_eldoria_dawn_1798377077614.jpg';
-import eldoriaDuskUrl from '../../../assets/images/flappy_eldoria_dusk_1798377076048.jpg';
-import eldoriaNightUrl from '../../../assets/images/flappy_eldoria_night_1798377075731.jpg';
+const eldoriaDawnUrl = '/src/assets/images/flappy_eldoria_dawn_1798377077614.webp';
+const eldoriaDuskUrl = '/src/assets/images/flappy_eldoria_dusk_1798377076048.webp';
+const eldoriaNightUrl = '/src/assets/images/flappy_eldoria_night_1798377075731.webp';
 import {
   GROUND_TILE_W,
   drawEldoriaFireflies,

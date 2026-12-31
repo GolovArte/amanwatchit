@@ -8,7 +8,7 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useModalBackNavigation } from '../../hooks/useModalBackNavigation';
 import { useToast } from '../../components/Layout';
 
-const HERO_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1796507280181.jpg';
+const HERO_BACKDROP = '/src/assets/images/cinema_hero_backdrop_1796507280181.webp';
 
 interface AuthPageProps {
   mode: 'login' | 'register' | 'register-premium';

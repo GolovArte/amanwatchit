@@ -54,14 +54,14 @@ interface DiceAnimConfig {
 }
 
 export const SNEZHOK_DICE_FRAME_URLS: Record<SnezhokDiceFrameId, string> = {
-  idle: '/assets/npcs/snezhok_dice_idle.png?v=1',
-  blink: '/assets/npcs/snezhok_dice_blink.png?v=1',
-  talk: '/assets/npcs/snezhok_dice_talk.png?v=1',
-  shake: '/assets/npcs/snezhok_dice_shake.png?v=1',
-  throw: '/assets/npcs/snezhok_dice_throw.png?v=1',
-  peek: '/assets/npcs/snezhok_dice_peek.png?v=1',
-  smug: '/assets/npcs/snezhok_dice_smug.png?v=1',
-  shock: '/assets/npcs/snezhok_dice_shock.png?v=1',
+  idle: '/assets/npcs/snezhok_dice_idle.webp?v=1',
+  blink: '/assets/npcs/snezhok_dice_blink.webp?v=1',
+  talk: '/assets/npcs/snezhok_dice_talk.webp?v=1',
+  shake: '/assets/npcs/snezhok_dice_shake.webp?v=1',
+  throw: '/assets/npcs/snezhok_dice_throw.webp?v=1',
+  peek: '/assets/npcs/snezhok_dice_peek.webp?v=1',
+  smug: '/assets/npcs/snezhok_dice_smug.webp?v=1',
+  shock: '/assets/npcs/snezhok_dice_shock.webp?v=1',
 };
 
 const ALL_DICE_FRAME_IDS: readonly SnezhokDiceFrameId[] = [

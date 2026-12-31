@@ -216,7 +216,7 @@ function createEmptyLocation(firstLocId: string): LocationDefinition {
     connectedLocationIds: firstLocId ? [firstLocId] : [],
     recommendedLevel: 2,
     minLevel: 1,
-    backdropUrl: LOCATION_BACKDROP_PRESETS[1]?.url ?? '/src/assets/images/whispering_grove_tall_1797585584585.jpg',
+    backdropUrl: LOCATION_BACKDROP_PRESETS[1]?.url ?? '/src/assets/images/whispering_grove_tall_1797585584585.webp',
     accentHex: '#FBBF24',
     enemyIds: [],
     npcIds: [],

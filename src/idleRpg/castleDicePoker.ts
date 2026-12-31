@@ -6,7 +6,7 @@ import type {
 } from '../types/idleRpg.ts';
 
 export const CASTLE_DICE_POKER_BACKDROP =
-  '/src/assets/images/castle_dice_poker_table_1798028608764.jpg';
+  '/src/assets/images/castle_dice_poker_table_1798028608764.webp';
 
 export interface DicePokerComboGuideRow {
   rank: DicePokerHandRank;

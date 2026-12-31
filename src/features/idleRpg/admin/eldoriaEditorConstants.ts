@@ -152,25 +152,25 @@ export const CONSUMABLE_ICON_OPTIONS: readonly { key: string; label: string }[] 
 ];
 
 export const LOCATION_BACKDROP_PRESETS: readonly { url: string; label: string }[] = [
-  { url: '/src/assets/images/oakshield_citadel_tall_1797585581328.jpg', label: 'Крепость Дубовый Щит (3:2)' },
-  { url: '/src/assets/images/whispering_grove_tall_1797585584585.jpg', label: 'Шепчущая Роща (3:2)' },
-  { url: '/src/assets/images/crossroads_sanctuary_tall_1797585584417.jpg', label: 'Приют Перепутья (3:2)' },
-  { url: '/src/assets/images/sunken_ruins_tall_1797585589329.jpg', label: 'Затопленные Руины (3:2)' },
-  { url: '/src/assets/images/ashen_citadel_peak_tall_1797585589632.jpg', label: 'Пепельная Цитадель (3:2)' },
+  { url: '/src/assets/images/oakshield_citadel_tall_1797585581328.webp', label: 'Крепость Дубовый Щит (3:2)' },
+  { url: '/src/assets/images/whispering_grove_tall_1797585584585.webp', label: 'Шепчущая Роща (3:2)' },
+  { url: '/src/assets/images/crossroads_sanctuary_tall_1797585584417.webp', label: 'Приют Перепутья (3:2)' },
+  { url: '/src/assets/images/sunken_ruins_tall_1797585589329.webp', label: 'Затопленные Руины (3:2)' },
+  { url: '/src/assets/images/ashen_citadel_peak_tall_1797585589632.webp', label: 'Пепельная Цитадель (3:2)' },
 ];
 
 export const ZONE_BACKDROP_PRESETS: readonly { url: string; label: string }[] = [
-  { url: '/src/assets/images/oakshield_zone_garrison_1797507811220.jpg', label: 'Дубовый Щит · Ратуша' },
-  { url: '/src/assets/images/oakshield_zone_blacksmith_1797507813737.jpg', label: 'Дубовый Щит · Кузница' },
-  { url: '/src/assets/images/oakshield_market_tall_1797585589132.jpg', label: 'Дубовый Щит · Рынок (3:2)' },
-  { url: '/src/assets/images/oakshield_zone_tavern_1797507812970.jpg', label: 'Дубовый Щит · Таверна' },
-  { url: '/src/assets/images/oakshield_zone_temple_1797507814384.jpg', label: 'Дубовый Щит · Храм' },
-  { url: '/src/assets/images/crossroads_zone_caravan_1797508441513.jpg', label: 'Перекрёсток · Караван' },
-  { url: '/src/assets/images/crossroads_zone_campfire_1797508444799.jpg', label: 'Перекрёсток · Костёр' },
-  { url: '/src/assets/images/crossroads_zone_altar_1797508447582.jpg', label: 'Перекрёсток · Алтарь' },
-  { url: '/src/assets/images/crossroads_zone_tavern_1797508445670.jpg', label: 'Перекрёсток · Трактир' },
-  { url: '/src/assets/images/grove_zone_goblin_1797508448522.jpg', label: 'Роща · Стоянка гоблинов' },
-  { url: '/src/assets/images/grove_zone_mushroom_1797508449375.jpg', label: 'Роща · Грибная прогалина' },
+  { url: '/src/assets/images/oakshield_zone_garrison_1797507811220.webp', label: 'Дубовый Щит · Ратуша' },
+  { url: '/src/assets/images/oakshield_zone_blacksmith_1797507813737.webp', label: 'Дубовый Щит · Кузница' },
+  { url: '/src/assets/images/oakshield_market_tall_1797585589132.webp', label: 'Дубовый Щит · Рынок (3:2)' },
+  { url: '/src/assets/images/oakshield_zone_tavern_1797507812970.webp', label: 'Дубовый Щит · Таверна' },
+  { url: '/src/assets/images/oakshield_zone_temple_1797507814384.webp', label: 'Дубовый Щит · Храм' },
+  { url: '/src/assets/images/crossroads_zone_caravan_1797508441513.webp', label: 'Перекрёсток · Караван' },
+  { url: '/src/assets/images/crossroads_zone_campfire_1797508444799.webp', label: 'Перекрёсток · Костёр' },
+  { url: '/src/assets/images/crossroads_zone_altar_1797508447582.webp', label: 'Перекрёсток · Алтарь' },
+  { url: '/src/assets/images/crossroads_zone_tavern_1797508445670.webp', label: 'Перекрёсток · Трактир' },
+  { url: '/src/assets/images/grove_zone_goblin_1797508448522.webp', label: 'Роща · Стоянка гоблинов' },
+  { url: '/src/assets/images/grove_zone_mushroom_1797508449375.webp', label: 'Роща · Грибная прогалина' },
 ];
 
 export const RARITY_OPTIONS: readonly { value: RpgRarity; label: string }[] = [

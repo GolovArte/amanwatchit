@@ -4,10 +4,10 @@ const DEN_CASTLE_ROOM_IMAGE_URL = '/assets/den/castle_room.jpg';
 const DEN_CASTLE_CEILING_IMAGE_URL = '/assets/den/castle_ceiling.jpg';
 const DEN_CASTLE_WALL_SEGMENT_IMAGE_URL = '/assets/den/castle_wall_segment.jpg';
 const DEN_CASTLE_LOWER_IMAGE_URL = '/assets/den/castle_lower.jpg';
-const DEN_FIREBOX_STRIP_URL = '/assets/den/castle_firebox_strip.png';
-const DEN_CANDLE_TALL_STRIP_URL = '/assets/den/castle_candle_tall_strip.png';
-const DEN_CANDLE_SHORT_STRIP_URL = '/assets/den/castle_candle_short_strip.png';
-const DEN_ARMCHAIR_IMAGE_URL = '/assets/den/armchair_pepe.png';
+const DEN_FIREBOX_STRIP_URL = '/assets/den/castle_firebox_strip.webp';
+const DEN_CANDLE_TALL_STRIP_URL = '/assets/den/castle_candle_tall_strip.webp';
+const DEN_CANDLE_SHORT_STRIP_URL = '/assets/den/castle_candle_short_strip.webp';
+const DEN_ARMCHAIR_IMAGE_URL = '/assets/den/armchair_pepe.webp';
 
 export const DEN_BASE_WIDTH_PX = 1600;
 export const DEN_BASE_HEIGHT_PX = 900;

@@ -27,7 +27,7 @@ import { renderQuestClueIcon } from './NyQuestClueOverlay';
 import { useNyQuest } from './NyQuestProvider';
 
 const REUNION_BACKDROP_URL =
-  '/src/assets/images/ny_quest_reunion_backdrop_1798525842833.jpg';
+  '/src/assets/images/ny_quest_reunion_backdrop_1798525842833.webp';
 
 const SOURCE_TYPE_LABELS: Record<NyQuestClueDTO['source_type'], string> = {
   page: 'На странице сайта',

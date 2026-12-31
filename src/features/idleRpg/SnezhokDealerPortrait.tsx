@@ -69,15 +69,15 @@ export interface SnezhokDealerFrameSequence {
   auraClass: string;
 }
 
-export const SNEZHOK_DEALER_NEUTRAL_URL = '/assets/npcs/snezhok_dealer_neutral.png?v=1';
-export const SNEZHOK_DEALER_BLINK_URL = '/assets/npcs/snezhok_dealer_blink.png?v=1';
-export const SNEZHOK_DEALER_IDLE_URL = '/assets/npcs/snezhok_dealer_idle.png?v=3';
-export const SNEZHOK_DEALER_WINK_LEFT_URL = '/assets/npcs/snezhok_dealer_wink_left.png?v=1';
-export const SNEZHOK_DEALER_TALK_URL = '/assets/npcs/snezhok_dealer_talk.png?v=1';
-export const SNEZHOK_DEALER_DEAL_URL = '/assets/npcs/snezhok_dealer_deal.png?v=1';
-export const SNEZHOK_DEALER_PEEK_URL = '/assets/npcs/snezhok_dealer_peek.png?v=1';
-export const SNEZHOK_DEALER_SMUG_URL = '/assets/npcs/snezhok_dealer_smug.png?v=1';
-export const SNEZHOK_DEALER_SHOCK_URL = '/assets/npcs/snezhok_dealer_shock.png?v=1';
+export const SNEZHOK_DEALER_NEUTRAL_URL = '/assets/npcs/snezhok_dealer_neutral.webp?v=1';
+export const SNEZHOK_DEALER_BLINK_URL = '/assets/npcs/snezhok_dealer_blink.webp?v=1';
+export const SNEZHOK_DEALER_IDLE_URL = '/assets/npcs/snezhok_dealer_idle.webp?v=3';
+export const SNEZHOK_DEALER_WINK_LEFT_URL = '/assets/npcs/snezhok_dealer_wink_left.webp?v=1';
+export const SNEZHOK_DEALER_TALK_URL = '/assets/npcs/snezhok_dealer_talk.webp?v=1';
+export const SNEZHOK_DEALER_DEAL_URL = '/assets/npcs/snezhok_dealer_deal.webp?v=1';
+export const SNEZHOK_DEALER_PEEK_URL = '/assets/npcs/snezhok_dealer_peek.webp?v=1';
+export const SNEZHOK_DEALER_SMUG_URL = '/assets/npcs/snezhok_dealer_smug.webp?v=1';
+export const SNEZHOK_DEALER_SHOCK_URL = '/assets/npcs/snezhok_dealer_shock.webp?v=1';
 
 export const SNEZHOK_DEALER_FRAME_URLS: Record<SnezhokDealerFrameId, string> = {
   neutral: SNEZHOK_DEALER_NEUTRAL_URL,

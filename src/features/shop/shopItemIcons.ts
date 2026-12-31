@@ -1,10 +1,10 @@
-const pepegaIconUrl = '/src/assets/images/pepega_frog_icon_1796899026366.jpg';
-const pepegaGoldIconUrl = '/src/assets/images/pepega_gold_icon_1796977283363.jpg';
-const pepegaCrimsonIconUrl = '/src/assets/images/pepega_crimson_icon_1796977284826.jpg';
-const pepegaFrostIconUrl = '/src/assets/images/pepega_frost_icon_1796977284871.jpg';
-const pepegaAmethystIconUrl = '/src/assets/images/pepega_amethyst_icon_1796977285890.jpg';
-const pepegaShadowIconUrl = '/src/assets/images/pepega_shadow_icon_1796977287376.jpg';
-const pepegaSakuraIconUrl = '/src/assets/images/pepega_sakura_icon_1796977287753.jpg';
+const pepegaIconUrl = '/src/assets/images/pepega_frog_icon_1796899026366.webp';
+const pepegaGoldIconUrl = '/src/assets/images/pepega_gold_icon_1796977283363.webp';
+const pepegaCrimsonIconUrl = '/src/assets/images/pepega_crimson_icon_1796977284826.webp';
+const pepegaFrostIconUrl = '/src/assets/images/pepega_frost_icon_1796977284871.webp';
+const pepegaAmethystIconUrl = '/src/assets/images/pepega_amethyst_icon_1796977285890.webp';
+const pepegaShadowIconUrl = '/src/assets/images/pepega_shadow_icon_1796977287376.webp';
+const pepegaSakuraIconUrl = '/src/assets/images/pepega_sakura_icon_1796977287753.webp';
 
 import { SUBWAY_DINO_COLOR_OPTIONS } from '../../types';
 

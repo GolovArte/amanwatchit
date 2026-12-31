@@ -148,7 +148,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из гостиной с камином',
     description:
       'Тёплая замковая кухня с большой каменной печью, медным котлом, сушёными травами и кладовой для сытных застолий.',
-    backdropUrl: '/src/assets/images/castle_kitchen_1797786022513.jpg',
+    backdropUrl: '/src/assets/images/castle_kitchen_1797786022513.webp',
     prerequisiteRoomId: null,
     minHeroLevel: 3,
     goldCost: 250,
@@ -167,7 +167,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Погреб за кухней',
     description:
       'Сырой светящийся грот с редкими съедобными и магическими грибами, которые пойдут как на кухню, так и в алхимические отвары.',
-    backdropUrl: '/src/assets/images/castle_mushroom_cellar_1797877518678.jpg',
+    backdropUrl: '/src/assets/images/castle_mushroom_cellar_1797877518678.webp',
     prerequisiteRoomId: 'castle_kitchen',
     minHeroLevel: 4,
     goldCost: 320,
@@ -186,7 +186,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из бань в саду',
     description:
       'Укреплённый арсенал со стойками для клинков, парадными латами, верстаком для заточки и щитами с гербами.',
-    backdropUrl: '/src/assets/images/castle_armory_1797786024447.jpg',
+    backdropUrl: '/src/assets/images/castle_armory_1797786024447.webp',
     prerequisiteRoomId: 'castle_mushroom_cellar',
     minHeroLevel: 5,
     goldCost: 500,
@@ -205,7 +205,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из оружейной (дверь справа)',
     description:
       'Просторный зал с манекенами для отработки ударов, мишенями для лучников и стойками с учебным оружием для отряда.',
-    backdropUrl: '/src/assets/images/castle_training_hall_1797877158167.jpg',
+    backdropUrl: '/src/assets/images/castle_training_hall_1797877158167.webp',
     prerequisiteRoomId: 'castle_armory',
     minHeroLevel: 6,
     goldCost: 600,
@@ -224,7 +224,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из оружейной (арка слева)',
     description:
       'Жаркая замковая кузня с пылающим горном, тяжёлой наковальней, мехами и закалочной бочкой для ковки клинков и доспехов.',
-    backdropUrl: '/src/assets/images/castle_forge_1797877155168.jpg',
+    backdropUrl: '/src/assets/images/castle_forge_1797877155168.webp',
     prerequisiteRoomId: 'castle_training_hall',
     minHeroLevel: 7,
     goldCost: 750,
@@ -243,7 +243,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: '2-й этаж, лестница из спальни',
     description:
       'Высокий дубовый зал с витражными окнами, редкими гримуарами, свитками и тихим столом для изучения древних хроник.',
-    backdropUrl: '/src/assets/images/castle_library_1797877155769.jpg',
+    backdropUrl: '/src/assets/images/castle_library_1797877155769.webp',
     prerequisiteRoomId: 'castle_forge',
     minHeroLevel: 8,
     goldCost: 850,
@@ -262,7 +262,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из библиотеки',
     description:
       'Стратегический кабинет с огромной картой Элдории, глобусами, армиллярной сферой и резным дубовым столом для походов.',
-    backdropUrl: '/src/assets/images/castle_map_room_1797877156258.jpg',
+    backdropUrl: '/src/assets/images/castle_map_room_1797877156258.webp',
     prerequisiteRoomId: 'castle_library',
     minHeroLevel: 9,
     goldCost: 950,
@@ -281,7 +281,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Вход из грибницы',
     description:
       'Тайный каменный свод с медным аламбиком, кипящим котлом, связками редких трав и полками светящихся зелий.',
-    backdropUrl: '/src/assets/images/castle_alchemy_lab_1797877155059.jpg',
+    backdropUrl: '/src/assets/images/castle_alchemy_lab_1797877155059.webp',
     prerequisiteRoomId: 'castle_map_room',
     minHeroLevel: 10,
     goldCost: 1100,
@@ -300,7 +300,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: '1-й этаж Большого зала, дверь под лестницей',
     description:
       'Надёжное каменное хранилище под сводами Большого зала с коваными решётками и роскошной отделкой для золота и реликвий.',
-    backdropUrl: '/src/assets/images/castle_treasury_1797786023315.jpg',
+    backdropUrl: '/src/assets/images/castle_treasury_1797786023315.webp',
     prerequisiteRoomId: 'castle_alchemy_lab',
     minHeroLevel: 12,
     goldCost: 1300,
@@ -319,7 +319,7 @@ export const CASTLE_CONSTRUCTION_BLUEPRINTS: readonly CastleRoomBlueprint[] = [
     locationHint: 'Верхняя башня над библиотекой',
     description:
       'Купольная башня под ночным небом с большим латунным телескопом, моделью планет и звёздными атласами Элдории.',
-    backdropUrl: '/src/assets/images/castle_observatory_1797877157160.jpg',
+    backdropUrl: '/src/assets/images/castle_observatory_1797877157160.webp',
     prerequisiteRoomId: 'castle_treasury',
     minHeroLevel: 14,
     goldCost: 1600,

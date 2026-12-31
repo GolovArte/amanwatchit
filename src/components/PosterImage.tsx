@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BookOpen, Film, Gamepad2 } from 'lucide-react';
 
-const FALLBACK_POSTER = '/src/assets/images/poster_cinema_placeholder_1796507281057.jpg';
+const FALLBACK_POSTER = '/src/assets/images/poster_cinema_placeholder_1796507281057.webp';
 
 interface PosterImageProps {
   src: string | null | undefined;

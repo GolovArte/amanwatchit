@@ -29,7 +29,7 @@ export function writePreferredCastleGameHost(host: CastleGameHost): void {
 }
 
 export const CASTLE_BLACKJACK_TABLE_BACKDROP =
-  '/src/assets/images/castle_blackjack_table_1797777724785.jpg';
+  '/src/assets/images/castle_blackjack_table_1797777724785.webp';
 
 export type CastleRoomKey =
   | 'overview'

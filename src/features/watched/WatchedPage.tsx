@@ -95,7 +95,7 @@ const READING_CATEGORY_OPTIONS: Array<{ value: TitleCategory | 'all'; label: str
 const CAROUSEL_ORDER: WatchStatus[] = ['watched', 'watching', 'plan_to_watch'];
 const WATCHED_PAGE_BG_URL = '/assets/aistudio/wmc-swr-ed194d544_1_fdb6a73b.webp';
 const COMPLETED_GAMES_BG_URL = '/assets/aistudio/HY8rzJHXsAADcTb_76eacc35.jpg';
-const PLAYING_GAMES_BG_URL = '/assets/aistudio/e28b0602-15bd-4b75-bd3c-929674abbae5_fabba8a3.png';
+const PLAYING_GAMES_BG_URL = '/assets/aistudio/e28b0602-15bd-4b75-bd3c-929674abbae5_fabba8a3.webp';
 const PLANNED_GAMES_BG_URL =
   '/assets/aistudio/in-ace-combat-8-wings-of-theve-every-time-she-is-on-the-v0-qrnp3vpvby6g1_479c118e.webp';
 const TAB_BG_URLS: Record<WatchStatus, string> = {

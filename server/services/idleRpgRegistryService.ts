@@ -670,8 +670,8 @@ function validateLocationPayload(raw: unknown): LocationDefinition {
   const backdropUrl = assertSafeAssetUrl(
     src.backdropUrl,
     type === 'peaceful'
-      ? '/src/assets/images/oakshield_citadel_tall_1797585581328.jpg'
-      : '/src/assets/images/whispering_grove_tall_1797585584585.jpg'
+      ? '/src/assets/images/oakshield_citadel_tall_1797585581328.webp'
+      : '/src/assets/images/whispering_grove_tall_1797585584585.webp'
   );
   const accentHex =
     typeof src.accentHex === 'string' && HEX_COLOR_REGEX.test(src.accentHex.trim())

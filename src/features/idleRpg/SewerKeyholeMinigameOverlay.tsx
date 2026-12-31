@@ -3,7 +3,7 @@ import { ArrowLeft, KeyRound, Lock, LockOpen, Sparkles } from 'lucide-react';
 import { PixelNpcSprite } from './PixelSprites';
 
 const SEWER_DOOR_BACKDROP_URL =
-  '/src/assets/images/sewer_locked_door_stairs_1797936390310.jpg';
+  '/src/assets/images/sewer_locked_door_stairs_1797936390310.webp';
 
 const TOTAL_PINS = 3;
 

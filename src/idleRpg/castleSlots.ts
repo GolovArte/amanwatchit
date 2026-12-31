@@ -1,7 +1,7 @@
 import type { RunicSlotOutcome, RunicSlotSymbolId } from '../types/idleRpg.ts';
 
 export const CASTLE_RUNIC_SLOTS_BACKDROP =
-  '/src/assets/images/castle_runic_slots_backdrop_1798027736418.jpg';
+  '/src/assets/images/castle_runic_slots_backdrop_1798027736418.webp';
 
 export interface RunicSlotSymbolMeta {
   id: RunicSlotSymbolId;
@@ -20,7 +20,7 @@ export const RUNIC_SLOT_SYMBOLS: readonly RunicSlotSymbolMeta[] = [
     id: 'rune',
     name: 'Руна Кузни',
     shortLabel: 'Руна',
-    imageUrl: '/src/assets/images/slot_symbol_rune_1798027738368.jpg',
+    imageUrl: '/src/assets/images/slot_symbol_rune_1798027738368.webp',
     accentHex: '#FBBF24',
     borderClass: 'border-[#FBBF24]/85',
     glowClass: 'shadow-[0_0_24px_rgba(251,191,36,0.45)]',
@@ -30,7 +30,7 @@ export const RUNIC_SLOT_SYMBOLS: readonly RunicSlotSymbolMeta[] = [
     id: 'chest',
     name: 'Сундук сокровищ',
     shortLabel: 'Сундук',
-    imageUrl: '/src/assets/images/slot_symbol_chest_1798027735945.jpg',
+    imageUrl: '/src/assets/images/slot_symbol_chest_1798027735945.webp',
     accentHex: '#F59E0B',
     borderClass: 'border-[#F59E0B]/80',
     glowClass: 'shadow-[0_0_20px_rgba(245,158,11,0.38)]',
@@ -40,7 +40,7 @@ export const RUNIC_SLOT_SYMBOLS: readonly RunicSlotSymbolMeta[] = [
     id: 'potion',
     name: 'Эликсир удачи',
     shortLabel: 'Зелье',
-    imageUrl: '/src/assets/images/slot_symbol_potion_1798027735722.jpg',
+    imageUrl: '/src/assets/images/slot_symbol_potion_1798027735722.webp',
     accentHex: '#FB7185',
     borderClass: 'border-[#FB7185]/75',
     glowClass: 'shadow-[0_0_18px_rgba(251,113,133,0.32)]',
@@ -50,7 +50,7 @@ export const RUNIC_SLOT_SYMBOLS: readonly RunicSlotSymbolMeta[] = [
     id: 'sword',
     name: 'Гномий клинок',
     shortLabel: 'Меч',
-    imageUrl: '/src/assets/images/slot_symbol_sword_1798027734632.jpg',
+    imageUrl: '/src/assets/images/slot_symbol_sword_1798027734632.webp',
     accentHex: '#93C5FD',
     borderClass: 'border-[#93C5FD]/70',
     glowClass: 'shadow-[0_0_16px_rgba(147,197,253,0.28)]',
@@ -60,7 +60,7 @@ export const RUNIC_SLOT_SYMBOLS: readonly RunicSlotSymbolMeta[] = [
     id: 'skull',
     name: 'Проклятый череп',
     shortLabel: 'Череп',
-    imageUrl: '/src/assets/images/slot_symbol_skull_1798027736746.jpg',
+    imageUrl: '/src/assets/images/slot_symbol_skull_1798027736746.webp',
     accentHex: '#34D399',
     borderClass: 'border-[#34D399]/60',
     glowClass: 'shadow-[0_0_18px_rgba(52,211,153,0.28)]',

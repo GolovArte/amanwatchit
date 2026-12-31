@@ -6,12 +6,12 @@ import {
   type SkirmishCritSfxStyle,
 } from '../../idleRpg/soundEffects';
 import { PixelEnemySprite, PixelHeroSprite, PixelNpcSprite } from './PixelSprites';
-const critBgCrimsonEclipse = '/src/assets/images/crit_bg_crimson_eclipse_1797768531130.jpg';
-const critBgMoltenObsidian = '/src/assets/images/crit_bg_molten_obsidian_1797768534125.jpg';
-const critBgAstralTempest = '/src/assets/images/crit_bg_astral_tempest_1797768533727.jpg';
-const critBgVioletPhantom = '/src/assets/images/crit_bg_violet_phantom_1797768533659.jpg';
-const critBgGlacialAurora = '/src/assets/images/crit_bg_glacial_aurora_1797768536271.jpg';
-const critBgSolarCathedral = '/src/assets/images/crit_bg_solar_cathedral_1797768536884.jpg';
+const critBgCrimsonEclipse = '/src/assets/images/crit_bg_crimson_eclipse_1797768531130.webp';
+const critBgMoltenObsidian = '/src/assets/images/crit_bg_molten_obsidian_1797768534125.webp';
+const critBgAstralTempest = '/src/assets/images/crit_bg_astral_tempest_1797768533727.webp';
+const critBgVioletPhantom = '/src/assets/images/crit_bg_violet_phantom_1797768533659.webp';
+const critBgGlacialAurora = '/src/assets/images/crit_bg_glacial_aurora_1797768536271.webp';
+const critBgSolarCathedral = '/src/assets/images/crit_bg_solar_cathedral_1797768536884.webp';
 
 const CRIT_BACKDROP_URLS = [
   critBgCrimsonEclipse,

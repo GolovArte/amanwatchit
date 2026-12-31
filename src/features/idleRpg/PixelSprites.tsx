@@ -10,42 +10,42 @@ import {
  */
 export const HERO_SPRITE_URLS: Record<RpgClassId, Record<RpgHeroGender, string>> = {
   wanderer: {
-    male: '/assets/heroes/wanderer_male.png',
-    female: '/assets/heroes/wanderer_female.png',
+    male: '/assets/heroes/wanderer_male.webp',
+    female: '/assets/heroes/wanderer_female.webp',
   },
   warrior: {
-    male: '/assets/heroes/warrior_male.png?v=2',
-    female: '/assets/heroes/warrior_female.png',
+    male: '/assets/heroes/warrior_male.webp?v=2',
+    female: '/assets/heroes/warrior_female.webp',
   },
   barbarian: {
-    male: '/assets/heroes/barbarian_male.png',
-    female: '/assets/heroes/barbarian_female.png',
+    male: '/assets/heroes/barbarian_male.webp',
+    female: '/assets/heroes/barbarian_female.webp',
   },
   mage: {
-    male: '/assets/heroes/mage_male.png',
-    female: '/assets/heroes/mage_female.png',
+    male: '/assets/heroes/mage_male.webp',
+    female: '/assets/heroes/mage_female.webp',
   },
   ranger: {
-    male: '/assets/heroes/ranger_male.png',
-    female: '/assets/heroes/ranger_female.png',
+    male: '/assets/heroes/ranger_male.webp',
+    female: '/assets/heroes/ranger_female.webp',
   },
   paladin: {
-    male: '/assets/heroes/paladin_male.png',
-    female: '/assets/heroes/paladin_female.png',
+    male: '/assets/heroes/paladin_male.webp',
+    female: '/assets/heroes/paladin_female.webp',
   },
   rogue: {
-    male: '/assets/heroes/rogue_male.png',
-    female: '/assets/heroes/rogue_female.png',
+    male: '/assets/heroes/rogue_male.webp',
+    female: '/assets/heroes/rogue_female.webp',
   },
   necromancer: {
-    male: '/assets/heroes/necromancer_male.png',
-    female: '/assets/heroes/necromancer_female.png',
+    male: '/assets/heroes/necromancer_male.webp',
+    female: '/assets/heroes/necromancer_female.webp',
   },
 };
 
 function buildEightWalkUrls(heroKey: string, version = 1): readonly string[] {
   return [1, 2, 3, 4, 5, 6, 7, 8].map(
-    (n) => `/assets/heroes/${heroKey}_walk_${n}.png?v=${version}`
+    (n) => `/assets/heroes/${heroKey}_walk_${n}.webp?v=${version}`
   );
 }
 
@@ -58,14 +58,14 @@ export const HERO_WALK_FRAME_URLS: Readonly<
   },
   warrior: {
     male: [
-      '/assets/heroes/warrior_male_walk_1.png?v=2', // 1: wide stride, sword UP
-      '/assets/heroes/warrior_male_walk_5.png?v=2', // 2: planted recoil, sword MID
-      '/assets/heroes/warrior_male_walk_7.png?v=2', // 3: planted low, sword LOW
-      '/assets/heroes/warrior_male_walk_3.png?v=2', // 4: wide stride, sword LOW
-      '/assets/heroes/warrior_male_walk_4.png?v=2', // 5: bent-knee pass, sword UP
-      '/assets/heroes/warrior_male_walk_6.png?v=2', // 6: high knee lift, sword UP
-      '/assets/heroes/warrior_male_walk_8.png?v=2', // 7: push-off swing, sword UP
-      '/assets/heroes/warrior_male_walk_2.png?v=2', // 8: neutral recover, sword UP
+      '/assets/heroes/warrior_male_walk_1.webp?v=2', // 1: wide stride, sword UP
+      '/assets/heroes/warrior_male_walk_5.webp?v=2', // 2: planted recoil, sword MID
+      '/assets/heroes/warrior_male_walk_7.webp?v=2', // 3: planted low, sword LOW
+      '/assets/heroes/warrior_male_walk_3.webp?v=2', // 4: wide stride, sword LOW
+      '/assets/heroes/warrior_male_walk_4.webp?v=2', // 5: bent-knee pass, sword UP
+      '/assets/heroes/warrior_male_walk_6.webp?v=2', // 6: high knee lift, sword UP
+      '/assets/heroes/warrior_male_walk_8.webp?v=2', // 7: push-off swing, sword UP
+      '/assets/heroes/warrior_male_walk_2.webp?v=2', // 8: neutral recover, sword UP
     ],
     female: buildEightWalkUrls('warrior_female'),
   },
@@ -456,79 +456,79 @@ export function PixelHeroSprite({
  * Custom 16-bit transparent pixel-art enemy & boss sprites for all 9 Eldoria adversaries.
  */
 export const ENEMY_SPRITE_URLS: Record<string, string> = {
-  goblin: '/assets/enemies/goblin.png',
-  wolf: '/assets/enemies/wolf.png',
-  ent: '/assets/enemies/ent.png',
-  skeleton: '/assets/enemies/skeleton.png',
-  witch: '/assets/enemies/witch.png',
-  golem: '/assets/enemies/golem.png',
-  ember_knight: '/assets/enemies/ember_knight.png',
-  elemental: '/assets/enemies/elemental.png',
-  dragon: '/assets/enemies/dragon.png',
-  bandit_cutthroat: '/assets/enemies/bandit_cutthroat.png',
-  bandit_brute: '/assets/enemies/bandit_brute.png',
-  bandit_crossbow: '/assets/enemies/bandit_crossbow.png',
-  gnome_brawler: '/assets/enemies/gnome_brawler.png',
-  gnome_pitchfork: '/assets/enemies/gnome_pitchfork.png',
-  gnome_elder: '/assets/enemies/gnome_elder.png',
-  aman_radiant_boss: '/assets/npcs/aman.png',
+  goblin: '/assets/enemies/goblin.webp',
+  wolf: '/assets/enemies/wolf.webp',
+  ent: '/assets/enemies/ent.webp',
+  skeleton: '/assets/enemies/skeleton.webp',
+  witch: '/assets/enemies/witch.webp',
+  golem: '/assets/enemies/golem.webp',
+  ember_knight: '/assets/enemies/ember_knight.webp',
+  elemental: '/assets/enemies/elemental.webp',
+  dragon: '/assets/enemies/dragon.webp',
+  bandit_cutthroat: '/assets/enemies/bandit_cutthroat.webp',
+  bandit_brute: '/assets/enemies/bandit_brute.webp',
+  bandit_crossbow: '/assets/enemies/bandit_crossbow.webp',
+  gnome_brawler: '/assets/enemies/gnome_brawler.webp',
+  gnome_pitchfork: '/assets/enemies/gnome_pitchfork.webp',
+  gnome_elder: '/assets/enemies/gnome_elder.webp',
+  aman_radiant_boss: '/assets/npcs/aman.webp',
 };
 
 /**
  * Custom 16-bit transparent pixel-art NPC sprites (5 active world NPCs + 10 town/zone NPCs).
  */
 export const NPC_SPRITE_URLS: Record<string, string> = {
-  npc_roland: '/assets/npcs/npc_roland.png',
-  npc_torin: '/assets/npcs/npc_torin.png',
-  npc_mira: '/assets/npcs/npc_mira.png',
-  npc_lyra: '/assets/npcs/npc_lyra.png',
-  npc_vane: '/assets/npcs/npc_vane.png',
-  mayor: '/assets/npcs/mayor.png',
-  innkeeper: '/assets/npcs/innkeeper.png',
-  shopkeeper: '/assets/npcs/shopkeeper.png',
-  priestess: '/assets/npcs/priestess.png',
-  chronicler: '/assets/npcs/chronicler.png',
-  bard: '/assets/npcs/bard.png',
-  informant: '/assets/npcs/informant.png',
-  artisan: '/assets/npcs/artisan.png',
-  jeweler: '/assets/npcs/jeweler.png',
-  relic_peddler: '/assets/npcs/relic_peddler.png',
-  aman: '/assets/npcs/aman.png',
-  shen: '/assets/npcs/shen.png',
-  valmont: '/assets/npcs/valmont.png',
-  finnick: '/assets/npcs/finnick.png',
-  chow: '/assets/npcs/chow.png',
-  krys: '/assets/npcs/krys.png',
-  hero_yang: '/assets/npcs/hero_yang.png',
-  el_toro: '/assets/npcs/el_toro.png',
-  sir_super_moose: '/assets/npcs/sir_super_moose.png',
-  windmill_watchman: '/assets/npcs/windmill_watchman.png',
-  black_hand_mercenary: '/assets/npcs/black_hand_mercenary.png',
-  astrologer_selena: '/assets/npcs/astrologer_selena.png',
-  registrar_helga: '/assets/npcs/registrar_helga.png',
-  horologist_gideon: '/assets/npcs/horologist_gideon.png',
-  treasurer_clara: '/assets/npcs/treasurer_clara.png',
-  bathkeeper_nerissa: '/assets/npcs/bathkeeper_nerissa.png',
-  gladiator_marcus: '/assets/npcs/gladiator_marcus.png',
-  virtuosa_amelia: '/assets/npcs/virtuosa_amelia.png',
-  gatekeeper_kaelen: '/assets/npcs/gatekeeper_kaelen.png',
-  herald_bramwell: '/assets/npcs/herald_bramwell.png',
-  courier_iris: '/assets/npcs/courier_iris.png',
-  gardener_fiona: '/assets/npcs/gardener_fiona.png',
-  lamplighter_tobias: '/assets/npcs/lamplighter_tobias.png',
-  hidden_cat_npc: '/assets/npcs/hidden_cat_npc.png',
-  rogue_detective: '/assets/npcs/rogue_detective.png',
-  maid_snezhok: '/assets/npcs/maid_snezhok.png',
+  npc_roland: '/assets/npcs/npc_roland.webp',
+  npc_torin: '/assets/npcs/npc_torin.webp',
+  npc_mira: '/assets/npcs/npc_mira.webp',
+  npc_lyra: '/assets/npcs/npc_lyra.webp',
+  npc_vane: '/assets/npcs/npc_vane.webp',
+  mayor: '/assets/npcs/mayor.webp',
+  innkeeper: '/assets/npcs/innkeeper.webp',
+  shopkeeper: '/assets/npcs/shopkeeper.webp',
+  priestess: '/assets/npcs/priestess.webp',
+  chronicler: '/assets/npcs/chronicler.webp',
+  bard: '/assets/npcs/bard.webp',
+  informant: '/assets/npcs/informant.webp',
+  artisan: '/assets/npcs/artisan.webp',
+  jeweler: '/assets/npcs/jeweler.webp',
+  relic_peddler: '/assets/npcs/relic_peddler.webp',
+  aman: '/assets/npcs/aman.webp',
+  shen: '/assets/npcs/shen.webp',
+  valmont: '/assets/npcs/valmont.webp',
+  finnick: '/assets/npcs/finnick.webp',
+  chow: '/assets/npcs/chow.webp',
+  krys: '/assets/npcs/krys.webp',
+  hero_yang: '/assets/npcs/hero_yang.webp',
+  el_toro: '/assets/npcs/el_toro.webp',
+  sir_super_moose: '/assets/npcs/sir_super_moose.webp',
+  windmill_watchman: '/assets/npcs/windmill_watchman.webp',
+  black_hand_mercenary: '/assets/npcs/black_hand_mercenary.webp',
+  astrologer_selena: '/assets/npcs/astrologer_selena.webp',
+  registrar_helga: '/assets/npcs/registrar_helga.webp',
+  horologist_gideon: '/assets/npcs/horologist_gideon.webp',
+  treasurer_clara: '/assets/npcs/treasurer_clara.webp',
+  bathkeeper_nerissa: '/assets/npcs/bathkeeper_nerissa.webp',
+  gladiator_marcus: '/assets/npcs/gladiator_marcus.webp',
+  virtuosa_amelia: '/assets/npcs/virtuosa_amelia.webp',
+  gatekeeper_kaelen: '/assets/npcs/gatekeeper_kaelen.webp',
+  herald_bramwell: '/assets/npcs/herald_bramwell.webp',
+  courier_iris: '/assets/npcs/courier_iris.webp',
+  gardener_fiona: '/assets/npcs/gardener_fiona.webp',
+  lamplighter_tobias: '/assets/npcs/lamplighter_tobias.webp',
+  hidden_cat_npc: '/assets/npcs/hidden_cat_npc.webp',
+  rogue_detective: '/assets/npcs/rogue_detective.webp',
+  maid_snezhok: '/assets/npcs/maid_snezhok.webp',
   maid_ugolyok: UGOLYOK_V2_MAID_IDLE_URL,
-  captive_gnome: '/assets/npcs/captive_gnome_npc.png',
+  captive_gnome: '/assets/npcs/captive_gnome_npc.webp',
 };
 
 export const NPC_WALK_FRAME_URLS: Readonly<Record<string, readonly string[]>> = {
   maid_snezhok: [
-    '/assets/npcs/maid_snezhok_walk_1.png?v=2',
-    '/assets/npcs/maid_snezhok_walk_2.png?v=2',
-    '/assets/npcs/maid_snezhok_walk_3.png?v=2',
-    '/assets/npcs/maid_snezhok_walk_4.png?v=2',
+    '/assets/npcs/maid_snezhok_walk_1.webp?v=2',
+    '/assets/npcs/maid_snezhok_walk_2.webp?v=2',
+    '/assets/npcs/maid_snezhok_walk_3.webp?v=2',
+    '/assets/npcs/maid_snezhok_walk_4.webp?v=2',
   ],
   maid_ugolyok: UGOLYOK_V2_MAID_WALK_URLS,
 };
@@ -804,47 +804,47 @@ export function PixelEnemySprite({
  */
 export const ITEM_ICON_URLS: Readonly<Record<string, string>> = {
   // Weapons
-  sword: '/assets/items/sword.png',
-  sword_holy: '/assets/items/sword_holy.png',
-  sword_legendary: '/assets/items/sword_legendary.png',
-  axe: '/assets/items/axe.png',
-  axe_epic: '/assets/items/axe_epic.png',
-  dagger: '/assets/items/dagger.png',
-  dagger_shadow: '/assets/items/dagger_shadow.png',
-  staff: '/assets/items/staff.png',
-  staff_dark: '/assets/items/staff_dark.png',
-  staff_legendary: '/assets/items/staff_legendary.png',
-  bow: '/assets/items/bow.png',
-  bow_epic: '/assets/items/bow_epic.png',
+  sword: '/assets/items/sword.webp',
+  sword_holy: '/assets/items/sword_holy.webp',
+  sword_legendary: '/assets/items/sword_legendary.webp',
+  axe: '/assets/items/axe.webp',
+  axe_epic: '/assets/items/axe_epic.webp',
+  dagger: '/assets/items/dagger.webp',
+  dagger_shadow: '/assets/items/dagger_shadow.webp',
+  staff: '/assets/items/staff.webp',
+  staff_dark: '/assets/items/staff_dark.webp',
+  staff_legendary: '/assets/items/staff_legendary.webp',
+  bow: '/assets/items/bow.webp',
+  bow_epic: '/assets/items/bow_epic.webp',
   // Offhand
-  shield: '/assets/items/shield.png',
-  shield_holy: '/assets/items/shield_holy.png',
-  shield_legendary: '/assets/items/shield_legendary.png',
-  tome: '/assets/items/tome.png',
-  tome_dark: '/assets/items/tome_dark.png',
+  shield: '/assets/items/shield.webp',
+  shield_holy: '/assets/items/shield_holy.webp',
+  shield_legendary: '/assets/items/shield_legendary.webp',
+  tome: '/assets/items/tome.webp',
+  tome_dark: '/assets/items/tome_dark.webp',
   // Armor
-  armor_leather: '/assets/items/armor_leather.png',
-  armor_fur: '/assets/items/armor_fur.png',
-  armor_robe: '/assets/items/armor_robe.png',
-  armor_plate: '/assets/items/armor_plate.png',
-  armor_shadow: '/assets/items/armor_shadow.png',
-  armor_dark_robe: '/assets/items/armor_dark_robe.png',
+  armor_leather: '/assets/items/armor_leather.webp',
+  armor_fur: '/assets/items/armor_fur.webp',
+  armor_robe: '/assets/items/armor_robe.webp',
+  armor_plate: '/assets/items/armor_plate.webp',
+  armor_shadow: '/assets/items/armor_shadow.webp',
+  armor_dark_robe: '/assets/items/armor_dark_robe.webp',
   // Helms
-  helm_hood: '/assets/items/helm_hood.png',
-  helm_iron: '/assets/items/helm_iron.png',
-  helm_crown: '/assets/items/helm_crown.png',
-  helm_horned: '/assets/items/helm_horned.png',
+  helm_hood: '/assets/items/helm_hood.webp',
+  helm_iron: '/assets/items/helm_iron.webp',
+  helm_crown: '/assets/items/helm_crown.webp',
+  helm_horned: '/assets/items/helm_horned.webp',
   // Accessories
-  amulet_amber: '/assets/items/amulet_amber.png',
-  ring_holy: '/assets/items/ring_holy.png',
-  amulet_dragon: '/assets/items/amulet_dragon.png',
+  amulet_amber: '/assets/items/amulet_amber.webp',
+  ring_holy: '/assets/items/ring_holy.webp',
+  amulet_dragon: '/assets/items/amulet_dragon.webp',
   // Consumables
-  food_bread: '/assets/items/food_bread.png',
-  potion_cleanse: '/assets/items/potion_cleanse.png',
-  potion_ale: '/assets/items/potion_ale.png',
-  potion_power: '/assets/items/potion_power.png',
-  potion_vigor: '/assets/items/potion_vigor.png',
-  potion_sun: '/assets/items/potion_sun.png',
+  food_bread: '/assets/items/food_bread.webp',
+  potion_cleanse: '/assets/items/potion_cleanse.webp',
+  potion_ale: '/assets/items/potion_ale.webp',
+  potion_power: '/assets/items/potion_power.webp',
+  potion_vigor: '/assets/items/potion_vigor.webp',
+  potion_sun: '/assets/items/potion_sun.webp',
 };
 
 export function PixelEquipIcon({

@@ -16,16 +16,16 @@ export type NewYearSnezhokPose =
   | 'flee_run_2';
 
 export const NEW_YEAR_SNEZHOK_SPRITE_URLS: Record<NewYearSnezhokPose, string> = {
-  sit_a: '/assets/mascot/snezhok_ny_sit_a.png',
-  sit_b: '/assets/mascot/snezhok_ny_sit_b.png',
-  jump_air: '/assets/mascot/snezhok_ny_jump_air.png',
-  bounce_crouch: '/assets/mascot/snezhok_ny_bounce_crouch.png',
-  typewriter_idle: '/assets/mascot/snezhok_ny_typewriter_idle.png',
-  typewriter_type_a: '/assets/mascot/snezhok_ny_typewriter_type_a.png',
-  typewriter_type_b: '/assets/mascot/snezhok_ny_typewriter_type_b.png',
-  fear_shock: '/assets/mascot/snezhok_ny_fear_shock.png',
-  flee_run_1: '/assets/mascot/snezhok_ny_flee_run_1.png',
-  flee_run_2: '/assets/mascot/snezhok_ny_flee_run_2.png',
+  sit_a: '/assets/mascot/snezhok_ny_sit_a.webp',
+  sit_b: '/assets/mascot/snezhok_ny_sit_b.webp',
+  jump_air: '/assets/mascot/snezhok_ny_jump_air.webp',
+  bounce_crouch: '/assets/mascot/snezhok_ny_bounce_crouch.webp',
+  typewriter_idle: '/assets/mascot/snezhok_ny_typewriter_idle.webp',
+  typewriter_type_a: '/assets/mascot/snezhok_ny_typewriter_type_a.webp',
+  typewriter_type_b: '/assets/mascot/snezhok_ny_typewriter_type_b.webp',
+  fear_shock: '/assets/mascot/snezhok_ny_fear_shock.webp',
+  flee_run_1: '/assets/mascot/snezhok_ny_flee_run_1.webp',
+  flee_run_2: '/assets/mascot/snezhok_ny_flee_run_2.webp',
 };
 
 const CANVAS_RES = 320;

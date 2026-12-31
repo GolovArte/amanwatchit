@@ -252,7 +252,7 @@ export const NY_QUEST_BADGE_META = {
   title: 'Спаситель Снежка',
   subtitle: 'Новогоднее расследование клуба',
   description: 'Раскрыл тайну пропажи Снежка и вернул её к Угольку и на все страницы сайта.',
-  imageUrl: '/src/assets/images/ny_quest_snezhok_badge_1798525843604.jpg',
+  imageUrl: '/src/assets/images/ny_quest_snezhok_badge_1798525843604.webp',
 };
 
 export interface NyQuestConfigDTO {

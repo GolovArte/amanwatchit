@@ -34,7 +34,7 @@ interface BoxTheme {
 
 const BOX_THEMES: Record<YearRecapRank, BoxTheme> = {
   5: {
-    imageUrl: '/assets/year_recap/gift_eldoria_rank_5.png',
+    imageUrl: '/assets/year_recap/gift_eldoria_rank_5.webp',
     frameBg: 'radial-gradient(ellipse at 50% 38%, #183A2E 0%, #0E1F19 56%, #0A0D0E 100%)',
     auraColor: 'rgba(212, 168, 83, 0.28)',
     accentColor: '#D4A853',
@@ -44,7 +44,7 @@ const BOX_THEMES: Record<YearRecapRank, BoxTheme> = {
     tagline: 'Открываем с 5-го места',
   },
   4: {
-    imageUrl: '/assets/year_recap/gift_eldoria_rank_4.png',
+    imageUrl: '/assets/year_recap/gift_eldoria_rank_4.webp',
     frameBg: 'radial-gradient(ellipse at 50% 38%, #182C4F 0%, #0E182D 56%, #0A0D14 100%)',
     auraColor: 'rgba(125, 211, 252, 0.28)',
     accentColor: '#93C5FD',
@@ -54,7 +54,7 @@ const BOX_THEMES: Record<YearRecapRank, BoxTheme> = {
     tagline: 'Четвёртый подарок',
   },
   3: {
-    imageUrl: '/assets/year_recap/gift_eldoria_rank_3.png',
+    imageUrl: '/assets/year_recap/gift_eldoria_rank_3.webp',
     frameBg: 'radial-gradient(ellipse at 50% 38%, #3A1D42 0%, #201025 56%, #0D0A10 100%)',
     auraColor: 'rgba(232, 168, 124, 0.30)',
     accentColor: '#E8A87C',
@@ -64,7 +64,7 @@ const BOX_THEMES: Record<YearRecapRank, BoxTheme> = {
     tagline: 'Бронза года',
   },
   2: {
-    imageUrl: '/assets/year_recap/gift_eldoria_rank_2.png',
+    imageUrl: '/assets/year_recap/gift_eldoria_rank_2.webp',
     frameBg: 'radial-gradient(ellipse at 50% 38%, #2E2416 0%, #19140E 56%, #0C0B0C 100%)',
     auraColor: 'rgba(245, 210, 123, 0.34)',
     accentColor: '#F5D27B',
@@ -74,7 +74,7 @@ const BOX_THEMES: Record<YearRecapRank, BoxTheme> = {
     tagline: 'В шаге от вершины',
   },
   1: {
-    imageUrl: '/assets/year_recap/gift_eldoria_rank_1.png',
+    imageUrl: '/assets/year_recap/gift_eldoria_rank_1.webp',
     frameBg: 'radial-gradient(ellipse at 36% 48%, #5D1223 0%, #2D0A13 52%, #11090D 100%)',
     auraColor: 'rgba(245, 210, 123, 0.44)',
     accentColor: '#F5D27B',

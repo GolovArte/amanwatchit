@@ -5,26 +5,16 @@ import {
   getCoverUrlCandidates,
   setCachedCoverUrl,
 } from '../coverArt';
-import nesShelfBackdropUrl from '../../../assets/images/retro_shelf_nes_1798667514517.jpg';
-import snesShelfBackdropUrl from '../../../assets/images/retro_shelf_snes_1798667516855.jpg';
-import segaMdShelfBackdropUrl from '../../../assets/images/retro_shelf_segamd_1798667515087.jpg';
-import gbShelfBackdropUrl from '../../../assets/images/retro_shelf_gb_1798667517022.jpg';
-import gbaShelfBackdropUrl from '../../../assets/images/retro_shelf_gba_1798667518873.jpg';
-import psxShelfBackdropUrl from '../../../assets/images/retro_shelf_psx_1798667517689.jpg';
-import neogeoShelfBackdropUrl from '../../../assets/images/retro_shelf_neogeo_1798705809700.jpg';
-import saturnShelfBackdropUrl from '../../../assets/images/retro_shelf_saturn_1798705809938.jpg';
-import n64ShelfBackdropUrl from '../../../assets/images/retro_shelf_n64_1798706524556.jpg';
-
 const SHELF_BACKDROP_URLS: Record<EmulatorCore, string> = {
-  nes: nesShelfBackdropUrl,
-  snes: snesShelfBackdropUrl,
-  segaMD: segaMdShelfBackdropUrl,
-  gb: gbShelfBackdropUrl,
-  gba: gbaShelfBackdropUrl,
-  n64: n64ShelfBackdropUrl,
-  psx: psxShelfBackdropUrl,
-  fbneo: neogeoShelfBackdropUrl,
-  segaSaturn: saturnShelfBackdropUrl,
+  nes: '/src/assets/images/retro_shelf_nes_1798667514517.webp',
+  snes: '/src/assets/images/retro_shelf_snes_1798667516855.webp',
+  segaMD: '/src/assets/images/retro_shelf_segamd_1798667515087.webp',
+  gb: '/src/assets/images/retro_shelf_gb_1798667517022.webp',
+  gba: '/src/assets/images/retro_shelf_gba_1798667518873.webp',
+  n64: '/src/assets/images/retro_shelf_n64_1798706524556.webp',
+  psx: '/src/assets/images/retro_shelf_psx_1798667517689.webp',
+  fbneo: '/src/assets/images/retro_shelf_neogeo_1798705809700.webp',
+  segaSaturn: '/src/assets/images/retro_shelf_saturn_1798705809938.webp',
 };
 
 interface ConsoleVisualTheme {

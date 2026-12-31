@@ -243,22 +243,22 @@ const OBSERVATORY_BOSS_HALL_PARAMS: SkirmishArenaPromptParams = {
 };
 
 export const IMG_SKIRMISH_TRAINING_COURTYARD =
-  '/src/assets/images/skirmish_training_courtyard_1797694685746.jpg';
+  '/src/assets/images/skirmish_training_courtyard_1797694685746.webp';
 
 export const IMG_SKIRMISH_CARAVAN_BAZAAR =
-  '/src/assets/images/skirmish_caravan_bazaar_1797774557738.jpg';
+  '/src/assets/images/skirmish_caravan_bazaar_1797774557738.webp';
 
 export const IMG_SKIRMISH_MEDIEVAL_SEWERS =
-  '/src/assets/images/skirmish_medieval_sewers_1797798456433.jpg';
+  '/src/assets/images/skirmish_medieval_sewers_1797798456433.webp';
 
 export const IMG_SKIRMISH_FOREST_BATTLE =
-  '/src/assets/images/skirmish_forest_battle_1797799017153.jpg';
+  '/src/assets/images/skirmish_forest_battle_1797799017153.webp';
 
 export const IMG_SKIRMISH_MIRRORED_DEN =
-  '/src/assets/images/skirmish_mirrored_den_arena_1797936392398.jpg';
+  '/src/assets/images/skirmish_mirrored_den_arena_1797936392398.webp';
 
 export const IMG_SKIRMISH_OBSERVATORY_BOSS =
-  '/src/assets/images/skirmish_observatory_boss_arena_1797941736048.jpg';
+  '/src/assets/images/skirmish_observatory_boss_arena_1797941736048.webp';
 
 export const SKIRMISH_ARENA_REGISTRY: readonly SkirmishArenaDefinition[] = [
   {

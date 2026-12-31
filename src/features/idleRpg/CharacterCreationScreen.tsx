@@ -46,7 +46,7 @@ interface CharacterCreationScreenProps {
 }
 
 const VALID_NAME_REGEX = /^[\p{L}\p{N} '\-]+$/u;
-const CITADEL_BACKDROP_URL = '/src/assets/images/idle_loc_citadel_1797366369805.jpg';
+const CITADEL_BACKDROP_URL = '/src/assets/images/idle_loc_citadel_1797366369805.webp';
 
 function sanitizeInitialName(raw?: string): string {
   if (!raw) return '';

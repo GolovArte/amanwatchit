@@ -1,23 +1,23 @@
 import type { Sector13BonusId, Sector13TotemId } from '../../../../types';
 
 export const SECTOR13_ART = {
-  portalBackdrop: '/src/assets/images/sector13_portal_backdrop_1798195566658.jpg',
-  worldMap: '/src/assets/images/sector13_world_map_1798195569138.jpg',
-  amanPortrait: '/src/assets/images/sector13_aman_portrait_1798195567853.jpg',
-  unclePortrait: '/src/assets/images/sector13_uncle_portrait_1798195567297.jpg',
-  captainBlackPortrait: '/src/assets/images/sector13_captain_black_portrait_1798195569668.jpg',
-  shenduPortrait: '/src/assets/images/sector13_shendu_portrait_1798195570738.jpg',
+  portalBackdrop: '/src/assets/images/sector13_portal_backdrop_1798195566658.webp',
+  worldMap: '/src/assets/images/sector13_world_map_1798195569138.webp',
+  amanPortrait: '/src/assets/images/sector13_aman_portrait_1798195567853.webp',
+  unclePortrait: '/src/assets/images/sector13_uncle_portrait_1798195567297.webp',
+  captainBlackPortrait: '/src/assets/images/sector13_captain_black_portrait_1798195569668.webp',
+  shenduPortrait: '/src/assets/images/sector13_shendu_portrait_1798195570738.webp',
 } as const;
 
 export type GemColorId = 'red' | 'emerald' | 'sapphire' | 'gold' | 'amethyst' | 'cyan';
 
 export const TILE_ANIME_ART: Record<GemColorId, string> = {
-  red: '/src/assets/images/tile_anime_red_1798210247223.jpg',
-  emerald: '/src/assets/images/tile_anime_emerald_1798210247553.jpg',
-  sapphire: '/src/assets/images/tile_anime_sapphire_1798210247618.jpg',
-  gold: '/src/assets/images/tile_anime_gold_1798210247622.jpg',
-  amethyst: '/src/assets/images/tile_anime_amethyst_1798210247065.jpg',
-  cyan: '/src/assets/images/tile_anime_cyan_1798210246701.jpg',
+  red: '/src/assets/images/tile_anime_red_1798210247223.webp',
+  emerald: '/src/assets/images/tile_anime_emerald_1798210247553.webp',
+  sapphire: '/src/assets/images/tile_anime_sapphire_1798210247618.webp',
+  gold: '/src/assets/images/tile_anime_gold_1798210247622.webp',
+  amethyst: '/src/assets/images/tile_anime_amethyst_1798210247065.webp',
+  cyan: '/src/assets/images/tile_anime_cyan_1798210246701.webp',
 };
 
 export const GEM_COLORS: readonly GemColorId[] = [

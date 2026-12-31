@@ -20,12 +20,12 @@ export const RPG_ARENA_BIOME_LABELS: Readonly<Record<RpgArenaBiome, string>> = {
   dungeon: 'Арена подземелья',
 };
 
-const IMG_FOREST_GLADE = '/src/assets/images/arena_forest_glade_1797591943771.jpg';
-const IMG_FOREST_RUINS = '/src/assets/images/arena_forest_ruins_1797591946050.jpg';
-const IMG_SNOW_PASS = '/src/assets/images/arena_snow_pass_1797591948077.jpg';
-const IMG_MEADOW_FIELD = '/src/assets/images/arena_meadow_field_1797591947897.jpg';
-const IMG_LAVA_CALDERA = '/src/assets/images/arena_lava_caldera_1797591948842.jpg';
-const IMG_DUNGEON_CRYPT = '/src/assets/images/arena_dungeon_crypt_1797591948973.jpg';
+const IMG_FOREST_GLADE = '/src/assets/images/arena_forest_glade_1797591943771.webp';
+const IMG_FOREST_RUINS = '/src/assets/images/arena_forest_ruins_1797591946050.webp';
+const IMG_SNOW_PASS = '/src/assets/images/arena_snow_pass_1797591948077.webp';
+const IMG_MEADOW_FIELD = '/src/assets/images/arena_meadow_field_1797591947897.webp';
+const IMG_LAVA_CALDERA = '/src/assets/images/arena_lava_caldera_1797591948842.webp';
+const IMG_DUNGEON_CRYPT = '/src/assets/images/arena_dungeon_crypt_1797591948973.webp';
 
 export const RPG_BATTLE_ARENAS: readonly BattleArenaDefinition[] = [
   // FOREST (Лес) — 3 variants

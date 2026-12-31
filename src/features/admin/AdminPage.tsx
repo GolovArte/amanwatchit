@@ -1214,7 +1214,7 @@ export function AdminPage() {
                   }`}
                 >
                   <img
-                    src="/assets/npcs/maid_snezhok_sit.png"
+                    src="/assets/npcs/maid_snezhok_sit.webp"
                     alt=""
                     aria-hidden="true"
                     style={{ imageRendering: 'pixelated' }}

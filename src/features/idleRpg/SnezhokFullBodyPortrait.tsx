@@ -22,15 +22,15 @@ export type SnezhokFullFrameId =
   | 'dance_right';
 
 export const SNEZHOK_FULL_FRAME_URLS: Record<SnezhokFullFrameId, string> = {
-  idle: '/assets/npcs/snezhok_full_idle.png?v=2',
-  talk: '/assets/npcs/snezhok_full_talk.png?v=2',
-  smug: '/assets/npcs/snezhok_full_smug.png?v=2',
-  shock: '/assets/npcs/snezhok_full_shock.png?v=2',
-  beckon: '/assets/npcs/snezhok_full_beckon.png?v=2',
-  curtsy: '/assets/npcs/snezhok_full_curtsy.png?v=2',
-  cheer: '/assets/npcs/snezhok_full_cheer.png?v=2',
-  dance_left: '/assets/npcs/snezhok_full_dance_left.png?v=2',
-  dance_right: '/assets/npcs/snezhok_full_dance_right.png?v=2',
+  idle: '/assets/npcs/snezhok_full_idle.webp?v=2',
+  talk: '/assets/npcs/snezhok_full_talk.webp?v=2',
+  smug: '/assets/npcs/snezhok_full_smug.webp?v=2',
+  shock: '/assets/npcs/snezhok_full_shock.webp?v=2',
+  beckon: '/assets/npcs/snezhok_full_beckon.webp?v=2',
+  curtsy: '/assets/npcs/snezhok_full_curtsy.webp?v=2',
+  cheer: '/assets/npcs/snezhok_full_cheer.webp?v=2',
+  dance_left: '/assets/npcs/snezhok_full_dance_left.webp?v=2',
+  dance_right: '/assets/npcs/snezhok_full_dance_right.webp?v=2',
 };
 
 const ALL_FULL_FRAME_URLS: readonly string[] = [

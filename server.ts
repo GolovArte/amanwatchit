@@ -313,6 +313,54 @@ async function startServer() {
     );
   }
 
+  const CONVERTIBLE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg']);
+  const resolveFallbackImageWebpPath = (
+    baseDir: string,
+    requestSubPath: string
+  ): string | null => {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(requestSubPath);
+    } catch {
+      return null;
+    }
+
+    const normalizedRel = decoded.replace(/^\/+/, '');
+    if (!normalizedRel || normalizedRel.includes('\0')) return null;
+
+    const ext = path.extname(normalizedRel).toLowerCase();
+    if (!CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) return null;
+
+    const resolvedBase = path.resolve(baseDir);
+    const resolvedRequested = path.resolve(resolvedBase, normalizedRel);
+    if (!resolvedRequested.startsWith(resolvedBase + path.sep)) {
+      return null;
+    }
+
+    if (fs.existsSync(resolvedRequested)) {
+      return null;
+    }
+
+    const candidatePath = `${resolvedRequested.slice(0, resolvedRequested.length - ext.length)}.webp`;
+    if (!candidatePath.startsWith(resolvedBase + path.sep) || !fs.existsSync(candidatePath)) {
+      return null;
+    }
+
+    try {
+      const realBase = fs.realpathSync(resolvedBase);
+      const realCandidate = fs.realpathSync(candidatePath);
+      if (!realCandidate.startsWith(realBase + path.sep)) {
+        return null;
+      }
+      if (!fs.statSync(realCandidate).isFile()) {
+        return null;
+      }
+      return realCandidate;
+    } catch {
+      return null;
+    }
+  };
+
   const isProd = process.env.NODE_ENV === 'production';
   let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
 
@@ -348,6 +396,14 @@ async function startServer() {
               res.sendFile(fallbackAudio);
               return;
             }
+            const fallbackWebp = resolveFallbackImageWebpPath(publicAssetsDir, req.path);
+            if (fallbackWebp) {
+              res.setHeader('Content-Type', 'image/webp');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=3600');
+              res.sendFile(fallbackWebp);
+              return;
+            }
           }
           next();
         });
@@ -364,7 +420,19 @@ async function startServer() {
           next();
           return;
         }
-        srcImagesStatic(req, res, next);
+        srcImagesStatic(req, res, () => {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            const fallbackWebp = resolveFallbackImageWebpPath(srcImagesDir, req.path);
+            if (fallbackWebp) {
+              res.setHeader('Content-Type', 'image/webp');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=3600');
+              res.sendFile(fallbackWebp);
+              return;
+            }
+          }
+          next();
+        });
       });
     }
 
@@ -410,6 +478,14 @@ async function startServer() {
               res.sendFile(fallbackAudio);
               return;
             }
+            const fallbackWebp = resolveFallbackImageWebpPath(publicAssetsDir, req.path);
+            if (fallbackWebp) {
+              res.setHeader('Content-Type', 'image/webp');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=604800');
+              res.sendFile(fallbackWebp);
+              return;
+            }
           }
           next();
         });
@@ -418,7 +494,22 @@ async function startServer() {
 
     const srcAssetsDir = path.resolve(process.cwd(), 'src', 'assets');
     if (fs.existsSync(srcAssetsDir)) {
-      app.use('/src/assets', express.static(srcAssetsDir, { maxAge: '7d', etag: true }));
+      const srcAssetsStatic = express.static(srcAssetsDir, { maxAge: '7d', etag: true });
+      app.use('/src/assets', (req, res, next) => {
+        srcAssetsStatic(req, res, () => {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            const fallbackWebp = resolveFallbackImageWebpPath(srcAssetsDir, req.path);
+            if (fallbackWebp) {
+              res.setHeader('Content-Type', 'image/webp');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Cache-Control', 'public, max-age=604800');
+              res.sendFile(fallbackWebp);
+              return;
+            }
+          }
+          next();
+        });
+      });
     }
 
     app.get('*', (_req, res) => {

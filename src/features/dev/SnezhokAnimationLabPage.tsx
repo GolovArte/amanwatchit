@@ -152,10 +152,10 @@ const DICE_STATES: readonly SnezhokDiceAnimState[] = [
 ];
 
 const SNEZHOK_MAID_WALK_URLS = [
-  '/assets/npcs/maid_snezhok_walk_1.png?v=2',
-  '/assets/npcs/maid_snezhok_walk_2.png?v=2',
-  '/assets/npcs/maid_snezhok_walk_3.png?v=2',
-  '/assets/npcs/maid_snezhok_walk_4.png?v=2',
+  '/assets/npcs/maid_snezhok_walk_1.webp?v=2',
+  '/assets/npcs/maid_snezhok_walk_2.webp?v=2',
+  '/assets/npcs/maid_snezhok_walk_3.webp?v=2',
+  '/assets/npcs/maid_snezhok_walk_4.webp?v=2',
 ] as const;
 
 const NEWS_TOTAL_MS =
@@ -1676,8 +1676,8 @@ function MaidNpcLabSection({
   const actorCount = (showSnezhok ? 1 : 0) + ugolyokVersions.length;
 
   const snezhokAll = [
-    { label: 'idle', url: '/assets/npcs/maid_snezhok.png' },
-    { label: 'sit', url: '/assets/npcs/maid_snezhok_sit.png' },
+    { label: 'idle', url: '/assets/npcs/maid_snezhok.webp' },
+    { label: 'sit', url: '/assets/npcs/maid_snezhok_sit.webp' },
     ...SNEZHOK_MAID_WALK_URLS.map((url, idx) => ({ label: `walk_${idx + 1}`, url })),
   ];
   const ugolyokByVer = ugolyokVersions.map((ver) => {

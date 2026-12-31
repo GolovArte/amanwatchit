@@ -17,15 +17,15 @@ import { UGOLYOK_V2_MAID_IDLE_URL } from '../dev/ugolyokAssets';
 import { playQuestReunionFanfare } from './NyQuestProvider';
 
 const MIMIC_ROOM_SCENE_URL =
-  '/src/assets/images/eldoria_mimic_page_scene_1798532975772.jpg';
-const MIMIC_CHEST_AWAKENED_PNG_URL = '/assets/ny_quest/chest_mimic_awakened.png';
+  '/src/assets/images/eldoria_mimic_page_scene_1798532975772.webp';
+const MIMIC_CHEST_AWAKENED_PNG_URL = '/assets/ny_quest/chest_mimic_awakened.webp';
 
-const SNEZHOK_FALL_URL = '/assets/mascot/snezhok_fall_panic.png';
-const SNEZHOK_CHEER_URL = '/assets/npcs/snezhok_full_cheer.png';
-const SNEZHOK_RUN_1_URL = '/assets/mascot/snezhok_ny_flee_run_1.png';
-const SNEZHOK_RUN_2_URL = '/assets/mascot/snezhok_ny_flee_run_2.png';
-const SNEZHOK_SHOCK_URL = '/assets/mascot/snezhok_press_double_hand.png';
-const SNEZHOK_JUMP_URL = '/assets/mascot/snezhok_jump_air.png';
+const SNEZHOK_FALL_URL = '/assets/mascot/snezhok_fall_panic.webp';
+const SNEZHOK_CHEER_URL = '/assets/npcs/snezhok_full_cheer.webp';
+const SNEZHOK_RUN_1_URL = '/assets/mascot/snezhok_ny_flee_run_1.webp';
+const SNEZHOK_RUN_2_URL = '/assets/mascot/snezhok_ny_flee_run_2.webp';
+const SNEZHOK_SHOCK_URL = '/assets/mascot/snezhok_press_double_hand.webp';
+const SNEZHOK_JUMP_URL = '/assets/mascot/snezhok_jump_air.webp';
 
 export const SNEZHOK_ESCAPE_VIDEO_URL = '/assets/aistudio/Generated_video_1_245a99a1.mp4';
 

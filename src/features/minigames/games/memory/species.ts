@@ -1,7 +1,7 @@
 import type { DinoMemorySpecies } from './types';
 
 export const MEMORY_CARD_BACK_IMAGE =
-  '/src/assets/images/dino_memory_card_back_1797350107679.jpg';
+  '/src/assets/images/dino_memory_card_back_1797350107679.webp';
 
 /**
  * 16 distinct prehistoric species rendered in cohesive naturalist watercolor field-guide art.
@@ -76,7 +76,7 @@ export const DINO_MEMORY_SPECIES: readonly DinoMemorySpecies[] = [
     name: 'Плезиозавр',
     era: 'Ранняя юра',
     fact: 'Грациозный морской ящер с длинной гибкой шеей и четырьмя ластами.',
-    imageUrl: '/src/assets/images/dino_memory_plesiosaurus_1797350105397.jpg',
+    imageUrl: '/src/assets/images/dino_memory_plesiosaurus_1797350105397.webp',
     accentHex: '#3A7885',
   },
   {
@@ -84,7 +84,7 @@ export const DINO_MEMORY_SPECIES: readonly DinoMemorySpecies[] = [
     name: 'Карнотавр',
     era: 'Поздний мел',
     fact: 'Стремительный хищник Южной Америки с двумя характерными рогами над глазами.',
-    imageUrl: '/src/assets/images/dino_memory_carnotaurus_1797350105870.jpg',
+    imageUrl: '/src/assets/images/dino_memory_carnotaurus_1797350105870.webp',
     accentHex: '#A65438',
   },
   {
@@ -92,7 +92,7 @@ export const DINO_MEMORY_SPECIES: readonly DinoMemorySpecies[] = [
     name: 'Диметродон',
     era: 'Пермский период',
     fact: 'Жил ещё до динозавров; высокий спинной парус помогал согреваться на солнце.',
-    imageUrl: '/src/assets/images/dino_memory_dimetrodon_1797350105712.jpg',
+    imageUrl: '/src/assets/images/dino_memory_dimetrodon_1797350105712.webp',
     accentHex: '#8E733B',
   },
   {
@@ -100,7 +100,7 @@ export const DINO_MEMORY_SPECIES: readonly DinoMemorySpecies[] = [
     name: 'Пахицефалозавр',
     era: 'Поздний мел',
     fact: 'Обладал мощным костяным куполом на черепе толщиной до 25 сантиметров.',
-    imageUrl: '/src/assets/images/dino_memory_pachycephalosaurus_1797350107226.jpg',
+    imageUrl: '/src/assets/images/dino_memory_pachycephalosaurus_1797350107226.webp',
     accentHex: '#8C6B49',
   },
   {

@@ -12,7 +12,7 @@ export interface CastleGameHostToggleProps {
   className?: string;
 }
 
-const SNEZHOK_AVATAR_URL = '/assets/npcs/maid_snezhok.png';
+const SNEZHOK_AVATAR_URL = '/assets/npcs/maid_snezhok.webp';
 
 /**
  * Reusable opponent/dealer selector for all Castle Games ("Снежок" vs "Уголёк").
