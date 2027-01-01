@@ -1,15 +1,18 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { Transform, type Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
 import sharp from 'sharp';
-import type { Readable } from 'stream';
 import type { AppDatabase } from '../db/database.ts';
 import { AppError } from '../core/errors.ts';
+import { deleteSaveStatesForGame } from './emulatorSaveStateService.ts';
 import {
   PLATFORM_META_BY_NAME,
   deriveDeterministicGameId,
   isDiscCore,
+  isNetplayCapableCore,
   isSafeRelativeAssetPath,
   isValidEmulatorCore,
   validateGameRomPath,
@@ -27,6 +30,15 @@ const MAX_CARTRIDGE_ROM_BYTES = 128 * 1024 * 1024; // 128 MB (covers large Neo G
 const MAX_DISC_CHD_BYTES = 700 * 1024 * 1024; // 700 MB
 const MAX_COVER_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
+const MAX_ZIP_UNCOMPRESSED_CARTRIDGE_BYTES = 256 * 1024 * 1024; // 256 MB
+const MAX_ZIP_UNCOMPRESSED_FBNEO_BYTES = 128 * 1024 * 1024; // 128 MB
+const MAX_ZIP_CENTRAL_DIR_BYTES = 16 * 1024 * 1024; // 16 MB
+const MAX_ZIP_COMPRESSION_RATIO = 100;
+const ZIP_RATIO_CHECK_MIN_UNCOMPRESSED_BYTES = 4 * 1024 * 1024; // 4 MB
+
+const MAX_CONCURRENT_ROM_UPLOADS = 2;
+let activeRomUploads = 0;
+
 const RAW_ROM_EXTENSIONS_BY_CORE: Record<
   Exclude<EmulatorCore, 'psx' | 'segaSaturn'>,
   ReadonlySet<string>
@@ -42,6 +54,13 @@ const RAW_ROM_EXTENSIONS_BY_CORE: Record<
 
 const VALID_PLATFORMS = new Set<string>(Object.keys(PLATFORM_META_BY_NAME));
 
+const RETRO_GAME_SELECT_COLS = `
+  id, title, platform, core, rom_path, cover_url, bios_path,
+  size_mb, release_year, description, max_players, netplay_supported,
+  cover_name, game_parent_url, is_uploaded_rom, created_by_user_id,
+  created_at, updated_at
+`;
+
 interface RetroGameRow {
   id: string;
   title: string;
@@ -53,6 +72,10 @@ interface RetroGameRow {
   size_mb: number | null;
   release_year: number | null;
   description: string | null;
+  max_players: number | null;
+  netplay_supported: number | null;
+  cover_name: string | null;
+  game_parent_url: string | null;
   is_uploaded_rom: number;
   created_by_user_id: number | null;
   created_at: string;
@@ -70,7 +93,9 @@ export function getUploadedRomsDir(baseDir?: string): string {
 function resolveConfinedFilePath(baseDir: string, relativePath: string): string | null {
   const normalizedBase = path.resolve(baseDir);
   const cleaned = relativePath.replace(/^\/+/, '');
-  if (!cleaned || cleaned.includes('..') || cleaned.includes('\\')) return null;
+  if (!cleaned || cleaned.includes('..') || cleaned.includes('\\') || cleaned.includes('\0')) {
+    return null;
+  }
   const resolved = path.resolve(normalizedBase, cleaned);
   if (!resolved.startsWith(normalizedBase + path.sep)) return null;
   return resolved;
@@ -126,25 +151,31 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-function computeCrc32(buf: Buffer): number {
-  let crc = 0xffffffff;
+function updateCrc32(currentCrc: number, buf: Buffer): number {
+  let crc = currentCrc;
   for (let i = 0; i < buf.length; i += 1) {
     crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return crc >>> 0;
 }
 
-/**
- * Packs a single raw cartridge ROM buffer into a standard PKZIP (DEFLATE) archive
- * using Node's built-in zlib so EmulatorJS can unpack and run it natively.
- */
-export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Buffer {
-  const safeEntryName = path.basename(entryName).replace(/[\u0000-\u001F\u007F/\\]/g, '_') || 'game.rom';
-  const nameBuf = Buffer.from(safeEntryName, 'utf8');
-  const crc = computeCrc32(rawData);
-  const compressed = zlib.deflateRawSync(rawData, { level: 6 });
+function computeCrc32(buf: Buffer): number {
+  return (updateCrc32(0xffffffff, buf) ^ 0xffffffff) >>> 0;
+}
 
-  // Local file header (30 bytes + filename)
+function buildZipHeaders(
+  safeEntryName: string,
+  crc: number,
+  compressedSize: number,
+  uncompressedSize: number
+): {
+  localHeader: Buffer;
+  nameBuf: Buffer;
+  centralHeader: Buffer;
+  eocd: Buffer;
+} {
+  const nameBuf = Buffer.from(safeEntryName, 'utf8');
+
   const localHeader = Buffer.alloc(30);
   localHeader.writeUInt32LE(0x04034b50, 0); // local file header signature
   localHeader.writeUInt16LE(20, 4); // version needed to extract (2.0)
@@ -153,14 +184,13 @@ export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Bu
   localHeader.writeUInt16LE(0, 10); // mod time
   localHeader.writeUInt16LE(0x5421, 12); // mod date
   localHeader.writeUInt32LE(crc, 14);
-  localHeader.writeUInt32LE(compressed.length, 18);
-  localHeader.writeUInt32LE(rawData.length, 22);
+  localHeader.writeUInt32LE(compressedSize, 18);
+  localHeader.writeUInt32LE(uncompressedSize, 22);
   localHeader.writeUInt16LE(nameBuf.length, 26);
   localHeader.writeUInt16LE(0, 28); // extra field length
 
-  const centralDirOffset = localHeader.length + nameBuf.length + compressed.length;
+  const centralDirOffset = localHeader.length + nameBuf.length + compressedSize;
 
-  // Central directory file header (46 bytes + filename)
   const centralHeader = Buffer.alloc(46);
   centralHeader.writeUInt32LE(0x02014b50, 0); // central file header signature
   centralHeader.writeUInt16LE(20, 4); // version made by
@@ -170,8 +200,8 @@ export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Bu
   centralHeader.writeUInt16LE(0, 12);
   centralHeader.writeUInt16LE(0x5421, 14);
   centralHeader.writeUInt32LE(crc, 16);
-  centralHeader.writeUInt32LE(compressed.length, 20);
-  centralHeader.writeUInt32LE(rawData.length, 24);
+  centralHeader.writeUInt32LE(compressedSize, 20);
+  centralHeader.writeUInt32LE(uncompressedSize, 24);
   centralHeader.writeUInt16LE(nameBuf.length, 28);
   centralHeader.writeUInt16LE(0, 30); // extra length
   centralHeader.writeUInt16LE(0, 32); // comment length
@@ -182,7 +212,6 @@ export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Bu
 
   const centralDirSize = centralHeader.length + nameBuf.length;
 
-  // End of central directory record (22 bytes)
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0); // EOCD signature
   eocd.writeUInt16LE(0, 4);
@@ -193,13 +222,397 @@ export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Bu
   eocd.writeUInt32LE(centralDirOffset, 16);
   eocd.writeUInt16LE(0, 20); // comment length
 
+  return { localHeader, nameBuf, centralHeader, eocd };
+}
+
+function sanitizeZipEntryName(entryName: string): string {
+  return path.basename(entryName).replace(/[\u0000-\u001F\u007F/\\]/g, '_') || 'game.rom';
+}
+
+/**
+ * Packs a single raw cartridge ROM buffer into a standard PKZIP (DEFLATE) archive
+ * using Node's built-in zlib so EmulatorJS can unpack and run it natively.
+ */
+export function buildSingleFileZipBuffer(entryName: string, rawData: Buffer): Buffer {
+  const safeEntryName = sanitizeZipEntryName(entryName);
+  const crc = computeCrc32(rawData);
+  const compressed = zlib.deflateRawSync(rawData, { level: 6 });
+  const { localHeader, nameBuf, centralHeader, eocd } = buildZipHeaders(
+    safeEntryName,
+    crc,
+    compressed.length,
+    rawData.length
+  );
   return Buffer.concat([localHeader, nameBuf, compressed, centralHeader, nameBuf, eocd]);
+}
+
+async function writeChunkToStream(out: fs.WriteStream, buf: Buffer): Promise<void> {
+  if (!out.write(buf)) {
+    await new Promise<void>((resolve, reject) => {
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        out.off('drain', onDrain);
+        out.off('error', onError);
+      };
+      out.once('drain', onDrain);
+      out.once('error', onError);
+    });
+  }
+}
+
+/**
+ * Streams a raw ROM file from disk through async DEFLATE + running CRC-32 into a
+ * temporary `.deflate` payload and assembles a standard PKZIP archive using O(1) RAM
+ * without blocking the Node.js event loop.
+ */
+export async function buildSingleFileZipFile(
+  entryName: string,
+  sourceFilePath: string,
+  targetZipPath: string
+): Promise<number> {
+  const safeEntryName = sanitizeZipEntryName(entryName);
+  const deflateTmpPath = `${targetZipPath}.${crypto.randomBytes(6).toString('hex')}.deflate`;
+
+  let runningCrc = 0xffffffff;
+  let uncompressedSize = 0;
+  let compressedSize = 0;
+
+  try {
+    const crcAndSizeCounter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        runningCrc = updateCrc32(runningCrc, chunk);
+        uncompressedSize += chunk.length;
+        callback(null, chunk);
+      },
+    });
+
+    const compressedCounter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        compressedSize += chunk.length;
+        callback(null, chunk);
+      },
+    });
+
+    // Pass 1: stream source -> running CRC32 -> async deflateRaw -> temp .deflate file
+    await pipeline(
+      fs.createReadStream(sourceFilePath),
+      crcAndSizeCounter,
+      zlib.createDeflateRaw({ level: 6 }),
+      compressedCounter,
+      fs.createWriteStream(deflateTmpPath, { flags: 'wx' })
+    );
+
+    const finalCrc = (runningCrc ^ 0xffffffff) >>> 0;
+    const { localHeader, nameBuf, centralHeader, eocd } = buildZipHeaders(
+      safeEntryName,
+      finalCrc,
+      compressedSize,
+      uncompressedSize
+    );
+
+    // Pass 2: stream localHeader + nameBuf + deflated payload + centralHeader + nameBuf + eocd
+    const out = fs.createWriteStream(targetZipPath, { flags: 'wx' });
+    try {
+      await writeChunkToStream(out, localHeader);
+      await writeChunkToStream(out, nameBuf);
+
+      await new Promise<void>((resolve, reject) => {
+        const readDeflated = fs.createReadStream(deflateTmpPath);
+        const onReadErr = (err: Error) => {
+          cleanup();
+          reject(err);
+        };
+        const onOutErr = (err: Error) => {
+          cleanup();
+          reject(err);
+        };
+        const onEnd = () => {
+          cleanup();
+          resolve();
+        };
+        const cleanup = () => {
+          readDeflated.off('error', onReadErr);
+          readDeflated.off('end', onEnd);
+          out.off('error', onOutErr);
+        };
+        readDeflated.once('error', onReadErr);
+        readDeflated.once('end', onEnd);
+        out.once('error', onOutErr);
+        readDeflated.pipe(out, { end: false });
+      });
+
+      await writeChunkToStream(out, centralHeader);
+      await writeChunkToStream(out, nameBuf);
+      await writeChunkToStream(out, eocd);
+
+      await new Promise<void>((resolve, reject) => {
+        out.once('error', reject);
+        out.once('finish', resolve);
+        out.end();
+      });
+    } catch (err) {
+      out.destroy();
+      await fs.promises.unlink(targetZipPath).catch(() => {});
+      throw err;
+    }
+
+    return (
+      localHeader.length +
+      nameBuf.length +
+      compressedSize +
+      centralHeader.length +
+      nameBuf.length +
+      eocd.length
+    );
+  } finally {
+    await fs.promises.unlink(deflateTmpPath).catch(() => {});
+  }
+}
+
+/**
+ * Validates an uploaded `.zip` file on disk:
+ * - Local file header signature (`0x04034b50`)
+ * - Valid End of Central Directory record (`0x06054b50`)
+ * - Full Central Directory parse with >= 1 non-directory file
+ * - Strict path traversal rejection (`..`, absolute paths, drive letters, NUL bytes)
+ * - Zip-bomb protection (per-core max uncompressed size and compression ratio ceiling)
+ */
+export async function validateZipArchiveFile(
+  filePath: string,
+  totalBytes: number,
+  core: EmulatorCore
+): Promise<void> {
+  if (totalBytes < 22) {
+    throw new AppError(400, 'Файл с расширением .zip повреждён или слишком мал для ZIP-архива.');
+  }
+
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(4);
+    const headRead = await fh.read(head, 0, 4, 0);
+    if (headRead.bytesRead < 4 || head.readUInt32LE(0) !== 0x04034b50) {
+      throw new AppError(
+        400,
+        'Файл с расширением .zip не является корректным ZIP-архивом (отсутствует локальный заголовок PK).'
+      );
+    }
+
+    // Read tail to locate End of Central Directory (max 65535-byte comment + 22-byte EOCD)
+    const tailLen = Math.min(totalBytes, 65535 + 22);
+    const tailOffset = totalBytes - tailLen;
+    const tailBuf = Buffer.alloc(tailLen);
+    await fh.read(tailBuf, 0, tailLen, tailOffset);
+
+    let eocdPosInTail = -1;
+    for (let i = tailLen - 22; i >= 0; i -= 1) {
+      if (tailBuf.readUInt32LE(i) === 0x06054b50) {
+        const commentLen = tailBuf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tailLen) {
+          eocdPosInTail = i;
+          break;
+        }
+      }
+    }
+
+    if (eocdPosInTail === -1) {
+      throw new AppError(
+        400,
+        'ZIP-архив повреждён: не найдена завершающая запись Central Directory (EOCD).'
+      );
+    }
+
+    const eocdAbsOffset = tailOffset + eocdPosInTail;
+    const diskNumber = tailBuf.readUInt16LE(eocdPosInTail + 4);
+    const cdDisk = tailBuf.readUInt16LE(eocdPosInTail + 6);
+    const totalEntries = tailBuf.readUInt16LE(eocdPosInTail + 10);
+    const cdSize = tailBuf.readUInt32LE(eocdPosInTail + 12);
+    const cdOffset = tailBuf.readUInt32LE(eocdPosInTail + 16);
+
+    if (diskNumber !== 0 || cdDisk !== 0) {
+      throw new AppError(400, 'Многотомные ZIP-архивы не поддерживаются.');
+    }
+    if (totalEntries < 1 || totalEntries === 0xffff) {
+      throw new AppError(400, 'ZIP-архив пуст или имеет неподдерживаемый заголовок Zip64.');
+    }
+    if (cdSize === 0 || cdSize > MAX_ZIP_CENTRAL_DIR_BYTES || cdOffset + cdSize > eocdAbsOffset) {
+      throw new AppError(400, 'Структура Central Directory в ZIP-архиве повреждена.');
+    }
+
+    const cdBuf = Buffer.alloc(cdSize);
+    const cdRead = await fh.read(cdBuf, 0, cdSize, cdOffset);
+    if (cdRead.bytesRead < cdSize) {
+      throw new AppError(400, 'Не удалось прочитать Central Directory ZIP-архива.');
+    }
+
+    const maxUncompressedBytes =
+      core === 'fbneo' ? MAX_ZIP_UNCOMPRESSED_FBNEO_BYTES : MAX_ZIP_UNCOMPRESSED_CARTRIDGE_BYTES;
+
+    let offset = 0;
+    let fileEntryCount = 0;
+    let totalUncompressed = 0;
+
+    for (let idx = 0; idx < totalEntries; idx += 1) {
+      if (offset + 46 > cdBuf.length || cdBuf.readUInt32LE(offset) !== 0x02014b50) {
+        throw new AppError(400, 'Повреждена запись файла в Central Directory ZIP-архива.');
+      }
+
+      const compressedSize = cdBuf.readUInt32LE(offset + 20);
+      const uncompressedSize = cdBuf.readUInt32LE(offset + 24);
+      const nameLen = cdBuf.readUInt16LE(offset + 28);
+      const extraLen = cdBuf.readUInt16LE(offset + 30);
+      const commentLen = cdBuf.readUInt16LE(offset + 32);
+
+      const entryEnd = offset + 46 + nameLen + extraLen + commentLen;
+      if (entryEnd > cdBuf.length) {
+        throw new AppError(400, 'Некорректная длина записи в ZIP-архиве.');
+      }
+
+      if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
+        throw new AppError(400, 'ZIP-архив превышает допустимый размер (Zip64 не поддерживается).');
+      }
+
+      const entryName = cdBuf.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+      if (
+        !entryName ||
+        entryName.includes('\0') ||
+        entryName.startsWith('/') ||
+        entryName.startsWith('\\') ||
+        /^[a-zA-Z]:/.test(entryName) ||
+        entryName.split(/[\\/]/).includes('..')
+      ) {
+        throw new AppError(
+          400,
+          'ZIP-архив содержит небезопасный путь файла (запрещены абсолютные пути и «..»).'
+        );
+      }
+
+      const isDir = entryName.endsWith('/') || entryName.endsWith('\\');
+      if (!isDir) {
+        fileEntryCount += 1;
+      }
+
+      totalUncompressed += uncompressedSize;
+      if (totalUncompressed > maxUncompressedBytes) {
+        throw new AppError(
+          400,
+          `Распакованный размер ZIP-архива превышает безопасный лимит ${Math.round(maxUncompressedBytes / (1024 * 1024))} МБ (защита от zip-бомбы).`
+        );
+      }
+
+      offset = entryEnd;
+    }
+
+    if (fileEntryCount < 1) {
+      throw new AppError(400, 'ZIP-архив не содержит ни одного файла ROM.');
+    }
+
+    if (
+      totalUncompressed >= ZIP_RATIO_CHECK_MIN_UNCOMPRESSED_BYTES &&
+      totalUncompressed / Math.max(1, totalBytes) > MAX_ZIP_COMPRESSION_RATIO
+    ) {
+      throw new AppError(
+        400,
+        'ZIP-архив отклонён защитой от zip-бомбы (аномально высокий коэффициент сжатия).'
+      );
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+function validateRawRomHeader(ext: string, headerBuf: Buffer, totalBytes: number): void {
+  if (ext === '.nes') {
+    // Standard iNES / NES 2.0 header: "NES\x1a"
+    if (
+      headerBuf[0] !== 0x4e ||
+      headerBuf[1] !== 0x45 ||
+      headerBuf[2] !== 0x53 ||
+      headerBuf[3] !== 0x1a
+    ) {
+      throw new AppError(
+        400,
+        'Файл .nes не содержит корректный заголовок iNES (ожидается сигнатура «NES\\x1a»).'
+      );
+    }
+    return;
+  }
+
+  if (ext === '.z64' || ext === '.n64' || ext === '.v64') {
+    // Known Nintendo 64 4-byte magic signatures:
+    // z64 (big-endian): 80 37 12 40
+    // v64 (byte-swapped): 37 80 40 12
+    // n64 (little-endian): 40 12 37 80
+    const b0 = headerBuf[0];
+    const b1 = headerBuf[1];
+    const b2 = headerBuf[2];
+    const b3 = headerBuf[3];
+    const isZ64 = b0 === 0x80 && b1 === 0x37 && b2 === 0x12 && b3 === 0x40;
+    const isV64 = b0 === 0x37 && b1 === 0x80 && b2 === 0x40 && b3 === 0x12;
+    const isN64 = b0 === 0x40 && b1 === 0x12 && b2 === 0x37 && b3 === 0x80;
+    if (!isZ64 && !isV64 && !isN64) {
+      throw new AppError(
+        400,
+        'Файл Nintendo 64 не имеет распознаваемой сигнатуры ROM (.z64/.v64/.n64).'
+      );
+    }
+    return;
+  }
+
+  if (ext === '.gba' && totalBytes < 192) {
+    throw new AppError(
+      400,
+      'Файл .gba слишком мал: минимальный размер заголовка GBA ROM составляет 192 байта.'
+    );
+  }
+
+  if ((ext === '.gb' || ext === '.gbc') && totalBytes < 336) {
+    throw new AppError(
+      400,
+      'Файл Game Boy слишком мал: минимальный размер заголовка GB/GBC ROM составляет 336 байт.'
+    );
+  }
 }
 
 const BUILTIN_BY_ID = new Map(RETRO_GAMES.map((entry) => [entry.id, entry]));
 
+function cleanupUnreferencedRetroCover(db: AppDatabase, coverUrl: string | null | undefined): void {
+  if (!coverUrl || !coverUrl.startsWith('/api/v1/retro/covers/')) {
+    return;
+  }
+  const coverId = coverUrl.slice('/api/v1/retro/covers/'.length);
+  if (!/^[a-f0-9-]{8,64}$/i.test(coverId)) {
+    return;
+  }
+  const stillUsed = db
+    .prepare('SELECT 1 FROM retro_games WHERE cover_url = ? LIMIT 1')
+    .get(coverUrl);
+  if (!stillUsed) {
+    db.prepare('DELETE FROM retro_cover_images WHERE id = ?').run(coverId);
+  }
+}
+
 function mapRowToDto(row: RetroGameRow, romsRootDir?: string): RetroGameDTO {
   const builtinMatch = BUILTIN_BY_ID.get(row.id);
+  const derivedRomSet =
+    row.core === 'fbneo'
+      ? path.basename(row.rom_path.split(/[?#]/)[0], '.zip').trim() || builtinMatch?.romSet
+      : builtinMatch?.romSet;
+  const maxPlayers =
+    typeof row.max_players === 'number' && row.max_players >= 1
+      ? row.max_players
+      : (builtinMatch?.maxPlayers ?? 1);
+  const netplaySupported =
+    typeof row.netplay_supported === 'number'
+      ? row.netplay_supported === 1 && isNetplayCapableCore(row.core)
+      : (builtinMatch?.netplaySupported ?? false);
+
   return {
     id: row.id,
     gameId: builtinMatch?.gameId ?? deriveDeterministicGameId(row.id),
@@ -207,8 +620,11 @@ function mapRowToDto(row: RetroGameRow, romsRootDir?: string): RetroGameDTO {
     platform: row.platform,
     core: row.core,
     romPath: row.rom_path,
-    maxPlayers: builtinMatch?.maxPlayers ?? 1,
-    netplaySupported: builtinMatch?.netplaySupported ?? false,
+    maxPlayers,
+    netplaySupported,
+    romSet: derivedRomSet || undefined,
+    coverName: row.cover_name ?? builtinMatch?.coverName ?? undefined,
+    gameParentUrl: row.game_parent_url ?? builtinMatch?.gameParentUrl ?? undefined,
     cover: row.cover_url ?? undefined,
     biosPath: row.bios_path ?? undefined,
     sizeMB: typeof row.size_mb === 'number' ? row.size_mb : undefined,
@@ -227,7 +643,7 @@ export function listRetroGames(
 ): RetroGameDTO[] {
   const rows = db
     .prepare(
-      `SELECT id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
+      `SELECT ${RETRO_GAME_SELECT_COLS}
        FROM retro_games
        ORDER BY datetime(created_at) DESC, id DESC`
     )
@@ -278,9 +694,10 @@ function assertValidPlatformAndCore(
   }
   const platform = platformStr as RetroPlatform;
   const meta = PLATFORM_META_BY_NAME[platform];
-  const coreStr = rawCore !== undefined && rawCore !== null && String(rawCore).trim()
-    ? String(rawCore).trim()
-    : meta.core;
+  const coreStr =
+    rawCore !== undefined && rawCore !== null && String(rawCore).trim()
+      ? String(rawCore).trim()
+      : meta.core;
   if (!isValidEmulatorCore(coreStr) || coreStr !== meta.core) {
     throw new AppError(
       400,
@@ -299,7 +716,10 @@ function assertValidOptionalCoverUrl(rawCover: unknown): string | null {
     throw new AppError(400, 'Слишком длинный путь к обложке.');
   }
   if (!isSafeRelativeAssetPath(cover)) {
-    throw new AppError(400, 'Обложка должна быть локальным относительным путём (начинаться с «/»).');
+    throw new AppError(
+      400,
+      'Обложка должна быть локальным относительным путём (начинаться с «/»).'
+    );
   }
   return cover;
 }
@@ -316,6 +736,66 @@ function assertValidOptionalBiosPath(rawBios: unknown): string | null {
     throw new AppError(400, 'Путь к BIOS должен указывать на файл внутри /bios/ или /roms/.');
   }
   return bios;
+}
+
+function assertValidOptionalGameParentUrl(rawParent: unknown): string | null {
+  if (rawParent === undefined || rawParent === null || String(rawParent).trim() === '') {
+    return null;
+  }
+  const parentUrl = String(rawParent).trim();
+  if (parentUrl.length > 260) {
+    throw new AppError(400, 'Слишком длинный путь к родительскому ROM.');
+  }
+  if (!isSafeRelativeAssetPath(parentUrl) || !parentUrl.startsWith('/roms/')) {
+    throw new AppError(
+      400,
+      'Путь к родительскому ROM (gameParentUrl) должен указывать на файл внутри /roms/.'
+    );
+  }
+  if (!parentUrl.toLowerCase().endsWith('.zip')) {
+    throw new AppError(400, 'Родительский ROM-набор (gameParentUrl) должен иметь расширение .zip.');
+  }
+  return parentUrl;
+}
+
+function assertValidOptionalCoverName(rawCoverName: unknown): string | null {
+  if (rawCoverName === undefined || rawCoverName === null) return null;
+  const trimmed = String(rawCoverName).trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 160) {
+    throw new AppError(400, 'Поле coverName не должно превышать 160 символов.');
+  }
+  return trimmed;
+}
+
+function parseOptionalMaxPlayers(rawMaxPlayers: unknown, fallback = 1): number {
+  if (rawMaxPlayers === undefined || rawMaxPlayers === null || String(rawMaxPlayers).trim() === '') {
+    return fallback;
+  }
+  const num = Number(rawMaxPlayers);
+  if (!Number.isInteger(num) || num < 1 || num > 8) {
+    throw new AppError(400, 'Количество игроков должно быть целым числом от 1 до 8.');
+  }
+  return num;
+}
+
+function parseOptionalNetplaySupported(
+  rawNetplay: unknown,
+  core: EmulatorCore,
+  fallback = false
+): number {
+  if (rawNetplay === undefined || rawNetplay === null) {
+    return fallback && isNetplayCapableCore(core) ? 1 : 0;
+  }
+  const enabled =
+    rawNetplay === true || rawNetplay === 1 || String(rawNetplay).toLowerCase() === 'true';
+  if (enabled && !isNetplayCapableCore(core)) {
+    throw new AppError(
+      400,
+      'Netplay поддерживается только для 2D-консолей (NES, SNES, Sega MD, GB, GBA, Neo Geo).'
+    );
+  }
+  return enabled ? 1 : 0;
 }
 
 function parseOptionalYear(rawYear: unknown): number | null {
@@ -367,6 +847,10 @@ export function createRetroGame(
     sizeMB?: unknown;
     year?: unknown;
     description?: unknown;
+    maxPlayers?: unknown;
+    netplaySupported?: unknown;
+    coverName?: unknown;
+    gameParentUrl?: unknown;
   },
   romsRootDir?: string
 ): RetroGameDTO {
@@ -391,10 +875,15 @@ export function createRetroGame(
   const year = parseOptionalYear(input.year);
   const explicitSizeMb = parseOptionalSizeMb(input.sizeMB);
   const computedSizeMb = explicitSizeMb ?? resolveDiskFileSizeMb(romPath, romsRootDir);
+  const maxPlayers = parseOptionalMaxPlayers(input.maxPlayers, 1);
+  const netplaySupported = parseOptionalNetplaySupported(input.netplaySupported, core, false);
+  const coverName = assertValidOptionalCoverName(input.coverName);
+  const gameParentUrl = assertValidOptionalGameParentUrl(input.gameParentUrl);
 
-  const descriptionRaw = input.description !== undefined && input.description !== null
-    ? String(input.description).trim()
-    : '';
+  const descriptionRaw =
+    input.description !== undefined && input.description !== null
+      ? String(input.description).trim()
+      : '';
   if (descriptionRaw.length > 600) {
     throw new AppError(400, 'Описание не должно превышать 600 символов.');
   }
@@ -406,8 +895,10 @@ export function createRetroGame(
 
   db.prepare(
     `INSERT INTO retro_games (
-       id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+       id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year,
+       description, max_players, netplay_supported, cover_name, game_parent_url,
+       is_uploaded_rom, created_by_user_id, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
   ).run(
     id,
     title,
@@ -419,15 +910,16 @@ export function createRetroGame(
     computedSizeMb,
     year,
     description,
+    maxPlayers,
+    netplaySupported,
+    coverName,
+    gameParentUrl,
     isUploadedRom,
     adminUserId
   );
 
   const created = db
-    .prepare(
-      `SELECT id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
-       FROM retro_games WHERE id = ?`
-    )
+    .prepare(`SELECT ${RETRO_GAME_SELECT_COLS} FROM retro_games WHERE id = ?`)
     .get(id) as RetroGameRow;
 
   return mapRowToDto(created, romsRootDir);
@@ -444,22 +936,25 @@ export function updateRetroGame(
     biosPath?: unknown;
     year?: unknown;
     description?: unknown;
+    maxPlayers?: unknown;
+    netplaySupported?: unknown;
+    coverName?: unknown;
+    gameParentUrl?: unknown;
   },
   romsRootDir?: string
 ): RetroGameDTO {
   const existing = db
-    .prepare(
-      `SELECT id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
-       FROM retro_games WHERE id = ?`
-    )
+    .prepare(`SELECT ${RETRO_GAME_SELECT_COLS} FROM retro_games WHERE id = ?`)
     .get(gameId) as RetroGameRow | undefined;
 
   if (!existing) {
-    throw new AppError(404, 'Игра не найдена в базе админки (встроенные записи из games.ts не редактируются здесь).');
+    throw new AppError(
+      404,
+      'Игра не найдена в базе админки (встроенные записи из games.ts не редактируются здесь).'
+    );
   }
 
-  const nextTitle =
-    input.title !== undefined ? String(input.title).trim() : existing.title;
+  const nextTitle = input.title !== undefined ? String(input.title).trim() : existing.title;
   if (nextTitle.length < 1 || nextTitle.length > 140) {
     throw new AppError(400, 'Название игры должно содержать от 1 до 140 символов.');
   }
@@ -480,6 +975,28 @@ export function updateRetroGame(
     input.biosPath !== undefined ? assertValidOptionalBiosPath(input.biosPath) : existing.bios_path;
   const nextYear =
     input.year !== undefined ? parseOptionalYear(input.year) : existing.release_year;
+  const nextMaxPlayers =
+    input.maxPlayers !== undefined
+      ? parseOptionalMaxPlayers(input.maxPlayers, existing.max_players ?? 1)
+      : (existing.max_players ?? 1);
+  const nextNetplaySupported =
+    input.netplaySupported !== undefined
+      ? parseOptionalNetplaySupported(
+          input.netplaySupported,
+          nextCore,
+          existing.netplay_supported === 1
+        )
+      : isNetplayCapableCore(nextCore) && existing.netplay_supported === 1
+        ? 1
+        : 0;
+  const nextCoverName =
+    input.coverName !== undefined
+      ? assertValidOptionalCoverName(input.coverName)
+      : existing.cover_name;
+  const nextGameParentUrl =
+    input.gameParentUrl !== undefined
+      ? assertValidOptionalGameParentUrl(input.gameParentUrl)
+      : existing.game_parent_url;
 
   let nextDescription = existing.description;
   if (input.description !== undefined) {
@@ -492,7 +1009,9 @@ export function updateRetroGame(
 
   db.prepare(
     `UPDATE retro_games
-     SET title = ?, platform = ?, core = ?, cover_url = ?, bios_path = ?, release_year = ?, description = ?, updated_at = datetime('now')
+     SET title = ?, platform = ?, core = ?, cover_url = ?, bios_path = ?, release_year = ?,
+         description = ?, max_players = ?, netplay_supported = ?, cover_name = ?,
+         game_parent_url = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
     nextTitle,
@@ -502,14 +1021,20 @@ export function updateRetroGame(
     nextBios,
     nextYear,
     nextDescription,
+    nextMaxPlayers,
+    nextNetplaySupported,
+    nextCoverName,
+    nextGameParentUrl,
     gameId
   );
 
+  // If cover_url changed or was cleared, delete the old cover blob if no other game references it
+  if (existing.cover_url && existing.cover_url !== nextCover) {
+    cleanupUnreferencedRetroCover(db, existing.cover_url);
+  }
+
   const updated = db
-    .prepare(
-      `SELECT id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year, description, is_uploaded_rom, created_by_user_id, created_at, updated_at
-       FROM retro_games WHERE id = ?`
-    )
+    .prepare(`SELECT ${RETRO_GAME_SELECT_COLS} FROM retro_games WHERE id = ?`)
     .get(gameId) as RetroGameRow;
 
   return mapRowToDto(updated, romsRootDir);
@@ -518,12 +1043,11 @@ export function updateRetroGame(
 export function deleteRetroGame(
   db: AppDatabase,
   gameId: string,
-  romsRootDir?: string
-): { ok: true; deleted_id: string; deleted_file: boolean } {
+  romsRootDir?: string,
+  saveStatesRootDir?: string
+): { ok: true; deleted_id: string; deleted_file: boolean; deleted_save_states: number } {
   const existing = db
-    .prepare(
-      `SELECT id, rom_path, cover_url, is_uploaded_rom FROM retro_games WHERE id = ?`
-    )
+    .prepare(`SELECT id, rom_path, cover_url, is_uploaded_rom FROM retro_games WHERE id = ?`)
     .get(gameId) as
     | { id: string; rom_path: string; cover_url: string | null; is_uploaded_rom: number }
     | undefined;
@@ -535,15 +1059,10 @@ export function deleteRetroGame(
   db.prepare('DELETE FROM retro_games WHERE id = ?').run(gameId);
 
   // Clean up orphan uploaded cover image if stored in retro_cover_images
-  if (existing.cover_url && existing.cover_url.startsWith('/api/v1/retro/covers/')) {
-    const coverId = existing.cover_url.slice('/api/v1/retro/covers/'.length);
-    const stillUsed = db
-      .prepare('SELECT 1 FROM retro_games WHERE cover_url = ? LIMIT 1')
-      .get(existing.cover_url);
-    if (!stillUsed && /^[a-f0-9-]{8,64}$/i.test(coverId)) {
-      db.prepare('DELETE FROM retro_cover_images WHERE id = ?').run(coverId);
-    }
-  }
+  cleanupUnreferencedRetroCover(db, existing.cover_url);
+
+  // Clean up associated cloud save states (DB rows + .state.gz files on disk)
+  const removedStates = deleteSaveStatesForGame(db, gameId, saveStatesRootDir);
 
   // Safely delete uploaded ROM file ONLY if strictly inside public/roms/uploads/ and unreferenced
   let deletedFile = false;
@@ -568,13 +1087,139 @@ export function deleteRetroGame(
     }
   }
 
-  return { ok: true, deleted_id: gameId, deleted_file: deletedFile };
+  return {
+    ok: true,
+    deleted_id: gameId,
+    deleted_file: deletedFile,
+    deleted_save_states: removedStates.deleted_rows,
+  };
+}
+
+/**
+ * Cleans up stale `.part` temporary upload files in `public/roms/uploads/.tmp/`
+ * older than `maxAgeMs` (default: 1 hour).
+ */
+export function cleanupStaleTempRomUploads(
+  romsRootDir?: string,
+  maxAgeMs = 60 * 60 * 1000
+): { deleted: number; freed_bytes: number } {
+  const uploadsDir = getUploadedRomsDir(romsRootDir);
+  const tmpDir = path.resolve(uploadsDir, '.tmp');
+  if (!tmpDir.startsWith(uploadsDir + path.sep) || !fs.existsSync(tmpDir)) {
+    return { deleted: 0, freed_bytes: 0 };
+  }
+
+  const cutoffMs = Date.now() - Math.max(0, maxAgeMs);
+  let deleted = 0;
+  let freedBytes = 0;
+
+  try {
+    const entries = fs.readdirSync(tmpDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.part')) continue;
+      const absPath = path.resolve(tmpDir, entry.name);
+      if (!absPath.startsWith(tmpDir + path.sep)) continue;
+      try {
+        const stat = fs.statSync(absPath);
+        if (stat.mtimeMs <= cutoffMs) {
+          fs.unlinkSync(absPath);
+          deleted += 1;
+          freedBytes += stat.size;
+        }
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  } catch {
+    // ignore directory scan errors
+  }
+
+  return { deleted, freed_bytes: freedBytes };
+}
+
+/**
+ * Deletes unused uploaded ROM files inside `public/roms/uploads/` older than `gracePeriodHours`
+ * (default 24h) that are not referenced by any `retro_games.rom_path` row (nor built-in catalog).
+ * Also sweeps stale `.tmp/*.part` files older than 1 hour.
+ */
+export function cleanupOrphanUploadedRoms(
+  db: AppDatabase,
+  options?: { romsRootDir?: string; gracePeriodHours?: number }
+): { deleted_files: number; deleted_tmp: number; freed_bytes: number } {
+  const graceHours = Math.max(0, Math.floor(options?.gracePeriodHours ?? 24));
+  const cutoffMs = Date.now() - graceHours * 60 * 60 * 1000;
+  const uploadsDir = getUploadedRomsDir(options?.romsRootDir);
+
+  const tmpCleanup = cleanupStaleTempRomUploads(options?.romsRootDir, 60 * 60 * 1000);
+  let deletedFiles = 0;
+  let freedBytes = tmpCleanup.freed_bytes;
+
+  if (!fs.existsSync(uploadsDir)) {
+    return {
+      deleted_files: 0,
+      deleted_tmp: tmpCleanup.deleted,
+      freed_bytes: freedBytes,
+    };
+  }
+
+  const referencedPaths = new Set<string>();
+  const dbRows = db.prepare('SELECT rom_path FROM retro_games').all() as Array<{ rom_path: string }>;
+  for (const row of dbRows) {
+    if (row.rom_path) referencedPaths.add(row.rom_path);
+  }
+  for (const builtin of RETRO_GAMES) {
+    referencedPaths.add(builtin.romPath);
+  }
+
+  const walk = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === '.tmp' && dir === uploadsDir) continue;
+      const absPath = path.resolve(dir, entry.name);
+      if (!absPath.startsWith(uploadsDir + path.sep)) continue;
+
+      if (entry.isDirectory()) {
+        walk(absPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+
+      const relPosix = path.relative(uploadsDir, absPath).split(path.sep).join('/');
+      const romUrlPath = `/roms/uploads/${relPosix}`;
+      if (referencedPaths.has(romUrlPath)) continue;
+
+      try {
+        const stat = fs.statSync(absPath);
+        if (stat.mtimeMs <= cutoffMs) {
+          fs.unlinkSync(absPath);
+          deletedFiles += 1;
+          freedBytes += stat.size;
+        }
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  };
+
+  walk(uploadsDir);
+
+  return {
+    deleted_files: deletedFiles,
+    deleted_tmp: tmpCleanup.deleted,
+    freed_bytes: freedBytes,
+  };
 }
 
 /**
  * Streams an uploaded ROM file from an Express request safely to disk with strict
- * per-core extension, size, and magic-byte validation. Automatically wraps raw
- * cartridge ROMs (.nes, .sfc, .md, .gb, .gba, etc.) into a valid .zip archive.
+ * concurrency cap, per-core extension, size, ZIP central-directory/zip-bomb, and
+ * raw ROM header validation. Automatically packs raw cartridge ROMs asynchronously
+ * via streaming DEFLATE without blocking the event loop.
  */
 export async function saveUploadedRetroRomStream(
   stream: Readable,
@@ -583,6 +1228,7 @@ export async function saveUploadedRetroRomStream(
     originalFilename: string;
     declaredContentLength?: number;
     romsRootDir?: string;
+    db?: AppDatabase;
   }
 ): Promise<RetroRomUploadResponseDTO> {
   const coreRaw = String(options.core ?? '').trim();
@@ -621,6 +1267,29 @@ export async function saveUploadedRetroRomStream(
     );
   }
 
+  const rawStem = path.basename(originalBaseName, ext);
+  const coreFolder =
+    core === 'segaMD'
+      ? 'sega-md'
+      : core === 'segaSaturn'
+        ? 'saturn'
+        : core === 'fbneo'
+          ? 'neogeo'
+          : core;
+
+  // For Neo Geo (FBNeo): validate strict Latin ROM-set name up front and forbid `neogeo.zip` (BIOS collision)
+  let fbneoFileName: string | null = null;
+  if (core === 'fbneo') {
+    const cleanFbneoStem = rawStem.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!cleanFbneoStem || cleanFbneoStem === 'neogeo') {
+      throw new AppError(
+        400,
+        'Для Neo Geo (FBNeo) назовите файл латиницей по точному имени ROM-сета (например, mslug.zip или kof98.zip). Имя neogeo.zip зарезервировано для системного BIOS.'
+      );
+    }
+    fbneoFileName = `${cleanFbneoStem}.zip`;
+  }
+
   const maxBytes = isDiscCore(core) ? MAX_DISC_CHD_BYTES : MAX_CARTRIDGE_ROM_BYTES;
   if (
     typeof options.declaredContentLength === 'number' &&
@@ -633,52 +1302,128 @@ export async function saveUploadedRetroRomStream(
     );
   }
 
+  if (activeRomUploads >= MAX_CONCURRENT_ROM_UPLOADS) {
+    throw new AppError(
+      429,
+      `Сейчас уже выполняется максимальное количество параллельных загрузок ROM (${MAX_CONCURRENT_ROM_UPLOADS}). Дождитесь завершения и повторите попытку.`
+    );
+  }
+
+  activeRomUploads += 1;
+
   const uploadsDir = getUploadedRomsDir(options.romsRootDir);
   const tmpDir = path.resolve(uploadsDir, '.tmp');
-  const coreFolder =
-    core === 'segaMD' ? 'sega-md' : core === 'segaSaturn' ? 'saturn' : core === 'fbneo' ? 'neogeo' : core;
   const targetDir = path.resolve(uploadsDir, coreFolder);
 
   if (!tmpDir.startsWith(uploadsDir + path.sep) || !targetDir.startsWith(uploadsDir + path.sep)) {
+    activeRomUploads -= 1;
     throw new AppError(500, 'Ошибка конфигурации каталога ROM.');
   }
-
-  fs.mkdirSync(tmpDir, { recursive: true });
-  fs.mkdirSync(targetDir, { recursive: true });
 
   const tmpPath = path.resolve(tmpDir, `upload-${crypto.randomBytes(12).toString('hex')}.part`);
   let totalBytes = 0;
 
   try {
+    await fs.promises.mkdir(tmpDir, { recursive: true });
+    await fs.promises.mkdir(targetDir, { recursive: true });
+
+    // For Neo Geo (FBNeo), fail fast with 409 before streaming if target ROM-set filename is already taken
+    if (fbneoFileName) {
+      const candidatePath = resolveConfinedFilePath(targetDir, fbneoFileName);
+      if (!candidatePath) {
+        throw new AppError(500, 'Не удалось сформировать безопасный путь для ROM-файла.');
+      }
+      const romUrl = `/roms/uploads/${coreFolder}/${fbneoFileName}`;
+      const usedInDb = options.db
+        ? dbHasRomPath(options.db, romUrl)
+        : false;
+      if (usedInDb || fs.existsSync(candidatePath)) {
+        throw new AppError(
+          409,
+          `ROM-набор Neo Geo «${fbneoFileName}» уже занят на сервере. Удалите существующую игру или используйте другое имя набора.`
+        );
+      }
+    }
+
     await new Promise<void>((resolve, reject) => {
       const writeStream = fs.createWriteStream(tmpPath, { flags: 'wx' });
       let failed = false;
+      let streamEnded = false;
 
-      const fail = (err: Error) => {
+      const cleanupListeners = () => {
+        stream.off('data', onData);
+        stream.off('end', onEnd);
+        stream.off('aborted', onAborted);
+        stream.off('close', onClose);
+        stream.off('error', onStreamError);
+        writeStream.off('error', onWriteError);
+        writeStream.off('finish', onWriteFinish);
+      };
+
+      const fail = (err: Error, destroyInputStream: boolean) => {
         if (failed) return;
         failed = true;
-        stream.destroy();
+        cleanupListeners();
+        stream.unpipe(writeStream);
+        if (destroyInputStream) {
+          stream.destroy();
+        } else {
+          // Pause without tearing down the socket immediately so HTTP 413 JSON can be flushed cleanly
+          stream.pause();
+        }
         writeStream.destroy();
         reject(err);
       };
 
-      stream.on('data', (chunk: Buffer) => {
+      const onData = (chunk: Buffer) => {
         totalBytes += chunk.length;
         if (totalBytes > maxBytes) {
           fail(
             new AppError(
               413,
               `Файл превышает допустимый размер (${Math.round(maxBytes / (1024 * 1024))} МБ).`
-            )
+            ),
+            false
           );
         }
-      });
+      };
 
-      stream.on('error', () => fail(new AppError(400, 'Передача файла была прервана.')));
-      writeStream.on('error', () => fail(new AppError(500, 'Не удалось сохранить файл на сервере.')));
-      writeStream.on('finish', () => {
-        if (!failed) resolve();
-      });
+      const onEnd = () => {
+        streamEnded = true;
+      };
+
+      const onAborted = () => {
+        fail(new AppError(400, 'Передача файла была прервана клиентом.'), true);
+      };
+
+      const onClose = () => {
+        if (!streamEnded && !failed) {
+          fail(new AppError(400, 'Соединение было закрыто до завершения загрузки файла.'), true);
+        }
+      };
+
+      const onStreamError = () => {
+        fail(new AppError(400, 'Передача файла была прервана.'), true);
+      };
+
+      const onWriteError = () => {
+        fail(new AppError(500, 'Не удалось сохранить файл на сервере.'), true);
+      };
+
+      const onWriteFinish = () => {
+        if (!failed) {
+          cleanupListeners();
+          resolve();
+        }
+      };
+
+      stream.on('data', onData);
+      stream.once('end', onEnd);
+      stream.once('aborted', onAborted);
+      stream.once('close', onClose);
+      stream.once('error', onStreamError);
+      writeStream.once('error', onWriteError);
+      writeStream.once('finish', onWriteFinish);
 
       stream.pipe(writeStream);
     });
@@ -687,13 +1432,13 @@ export async function saveUploadedRetroRomStream(
       throw new AppError(400, 'Загруженный файл пуст или слишком мал для ROM-образа.');
     }
 
-    // Read magic header bytes from temp file
+    // Read magic header bytes asynchronously from temp file
     const headerBuf = Buffer.alloc(16);
-    const fd = fs.openSync(tmpPath, 'r');
+    const fh = await fs.promises.open(tmpPath, 'r');
     try {
-      fs.readSync(fd, headerBuf, 0, 16, 0);
+      await fh.read(headerBuf, 0, 16, 0);
     } finally {
-      fs.closeSync(fd);
+      await fh.close();
     }
 
     if (isDiscCore(core)) {
@@ -705,23 +1450,15 @@ export async function saveUploadedRetroRomStream(
         );
       }
     } else if (!autoZipNeeded) {
-      // Must be a real ZIP archive ('PK')
-      if (headerBuf[0] !== 0x50 || headerBuf[1] !== 0x4b) {
-        throw new AppError(
-          400,
-          'Файл с расширением .zip не является корректным ZIP-архивом.'
-        );
-      }
+      await validateZipArchiveFile(tmpPath, totalBytes, core);
+    } else {
+      validateRawRomHeader(ext, headerBuf, totalBytes);
     }
 
-    const rawStem = path.basename(originalBaseName, ext);
     const baseSlug = buildSafeSlug(rawStem, coreFolder);
     const finalExt = isDiscCore(core) ? '.chd' : '.zip';
-    // FBNeo strictly matches ROM set filename (e.g. mslug.zip), so preserve exact alphanumeric stem without random suffix
     const finalFileName =
-      core === 'fbneo'
-        ? `${rawStem.toLowerCase().replace(/[^a-z0-9_-]/g, '') || baseSlug}${finalExt}`
-        : `${baseSlug}-${crypto.randomBytes(4).toString('hex')}${finalExt}`;
+      fbneoFileName ?? `${baseSlug}-${crypto.randomBytes(4).toString('hex')}${finalExt}`;
     const finalPath = resolveConfinedFilePath(targetDir, finalFileName);
     if (!finalPath) {
       throw new AppError(500, 'Не удалось сформировать безопасный путь для ROM-файла.');
@@ -729,13 +1466,30 @@ export async function saveUploadedRetroRomStream(
 
     let finalSizeBytes = totalBytes;
     if (autoZipNeeded) {
-      const rawRomBuffer = fs.readFileSync(tmpPath);
-      const zipBuffer = buildSingleFileZipBuffer(originalBaseName, rawRomBuffer);
-      fs.writeFileSync(finalPath, zipBuffer);
-      finalSizeBytes = zipBuffer.length;
-      fs.unlinkSync(tmpPath);
+      finalSizeBytes = await buildSingleFileZipFile(originalBaseName, tmpPath, finalPath);
+      await fs.promises.unlink(tmpPath).catch(() => {});
+    } else if (core === 'fbneo') {
+      // Atomic no-overwrite placement for FBNeo ROM sets (link fails with EEXIST if another upload raced)
+      try {
+        await fs.promises.link(tmpPath, finalPath);
+        await fs.promises.unlink(tmpPath).catch(() => {});
+      } catch (linkErr) {
+        if ((linkErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new AppError(
+            409,
+            `ROM-набор Neo Geo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+          );
+        }
+        if (fs.existsSync(finalPath)) {
+          throw new AppError(
+            409,
+            `ROM-набор Neo Geo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+          );
+        }
+        await fs.promises.rename(tmpPath, finalPath);
+      }
     } else {
-      fs.renameSync(tmpPath, finalPath);
+      await fs.promises.rename(tmpPath, finalPath);
     }
 
     const sizeMb = Math.max(0.01, Math.round((finalSizeBytes / (1024 * 1024)) * 100) / 100);
@@ -747,15 +1501,18 @@ export async function saveUploadedRetroRomStream(
       suggested_title: suggestTitleFromRomFilename(originalBaseName),
     };
   } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-    } catch {
-      // ignore cleanup error
-    }
+    await fs.promises.unlink(tmpPath).catch(() => {});
     throw err;
+  } finally {
+    activeRomUploads = Math.max(0, activeRomUploads - 1);
   }
+}
+
+function dbHasRomPath(db: AppDatabase, romPath: string): boolean {
+  const row = db
+    .prepare('SELECT 1 FROM retro_games WHERE rom_path = ? LIMIT 1')
+    .get(romPath);
+  return Boolean(row);
 }
 
 export async function saveUploadedRetroCover(
@@ -778,7 +1535,10 @@ export async function saveUploadedRetroCover(
       .webp({ quality: 84 })
       .toBuffer();
   } catch {
-    throw new AppError(400, 'Не удалось обработать изображение. Загрузите PNG, JPEG, WebP или GIF.');
+    throw new AppError(
+      400,
+      'Не удалось обработать изображение. Загрузите PNG, JPEG, WebP или GIF.'
+    );
   }
 
   const id = crypto.randomBytes(12).toString('hex');

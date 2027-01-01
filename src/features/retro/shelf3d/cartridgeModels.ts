@@ -10,16 +10,9 @@ import {
   CONSOLE_THEMES,
   createFallbackLabelTexture,
   createFallbackSpineTexture,
-  createN64SpineTexture,
   createSaturnSpineCardTexture,
+  hasSpineCover,
 } from './textures';
-
-// Боковые наклейки/корешки отображаются только для коробок Sega Saturn, Neo Geo и PlayStation.
-const SPINE_COVER_CORES: ReadonlySet<EmulatorCore> = new Set([
-  'segaSaturn',
-  'fbneo',
-  'psx',
-]);
 
 export interface CartridgeRig {
   gameId: string;
@@ -33,6 +26,7 @@ export interface CartridgeRig {
   setSpineTexture: (texture: THREE.Texture) => void;
   applyGlbTemplate: (template: GlbCartridgeTemplate) => void;
   setHighlighted: (highlighted: boolean) => void;
+  setCastShadow: (enabled: boolean) => void;
   setDimmed: (dimFactor: number) => void;
   dispose: () => void;
 }
@@ -57,7 +51,7 @@ interface CorePoolEntry {
   geometries: Record<string, THREE.BufferGeometry>;
   shelfMats: CoreMaterialPair;
   activeMats: CoreMaterialPair;
-  fallbackSpineTex: THREE.CanvasTexture;
+  fallbackSpineTex: THREE.CanvasTexture | null;
 }
 
 interface SwappableMeshBinding {
@@ -515,7 +509,9 @@ export function createCartridgeResourcePool(
     const { dims, geometries } = buildCoreGeometryKit(core);
     const shelfMats = createCoreMaterialSet(core, isSoftwareGl);
     const activeMats = createCoreMaterialSet(core, isSoftwareGl);
-    const fallbackSpineTex = createFallbackSpineTexture(core, maxAnisotropy);
+    const fallbackSpineTex = hasSpineCover(core)
+      ? createFallbackSpineTexture(core, maxAnisotropy)
+      : null;
 
     registerDimmable(shelfMats.shell);
     registerDimmable(shelfMats.accent);
@@ -564,7 +560,7 @@ export function createCartridgeResourcePool(
       }
       disposePair(entry.shelfMats);
       disposePair(entry.activeMats);
-      entry.fallbackSpineTex.dispose();
+      entry.fallbackSpineTex?.dispose();
     }
     coreCache.clear();
     shelfDimmables.length = 0;
@@ -592,7 +588,8 @@ export function createCartridgeResourcePool(
  */
 export function createCartridgeModel(
   game: RetroGameEntry,
-  pool: CartridgeResourcePool
+  pool: CartridgeResourcePool,
+  options?: { deferGlb?: boolean }
 ): CartridgeRig {
   const corePool = pool.getCorePool(game.core);
   const { dims, geometries: g, shelfMats: sm, activeMats: am } = corePool;
@@ -620,17 +617,18 @@ export function createCartridgeModel(
     return mesh;
   };
 
+  const showSpineCover = hasSpineCover(game.core);
   const fallbackFrontTex = createFallbackLabelTexture(game, pool.maxAnisotropy);
   const initialCustomSpineTex =
-    game.core === 'segaSaturn'
-      ? createSaturnSpineCardTexture(game, pool.maxAnisotropy)
-      : game.core === 'n64'
-        ? createN64SpineTexture(game, pool.maxAnisotropy)
-        : null;
-  const initialSpineTex = initialCustomSpineTex ?? corePool.fallbackSpineTex;
+    game.core === 'segaSaturn' ? createSaturnSpineCardTexture(game, pool.maxAnisotropy) : null;
+  const initialSpineTex = showSpineCover
+    ? initialCustomSpineTex ?? corePool.fallbackSpineTex
+    : null;
 
   fallbackFrontTex.colorSpace = THREE.SRGBColorSpace;
-  initialSpineTex.colorSpace = THREE.SRGBColorSpace;
+  if (initialSpineTex) {
+    initialSpineTex.colorSpace = THREE.SRGBColorSpace;
+  }
 
   const frontMat = new THREE.MeshStandardMaterial({
     map: fallbackFrontTex,
@@ -642,15 +640,17 @@ export function createCartridgeModel(
     color: 0xffffff,
   });
 
-  const spineMat = new THREE.MeshStandardMaterial({
-    map: initialSpineTex,
-    emissive: 0x000000,
-    emissiveIntensity: 0,
-    roughness: 0.75,
-    metalness: 0.0,
-    envMapIntensity: 0.12,
-    color: 0xffffff,
-  });
+  const spineMat = showSpineCover
+    ? new THREE.MeshStandardMaterial({
+        map: initialSpineTex,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.75,
+        metalness: 0.0,
+        envMapIntensity: 0.12,
+        color: 0xffffff,
+      })
+    : null;
 
   const addFrontPlane = (x: number, y: number, z: number) => {
     const mesh = new THREE.Mesh(g.frontPlane, frontMat);
@@ -659,9 +659,8 @@ export function createCartridgeModel(
     visualGroup.add(mesh);
   };
 
-  const showSpineCover = SPINE_COVER_CORES.has(game.core);
   const addSpinePlane = (y: number, z: number) => {
-    if (!showSpineCover) return;
+    if (!showSpineCover || !spineMat) return;
     const mesh = new THREE.Mesh(g.spinePlane, spineMat);
     mesh.position.set(0, y, z);
     visualGroup.add(mesh);
@@ -669,10 +668,54 @@ export function createCartridgeModel(
 
   const { spineWidth, height, depth } = dims;
   const halfZ = depth / 2;
+  const baseHitW = spineWidth + 0.08;
+  const baseHitH = height + 0.08;
+  const baseHitD = depth + 0.08;
 
+  let currentSpineWidth = spineWidth;
+  let currentHeight = height;
+  let currentDepth = depth;
   let isHighlighted = false;
+  let castShadowEnabled = false;
+  let glbApplied = false;
+
+  // Simplified invisible bounding-box hit mesh on layer 1 for fast raycasting (shared geo & mat)
+  const hitMesh = new THREE.Mesh(g.hit, pool.hitMat);
+  hitMesh.position.set(0, height / 2, 0);
+  hitMesh.layers.set(1);
+  hitMesh.userData.gameId = game.id;
+  group.add(hitMesh);
+
+  const syncHitMeshBounds = (nextSpineWidth: number, nextHeight: number, nextDepth: number) => {
+    currentSpineWidth = nextSpineWidth;
+    currentHeight = nextHeight;
+    currentDepth = nextDepth;
+    hitMesh.scale.set(
+      (nextSpineWidth + 0.08) / baseHitW,
+      (nextHeight + 0.08) / baseHitH,
+      (nextDepth + 0.08) / baseHitD
+    );
+    hitMesh.position.set(0, nextHeight / 2, 0);
+    hitMesh.updateMatrixWorld();
+  };
+
+  const syncShadowFlags = () => {
+    if (pool.isSoftwareGl) return;
+    visualGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mat = obj.material;
+        const isTransparent = !Array.isArray(mat) && mat.transparent;
+        if (!isTransparent) {
+          obj.castShadow = castShadowEnabled;
+          obj.receiveShadow = true;
+        }
+      }
+    });
+  };
 
   const mountGlbVisuals = (template: GlbCartridgeTemplate) => {
+    if (glbApplied) return;
+    glbApplied = true;
     visualGroup.clear();
     swappables.length = 0;
 
@@ -680,7 +723,7 @@ export function createCartridgeModel(
       const part = template.shellParts[i];
       const mesh = new THREE.Mesh(part.geometry, isHighlighted ? part.activeMat : part.shelfMat);
       if (!pool.isSoftwareGl) {
-        mesh.castShadow = true;
+        mesh.castShadow = castShadowEnabled;
         mesh.receiveShadow = true;
       }
       visualGroup.add(mesh);
@@ -689,25 +732,28 @@ export function createCartridgeModel(
 
     const frontMesh = new THREE.Mesh(template.frontLabelGeometry, frontMat);
     if (!pool.isSoftwareGl) {
-      frontMesh.castShadow = true;
+      frontMesh.castShadow = castShadowEnabled;
       frontMesh.receiveShadow = true;
     }
     visualGroup.add(frontMesh);
 
-    if (showSpineCover) {
+    if (showSpineCover && spineMat) {
       const spineMesh = new THREE.Mesh(template.spinePlaneGeometry, spineMat);
       spineMesh.position.copy(template.spinePlanePosition);
       if (!pool.isSoftwareGl) {
-        spineMesh.castShadow = true;
+        spineMesh.castShadow = castShadowEnabled;
         spineMesh.receiveShadow = true;
       }
       visualGroup.add(spineMesh);
     }
+
+    syncHitMeshBounds(template.spineWidth, template.height, template.depth);
   };
 
-  const cachedGlbTemplate = isGlbCartridgeCore(game.core)
-    ? getCachedCartridgeGlbTemplate(game.core)
-    : null;
+  const cachedGlbTemplate =
+    !options?.deferGlb && isGlbCartridgeCore(game.core)
+      ? getCachedCartridgeGlbTemplate(game.core)
+      : null;
 
   if (cachedGlbTemplate) {
     mountGlbVisuals(cachedGlbTemplate);
@@ -915,26 +961,8 @@ export function createCartridgeModel(
   }
   }
 
-  // Enable lightweight shadows on opaque cartridge parts (hardware WebGL only)
-  if (!pool.isSoftwareGl) {
-    visualGroup.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        const mat = obj.material;
-        const isTransparent = !Array.isArray(mat) && mat.transparent;
-        if (!isTransparent) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-        }
-      }
-    });
-  }
-
-  // Simplified invisible bounding-box hit mesh on layer 1 for fast raycasting (shared geo & mat)
-  const hitMesh = new THREE.Mesh(g.hit, pool.hitMat);
-  hitMesh.position.set(0, height / 2, 0);
-  hitMesh.layers.set(1);
-  hitMesh.userData.gameId = game.id;
-  group.add(hitMesh);
+  // Standing shelf cartridges receive shadows only; castShadow is enabled strictly on selected/animated cartridge
+  syncShadowFlags();
 
   let lastDim = -1;
   let ownedFrontTex: THREE.Texture | null = fallbackFrontTex;
@@ -945,9 +973,15 @@ export function createCartridgeModel(
     core: game.core,
     group,
     hitMesh,
-    spineWidth,
-    height,
-    depth,
+    get spineWidth() {
+      return currentSpineWidth;
+    },
+    get height() {
+      return currentHeight;
+    },
+    get depth() {
+      return currentDepth;
+    },
     setFrontCoverTexture(texture: THREE.Texture) {
       if (ownedFrontTex && ownedFrontTex !== texture) {
         ownedFrontTex.dispose();
@@ -959,6 +993,10 @@ export function createCartridgeModel(
       frontMat.needsUpdate = true;
     },
     setSpineTexture(texture: THREE.Texture) {
+      if (!spineMat) {
+        texture.dispose();
+        return;
+      }
       if (ownedSpineTex && ownedSpineTex !== texture) {
         ownedSpineTex.dispose();
       }
@@ -979,17 +1017,24 @@ export function createCartridgeModel(
         binding.mesh.material = next ? binding.activeMat : binding.shelfMat;
       }
     },
+    setCastShadow(enabled: boolean) {
+      if (enabled === castShadowEnabled) return;
+      castShadowEnabled = enabled;
+      syncShadowFlags();
+    },
     setDimmed(dimFactor: number) {
       const clamped = Math.max(0, Math.min(1, dimFactor));
       if (Math.abs(clamped - lastDim) < 0.004) return;
       lastDim = clamped;
       const brightness = 1 - clamped * 0.62;
       frontMat.color.setScalar(brightness);
-      spineMat.color.setScalar(brightness);
+      if (spineMat) {
+        spineMat.color.setScalar(brightness);
+      }
     },
     dispose() {
       frontMat.dispose();
-      spineMat.dispose();
+      spineMat?.dispose();
       if (ownedFrontTex) {
         ownedFrontTex.dispose();
         ownedFrontTex = null;

@@ -45,7 +45,16 @@ export interface RetroEmulatorPlayerProps {
   onBack: () => void;
 }
 
-type PlayerLoadState = 'checking' | 'loading' | 'ready' | 'error';
+type PlayerLoadState = 'checking' | 'loading' | 'ui-mounted' | 'ready' | 'error';
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      err instanceof DOMException &&
+      err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
 
 /**
  * Isolated EmulatorJS console screen.
@@ -144,19 +153,38 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     };
   }, [showMultiplayerGuide, showCloudPanel]);
 
+  const cloudAbortRef = useRef<AbortController | null>(null);
+
+  const getCloudAbortSignal = useCallback((): AbortSignal => {
+    if (!cloudAbortRef.current || cloudAbortRef.current.signal.aborted) {
+      cloudAbortRef.current = new AbortController();
+    }
+    return cloudAbortRef.current.signal;
+  }, []);
+
+  const abortCloudRequests = useCallback(() => {
+    if (cloudAbortRef.current) {
+      cloudAbortRef.current.abort();
+      cloudAbortRef.current = null;
+    }
+  }, []);
+
   const refreshCloudStates = useCallback(async () => {
     if (!user) {
       setCloudStates([]);
       setCloudTotalUsed(0);
       return;
     }
+    const signal = getCloudAbortSignal();
     setCloudLoadingList(true);
     try {
-      const data = await listCloudSaveStates();
+      const data = await listCloudSaveStates(undefined, signal);
+      if (signal.aborted) return;
       setCloudStates(data.states);
       setCloudTotalUsed(data.totalUsed);
       setCloudMaxTotal(data.maxTotal);
     } catch (err) {
+      if (signal.aborted || isAbortError(err)) return;
       if (err instanceof CloudSaveApiError && err.status === 401) {
         setCloudStates([]);
         setCloudTotalUsed(0);
@@ -170,24 +198,30 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         });
       }
     } finally {
-      setCloudLoadingList(false);
+      if (!signal.aborted) {
+        setCloudLoadingList(false);
+      }
     }
-  }, [user]);
+  }, [user, getCloudAbortSignal]);
 
   useEffect(() => {
     if (!user) {
+      abortCloudRequests();
       setCloudStates([]);
       setCloudTotalUsed(0);
       setShowCloudPanel(false);
       return;
     }
     void refreshCloudStates();
-  }, [user, refreshCloudStates]);
+  }, [user, refreshCloudStates, abortCloudRequests]);
 
-  // Clear inline feedback when switching games
+  // Clear inline feedback and abort stale cloud requests when switching games or unmounting
   useEffect(() => {
     setCloudFeedback(null);
-  }, [game.id]);
+    return () => {
+      abortCloudRequests();
+    };
+  }, [game.id, abortCloudRequests]);
 
   const romValidation = useMemo(
     () => validateGameRomPath(game.core, game.romPath, game.romSet),
@@ -225,7 +259,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
 
   // Focus iframe cleanly once the 3D launch overlay reveals the live game
   useEffect(() => {
-    if (!hiddenBehindIntro && loadState === 'ready') {
+    if (!hiddenBehindIntro && (loadState === 'ready' || loadState === 'ui-mounted')) {
       try {
         iframeRef.current?.focus();
       } catch {
@@ -238,7 +272,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
-      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       if (!isEmulatorIframeMessage(event.data)) return;
       iframeRespondedRef.current = true;
 
@@ -261,11 +295,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         setErrorMessage(msg);
         onEmulatorErrorRef.current?.(msg);
       } else if (event.data.type === 'retro-emulator:status') {
-        setLoadState(event.data.status);
-        if (event.data.detail) {
-          setStatusDetail(event.data.detail);
-        }
-        if (event.data.status === 'ready') {
+        const nextStatus = event.data.status;
+        if (nextStatus === 'ui-mounted') {
+          setLoadState((prev) => (prev === 'ready' ? prev : 'ui-mounted'));
+        } else if (nextStatus === 'ready') {
+          setLoadState('ready');
           setErrorMessage(null);
           if (!hiddenBehindIntroRef.current) {
             try {
@@ -274,6 +308,13 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               // Ignore focus restrictions
             }
           }
+        } else {
+          setLoadState((prev) =>
+            prev === 'ready' || prev === 'ui-mounted' ? prev : nextStatus
+          );
+        }
+        if (event.data.detail) {
+          setStatusDetail(event.data.detail);
         }
       } else if (event.data.type === 'retro-emulator:error') {
         setLoadState('error');
@@ -316,9 +357,10 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     };
   }, []);
 
-  // Reset iframe response flag & cancel any stale state requests on game switch or restart
+  // Reset iframe response flag & cancel any stale state/cloud requests on game switch or restart
   useEffect(() => {
     iframeRespondedRef.current = false;
+    setCloudBusyAction(null);
     for (const pending of pendingStateRequestsRef.current.values()) {
       window.clearTimeout(pending.timer);
       pending.reject(new Error('Сессия эмулятора перезапущена.'));
@@ -383,17 +425,21 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const handleSaveCloudSlot = useCallback(
     async (slot: 1 | 2) => {
       if (!user || loadState !== 'ready' || cloudBusyAction !== null) return;
+      const signal = getCloudAbortSignal();
       setCloudBusyAction(`save:${slot}`);
       setCloudFeedback(null);
       try {
         const buffer = await requestEmulatorState();
+        if (signal.aborted) return;
         const result = await uploadCloudSaveState({
           gameId: game.id,
           slot,
           gameTitle: game.title,
           platform: game.platform,
           buffer,
+          signal,
         });
+        if (signal.aborted) return;
         setCloudTotalUsed(result.totalUsed);
         setCloudMaxTotal(result.maxTotal);
         setCloudStates((prev) => {
@@ -407,6 +453,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           message: `Состояние сохранено в облачный Слот ${slot}.`,
         });
       } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
         const isLimitError = err instanceof CloudSaveApiError && err.status === 409;
         setCloudFeedback({
           type: 'error',
@@ -417,20 +464,34 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           isLimitError,
         });
       } finally {
-        setCloudBusyAction(null);
+        if (!signal.aborted) {
+          setCloudBusyAction(null);
+        }
       }
     },
-    [user, loadState, cloudBusyAction, requestEmulatorState, game.id, game.title, game.platform]
+    [
+      user,
+      loadState,
+      cloudBusyAction,
+      getCloudAbortSignal,
+      requestEmulatorState,
+      game.id,
+      game.title,
+      game.platform,
+    ]
   );
 
   const handleLoadCloudSlot = useCallback(
     async (slot: 1 | 2) => {
       if (!user || loadState !== 'ready' || cloudBusyAction !== null) return;
+      const signal = getCloudAbortSignal();
       setCloudBusyAction(`load:${slot}`);
       setCloudFeedback(null);
       try {
-        const buffer = await downloadCloudSaveState(game.id, slot);
+        const buffer = await downloadCloudSaveState(game.id, slot, signal);
+        if (signal.aborted) return;
         await loadEmulatorState(buffer);
+        if (signal.aborted) return;
         setCloudFeedback({
           type: 'success',
           message: `Слот ${slot} успешно загружен.`,
@@ -441,6 +502,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           // Ignore focus restrictions
         }
       } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
         setCloudFeedback({
           type: 'error',
           message:
@@ -449,19 +511,23 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               : 'Не удалось загрузить сохранение из облака.',
         });
       } finally {
-        setCloudBusyAction(null);
+        if (!signal.aborted) {
+          setCloudBusyAction(null);
+        }
       }
     },
-    [user, loadState, cloudBusyAction, game.id, loadEmulatorState]
+    [user, loadState, cloudBusyAction, getCloudAbortSignal, game.id, loadEmulatorState]
   );
 
   const handleDeleteCloudSlot = useCallback(
     async (targetGameId: string, slot: 1 | 2) => {
       if (!user || cloudBusyAction !== null) return;
+      const signal = getCloudAbortSignal();
       setCloudBusyAction(`delete:${targetGameId}:${slot}`);
       setCloudFeedback(null);
       try {
-        const result = await deleteCloudSaveState(targetGameId, slot);
+        const result = await deleteCloudSaveState(targetGameId, slot, signal);
+        if (signal.aborted) return;
         setCloudTotalUsed(result.totalUsed);
         setCloudMaxTotal(result.maxTotal);
         setCloudStates((prev) =>
@@ -475,6 +541,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               : `Слот #${slot} удалён. Свободно: ${result.maxTotal - result.totalUsed} из ${result.maxTotal}.`,
         });
       } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
         setCloudFeedback({
           type: 'error',
           message:
@@ -483,10 +550,12 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               : 'Не удалось удалить облачное сохранение.',
         });
       } finally {
-        setCloudBusyAction(null);
+        if (!signal.aborted) {
+          setCloudBusyAction(null);
+        }
       }
     },
-    [user, cloudBusyAction, game.id]
+    [user, cloudBusyAction, getCloudAbortSignal, game.id]
   );
 
   // Watchdog: only trigger if the iframe itself never sends any status message at all
@@ -515,8 +584,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
 
   const handleRestart = useCallback(() => {
     if (!romValidation.ok) return;
+    abortCloudRequests();
+    setCloudBusyAction(null);
+    setCloudLoadingList(false);
     setSessionNonce((prev) => prev + 1);
-  }, [romValidation.ok]);
+  }, [romValidation.ok, abortCloudRequests]);
 
   const handleToggleFullscreen = useCallback(async () => {
     try {

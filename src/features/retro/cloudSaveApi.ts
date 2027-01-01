@@ -57,7 +57,10 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   return fallback;
 }
 
-export async function listCloudSaveStates(gameId?: string): Promise<CloudSaveStatesListResponse> {
+export async function listCloudSaveStates(
+  gameId?: string,
+  signal?: AbortSignal
+): Promise<CloudSaveStatesListResponse> {
   const query = gameId ? `?gameId=${encodeURIComponent(gameId)}` : '';
   const response = await fetch(`/api/emulator/states${query}`, {
     method: 'GET',
@@ -65,6 +68,7 @@ export async function listCloudSaveStates(gameId?: string): Promise<CloudSaveSta
     headers: {
       'X-Requested-With': 'WatchlistWheel',
     },
+    signal,
   });
 
   if (!response.ok) {
@@ -86,8 +90,9 @@ export async function uploadCloudSaveState(params: {
   gameTitle: string;
   platform: string;
   buffer: ArrayBuffer;
+  signal?: AbortSignal;
 }): Promise<CloudSaveStatePutResponse> {
-  const { gameId, slot, gameTitle, platform, buffer } = params;
+  const { gameId, slot, gameTitle, platform, buffer, signal } = params;
   const response = await fetch(
     `/api/emulator/states/${encodeURIComponent(gameId)}/${slot}`,
     {
@@ -100,6 +105,7 @@ export async function uploadCloudSaveState(params: {
         'X-Game-Platform': encodeURIComponent(platform),
       },
       body: buffer,
+      signal,
     }
   );
 
@@ -118,7 +124,8 @@ export async function uploadCloudSaveState(params: {
 
 export async function downloadCloudSaveState(
   gameId: string,
-  slot: 1 | 2
+  slot: 1 | 2,
+  signal?: AbortSignal
 ): Promise<ArrayBuffer> {
   const response = await fetch(
     `/api/emulator/states/${encodeURIComponent(gameId)}/${slot}`,
@@ -128,6 +135,7 @@ export async function downloadCloudSaveState(
       headers: {
         'X-Requested-With': 'WatchlistWheel',
       },
+      signal,
     }
   );
 
@@ -146,7 +154,8 @@ export async function downloadCloudSaveState(
 
 export async function deleteCloudSaveState(
   gameId: string,
-  slot: 1 | 2
+  slot: 1 | 2,
+  signal?: AbortSignal
 ): Promise<CloudSaveStateDeleteResponse> {
   const response = await fetch(
     `/api/emulator/states/${encodeURIComponent(gameId)}/${slot}`,
@@ -156,6 +165,7 @@ export async function deleteCloudSaveState(
       headers: {
         'X-Requested-With': 'WatchlistWheel',
       },
+      signal,
     }
   );
 

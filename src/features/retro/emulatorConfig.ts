@@ -459,7 +459,7 @@ export function filterRetroGames(
 export type EmulatorIframeMessage =
   | {
       type: 'retro-emulator:status';
-      status: 'checking' | 'loading' | 'ready';
+      status: 'checking' | 'loading' | 'ui-mounted' | 'ready';
       detail?: string;
     }
   | {
@@ -504,6 +504,7 @@ export function isEmulatorIframeMessage(data: unknown): data is EmulatorIframeMe
     return (
       candidate.status === 'checking' ||
       candidate.status === 'loading' ||
+      candidate.status === 'ui-mounted' ||
       candidate.status === 'ready'
     );
   }

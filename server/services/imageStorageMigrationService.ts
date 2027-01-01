@@ -38,6 +38,7 @@ const NEWS_MEDIA_URL_ID_RE = /\/api\/v1\/news\/images\/([a-f0-9]{16,64})(?:\.mp4
 const DEN_IMAGE_URL_ID_RE = /\/api\/v1\/den\/images\/([a-f0-9]{16,64})/gi;
 const SHOP_IMAGE_URL_ID_RE = /\/api\/v1\/shop\/images\/([a-f0-9]{16,64})/gi;
 const YEAR_RECAP_IMAGE_URL_ID_RE = /\/api\/v1\/year-recap\/images\/([a-f0-9]{64})/gi;
+const RETRO_COVER_IMAGE_URL_ID_RE = /\/api\/v1\/retro\/covers\/([a-f0-9-]{8,64})/gi;
 
 interface RunnerContext {
   status: ImageOptimizationJobStatusDTO;
@@ -218,6 +219,7 @@ export interface OrphanMediaCleanupResult {
   den_deleted: number;
   shop_deleted: number;
   year_recap_deleted: number;
+  retro_covers_deleted: number;
   freed_bytes: number;
 }
 
@@ -232,9 +234,8 @@ function collectRegexIds(text: string | null | undefined, regex: RegExp, target:
 
 /**
  * Safely deletes unreferenced BLOBs older than `gracePeriodHours` (default 24h)
- * from `news_images`, `den_custom_images`, `shop_cached_images`, and `year_recap_images`
- * after checking every active reference in posts, Den walls, shop items, site settings,
- * and Year Recap entries.
+ * from `news_images`, `den_custom_images`, `shop_cached_images`, `year_recap_images`,
+ * and `retro_cover_images` after checking every active reference.
  */
 export function cleanupOrphanMediaBlobs(
   db: AppDatabase,
@@ -248,6 +249,7 @@ export function cleanupOrphanMediaBlobs(
     den_deleted: 0,
     shop_deleted: 0,
     year_recap_deleted: 0,
+    retro_covers_deleted: 0,
     freed_bytes: 0,
   };
 
@@ -353,6 +355,31 @@ export function cleanupOrphanMediaBlobs(
         const info = deleteYearRecapStmt.run(row.id);
         if (info.changes > 0) {
           result.year_recap_deleted += 1;
+          result.freed_bytes += Number(row.size_bytes) || 0;
+        }
+      }
+    }
+
+    // 5. retro_cover_images referenced in retro_games.cover_url
+    const referencedRetroCoverIds = new Set<string>();
+    const retroGameRows = db
+      .prepare('SELECT cover_url FROM retro_games WHERE cover_url IS NOT NULL')
+      .all() as Array<{ cover_url: string | null }>;
+    for (const row of retroGameRows) {
+      collectRegexIds(row.cover_url, RETRO_COVER_IMAGE_URL_ID_RE, referencedRetroCoverIds);
+    }
+
+    const oldRetroCoverRows = db
+      .prepare(
+        `SELECT id, size_bytes FROM retro_cover_images WHERE created_at <= datetime('now', ?)`
+      )
+      .all(cutoffModifier) as Array<{ id: string; size_bytes: number }>;
+    const deleteRetroCoverStmt = db.prepare('DELETE FROM retro_cover_images WHERE id = ?');
+    for (const row of oldRetroCoverRows) {
+      if (!referencedRetroCoverIds.has(row.id.toLowerCase())) {
+        const info = deleteRetroCoverStmt.run(row.id);
+        if (info.changes > 0) {
+          result.retro_covers_deleted += 1;
           result.freed_bytes += Number(row.size_bytes) || 0;
         }
       }
@@ -586,7 +613,8 @@ export function scheduleStartupImageOptimization(
         cleanup.news_deleted +
         cleanup.den_deleted +
         cleanup.shop_deleted +
-        cleanup.year_recap_deleted;
+        cleanup.year_recap_deleted +
+        cleanup.retro_covers_deleted;
       if (totalDeleted > 0) {
         const freedKb = (cleanup.freed_bytes / 1024).toFixed(1);
         console.log(

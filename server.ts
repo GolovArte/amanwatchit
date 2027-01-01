@@ -8,8 +8,7 @@ import {
   createDatabase,
   runAdminHeroMigrations,
 } from './server/db/database.ts';
-import { getSessionContextByToken, syncEnvAdmin } from './server/services/authService.ts';
-import { SESSION_COOKIE_NAME } from './server/core/security.ts';
+import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
 import {
@@ -28,6 +27,8 @@ import {
   startAudioOptimizationJob,
   waitForAudioOptimizationJob,
 } from './server/services/audioStorageMigrationService.ts';
+import { cleanupStaleTempRomUploads } from './server/services/retroGamesService.ts';
+import { mountRetroStaticRoutes } from './server/retroStaticRoutes.ts';
 import { startDailyBonusScheduler } from './server/tasks/dailyBonusScheduler.ts';
 
 function resolvePort(): number {
@@ -71,6 +72,18 @@ async function startServer() {
   // Start idempotent daily bonus scheduler (also periodically purges expired sessions)
   startDailyBonusScheduler(db);
 
+  // Clean up stale partial ROM uploads older than 1 hour in public/roms/uploads/.tmp
+  try {
+    const staleTmp = cleanupStaleTempRomUploads();
+    if (staleTmp.deleted > 0) {
+      console.log(
+        `[RetroRoms] Очищено незавершённых временных ROM-файлов (>1ч): ${staleTmp.deleted} (${(staleTmp.freed_bytes / (1024 * 1024)).toFixed(2)} МБ).`
+      );
+    }
+  } catch (err) {
+    console.error('[RetroRoms] Ошибка очистки временных ROM-файлов:', err);
+  }
+
   // Run startup image WebP optimization and audio Opus optimization sequentially so VACUUM never overlaps
   const startupOptimizeTimer = setTimeout(() => {
     void (async () => {
@@ -81,7 +94,8 @@ async function startServer() {
           cleanup.news_deleted +
           cleanup.den_deleted +
           cleanup.shop_deleted +
-          cleanup.year_recap_deleted;
+          cleanup.year_recap_deleted +
+          cleanup.retro_covers_deleted;
         if (totalDeleted > 0) {
           const freedKb = (cleanup.freed_bytes / 1024).toFixed(1);
           console.log(
@@ -124,194 +138,9 @@ async function startServer() {
   const app = createApiApp(db, { realtimeHub });
 
   // Isolated Retro Emulator static routes (shared across dev and production):
-  // - `/emulator/*`: isolated iframe player (`/emulator/player.html`).
-  //   COOP/COEP are enabled STRICTLY on `/emulator/` (never site-wide!) so SharedArrayBuffer
-  //   multi-threading works for heavy cores like Nintendo 64 (n64), Sega Saturn (Yabause), and PlayStation 1.
-  //   Set DISABLE_EMULATOR_COOP_COEP=true only if an intermediate proxy strips CORP headers.
-  const requireAdminForRetroAssets: express.RequestHandler = (req, res, next) => {
-    const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const sessionCtx = getSessionContextByToken(db, token);
-    if (!sessionCtx?.user) {
-      res.status(401).json({ detail: 'Требуется авторизация.' });
-      return;
-    }
-    if (sessionCtx.user.role !== 'admin') {
-      res.status(403).json({ detail: 'Доступ к ретро-эмулятору открыт только администратору.' });
-      return;
-    }
-    next();
-  };
-
-  const enableEmulatorCoopCoep =
-    String(process.env.DISABLE_EMULATOR_COOP_COEP ?? '').toLowerCase() !== 'true';
-  const publicEmulatorDir = path.resolve(process.cwd(), 'public', 'emulator');
-  app.use('/emulator', requireAdminForRetroAssets, (req, res, next) => {
-    if (enableEmulatorCoopCoep) {
-      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-    }
-    if (req.path.endsWith('.html')) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    }
-    next();
-  });
-  if (fs.existsSync(publicEmulatorDir)) {
-    app.use('/emulator', express.static(publicEmulatorDir, { etag: true, dotfiles: 'deny' }));
-  }
-
-  // Strictly scoped read-only fallback proxy for EmulatorJS static assets when a client's ISP
-  // blocks or throttles Cloudflare/cdn.emulatorjs.org. Never allows arbitrary URLs.
-  const EMULATOR_CDN_UPSTREAM = 'https://cdn.emulatorjs.org/stable/data/';
-  const EMULATOR_CDN_PATH_RE = /^[a-zA-Z0-9._/-]{1,200}$/;
-  const EMULATOR_CDN_ALLOWED_EXTS = new Set([
-    '.js',
-    '.css',
-    '.json',
-    '.data',
-    '.wasm',
-    '.txt',
-    '.png',
-    '.svg',
-    '.woff',
-    '.woff2',
-    '.zip',
-  ]);
-  const MAX_EMULATOR_CDN_ASSET_BYTES = 25 * 1024 * 1024;
-
-  app.use('/emulator/cdn-proxy', async (req, res) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.status(405).end();
-      return;
-    }
-    const relPath = req.path.replace(/^\/+/, '');
-    if (
-      !relPath ||
-      relPath.includes('..') ||
-      relPath.includes('//') ||
-      !EMULATOR_CDN_PATH_RE.test(relPath)
-    ) {
-      res.status(400).json({ detail: 'Некорректный путь к ресурсу EmulatorJS.' });
-      return;
-    }
-    const ext = path.extname(relPath).toLowerCase();
-    if (!EMULATOR_CDN_ALLOWED_EXTS.has(ext)) {
-      res.status(403).json({ detail: 'Недопустимый тип ресурса EmulatorJS.' });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
-    try {
-      const upstream = await fetch(`${EMULATOR_CDN_UPSTREAM}${relPath}`, {
-        method: req.method,
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
-      }
-      const declaredLen = Number(upstream.headers.get('content-length') ?? '0');
-      if (Number.isFinite(declaredLen) && declaredLen > MAX_EMULATOR_CDN_ASSET_BYTES) {
-        res.status(502).end();
-        return;
-      }
-
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-
-      if (req.method === 'HEAD') {
-        if (declaredLen > 0) {
-          res.setHeader('Content-Length', String(declaredLen));
-        }
-        res.status(200).end();
-        return;
-      }
-
-      const arrayBuf = await upstream.arrayBuffer();
-      if (arrayBuf.byteLength > MAX_EMULATOR_CDN_ASSET_BYTES) {
-        res.status(502).end();
-        return;
-      }
-      res.setHeader('Content-Length', String(arrayBuf.byteLength));
-      res.status(200).send(Buffer.from(arrayBuf));
-    } catch {
-      res.status(502).json({ detail: 'Не удалось загрузить ресурс EmulatorJS с CDN.' });
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  });
-  app.use('/emulator', (_req, res) => {
-    res.status(404).json({ detail: 'Ресурс эмулятора не найден.' });
-  });
-
-  // Serve server-hosted ROMs directly from `public/roms/` (admin-only) and return a clean HTTP 404
-  // when a ROM is missing instead of falling through to the SPA `index.html`.
-  const publicRomsDir = path.resolve(process.cwd(), 'public', 'roms');
-  app.use('/roms', requireAdminForRetroAssets, (_req, res, next) => {
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    next();
-  });
-  if (fs.existsSync(publicRomsDir)) {
-    app.use(
-      '/roms',
-      express.static(publicRomsDir, {
-        etag: true,
-        acceptRanges: true,
-        dotfiles: 'deny',
-        maxAge: '1d',
-      })
-    );
-  }
-  app.use('/roms', (_req, res) => {
-    res.status(404).json({ detail: 'ROM-файл не найден на сервере.' });
-  });
-
-  // Serve console BIOS files from `public/bios/` (e.g. /bios/neogeo.zip, /bios/saturn_bios.bin).
-  // Placed manually by the site owner; returns a real HTTP 404 when missing so HEAD checks work.
-  const publicBiosDir = path.resolve(process.cwd(), 'public', 'bios');
-  app.use('/bios', requireAdminForRetroAssets, (_req, res, next) => {
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    next();
-  });
-  if (fs.existsSync(publicBiosDir)) {
-    app.use(
-      '/bios',
-      express.static(publicBiosDir, {
-        etag: true,
-        acceptRanges: true,
-        dotfiles: 'deny',
-        maxAge: '1d',
-      })
-    );
-  }
-  app.use('/bios', (_req, res) => {
-    res.status(404).json({ detail: 'Файл BIOS не найден на сервере.' });
-  });
-
-  // Optional local production assets for EmulatorJS (`EJS_pathtodata = '/static/emulatorjs/data/'`)
-  const localEmulatorDataDir = path.resolve(process.cwd(), 'public', 'static', 'emulatorjs', 'data');
-  if (fs.existsSync(localEmulatorDataDir)) {
-    app.use('/static/emulatorjs/data', requireAdminForRetroAssets, (_req, res, next) => {
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-      next();
-    });
-    app.use(
-      '/static/emulatorjs/data',
-      express.static(localEmulatorDataDir, {
-        etag: true,
-        dotfiles: 'deny',
-        maxAge: '7d',
-      })
-    );
-  }
+  // Guards URL-encoded/obfuscated bypasses, enforces admin auth, opt-in COOP/COEP,
+  // dynamic bios/roms/emulator mounting, and hardened streaming CDN proxy.
+  mountRetroStaticRoutes(app, db);
 
   const CONVERTIBLE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg']);
   const resolveFallbackImageWebpPath = (
@@ -462,34 +291,33 @@ async function startServer() {
       })
     );
 
-    const publicDir = path.resolve(process.cwd(), 'public');
-    if (fs.existsSync(publicDir)) {
-      app.use(express.static(publicDir, { maxAge: '7d', etag: true }));
-
-      const publicAssetsDir = path.join(publicDir, 'assets');
-      if (fs.existsSync(publicAssetsDir)) {
-        app.use('/assets', (req, res, next) => {
-          if (req.method === 'GET' || req.method === 'HEAD') {
-            const fallbackAudio = resolveFallbackOpusPath(publicAssetsDir, req.path);
-            if (fallbackAudio) {
-              res.setHeader('Content-Type', getFallbackAudioContentType(fallbackAudio));
-              res.setHeader('X-Content-Type-Options', 'nosniff');
-              res.setHeader('Cache-Control', 'public, max-age=604800');
-              res.sendFile(fallbackAudio);
-              return;
-            }
-            const fallbackWebp = resolveFallbackImageWebpPath(publicAssetsDir, req.path);
-            if (fallbackWebp) {
-              res.setHeader('Content-Type', 'image/webp');
-              res.setHeader('X-Content-Type-Options', 'nosniff');
-              res.setHeader('Cache-Control', 'public, max-age=604800');
-              res.sendFile(fallbackWebp);
-              return;
-            }
+    // Never expose the entire `public/` directory at `/` (would allow URL-encoded bypasses
+    // into protected `roms/`, `bios/`, `emulator/`, `static/emulatorjs/` directories).
+    // Only mount explicitly public subdirectories such as `/assets`.
+    const publicAssetsDir = path.resolve(process.cwd(), 'public', 'assets');
+    if (fs.existsSync(publicAssetsDir)) {
+      app.use('/assets', express.static(publicAssetsDir, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+      app.use('/assets', (req, res, next) => {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const fallbackAudio = resolveFallbackOpusPath(publicAssetsDir, req.path);
+          if (fallbackAudio) {
+            res.setHeader('Content-Type', getFallbackAudioContentType(fallbackAudio));
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+            res.sendFile(fallbackAudio);
+            return;
           }
-          next();
-        });
-      }
+          const fallbackWebp = resolveFallbackImageWebpPath(publicAssetsDir, req.path);
+          if (fallbackWebp) {
+            res.setHeader('Content-Type', 'image/webp');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+            res.sendFile(fallbackWebp);
+            return;
+          }
+        }
+        next();
+      });
     }
 
     const srcAssetsDir = path.resolve(process.cwd(), 'src', 'assets');

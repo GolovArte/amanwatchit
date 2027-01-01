@@ -111,9 +111,13 @@ describe('Emulator Cloud Save States API', () => {
       });
       expect(put1.body.state.sizeBytes).toBeGreaterThan(0);
 
-      // Verify gzip file exists on disk under <saveStatesRootDir>/<userId>/<gameId>_slot1.state.gz
-      const diskPath1 = path.join(saveStatesRootDir, String(userId), 'nes-super-mario_slot1.state.gz');
-      expect(fs.existsSync(diskPath1)).toBe(true);
+      // Verify gzip file exists on disk under <saveStatesRootDir>/<userId>/<gameId>_slot1.<hex>.state.gz
+      const userDir = path.join(saveStatesRootDir, String(userId));
+      const slot1Files = fs
+        .readdirSync(userDir)
+        .filter((name) => /^nes-super-mario_slot1(\.[a-f0-9]+)?\.state\.gz$/.test(name));
+      expect(slot1Files).toHaveLength(1);
+      const diskPath1 = path.join(userDir, slot1Files[0]);
       const diskGzipBytes1 = fs.readFileSync(diskPath1);
       expect(zlib.gunzipSync(diskGzipBytes1).equals(payload1)).toBe(true);
 
@@ -248,7 +252,19 @@ describe('Emulator Cloud Save States API', () => {
         'Достигнут лимит 20 облачных сохранений. Удалите один из старых слотов.'
       );
 
-      // Overwriting an existing slot at 20/20 MUST succeed and keep totalUsed === 20
+      // Verify 409 rollback cleaned up any newly written file for game-11
+      const userDir = path.join(saveStatesRootDir, String(userId));
+      const game11FilesAfterConflict = fs
+        .readdirSync(userDir)
+        .filter((name) => name.startsWith('game-11_slot1'));
+      expect(game11FilesAfterConflict).toHaveLength(0);
+
+      // Overwriting an existing slot at 20/20 MUST succeed, remove the old file, and keep totalUsed === 20
+      const oldSlot1Files = fs
+        .readdirSync(userDir)
+        .filter((name) => /^game-1_slot1(\.[a-f0-9]+)?\.state\.gz$/.test(name));
+      expect(oldSlot1Files).toHaveLength(1);
+
       const updatedPayload = Buffer.from('OVERWRITTEN_AT_20_SLOTS_PAYLOAD');
       const overwriteRes = await agent
         .put('/api/emulator/states/game-1/1')
@@ -262,6 +278,11 @@ describe('Emulator Cloud Save States API', () => {
       expect(overwriteRes.body.totalUsed).toBe(20);
       expect(overwriteRes.body.state.gameTitle).toBe('Retro Game #1 (Updated)');
 
+      const newSlot1Files = fs
+        .readdirSync(userDir)
+        .filter((name) => /^game-1_slot1(\.[a-f0-9]+)?\.state\.gz$/.test(name));
+      expect(newSlot1Files).toHaveLength(1);
+
       const loadedUpdated = await agent
         .get('/api/emulator/states/game-1/1')
         .buffer(true)
@@ -270,7 +291,7 @@ describe('Emulator Cloud Save States API', () => {
       expect((loadedUpdated.body as Buffer).equals(updatedPayload)).toBe(true);
 
       // Delete game-1 slot 1 -> removes file from disk and decrements totalUsed to 19
-      const diskFile = path.join(saveStatesRootDir, String(userId), 'game-1_slot1.state.gz');
+      const diskFile = path.join(userDir, newSlot1Files[0]);
       expect(fs.existsSync(diskFile)).toBe(true);
 
       const delRes = await agent

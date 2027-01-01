@@ -18,6 +18,8 @@ export interface SnezhokMascotCanvasProps {
   cacheKey?: string;
   /** Optional custom sprite URL map (defaults to Snezhok's MASCOT_SPRITE_URLS). */
   spriteUrls?: Record<MascotSpritePose, string>;
+  /** Pause canvas animation loop (e.g. while hidden behind active emulator). */
+  paused?: boolean;
   className?: string;
 }
 
@@ -190,6 +192,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
   staticPoseKey,
   cacheKey = 'snezhok',
   spriteUrls = MASCOT_SPRITE_URLS,
+  paused = false,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -310,9 +313,11 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
       }
     };
 
-    if (prefersReducedMotion) {
+    if (prefersReducedMotion || paused) {
       reducedRedrawRef.current = () => drawCurrentFrame(true);
-      drawCurrentFrame(true);
+      if (!paused) {
+        drawCurrentFrame(true);
+      }
       return () => {
         disposed = true;
         reducedRedrawRef.current = null;
@@ -369,7 +374,7 @@ export const SnezhokMascotCanvas: React.FC<SnezhokMascotCanvasProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [frameRef, cacheKey, spriteUrls, prefersReducedMotion]);
+  }, [frameRef, cacheKey, spriteUrls, prefersReducedMotion, paused]);
 
   useEffect(() => {
     if (prefersReducedMotion) {

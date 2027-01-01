@@ -2393,6 +2393,10 @@ export const api = {
     sizeMB?: number;
     year?: number;
     description?: string;
+    maxPlayers?: number;
+    netplaySupported?: boolean;
+    coverName?: string;
+    gameParentUrl?: string;
   }): Promise<RetroGameDTO> {
     return requestJson<RetroGameDTO>('/admin/retro/games', {
       method: 'POST',
@@ -2410,6 +2414,10 @@ export const api = {
       biosPath?: string | null;
       year?: number | null;
       description?: string | null;
+      maxPlayers?: number;
+      netplaySupported?: boolean;
+      coverName?: string | null;
+      gameParentUrl?: string | null;
     }
   ): Promise<RetroGameDTO> {
     return requestJson<RetroGameDTO>(`/admin/retro/games/${encodeURIComponent(gameId)}`, {
@@ -2420,10 +2428,26 @@ export const api = {
 
   deleteRetroGame(
     gameId: string
-  ): Promise<{ ok: true; deleted_id: string; deleted_file: boolean }> {
-    return requestJson<{ ok: true; deleted_id: string; deleted_file: boolean }>(
-      `/admin/retro/games/${encodeURIComponent(gameId)}`,
-      { method: 'DELETE' }
-    );
+  ): Promise<{ ok: true; deleted_id: string; deleted_file: boolean; deleted_save_states?: number }> {
+    return requestJson<{
+      ok: true;
+      deleted_id: string;
+      deleted_file: boolean;
+      deleted_save_states?: number;
+    }>(`/admin/retro/games/${encodeURIComponent(gameId)}`, { method: 'DELETE' });
+  },
+
+  cleanupOrphanRetroRoms(): Promise<{
+    ok: true;
+    deleted_files: number;
+    deleted_tmp: number;
+    freed_bytes: number;
+  }> {
+    return requestJson<{
+      ok: true;
+      deleted_files: number;
+      deleted_tmp: number;
+      freed_bytes: number;
+    }>('/admin/retro/roms/cleanup-orphans', { method: 'POST' });
   },
 };

@@ -158,12 +158,10 @@ function getGltfLoader(): GLTFLoader {
 }
 
 /**
- * Предзагружает бинарный GLB-файл и инициализирует декодер Draco в фоне,
- * чтобы модели консолей и картриджей загружались мгновенно.
+ * Предзагружает бинарный GLB-файл в фоне, не создавая Draco Web Workers
+ * до фактического запуска декодирования.
  */
 export function prefetchDracoGlb(url: string = PLAYSTATION_ONE_GLB_URL): Promise<ArrayBuffer> {
-  getGltfLoader();
-
   const existing = prefetchedBuffers.get(url);
   if (existing) return existing;
 
@@ -184,12 +182,31 @@ export function prefetchDracoGlb(url: string = PLAYSTATION_ONE_GLB_URL): Promise
 }
 
 async function parseDracoGlb(url: string): Promise<GLTF> {
-  const loader = getGltfLoader();
+  const startEpoch = templateEpoch;
   const rawBuffer = await prefetchDracoGlb(url);
+  if (startEpoch !== templateEpoch) {
+    throw new Error('GLB parse cancelled after Draco loader disposal');
+  }
+
+  // Acquire loader strictly AFTER fetch resolves and epoch check succeeds
+  // so unmounting mid-fetch never spawns orphaned Draco Web Workers.
+  const loader = getGltfLoader();
   // Clone slice before passing to GLTFLoader.parse so cached ArrayBuffer is never detached by Draco Web Workers
   const bufferCopy = rawBuffer.slice(0);
   return new Promise<GLTF>((resolve, reject) => {
-    loader.parse(bufferCopy, '', resolve, reject);
+    loader.parse(
+      bufferCopy,
+      '',
+      (gltf) => {
+        if (startEpoch !== templateEpoch) {
+          disposeObjectTree(gltf.scene);
+          reject(new Error('GLB parse completed after Draco loader disposal'));
+          return;
+        }
+        resolve(gltf);
+      },
+      reject
+    );
   });
 }
 
@@ -245,27 +262,109 @@ function disposeObjectTree(root: THREE.Object3D): void {
   });
 }
 
+function disposeReplacedMaterialIfUnused(
+  root: THREE.Object3D,
+  prevMat: THREE.Material
+): void {
+  let stillReferenced = false;
+  root.traverse((obj) => {
+    if (stillReferenced || !(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i += 1) {
+      if (mats[i] === prevMat) {
+        stillReferenced = true;
+        return;
+      }
+    }
+  });
+  if (!stillReferenced) {
+    // .clone() shares texture references with the replacement material;
+    // dispose only the unreferenced material instance itself.
+    prevMat.dispose();
+  }
+}
+
+/**
+ * Zero-string-allocation spatial hashing over quantized vertex positions
+ * using flat Int32Arrays to weld duplicate seam vertices into union-find components.
+ */
+function unionVerticesByQuantizedPosition(
+  posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  quantScale: number,
+  union: (a: number, b: number) => void
+): void {
+  const numPts = posAttr.count;
+  if (numPts <= 1) return;
+
+  const qx = new Int32Array(numPts);
+  const qy = new Int32Array(numPts);
+  const qz = new Int32Array(numPts);
+
+  let tableSize = 64;
+  const targetSize = numPts * 2;
+  while (tableSize < targetSize) {
+    tableSize <<= 1;
+  }
+  const mask = tableSize - 1;
+  const buckets = new Int32Array(tableSize);
+  buckets.fill(-1);
+  const nextVert = new Int32Array(numPts);
+  nextVert.fill(-1);
+
+  for (let i = 0; i < numPts; i += 1) {
+    const x = Math.round(posAttr.getX(i) * quantScale) | 0;
+    const y = Math.round(posAttr.getY(i) * quantScale) | 0;
+    const z = Math.round(posAttr.getZ(i) * quantScale) | 0;
+    qx[i] = x;
+    qy[i] = y;
+    qz[i] = z;
+
+    const h =
+      (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask;
+
+    let match = -1;
+    for (let cur = buckets[h]; cur !== -1; cur = nextVert[cur]) {
+      if (qx[cur] === x && qy[cur] === y && qz[cur] === z) {
+        match = cur;
+        break;
+      }
+    }
+
+    if (match !== -1) {
+      union(i, match);
+    } else {
+      nextVert[i] = buckets[h];
+      buckets[h] = i;
+    }
+  }
+}
+
 function buildSubGeometryFromFaces(
   source: THREE.BufferGeometry,
-  faceIndices: number[]
+  faceIndices: ArrayLike<number>
 ): THREE.BufferGeometry {
   const indexAttr = source.getIndex();
   const srcVertexCount = source.getAttribute('position').count;
-  const remap = new Int32Array(srcVertexCount).fill(-1);
-  const usedVerts: number[] = [];
-  const nextIndices: number[] = [];
+  const faceCount = faceIndices.length;
+  const remap = new Int32Array(srcVertexCount);
+  remap.fill(-1);
+  const usedVerts = new Int32Array(Math.min(srcVertexCount, faceCount * 3));
+  let usedCount = 0;
+  const nextIndices = new Uint32Array(faceCount * 3);
 
-  for (let i = 0; i < faceIndices.length; i += 1) {
+  for (let i = 0; i < faceCount; i += 1) {
     const f = faceIndices[i];
+    const baseDst = i * 3;
     for (let k = 0; k < 3; k += 1) {
       const oldIdx = indexAttr ? indexAttr.getX(f * 3 + k) : f * 3 + k;
       let newIdx = remap[oldIdx];
       if (newIdx === -1) {
-        newIdx = usedVerts.length;
+        newIdx = usedCount;
         remap[oldIdx] = newIdx;
-        usedVerts.push(oldIdx);
+        usedVerts[usedCount] = oldIdx;
+        usedCount += 1;
       }
-      nextIndices.push(newIdx);
+      nextIndices[baseDst + k] = newIdx;
     }
   }
 
@@ -276,8 +375,8 @@ function buildSubGeometryFromFaces(
     const srcAttr = source.getAttribute(name);
     if (!(srcAttr instanceof THREE.BufferAttribute)) continue;
     const itemSize = srcAttr.itemSize;
-    const dstArr = new Float32Array(usedVerts.length * itemSize);
-    for (let v = 0; v < usedVerts.length; v += 1) {
+    const dstArr = new Float32Array(usedCount * itemSize);
+    for (let v = 0; v < usedCount; v += 1) {
       const oldV = usedVerts[v];
       const base = v * itemSize;
       dstArr[base] = srcAttr.getX(oldV);
@@ -287,7 +386,13 @@ function buildSubGeometryFromFaces(
     }
     out.setAttribute(name, new THREE.BufferAttribute(dstArr, itemSize, false));
   }
-  out.setIndex(nextIndices);
+  if (usedCount <= 65535) {
+    const compactIndices = new Uint16Array(nextIndices.length);
+    compactIndices.set(nextIndices);
+    out.setIndex(new THREE.BufferAttribute(compactIndices, 1));
+  } else {
+    out.setIndex(new THREE.BufferAttribute(nextIndices, 1));
+  }
   out.computeBoundingBox();
   out.computeBoundingSphere();
   return out;
@@ -378,15 +483,7 @@ function extractPlayStationLidAndLed(
     if (ra !== rb) parent[ra] = rb;
   };
 
-  const posKey = new Map<string, number>();
-  for (let i = 0; i < numPts; i += 1) {
-    const key = `${Math.round(posAttr.getX(i) * 500)},${Math.round(
-      posAttr.getY(i) * 500
-    )},${Math.round(posAttr.getZ(i) * 500)}`;
-    const prev = posKey.get(key);
-    if (prev !== undefined) union(i, prev);
-    else posKey.set(key, i);
-  }
+  unionVerticesByQuantizedPosition(posAttr, 500, union);
 
   for (let f = 0; f < numFaces; f += 1) {
     const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
@@ -693,7 +790,8 @@ export async function loadNesGlbModel(
     const ledBox = new THREE.Box3().setFromObject(targetLed);
     ledPosition = ledBox.getCenter(new THREE.Vector3());
     if (targetLed.material instanceof THREE.MeshStandardMaterial) {
-      const clonedLedMat = targetLed.material.clone();
+      const prevMat = targetLed.material;
+      const clonedLedMat = prevMat.clone();
       clonedLedMat.color.setHex(0x3a1010);
       clonedLedMat.emissive.setHex(0xff2b2b);
       clonedLedMat.emissiveIntensity = 0;
@@ -701,6 +799,7 @@ export async function loadNesGlbModel(
       clonedLedMat.metalness = 0.08;
       targetLed.material = clonedLedMat;
       ledMaterial = clonedLedMat;
+      disposeReplacedMaterialIfUnused(root, prevMat);
     }
   }
 
@@ -720,7 +819,7 @@ export async function loadNesGlbModel(
 
   let slotBay = {
     centerX: -0.22,
-    centerY: 0.54,
+    centerY: 0.78,
     minZ: -0.62,
     maxZ: 0.82,
     width: 1.35,
@@ -733,7 +832,9 @@ export async function loadNesGlbModel(
     const bedSize = bedBox.getSize(new THREE.Vector3());
     slotBay = {
       centerX: bedCenter.x,
-      centerY: bedCenter.y + 0.13,
+      // Front bay opening of NES_Top spans y≈0.63..0.91 (bundled TMNT cart rests at centerY≈0.80);
+      // using bedBox.max.y + 0.075 keeps the cartridge centered in the open slot above the sill.
+      centerY: Math.max(bedBox.max.y + 0.075, normBodyBox.max.y * 0.82),
       minZ: bedBox.min.z,
       maxZ: bedBox.max.z,
       width: bedSize.x,
@@ -839,7 +940,8 @@ export async function loadSnesGlbModel(
     const ledBox = new THREE.Box3().setFromObject(targetLed);
     ledPosition = ledBox.getCenter(new THREE.Vector3());
     if (targetLed.material instanceof THREE.MeshStandardMaterial) {
-      const clonedLedMat = targetLed.material.clone();
+      const prevMat = targetLed.material;
+      const clonedLedMat = prevMat.clone();
       clonedLedMat.color.setHex(0x3a1014);
       clonedLedMat.emissive.setHex(0xff2b3a);
       clonedLedMat.emissiveIntensity = 0;
@@ -847,6 +949,7 @@ export async function loadSnesGlbModel(
       clonedLedMat.metalness = 0.08;
       targetLed.material = clonedLedMat;
       ledMaterial = clonedLedMat;
+      disposeReplacedMaterialIfUnused(root, prevMat);
     }
   }
 
@@ -1067,11 +1170,26 @@ export async function loadN64GlbModel(
 // Sega Saturn Console GLB
 // ============================================================================
 
+interface CachedSaturnPartSplit {
+  candidateIndex: number;
+  vertexCount: number;
+  faceCount: number;
+  lidFaces: Int32Array;
+  restFaces: Int32Array;
+}
+
+const saturnLidSplitCache = new Map<string, CachedSaturnPartSplit[]>();
+
 /**
  * Извлекает круглую верхнюю крышку CD-привода Sega Saturn (купол + ободок из двух мешей `pCube12`)
  * в единый шарнир `lidPivot`, чтобы крышка открывалась при установке диска.
+ * Использует типизированное пространственное хеширование без строковых ключей и кэширует разбиение граней по URL.
  */
-function extractSegaSaturnLid(normalizedRoot: THREE.Group, normBox: THREE.Box3): {
+function extractSegaSaturnLid(
+  normalizedRoot: THREE.Group,
+  normBox: THREE.Box3,
+  cacheKey: string
+): {
   lidPivot: THREE.Group;
   discWell: {
     centerX: number;
@@ -1105,111 +1223,208 @@ function extractSegaSaturnLid(normalizedRoot: THREE.Group, normBox: THREE.Box3):
     box: THREE.Box3;
   }> = [];
 
-  const tmpV = new THREE.Vector3();
-  const centerTmp = new THREE.Vector3();
-  const sizeTmp = new THREE.Vector3();
-
-  for (const targetMesh of candidateMeshes) {
-    const geo = targetMesh.geometry;
-    const posAttr = geo.getAttribute('position');
-    if (!posAttr) continue;
-    const indexAttr = geo.getIndex();
-    const numPts = posAttr.count;
-    const numFaces = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(numPts / 3);
-    if (numFaces < 24) continue;
-
-    const parent = new Int32Array(numPts);
-    for (let i = 0; i < numPts; i += 1) parent[i] = i;
-    const find = (x: number): number => {
-      let curr = x;
-      while (parent[curr] !== curr) {
-        parent[curr] = parent[parent[curr]];
-        curr = parent[curr];
+  // Fast path: reuse cached face-index split from previous decode of the same GLB URL
+  const cachedSplits = saturnLidSplitCache.get(cacheKey);
+  if (cachedSplits && cachedSplits.length > 0) {
+    let cacheValid = true;
+    const tempParts: typeof extractedParts = [];
+    for (let i = 0; i < cachedSplits.length; i += 1) {
+      const entry = cachedSplits[i];
+      const targetMesh = candidateMeshes[entry.candidateIndex];
+      if (!targetMesh) {
+        cacheValid = false;
+        break;
       }
-      return curr;
-    };
-    const union = (a: number, b: number) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent[ra] = rb;
-    };
-
-    const posKey = new Map<string, number>();
-    for (let i = 0; i < numPts; i += 1) {
-      const key = `${Math.round(posAttr.getX(i) * 20)},${Math.round(
-        posAttr.getY(i) * 20
-      )},${Math.round(posAttr.getZ(i) * 20)}`;
-      const prev = posKey.get(key);
-      if (prev !== undefined) union(i, prev);
-      else posKey.set(key, i);
-    }
-
-    for (let f = 0; f < numFaces; f += 1) {
-      const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
-      const b = indexAttr ? indexAttr.getX(f * 3 + 1) : f * 3 + 1;
-      const c = indexAttr ? indexAttr.getX(f * 3 + 2) : f * 3 + 2;
-      union(a, b);
-      union(b, c);
-    }
-
-    const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetMesh.matrixWorld);
-    const islands = new Map<number, { faces: number[]; box: THREE.Box3 }>();
-    for (let f = 0; f < numFaces; f += 1) {
-      const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
-      const rId = find(a);
-      let isl = islands.get(rId);
-      if (!isl) {
-        isl = { faces: [], box: new THREE.Box3() };
-        islands.set(rId, isl);
+      const geo = targetMesh.geometry;
+      const posAttr = geo.getAttribute('position');
+      const indexAttr = geo.getIndex();
+      const numPts = posAttr?.count ?? 0;
+      const numFaces = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(numPts / 3);
+      if (numPts !== entry.vertexCount || numFaces !== entry.faceCount) {
+        cacheValid = false;
+        break;
       }
-      isl.faces.push(f);
-      for (let k = 0; k < 3; k += 1) {
-        const vi = indexAttr ? indexAttr.getX(f * 3 + k) : f * 3 + k;
-        tmpV.fromBufferAttribute(posAttr, vi).applyMatrix4(meshToRoot);
-        isl.box.expandByPoint(tmpV);
+      const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetMesh.matrixWorld);
+      const lidGeo = buildSubGeometryFromFaces(geo, entry.lidFaces);
+      const restGeo = buildSubGeometryFromFaces(geo, entry.restFaces);
+      lidGeo.applyMatrix4(meshToRoot);
+      lidGeo.computeBoundingBox();
+      tempParts.push({
+        targetMesh,
+        lidGeo,
+        restGeo,
+        box: lidGeo.boundingBox ?? new THREE.Box3(),
+      });
+    }
+    if (cacheValid && tempParts.length > 0) {
+      extractedParts.push(...tempParts);
+    } else {
+      for (const p of tempParts) {
+        p.lidGeo.dispose();
+        p.restGeo.dispose();
       }
     }
+  }
 
-    let bestLid: { faces: number[]; box: THREE.Box3 } | null = null;
-    for (const isl of islands.values()) {
-      isl.box.getCenter(centerTmp);
-      isl.box.getSize(sizeTmp);
-      // Match centered circular CD drive lid & its beveled rim on the top surface
-      if (
-        Math.abs(centerTmp.x) < 0.22 &&
-        sizeTmp.x > 1.25 &&
-        sizeTmp.x < 1.95 &&
-        sizeTmp.z > 1.15 &&
-        sizeTmp.z < 1.95 &&
-        isl.box.min.y > maxY * 0.62 &&
-        (!bestLid || isl.faces.length > bestLid.faces.length)
-      ) {
-        bestLid = isl;
+  if (extractedParts.length === 0) {
+    const splitsToCache: CachedSaturnPartSplit[] = [];
+
+    for (let ci = 0; ci < candidateMeshes.length; ci += 1) {
+      const targetMesh = candidateMeshes[ci];
+      const geo = targetMesh.geometry;
+      const posAttr = geo.getAttribute('position');
+      if (!posAttr) continue;
+      const indexAttr = geo.getIndex();
+      const numPts = posAttr.count;
+      const numFaces = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(numPts / 3);
+      if (numFaces < 24) continue;
+
+      const parent = new Int32Array(numPts);
+      for (let i = 0; i < numPts; i += 1) parent[i] = i;
+      const find = (x: number): number => {
+        let curr = x;
+        while (parent[curr] !== curr) {
+          parent[curr] = parent[parent[curr]];
+          curr = parent[curr];
+        }
+        return curr;
+      };
+      const union = (a: number, b: number) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[ra] = rb;
+      };
+
+      unionVerticesByQuantizedPosition(posAttr, 20, union);
+
+      for (let f = 0; f < numFaces; f += 1) {
+        const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+        const b = indexAttr ? indexAttr.getX(f * 3 + 1) : f * 3 + 1;
+        const c = indexAttr ? indexAttr.getX(f * 3 + 2) : f * 3 + 2;
+        union(a, b);
+        union(b, c);
       }
-    }
 
-    if (!bestLid) continue;
+      // Map each face's connected-component root to a dense island index [0..islandCount-1]
+      const rootToIsland = new Int32Array(numPts);
+      rootToIsland.fill(-1);
+      const faceIsland = new Int32Array(numFaces);
+      let islandCount = 0;
+      const faceCountsArr: number[] = [];
 
-    const restFaces: number[] = [];
-    for (const isl of islands.values()) {
-      if (isl !== bestLid) {
-        for (let i = 0; i < isl.faces.length; i += 1) {
-          restFaces.push(isl.faces[i]);
+      for (let f = 0; f < numFaces; f += 1) {
+        const a = indexAttr ? indexAttr.getX(f * 3) : f * 3;
+        const rId = find(a);
+        let islIdx = rootToIsland[rId];
+        if (islIdx === -1) {
+          islIdx = islandCount;
+          rootToIsland[rId] = islIdx;
+          islandCount += 1;
+          faceCountsArr.push(0);
+        }
+        faceIsland[f] = islIdx;
+        faceCountsArr[islIdx] += 1;
+      }
+
+      // Compute island AABBs in normalized root space in one flat vertex pass (no per-face Vector3 calls)
+      const minX = new Float32Array(islandCount).fill(Infinity);
+      const minY = new Float32Array(islandCount).fill(Infinity);
+      const minZ = new Float32Array(islandCount).fill(Infinity);
+      const maxX = new Float32Array(islandCount).fill(-Infinity);
+      const maxYArr = new Float32Array(islandCount).fill(-Infinity);
+      const maxZ = new Float32Array(islandCount).fill(-Infinity);
+
+      const meshToRoot = new THREE.Matrix4().multiplyMatrices(rootInv, targetMesh.matrixWorld);
+      const me = meshToRoot.elements;
+      const m0 = me[0], m1 = me[1], m2 = me[2];
+      const m4 = me[4], m5 = me[5], m6 = me[6];
+      const m8 = me[8], m9 = me[9], m10 = me[10];
+      const m12 = me[12], m13 = me[13], m14 = me[14];
+
+      for (let v = 0; v < numPts; v += 1) {
+        const islIdx = rootToIsland[find(v)];
+        if (islIdx === -1) continue;
+        const vx = posAttr.getX(v);
+        const vy = posAttr.getY(v);
+        const vz = posAttr.getZ(v);
+        const wx = m0 * vx + m4 * vy + m8 * vz + m12;
+        const wy = m1 * vx + m5 * vy + m9 * vz + m13;
+        const wz = m2 * vx + m6 * vy + m10 * vz + m14;
+        if (wx < minX[islIdx]) minX[islIdx] = wx;
+        if (wy < minY[islIdx]) minY[islIdx] = wy;
+        if (wz < minZ[islIdx]) minZ[islIdx] = wz;
+        if (wx > maxX[islIdx]) maxX[islIdx] = wx;
+        if (wy > maxYArr[islIdx]) maxYArr[islIdx] = wy;
+        if (wz > maxZ[islIdx]) maxZ[islIdx] = wz;
+      }
+
+      let bestLidIdx = -1;
+      let bestLidFaceCount = 0;
+      for (let islIdx = 0; islIdx < islandCount; islIdx += 1) {
+        const cx = (minX[islIdx] + maxX[islIdx]) * 0.5;
+        const sx = maxX[islIdx] - minX[islIdx];
+        const sz = maxZ[islIdx] - minZ[islIdx];
+        const fCount = faceCountsArr[islIdx];
+        // Match centered circular CD drive lid & its beveled rim on the top surface
+        if (
+          Math.abs(cx) < 0.22 &&
+          sx > 1.25 &&
+          sx < 1.95 &&
+          sz > 1.15 &&
+          sz < 1.95 &&
+          minY[islIdx] > maxY * 0.62 &&
+          fCount > bestLidFaceCount
+        ) {
+          bestLidIdx = islIdx;
+          bestLidFaceCount = fCount;
         }
       }
+
+      if (bestLidIdx === -1) continue;
+
+      const lidFaces = new Int32Array(bestLidFaceCount);
+      const restFaces = new Int32Array(numFaces - bestLidFaceCount);
+      let lidCursor = 0;
+      let restCursor = 0;
+      for (let f = 0; f < numFaces; f += 1) {
+        if (faceIsland[f] === bestLidIdx) {
+          lidFaces[lidCursor] = f;
+          lidCursor += 1;
+        } else {
+          restFaces[restCursor] = f;
+          restCursor += 1;
+        }
+      }
+
+      splitsToCache.push({
+        candidateIndex: ci,
+        vertexCount: numPts,
+        faceCount: numFaces,
+        lidFaces,
+        restFaces,
+      });
+
+      const lidGeo = buildSubGeometryFromFaces(geo, lidFaces);
+      const restGeo = buildSubGeometryFromFaces(geo, restFaces);
+      lidGeo.applyMatrix4(meshToRoot);
+      lidGeo.computeBoundingBox();
+
+      const fallbackBox = new THREE.Box3(
+        new THREE.Vector3(minX[bestLidIdx], minY[bestLidIdx], minZ[bestLidIdx]),
+        new THREE.Vector3(maxX[bestLidIdx], maxYArr[bestLidIdx], maxZ[bestLidIdx])
+      );
+
+      extractedParts.push({
+        targetMesh,
+        lidGeo,
+        restGeo,
+        box: lidGeo.boundingBox ?? fallbackBox,
+      });
     }
 
-    const lidGeo = buildSubGeometryFromFaces(geo, bestLid.faces);
-    const restGeo = buildSubGeometryFromFaces(geo, restFaces);
-    lidGeo.applyMatrix4(meshToRoot);
-    lidGeo.computeBoundingBox();
-
-    extractedParts.push({
-      targetMesh,
-      lidGeo,
-      restGeo,
-      box: lidGeo.boundingBox ?? bestLid.box,
-    });
+    if (splitsToCache.length > 0) {
+      saturnLidSplitCache.set(cacheKey, splitsToCache);
+    }
   }
 
   if (extractedParts.length === 0) return null;
@@ -1284,7 +1499,7 @@ export async function loadSegaSaturnGlbModel(
   root.updateMatrixWorld(true);
 
   const normBox = new THREE.Box3().setFromObject(root);
-  const extracted = extractSegaSaturnLid(root, normBox);
+  const extracted = extractSegaSaturnLid(root, normBox, url);
 
   const discWell = extracted?.discWell ?? {
     centerX: 0,
@@ -1355,6 +1570,7 @@ export async function loadGbGlbModel(
   let screenMaterial: THREE.MeshStandardMaterial | null = null;
   let ledPosition = new THREE.Vector3(-0.46, normBox.max.y * 0.72, normBox.max.z + 0.008);
 
+  const replacedScreenMats: THREE.Material[] = [];
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     if (/Plane001/i.test(obj.name) || /Plane001/i.test(obj.parent?.name ?? '')) {
@@ -1366,14 +1582,19 @@ export async function loadGbGlbModel(
         scrBox.max.z + 0.015
       );
       if (obj.material instanceof THREE.MeshStandardMaterial) {
-        const cloned = obj.material.clone();
+        const prevMat = obj.material;
+        const cloned = prevMat.clone();
         cloned.emissive.setHex(0x88b04b);
         cloned.emissiveIntensity = 0;
         obj.material = cloned;
         screenMaterial = cloned;
+        replacedScreenMats.push(prevMat);
       }
     }
   });
+  for (let i = 0; i < replacedScreenMats.length; i += 1) {
+    disposeReplacedMaterialIfUnused(root, replacedScreenMats[i]);
+  }
 
   // Rear-top cartridge slot recess on -Z back of the Game Boy Color
   const slot = {

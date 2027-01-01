@@ -24,6 +24,8 @@ import { RETRO_GAMES } from '../src/features/retro/games';
 import {
   LIBRETRO_THUMBNAIL_REPOS,
   LIBRETRO_THUMBNAIL_REPO_LISTS,
+  MAX_COVER_URL_CANDIDATES,
+  NEGATIVE_COVER_CACHE_TTL_MS,
   buildNoIntroTitleVariants,
   getCachedCoverUrl,
   getCoverUrl,
@@ -36,14 +38,22 @@ import {
   pickRetroClickLine,
   pickRetroPlatformLine,
 } from '../src/features/retro/retroMascotLogic';
+import express from 'express';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
+import { mountRetroStaticRoutes } from '../server/retroStaticRoutes.ts';
+import { saveUserSaveState } from '../server/services/emulatorSaveStateService.ts';
+import { cleanupOrphanMediaBlobs } from '../server/services/imageStorageMigrationService.ts';
 import {
   buildSingleFileZipBuffer,
+  cleanupOrphanUploadedRoms,
+  cleanupStaleTempRomUploads,
   createRetroGame,
   deleteRetroGame,
   listRetroGames,
+  saveUploadedRetroCover,
   saveUploadedRetroRomStream,
+  updateRetroGame,
 } from '../server/services/retroGamesService.ts';
 
 process.env.NODE_ENV = 'test';
@@ -255,6 +265,9 @@ describe('Retro Emulator config and catalog', () => {
   });
 
   it('validates postMessage payloads from the isolated emulator iframe', () => {
+    expect(isEmulatorIframeMessage({ type: 'retro-emulator:status', status: 'ui-mounted' })).toBe(
+      true
+    );
     expect(isEmulatorIframeMessage({ type: 'retro-emulator:status', status: 'ready' })).toBe(true);
     expect(
       isEmulatorIframeMessage({
@@ -355,29 +368,44 @@ describe('Retro Emulator config and catalog', () => {
     expect(candidates.some((u) => u.endsWith('Super%20Mario%20Bros.%20(World).png'))).toBe(true);
   });
 
-  it('generates GBC+GB multi-repo URLs, No-Intro title variants, extended regional tags, and caches resolved covers', () => {
+  it('generates GB/GBC repo priority, bounded No-Intro candidates without raw-colon 404s, and TTL negative cover cache', () => {
     expect(LIBRETRO_THUMBNAIL_REPO_LISTS.gb).toEqual([
-      'Nintendo_-_Game_Boy_Color',
       'Nintendo_-_Game_Boy',
+      'Nintendo_-_Game_Boy_Color',
     ]);
 
-    // GBC / GB dual-repo lookup
+    // Standard GB titles prioritize Nintendo_-_Game_Boy first, while GBC titles prioritize Game_Boy_Color
+    const classicGb = getCoverUrlCandidates({ title: 'Tetris', core: 'gb' });
+    expect(classicGb[0]).toContain('/Nintendo_-_Game_Boy/');
+    expect(classicGb.some((u) => u.includes('/Nintendo_-_Game_Boy_Color/'))).toBe(true);
+
+    const gbcDx = getCoverUrlCandidates({
+      title: "The Legend of Zelda: Link's Awakening DX",
+      core: 'gb',
+    });
+    expect(gbcDx[0]).toContain('/Nintendo_-_Game_Boy_Color/');
+    expect(gbcDx.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
+
+    // GBC / GB dual-repo lookup with candidate cap
     for (const title of ['Donkey Kong Country', 'Metal Gear Solid']) {
       const gbCandidates = getCoverUrlCandidates({ title, core: 'gb' });
+      expect(gbCandidates.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
       expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy_Color/'))).toBe(true);
       expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy/'))).toBe(true);
     }
 
-    // Colon -> ` - ` + `(USA, Australia)`
+    // Colon -> ` - ` + `(USA, Australia)`, and NO redundant raw-colon `_ ` 404 fallback
     const fireEmblem = getCoverUrlCandidates({
       title: 'Fire Emblem: The Sacred Stones',
       core: 'gba',
     });
+    expect(fireEmblem.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
     expect(
       fireEmblem.some((u) =>
         u.endsWith('Fire%20Emblem%20-%20The%20Sacred%20Stones%20(USA%2C%20Australia).png')
       )
     ).toBe(true);
+    expect(fireEmblem.some((u) => u.includes('Fire%20Emblem_%20'))).toBe(false);
 
     // Leading `The ` -> `, The` + `(World)`
     const lionKing = getCoverUrlCandidates({
@@ -386,11 +414,12 @@ describe('Retro Emulator config and catalog', () => {
     });
     expect(lionKing.some((u) => u.endsWith('Lion%20King%2C%20The%20(World).png'))).toBe(true);
 
-    // Leading `The ` before subtitle separator + `(USA, Europe)` across both GBC and GB repos
+    // Leading `The ` before subtitle separator + `(USA, Europe)` in GB repo
     const zelda = getCoverUrlCandidates({
       title: "The Legend of Zelda: Link's Awakening",
       core: 'gb',
     });
+    expect(zelda.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
     expect(
       zelda.some(
         (u) =>
@@ -418,14 +447,25 @@ describe('Retro Emulator config and catalog', () => {
       'Iron Man X-O Manowar in Heavy Metal'
     );
 
-    // Shared cover URL cache
+    // Shared cover URL cache with negative TTL expiration & transient failure bypass
     resolvedCoverUrlCache.clear();
     const sampleGame = { title: 'The Lion King', core: 'segaMD' as const };
-    expect(getCachedCoverUrl(sampleGame)).toBeUndefined();
-    setCachedCoverUrl(sampleGame, 'https://example.test/lion-king.png');
-    expect(getCachedCoverUrl(sampleGame)).toBe('https://example.test/lion-king.png');
-    setCachedCoverUrl(sampleGame, null);
-    expect(getCachedCoverUrl(sampleGame)).toBeNull();
+    const t0 = 1_000_000;
+    expect(getCachedCoverUrl(sampleGame, t0)).toBeUndefined();
+    setCachedCoverUrl(sampleGame, 'https://example.test/lion-king.png', { now: t0 });
+    expect(getCachedCoverUrl(sampleGame, t0 + NEGATIVE_COVER_CACHE_TTL_MS * 10)).toBe(
+      'https://example.test/lion-king.png'
+    );
+
+    // Transient failure must NOT be stored as negative null cache
+    resolvedCoverUrlCache.clear();
+    setCachedCoverUrl(sampleGame, null, { isTransientFailure: true, now: t0 });
+    expect(getCachedCoverUrl(sampleGame, t0)).toBeUndefined();
+
+    // Confirmed 404 negative cache expires after NEGATIVE_COVER_CACHE_TTL_MS
+    setCachedCoverUrl(sampleGame, null, { now: t0 });
+    expect(getCachedCoverUrl(sampleGame, t0 + 1000)).toBeNull();
+    expect(getCachedCoverUrl(sampleGame, t0 + NEGATIVE_COVER_CACHE_TTL_MS + 1)).toBeUndefined();
     resolvedCoverUrlCache.clear();
   });
 });
@@ -740,4 +780,422 @@ describe('Retro ROM upload service & Admin RBAC', () => {
     }
   });
 });
+
+describe('Retro security, static routing, streaming validation & orphan cleanup', () => {
+  it('blocks URL-encoded and traversal bypasses to /roms, /emulator, /bios, /static/emulatorjs/data without admin auth', async () => {
+    const tmpPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-static-sec-'));
+    tempDirsToCleanup.push(tmpPublicDir);
+
+    fs.mkdirSync(path.join(tmpPublicDir, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(tmpPublicDir, 'emulator'), { recursive: true });
+    fs.mkdirSync(path.join(tmpPublicDir, 'roms'), { recursive: true });
+    fs.mkdirSync(path.join(tmpPublicDir, 'static', 'emulatorjs', 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmpPublicDir, 'assets', 'public.txt'), 'PUBLIC_OK');
+    fs.writeFileSync(path.join(tmpPublicDir, 'emulator', 'player.html'), '<html>PLAYER</html>');
+    fs.writeFileSync(path.join(tmpPublicDir, 'roms', 'secret.zip'), 'SECRET_ROM');
+    fs.writeFileSync(
+      path.join(tmpPublicDir, 'static', 'emulatorjs', 'data', 'loader.js'),
+      'console.log("ejs");'
+    );
+
+    const db = createDatabase(':memory:');
+    try {
+      const app = createApiApp(db);
+      mountRetroStaticRoutes(app, db, { publicDir: tmpPublicDir, enableCoopCoep: false });
+      // Production only mounts /assets explicitly, never the entire publicDir at root `/`
+      app.use('/assets', express.static(path.join(tmpPublicDir, 'assets'), { index: false }));
+
+      // Public /assets works without auth
+      const pubRes = await request(app).get('/assets/public.txt').expect(200);
+      expect(pubRes.text).toBe('PUBLIC_OK');
+
+      // Malformed %-encoding returns 400
+      await request(app).get('/%ZZroms/secret.zip').expect(400);
+
+      // Direct and URL-encoded bypass attempts without admin session must NEVER return 200
+      for (const bypassUrl of [
+        '/roms/secret.zip',
+        '/%72oms/secret.zip',
+        '/%2572oms/secret.zip',
+        '/ROMS/secret.zip',
+        '/emulator/player.html',
+        '/%65mulator/player.html',
+        '/%62ios/neogeo.zip',
+        '/%73tatic/emulatorjs/data/loader.js',
+        '/assets/../roms/secret.zip',
+      ]) {
+        const res = await request(app).get(bypassUrl);
+        expect([401, 403, 404]).toContain(res.status);
+        expect(res.text).not.toContain('SECRET_ROM');
+        expect(res.text).not.toContain('PLAYER');
+      }
+
+      // Authenticated admin can access /emulator/player.html and /roms/secret.zip
+      const adminAgent = request.agent(app);
+      await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'sec_admin', password: 'password123' })
+        .expect(201);
+
+      const playerRes = await adminAgent.get('/emulator/player.html').expect(200);
+      expect(playerRes.text).toContain('PLAYER');
+      expect(playerRes.headers['x-frame-options']).toBe('SAMEORIGIN');
+      expect(playerRes.headers['content-security-policy']).toContain("frame-ancestors 'self'");
+      expect(playerRes.headers['content-security-policy']).toContain("object-src 'none'");
+      // COOP/COEP is disabled by default
+      expect(playerRes.headers['cross-origin-opener-policy']).toBeUndefined();
+      expect(playerRes.headers['cross-origin-embedder-policy']).toBeUndefined();
+
+      // Dynamic /bios mount: directory did not exist at mount time, now add neogeo.zip at runtime
+      await adminAgent.get('/bios/neogeo.zip').expect(404);
+      fs.mkdirSync(path.join(tmpPublicDir, 'bios'), { recursive: true });
+      fs.writeFileSync(path.join(tmpPublicDir, 'bios', 'neogeo.zip'), 'BIOS_BYTES');
+      const biosRes = await adminAgent
+        .get('/bios/neogeo.zip')
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect((biosRes.body as Buffer).toString('utf8')).toBe('BIOS_BYTES');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('sets COOP/COEP on /emulator only when opt-in enabled and hardens /emulator/cdn-proxy redirects & streaming', async () => {
+    const tmpPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-coop-proxy-'));
+    tempDirsToCleanup.push(tmpPublicDir);
+    fs.mkdirSync(path.join(tmpPublicDir, 'emulator'), { recursive: true });
+    fs.writeFileSync(path.join(tmpPublicDir, 'emulator', 'player.html'), '<html>COOP</html>');
+
+    const db = createDatabase(':memory:');
+    try {
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith('evil-redirect.js')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://evil.example/payload.js' },
+          });
+        }
+        if (url.endsWith('ok-redirect.js')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://cdn.emulatorjs.org/stable/data/loader.js' },
+          });
+        }
+        return new Response('console.log("ok");', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript' },
+        });
+      };
+
+      const app = createApiApp(db);
+      mountRetroStaticRoutes(app, db, {
+        publicDir: tmpPublicDir,
+        enableCoopCoep: true,
+        fetchFn: mockFetch,
+      });
+
+      const adminAgent = request.agent(app);
+      await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'coop_admin', password: 'password123' })
+        .expect(201);
+
+      const playerRes = await adminAgent.get('/emulator/player.html').expect(200);
+      expect(playerRes.headers['cross-origin-opener-policy']).toBe('same-origin');
+      expect(playerRes.headers['cross-origin-embedder-policy']).toBe('require-corp');
+
+      // Redirect outside cdn.emulatorjs.org is blocked with 502
+      await adminAgent.get('/emulator/cdn-proxy/evil-redirect.js').expect(502);
+
+      // Valid redirect within cdn.emulatorjs.org succeeds with private Cache-Control
+      const okRes = await adminAgent.get('/emulator/cdn-proxy/ok-redirect.js').expect(200);
+      expect(okRes.text).toContain('console.log("ok")');
+      expect(okRes.headers['cache-control']).toBe('private, max-age=86400');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('validates ZIP structure (traversal/empty/zip-bomb), raw ROM headers, FBNeo rules, and upload concurrency', async () => {
+    const tmpRomsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-val-test-'));
+    tempDirsToCleanup.push(tmpRomsRoot);
+
+    // 1. Raw .nes without NES\x1a header -> rejected
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([Buffer.from('BAD_NES_HEADER_0123456789')]), {
+        core: 'nes',
+        originalFilename: 'bad.nes',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/iNES/i);
+
+    // 2. Raw .z64 with invalid magic -> rejected; valid big-endian magic -> accepted & auto-zipped
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([Buffer.alloc(64, 0x00)]), {
+        core: 'n64',
+        originalFilename: 'bad.z64',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/Nintendo 64/i);
+
+    const validZ64 = Buffer.concat([Buffer.from([0x80, 0x37, 0x12, 0x40]), Buffer.alloc(64, 0x11)]);
+    const uploadedN64 = await saveUploadedRetroRomStream(Readable.from([validZ64]), {
+      core: 'n64',
+      originalFilename: 'Mario64.z64',
+      romsRootDir: tmpRomsRoot,
+    });
+    expect(uploadedN64.auto_zipped).toBe(true);
+    expect(uploadedN64.rom_path).toMatch(/^\/roms\/uploads\/n64\/mario64-[a-f0-9]{8}\.zip$/);
+
+    // 3. Tiny .gba (< 192 bytes) -> rejected
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([Buffer.alloc(64, 0xaa)]), {
+        core: 'gba',
+        originalFilename: 'tiny.gba',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/GBA/i);
+
+    // 4. ZIP with path traversal entry (`../evil.nes`) -> rejected
+    // (buildSingleFileZipBuffer strips directories, so patch the raw entry name bytes in the ZIP)
+    const traversalZip = Buffer.from(
+      buildSingleFileZipBuffer('xxxevil.nes', Buffer.from('NES\x1aPAYLOAD_1234567890'))
+    );
+    const localIdx = traversalZip.indexOf('xxxevil.nes');
+    const cdIdx = traversalZip.lastIndexOf('xxxevil.nes');
+    expect(localIdx).toBeGreaterThan(0);
+    expect(cdIdx).toBeGreaterThan(localIdx);
+    traversalZip.write('../evil.nes', localIdx, 'utf8');
+    traversalZip.write('../evil.nes', cdIdx, 'utf8');
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([traversalZip]), {
+        core: 'nes',
+        originalFilename: 'evil.zip',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/небезопасный путь/i);
+
+    // 5. ZIP bomb (declared uncompressed size > 256MB in Central Directory) -> rejected
+    const bombZip = Buffer.from(
+      buildSingleFileZipBuffer('bomb.nes', Buffer.from('NES\x1a' + 'A'.repeat(256)))
+    );
+    const cdOffset = bombZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    expect(cdOffset).toBeGreaterThan(0);
+    bombZip.writeUInt32LE(300 * 1024 * 1024, cdOffset + 24);
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([bombZip]), {
+        core: 'nes',
+        originalFilename: 'bomb.zip',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/лимит/i);
+
+    // 6. Neo Geo (fbneo): forbids neogeo.zip (400) and forbids silent overwrite (409)
+    const validNeoZip = buildSingleFileZipBuffer('201-p1.bin', Buffer.from('NEOGEO_ROM_DATA_12345678'));
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
+        core: 'fbneo',
+        originalFilename: 'neogeo.zip',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/neogeo\.zip/i);
+
+    const firstNeo = await saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
+      core: 'fbneo',
+      originalFilename: 'mslug.zip',
+      romsRootDir: tmpRomsRoot,
+    });
+    expect(firstNeo.rom_path).toBe('/roms/uploads/neogeo/mslug.zip');
+
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
+        core: 'fbneo',
+        originalFilename: 'mslug.zip',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/уже (занят|существует)/i);
+
+    // 7. Concurrency cap of 2 parallel ROM uploads -> 3rd returns 429
+    const slowStream = () => {
+      let pushed = false;
+      return new Readable({
+        read() {
+          if (!pushed) {
+            pushed = true;
+            setTimeout(() => {
+              this.push(Buffer.from('NES\x1aCONCURRENT_ROM_PAYLOAD_0123456789'));
+              this.push(null);
+            }, 80);
+          }
+        },
+      });
+    };
+
+    const p1 = saveUploadedRetroRomStream(slowStream(), {
+      core: 'nes',
+      originalFilename: 'c1.nes',
+      romsRootDir: tmpRomsRoot,
+    });
+    const p2 = saveUploadedRetroRomStream(slowStream(), {
+      core: 'nes',
+      originalFilename: 'c2.nes',
+      romsRootDir: tmpRomsRoot,
+    });
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([Buffer.from('NES\x1aTHIRD_0123456789')]), {
+        core: 'nes',
+        originalFilename: 'c3.nes',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toMatchObject({ statusCode: 429 });
+    await Promise.all([p1, p2]);
+  });
+
+  it('rejects application/json Content-Type on ROM upload immediately and cleans up orphan covers, save states, and ROMs', async () => {
+    const tmpRomsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-cleanup-roms-'));
+    const tmpStatesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-cleanup-states-'));
+    tempDirsToCleanup.push(tmpRomsRoot, tmpStatesRoot);
+
+    const db = createDatabase(':memory:');
+    const app = createApiApp(db, { saveStatesRootDir: tmpStatesRoot });
+
+    try {
+      const adminAgent = request.agent(app);
+      const adminRes = await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'cleanup_admin', password: 'password123' })
+        .expect(201);
+      const adminId = adminRes.body.id as number;
+
+      // Sending JSON Content-Type to binary ROM upload immediately returns 400 (does not hang)
+      await adminAgent
+        .post('/api/v1/admin/retro/roms/upload')
+        .set('X-Requested-With', 'WatchlistWheel')
+        .set('X-Rom-Core', 'nes')
+        .set('X-Rom-Filename', 'test.nes')
+        .set('Content-Type', 'application/json')
+        .send({ hello: 'world' })
+        .expect(400);
+
+      // Create two uploaded covers (valid 1x1 PNG)
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      const cover1 = await saveUploadedRetroCover(db, adminId, tinyPng);
+      const cover2 = await saveUploadedRetroCover(db, adminId, tinyPng);
+      const orphanCover = await saveUploadedRetroCover(db, adminId, tinyPng);
+
+      // Create game with extended fields (maxPlayers, netplaySupported, coverName, gameParentUrl)
+      const created = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Metal Slug X',
+          platform: 'Neo Geo',
+          core: 'fbneo',
+          romPath: '/roms/uploads/neogeo/mslugx.zip',
+          cover: cover1.cover_url,
+          maxPlayers: 2,
+          netplaySupported: true,
+          coverName: 'Metal Slug X',
+          gameParentUrl: '/roms/uploads/neogeo/mslug.zip',
+        },
+        tmpRomsRoot
+      );
+      expect(created.maxPlayers).toBe(2);
+      expect(created.netplaySupported).toBe(true);
+      expect(created.coverName).toBe('Metal Slug X');
+      expect(created.gameParentUrl).toBe('/roms/uploads/neogeo/mslug.zip');
+      expect(created.romSet).toBe('mslugx');
+
+      // Netplay rejected for 3D core
+      expect(() =>
+        createRetroGame(
+          db,
+          adminId,
+          {
+            title: 'Mario 64 Netplay',
+            platform: 'Nintendo 64',
+            core: 'n64',
+            romPath: '/roms/n64/sm64.zip',
+            netplaySupported: true,
+          },
+          tmpRomsRoot
+        )
+      ).toThrow(/Netplay/i);
+
+      // Update cover from cover1 to cover2 -> cover1 is deleted from retro_cover_images
+      updateRetroGame(db, created.id, { cover: cover2.cover_url }, tmpRomsRoot);
+      expect(
+        db.prepare('SELECT 1 FROM retro_cover_images WHERE id = ?').get(cover1.id)
+      ).toBeUndefined();
+      expect(
+        db.prepare('SELECT 1 FROM retro_cover_images WHERE id = ?').get(cover2.id)
+      ).toBeTruthy();
+
+      // Age orphanCover beyond 24h and verify cleanupOrphanMediaBlobs deletes it
+      db.prepare(`UPDATE retro_cover_images SET created_at = datetime('now', '-48 hours') WHERE id = ?`).run(
+        orphanCover.id
+      );
+      const mediaCleanup = cleanupOrphanMediaBlobs(db, { gracePeriodHours: 24 });
+      expect(mediaCleanup.retro_covers_deleted).toBe(1);
+      expect(
+        db.prepare('SELECT 1 FROM retro_cover_images WHERE id = ?').get(orphanCover.id)
+      ).toBeUndefined();
+
+      // Attach a cloud save state to this game, then delete the game -> save state + cover2 are deleted
+      await saveUserSaveState(db, {
+        userId: adminId,
+        gameId: created.id,
+        slot: 1,
+        gameTitle: created.title,
+        platform: created.platform,
+        rawBuffer: Buffer.from('GAME_STATE_BYTES'),
+        saveStatesRootDir: tmpStatesRoot,
+      });
+      const delResult = deleteRetroGame(db, created.id, tmpRomsRoot, tmpStatesRoot);
+      expect(delResult.deleted_save_states).toBe(1);
+      expect(
+        db.prepare('SELECT 1 FROM emulator_save_states WHERE game_id = ?').get(created.id)
+      ).toBeUndefined();
+      expect(
+        db.prepare('SELECT 1 FROM retro_cover_images WHERE id = ?').get(cover2.id)
+      ).toBeUndefined();
+
+      // Stale .part temp upload cleanup + orphan ROM cleanup
+      const tmpDir = path.join(tmpRomsRoot, 'uploads', '.tmp');
+      const nesDir = path.join(tmpRomsRoot, 'uploads', 'nes');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.mkdirSync(nesDir, { recursive: true });
+      const oldPart = path.join(tmpDir, 'stale.part');
+      const oldOrphanRom = path.join(nesDir, 'unused-old.zip');
+      fs.writeFileSync(oldPart, 'PARTIAL');
+      fs.writeFileSync(oldOrphanRom, 'ORPHAN_ROM');
+      const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      fs.utimesSync(oldPart, oldTime, oldTime);
+      fs.utimesSync(oldOrphanRom, oldTime, oldTime);
+
+      const stalePartRes = cleanupStaleTempRomUploads(tmpRomsRoot, 60 * 60 * 1000);
+      expect(stalePartRes.deleted).toBe(1);
+      expect(fs.existsSync(oldPart)).toBe(false);
+
+      const orphanRomRes = cleanupOrphanUploadedRoms(db, {
+        romsRootDir: tmpRomsRoot,
+        gracePeriodHours: 24,
+      });
+      expect(orphanRomRes.deleted_files).toBe(1);
+      expect(fs.existsSync(oldOrphanRom)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 

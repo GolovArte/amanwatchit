@@ -47,19 +47,33 @@ export function unlockRetroLaunchAudio(): void {
   }
 }
 
+function withReadyAudioContext(playFn: (ctx: AudioContext) => void): void {
+  const ctx = getAudioContext();
+  if (!ctx || ctx.state === 'closed') return;
+  if (ctx.state === 'running') {
+    playFn(ctx);
+    return;
+  }
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === 'running') {
+          playFn(ctx);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 /**
  * Проигрывает короткий процедурный звук вставки картриджа / закрытия крышки CD
  * и включения питания ретро-консоли (без внешних аудиофайлов).
  */
 export function playConsoleInsertSound(core: EmulatorCore): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-
-  try {
-    const now = ctx.currentTime;
+  withReadyAudioContext((ctx) => {
+    try {
+      const now = ctx.currentTime;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.24, now);
     master.connect(ctx.destination);
@@ -166,20 +180,19 @@ export function playConsoleInsertSound(core: EmulatorCore): void {
         osc.stop(t0 + 0.28);
       });
     }
-  } catch {
-    // Audio errors are non-critical and should never interrupt the launch animation
-  }
+    } catch {
+      // Audio errors are non-critical and should never interrupt the launch animation
+    }
+  });
 }
 
 /**
  * Проигрывает мягкий процедурный звук включения ЭЛТ-телевизора (degauss pop + flyback rise).
  */
 export function playCrtPowerOnSound(): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-
-  try {
-    const now = ctx.currentTime;
+  withReadyAudioContext((ctx) => {
+    try {
+      const now = ctx.currentTime;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.14, now);
     master.connect(ctx.destination);
@@ -217,9 +230,10 @@ export function playCrtPowerOnSound(): void {
     humGain.connect(master);
     humOsc.start(now);
     humOsc.stop(now + 0.3);
-  } catch {
-    // Non-critical
-  }
+    } catch {
+      // Non-critical
+    }
+  });
 }
 
 /**
@@ -227,14 +241,9 @@ export function playCrtPowerOnSound(): void {
  * (щелчок тумблера + нисходящий спад строчной развёртки).
  */
 export function playCrtPowerOffSound(): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-
-  try {
-    const now = ctx.currentTime;
+  withReadyAudioContext((ctx) => {
+    try {
+      const now = ctx.currentTime;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.18, now);
     master.connect(ctx.destination);
@@ -289,9 +298,10 @@ export function playCrtPowerOffSound(): void {
     thumpGain.connect(master);
     thumpOsc.start(now);
     thumpOsc.stop(now + 0.14);
-  } catch {
-    // Non-critical
-  }
+    } catch {
+      // Non-critical
+    }
+  });
 }
 
 /**
@@ -299,14 +309,9 @@ export function playCrtPowerOffSound(): void {
  * или открытия крышки CD-привода.
  */
 export function playConsoleEjectSound(core: EmulatorCore): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-
-  try {
-    const now = ctx.currentTime;
+  withReadyAudioContext((ctx) => {
+    try {
+      const now = ctx.currentTime;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.22, now);
     master.connect(ctx.destination);
@@ -352,8 +357,9 @@ export function playConsoleEjectSound(core: EmulatorCore): void {
     popGain.connect(master);
     popOsc.start(now + 0.005);
     popOsc.stop(now + (discMode ? 0.2 : 0.11));
-  } catch {
-    // Non-critical
-  }
+    } catch {
+      // Non-critical
+    }
+  });
 }
 

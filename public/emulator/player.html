@@ -334,6 +334,27 @@
         var hasSignaledReady = false;
         var readyObserver = null;
         var gameStartFallbackTimer = null;
+        var activeRomBlobUrl = null;
+        var romBlobRevokeTimer = null;
+        var loaderGeneration = 0;
+        var activeLoaderAbort = null;
+        var cdnFallbackTriggered = false;
+
+        function revokeRomBlobUrl() {
+          if (romBlobRevokeTimer) {
+            window.clearTimeout(romBlobRevokeTimer);
+            romBlobRevokeTimer = null;
+          }
+          if (activeRomBlobUrl) {
+            try {
+              URL.revokeObjectURL(activeRomBlobUrl);
+            } catch (_revokeErr) {}
+            activeRomBlobUrl = null;
+          }
+        }
+
+        window.addEventListener('pagehide', revokeRomBlobUrl);
+        window.addEventListener('unload', revokeRomBlobUrl);
 
         function postToParent(payload, transferables) {
           try {
@@ -482,6 +503,12 @@
 
         function showError(code, titleText, descText, romPathHint) {
           hasFailed = true;
+          if (activeLoaderAbort) {
+            try {
+              activeLoaderAbort.abort();
+            } catch (_abortErr) {}
+            activeLoaderAbort = null;
+          }
           if (gameStartFallbackTimer) {
             window.clearTimeout(gameStartFallbackTimer);
             gameStartFallbackTimer = null;
@@ -490,6 +517,7 @@
             readyObserver.disconnect();
             readyObserver = null;
           }
+          revokeRomBlobUrl();
           cardEl.classList.add('error');
           spinnerEl.style.display = 'none';
           titleEl.textContent = titleText;
@@ -530,7 +558,7 @@
           overlayEl.classList.add('hidden');
           postToParent({
             type: 'retro-emulator:status',
-            status: 'ready',
+            status: 'ui-mounted',
           });
         }
 
@@ -551,9 +579,16 @@
             readyObserver = null;
           }
           markUiMounted();
+          if (activeRomBlobUrl && !romBlobRevokeTimer) {
+            romBlobRevokeTimer = window.setTimeout(revokeRomBlobUrl, 4000);
+          }
           try {
             window.dispatchEvent(new Event('resize'));
           } catch (_resizeErr) {}
+          postToParent({
+            type: 'retro-emulator:status',
+            status: 'ready',
+          });
           postToParent({
             type: 'EJS_READY',
           });
@@ -566,6 +601,22 @@
           if (trimmed.indexOf('..') !== -1 || trimmed.indexOf('\\') !== -1) return false;
           if (/[\u0000-\u001F\u007F<>'"`]/.test(trimmed)) return false;
           return true;
+        }
+
+        function isSafePrefixedPath(value, prefix) {
+          if (!isSafeRelativePath(value)) return false;
+          var clean = value.trim().split(/[?#]/)[0];
+          return clean.indexOf(prefix) === 0 && clean.length > prefix.length;
+        }
+
+        function sanitizeGameTitle(raw) {
+          if (typeof raw !== 'string') return 'Ретро-игра';
+          var cleaned = raw
+            .replace(/[\u0000-\u001F\u007F]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!cleaned) return 'Ретро-игра';
+          return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
         }
 
         function resolveTrustedDataPath(raw) {
@@ -584,12 +635,22 @@
           if (!trimmed || /[\u0000-\u001F\u007F<>'"`\s]/.test(trimmed)) return false;
           try {
             var parsed = new URL(trimmed, window.location.origin);
-            return (
-              parsed.protocol === 'https:' ||
-              parsed.protocol === 'http:' ||
-              parsed.protocol === 'wss:' ||
-              parsed.protocol === 'ws:'
-            );
+            var host = (parsed.hostname || '').toLowerCase();
+            var currentHost = (window.location.hostname || '').toLowerCase();
+            var isSameHost = Boolean(currentHost) && host === currentHost;
+            var isTrustedEmulatorJsHost =
+              host === 'emulatorjs.org' || host.endsWith('.emulatorjs.org');
+
+            if (!isSameHost && !isTrustedEmulatorJsHost) {
+              return false;
+            }
+            if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') {
+              return true;
+            }
+            if (isSameHost && (parsed.protocol === 'http:' || parsed.protocol === 'ws:')) {
+              return true;
+            }
+            return false;
           } catch (_e) {
             return false;
           }
@@ -598,7 +659,7 @@
         var params = new URLSearchParams(window.location.search);
         var core = (params.get('core') || '').trim();
         var gameUrl = (params.get('game') || '').trim();
-        var gameTitle = (params.get('title') || '').trim() || 'Ретро-игра';
+        var gameTitle = sanitizeGameTitle(params.get('title') || '');
         var gameIdParam = (params.get('gameId') || '').trim();
         var netplayParam = (params.get('netplay') || '').trim();
         var netplayUrlParam = (params.get('netplayUrl') || '').trim();
@@ -615,11 +676,11 @@
           return;
         }
 
-        if (!isSafeRelativePath(gameUrl)) {
+        if (!isSafePrefixedPath(gameUrl, '/roms/')) {
           showError(
             'invalid_params',
             'Некорректный путь к ROM-файлу',
-            'Путь к игре должен быть локальным относительным путём на сервере (например, /roms/nes/game.zip).'
+            'Путь к игре должен начинаться с /roms/ и указывать на локальный файл на сервере.'
           );
           return;
         }
@@ -653,13 +714,13 @@
           return;
         }
 
-        if (biosUrl && !isSafeRelativePath(biosUrl)) {
+        if (biosUrl && !isSafePrefixedPath(biosUrl, '/bios/')) {
           biosUrl = '';
         }
         if (!biosUrl && Object.prototype.hasOwnProperty.call(REQUIRED_BIOS_BY_CORE, core)) {
           biosUrl = REQUIRED_BIOS_BY_CORE[core];
         }
-        if (parentUrl && !isSafeRelativePath(parentUrl)) {
+        if (parentUrl && !isSafePrefixedPath(parentUrl, '/roms/')) {
           parentUrl = '';
         }
 
@@ -748,7 +809,7 @@
                     res.status +
                     '. Убедитесь, что файл загружен в папку public' +
                     url +
-                    ' и путь в games.ts указан верно.',
+                    ' и путь в каталоге указан верно.',
                   pathHint: url,
                 };
               }
@@ -835,7 +896,9 @@
                 };
               }
               var blob = new Blob([bytes], { type: 'application/zip' });
-              return URL.createObjectURL(blob);
+              revokeRomBlobUrl();
+              activeRomBlobUrl = URL.createObjectURL(blob);
+              return activeRomBlobUrl;
             })
             .catch(function (err) {
               window.clearTimeout(timeoutId);
@@ -922,45 +985,82 @@
             });
         }
 
+        function clearCdnScriptsAndContainer() {
+          try {
+            var scripts = document.querySelectorAll('script[data-ejs-loader="1"], script[src^="https://cdn.emulatorjs.org/"]');
+            for (var i = 0; i < scripts.length; i += 1) {
+              if (scripts[i].parentNode) {
+                scripts[i].parentNode.removeChild(scripts[i]);
+              }
+            }
+          } catch (_e) {}
+          if (gameRootEl && !hasSignaledReady) {
+            gameRootEl.innerHTML = '';
+            hasMountedUi = false;
+          }
+        }
+
+        function switchToServerProxy(reason) {
+          if (cdnFallbackTriggered || hasFailed || hasSignaledReady) return;
+          cdnFallbackTriggered = true;
+          if (activeLoaderAbort) {
+            try {
+              activeLoaderAbort.abort();
+            } catch (_abortErr) {}
+            activeLoaderAbort = null;
+          }
+          clearCdnScriptsAndContainer();
+          postToParent({
+            type: 'retro-emulator:status',
+            status: 'loading',
+            detail: 'Подключаем движок EmulatorJS через сервер…',
+          });
+          setLoadingState(
+            'Запускаем «' + gameTitle + '»…',
+            'Прямой CDN не ответил (' + reason + ') — загружаем движок через сервер.'
+          );
+          loadEmulatorScript('/emulator/cdn-proxy/', false);
+        }
+
+        // Watch for subresource failures (e.g. emulator.min.js / cores) from cdn.emulatorjs.org before game start
+        window.addEventListener(
+          'error',
+          function (evt) {
+            if (hasFailed || hasSignaledReady || cdnFallbackTriggered) return;
+            var target = evt && evt.target;
+            if (!target || target === window) return;
+            var src = target.src || target.href || '';
+            if (
+              typeof src === 'string' &&
+              src.indexOf('https://cdn.emulatorjs.org/') === 0 &&
+              window.EJS_pathtodata &&
+              window.EJS_pathtodata.indexOf('https://cdn.emulatorjs.org/') === 0
+            ) {
+              switchToServerProxy('ошибка загрузки модуля CDN');
+            }
+          },
+          true
+        );
+
         function loadEmulatorScript(effectiveDataPath, allowFallback) {
           if (hasFailed || hasSignaledReady) return;
 
-          window.EJS_pathtodata = effectiveDataPath;
-
-          var settled = false;
-          var scriptEl = document.createElement('script');
-          scriptEl.src = effectiveDataPath + 'loader.js';
-          scriptEl.async = true;
-          if (effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
-            // Required so loader.js passes Cross-Origin-Embedder-Policy: require-corp
-            scriptEl.crossOrigin = 'anonymous';
+          var myGeneration = ++loaderGeneration;
+          if (activeLoaderAbort) {
+            try {
+              activeLoaderAbort.abort();
+            } catch (_abortErr) {}
+            activeLoaderAbort = null;
           }
 
-          var fallbackTimer = null;
-          function triggerFallbackOrError(reason) {
-            if (settled || hasFailed || hasSignaledReady) return;
-            settled = true;
-            if (fallbackTimer) {
-              window.clearTimeout(fallbackTimer);
-              fallbackTimer = null;
-            }
+          window.EJS_pathtodata = effectiveDataPath;
+
+          function failOrFallback(reason) {
+            if (myGeneration !== loaderGeneration || hasFailed || hasSignaledReady) return;
             if (allowFallback && effectiveDataPath !== '/emulator/cdn-proxy/') {
-              try {
-                if (scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
-              } catch (_e) {}
-              postToParent({
-                type: 'retro-emulator:status',
-                status: 'loading',
-                detail: 'Подключаем движок EmulatorJS через сервер…',
-              });
-              setLoadingState(
-                'Запускаем «' + gameTitle + '»…',
-                'Прямой CDN не ответил (' + reason + ') — загружаем движок через сервер.'
-              );
-              loadEmulatorScript('/emulator/cdn-proxy/', false);
+              switchToServerProxy(reason);
               return;
             }
-
             showError(
               'loader_failed',
               'Не удалось загрузить движок EmulatorJS',
@@ -971,27 +1071,100 @@
             );
           }
 
-          if (allowFallback && effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
-            fallbackTimer = window.setTimeout(function () {
-              if (!settled && !hasSignaledReady && (!gameRootEl || gameRootEl.childElementCount === 0)) {
-                triggerFallbackOrError('таймаут CDN');
+          function injectScriptTag() {
+            if (myGeneration !== loaderGeneration || hasFailed || hasSignaledReady) return;
+            var scriptEl = document.createElement('script');
+            scriptEl.src = effectiveDataPath + 'loader.js';
+            scriptEl.async = true;
+            scriptEl.setAttribute('data-ejs-loader', '1');
+            if (
+              window.crossOriginIsolated &&
+              effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0
+            ) {
+              // Required so loader.js passes Cross-Origin-Embedder-Policy: require-corp when COOP/COEP is enabled
+              scriptEl.crossOrigin = 'anonymous';
+            }
+
+            var subresourceWatchdog = null;
+            scriptEl.onload = function () {
+              if (myGeneration !== loaderGeneration || hasFailed || hasSignaledReady) return;
+              // Guard against loader.js succeeding while CDN subresources (emulator.min.js / core) hang
+              if (allowFallback && effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
+                subresourceWatchdog = window.setTimeout(function () {
+                  if (
+                    myGeneration === loaderGeneration &&
+                    !hasFailed &&
+                    !hasSignaledReady &&
+                    !hasMountedUi &&
+                    !window.EJS_emulator &&
+                    (!gameRootEl || gameRootEl.childElementCount === 0)
+                  ) {
+                    failOrFallback('таймаут модулей CDN');
+                  }
+                }, 12000);
               }
-            }, 8000);
+            };
+
+            scriptEl.onerror = function () {
+              if (subresourceWatchdog) {
+                window.clearTimeout(subresourceWatchdog);
+                subresourceWatchdog = null;
+              }
+              if (scriptEl.parentNode) {
+                try {
+                  scriptEl.parentNode.removeChild(scriptEl);
+                } catch (_e) {}
+              }
+              failOrFallback('ошибка сети');
+            };
+
+            document.body.appendChild(scriptEl);
           }
 
-          scriptEl.onload = function () {
-            settled = true;
-            if (fallbackTimer) {
-              window.clearTimeout(fallbackTimer);
-              fallbackTimer = null;
-            }
-          };
+          // Preflight CDN loader.js with AbortController BEFORE inserting <script>
+          // so a slow CDN script can never execute concurrently with the /emulator/cdn-proxy/ fallback.
+          if (allowFallback && effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0) {
+            var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            activeLoaderAbort = controller;
+            var preflightTimedOut = false;
+            var preflightTimer = window.setTimeout(function () {
+              preflightTimedOut = true;
+              if (controller) {
+                try {
+                  controller.abort();
+                } catch (_e) {}
+              }
+            }, 8000);
 
-          scriptEl.onerror = function () {
-            triggerFallbackOrError('ошибка сети');
-          };
+            fetch(effectiveDataPath + 'loader.js', {
+              method: 'GET',
+              mode: 'cors',
+              cache: 'default',
+              signal: controller ? controller.signal : undefined,
+            })
+              .then(function (res) {
+                window.clearTimeout(preflightTimer);
+                if (activeLoaderAbort === controller) activeLoaderAbort = null;
+                if (myGeneration !== loaderGeneration || hasFailed || hasSignaledReady) return;
+                if (!res.ok) {
+                  failOrFallback('HTTP ' + res.status);
+                  return;
+                }
+                if (res.body && typeof res.body.cancel === 'function') {
+                  res.body.cancel().catch(function () {});
+                }
+                injectScriptTag();
+              })
+              .catch(function () {
+                window.clearTimeout(preflightTimer);
+                if (activeLoaderAbort === controller) activeLoaderAbort = null;
+                if (myGeneration !== loaderGeneration || hasFailed || hasSignaledReady) return;
+                failOrFallback(preflightTimedOut ? 'таймаут CDN' : 'ошибка сети CDN');
+              });
+            return;
+          }
 
-          document.body.appendChild(scriptEl);
+          injectScriptTag();
         }
 
         function bootEmulator(resolvedGameUrl) {
@@ -1008,6 +1181,7 @@
           window.EJS_gameUrl = resolvedGameUrl;
           window.EJS_gameName = gameTitle;
           window.EJS_pathtodata = dataPath;
+          window.EJS_threads = Boolean(window.crossOriginIsolated);
           window.EJS_startOnLoaded = true;
           window.EJS_color = '#D4A853';
           window.EJS_backgroundColor = '#0B0B0E';
@@ -1032,7 +1206,7 @@
             // Optional parent ROM set for Neo Geo / FBNeo clone games
             window.EJS_gameParentUrl = parentUrl;
           }
-          // Configure EmulatorJS Netplay ONLY when explicitly enabled and a valid server URL is provided
+          // Configure EmulatorJS Netplay ONLY when explicitly enabled and a valid allowlisted server URL is provided
           var parsedGameId = Number(gameIdParam);
           if (
             netplayParam === '1' &&
@@ -1050,14 +1224,24 @@
           }
           window.EJS_ready = function () {
             markUiMounted();
-            // Fallback in case a core fires EJS_ready with an active canvas before EJS_onGameStart
+            // Only signal EJS_READY via fallback if gameManager.getState() AND canvas are genuinely live
             if (!hasSignaledReady && !gameStartFallbackTimer) {
-              gameStartFallbackTimer = window.setTimeout(function () {
+              var checksLeft = 8;
+              var pollGameManager = function () {
                 gameStartFallbackTimer = null;
-                if (!hasSignaledReady && !hasFailed && gameRootEl && gameRootEl.querySelector('canvas')) {
+                if (hasSignaledReady || hasFailed) return;
+                var gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+                var hasCanvas = Boolean(gameRootEl && gameRootEl.querySelector('canvas'));
+                if (gm && typeof gm.getState === 'function' && hasCanvas) {
                   markReady();
+                  return;
                 }
-              }, 1200);
+                checksLeft -= 1;
+                if (checksLeft > 0) {
+                  gameStartFallbackTimer = window.setTimeout(pollGameManager, 1000);
+                }
+              };
+              gameStartFallbackTimer = window.setTimeout(pollGameManager, 1200);
             }
           };
           window.EJS_onGameStart = function () {
@@ -1090,11 +1274,13 @@
           var canFallbackToServerProxy = dataPath.indexOf('https://cdn.emulatorjs.org/') === 0;
           loadEmulatorScript(dataPath, canFallbackToServerProxy);
 
-          // Safety timeout only if EmulatorJS never mounted anything at all
+          // Safety timeout ONLY when EmulatorJS never mounted any UI at all.
+          // If EmulatorJS UI is already mounted (e.g. downloading a heavy .chd image), do NOT
+          // falsely call markReady() — let EmulatorJS finish booting and emit EJS_onGameStart.
           window.setTimeout(function () {
             if (!hasSignaledReady && !hasFailed) {
-              if (gameRootEl && gameRootEl.childElementCount > 0) {
-                markReady();
+              if (hasMountedUi || (gameRootEl && gameRootEl.childElementCount > 0)) {
+                markUiMounted();
               } else {
                 showError(
                   'loader_failed',

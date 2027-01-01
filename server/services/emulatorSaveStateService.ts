@@ -1,9 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import zlib from 'zlib';
 import { AppError } from '../core/errors.ts';
 import type { AppDatabase } from '../db/database.ts';
+
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
 
 export const MAX_TOTAL_SAVE_STATES = 20;
 export const MAX_SAVE_STATES_PER_GAME = 2;
@@ -84,7 +88,6 @@ function sanitizeMetadataText(raw: unknown, fallback: string, maxLen: number): s
   } catch {
     decoded = raw;
   }
-  // Strip control characters and collapse whitespace
   const cleaned = decoded
     .replace(/[\u0000-\u001F\u007F]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -93,12 +96,7 @@ function sanitizeMetadataText(raw: unknown, fallback: string, maxLen: number): s
   return cleaned || fallback;
 }
 
-function resolveConfinedStatePath(
-  rootDir: string,
-  userId: number,
-  safeGameId: string,
-  slot: 1 | 2
-): { baseDir: string; userDir: string; absPath: string; relFilePath: string } {
+function resolveUserSaveDir(rootDir: string, userId: number): { baseDir: string; userDir: string } {
   if (!Number.isInteger(userId) || userId <= 0) {
     throw new AppError(400, 'Некорректный идентификатор пользователя.');
   }
@@ -107,14 +105,22 @@ function resolveConfinedStatePath(
   if (!userDir.startsWith(baseDir + path.sep)) {
     throw new AppError(400, 'Некорректный путь каталога сохранений.');
   }
+  return { baseDir, userDir };
+}
 
-  const fileName = `${safeGameId}_slot${slot}.state.gz`;
+function resolveUniqueStatePath(
+  rootDir: string,
+  userId: number,
+  safeGameId: string,
+  slot: 1 | 2
+): { baseDir: string; userDir: string; absPath: string; relFilePath: string } {
+  const { baseDir, userDir } = resolveUserSaveDir(rootDir, userId);
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const fileName = `${safeGameId}_slot${slot}.${suffix}.state.gz`;
   const absPath = path.resolve(userDir, fileName);
   if (!absPath.startsWith(userDir + path.sep)) {
     throw new AppError(400, 'Некорректный путь файла сохранения.');
   }
-
-  // Relative path stored in SQLite (portable across working dirs)
   const relFilePath = path.posix.join('data', 'save-states', String(userId), fileName);
   return { baseDir, userDir, absPath, relFilePath };
 }
@@ -126,16 +132,13 @@ function resolveStoredFileSafely(
   safeGameId: string,
   slot: 1 | 2
 ): string {
-  const { userDir, absPath: canonicalAbsPath } = resolveConfinedStatePath(
-    rootDir,
-    userId,
-    safeGameId,
-    slot
-  );
-
-  // If the stored path matches our canonical filename, resolve strictly inside userDir
-  const fileName = path.basename(storedFilePath);
-  const candidate = fileName ? path.resolve(userDir, fileName) : canonicalAbsPath;
+  const { userDir } = resolveUserSaveDir(rootDir, userId);
+  const fallbackName = `${safeGameId}_slot${slot}.state.gz`;
+  const fileName = path.basename(storedFilePath) || fallbackName;
+  if (!fileName || fileName === '.' || fileName === '..' || fileName.includes('\0')) {
+    throw new AppError(400, 'Некорректный путь файла сохранения.');
+  }
+  const candidate = path.resolve(userDir, fileName);
   if (!candidate.startsWith(userDir + path.sep)) {
     throw new AppError(400, 'Некорректный путь файла сохранения.');
   }
@@ -203,10 +206,12 @@ export function listUserSaveStates(
 }
 
 /**
- * Saves (or overwrites) a gzip-compressed binary emulator save state on disk and upserts
- * its metadata atomically inside a `better-sqlite3` immediate transaction.
+ * Asynchronously compresses and writes a save state to a unique file BEFORE entering
+ * a short SQLite transaction (no synchronous disk I/O inside the write lock, and the
+ * previous slot file is never overwritten before commit). Cleans up the old file after
+ * commit or removes the newly written file on rollback.
  */
-export function saveUserSaveState(
+export async function saveUserSaveState(
   db: AppDatabase,
   params: {
     userId: number;
@@ -217,7 +222,7 @@ export function saveUserSaveState(
     rawBuffer: Buffer;
     saveStatesRootDir?: string;
   }
-): EmulatorSaveStatePutResponse {
+): Promise<EmulatorSaveStatePutResponse> {
   const safeGameId = validateSaveStateGameId(params.gameId);
   const slot = validateSaveStateSlot(params.slot);
 
@@ -231,104 +236,118 @@ export function saveUserSaveState(
   const safeTitle = sanitizeMetadataText(params.gameTitle, safeGameId, 160);
   const safePlatform = sanitizeMetadataText(params.platform, 'Retro', 64);
   const rootDir = params.saveStatesRootDir ?? getDefaultSaveStatesRootDir();
-  const { userDir, absPath, relFilePath } = resolveConfinedStatePath(
+  const { userDir, absPath, relFilePath } = resolveUniqueStatePath(
     rootDir,
     params.userId,
     safeGameId,
     slot
   );
 
-  // Compress outside the SQLite write lock to minimize lock duration
-  const gzipped = zlib.gzipSync(params.rawBuffer, { level: zlib.constants.Z_DEFAULT_COMPRESSION });
+  // Compress and write asynchronously to a unique file strictly BEFORE acquiring the SQLite write lock
+  const gzipped = await gzipAsync(params.rawBuffer, {
+    level: zlib.constants.Z_DEFAULT_COMPRESSION,
+  });
   const compressedSize = gzipped.byteLength;
   const nowIso = new Date().toISOString();
 
-  const runSaveTx = db.transaction(() => {
-    const existing = db
-      .prepare(
-        `SELECT id FROM emulator_save_states
-         WHERE user_id = ? AND game_id = ? AND slot = ?`
-      )
-      .get(params.userId, safeGameId, slot) as { id: number } | undefined;
+  await fs.promises.mkdir(userDir, { recursive: true });
+  await fs.promises.writeFile(absPath, gzipped, { mode: 0o600, flag: 'wx' });
 
-    if (!existing) {
-      const currentTotal = countUserSaveStates(db, params.userId);
-      if (currentTotal >= MAX_TOTAL_SAVE_STATES) {
-        throw new AppError(
-          409,
-          'Достигнут лимит 20 облачных сохранений. Удалите один из старых слотов.'
-        );
-      }
-    }
+  let previousFilePath: string | null = null;
+  let response: EmulatorSaveStatePutResponse;
 
-    // Atomic file write via temp file in same directory + rename
-    fs.mkdirSync(userDir, { recursive: true });
-    const tmpName = `.${path.basename(absPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    const tmpPath = path.resolve(userDir, tmpName);
-    if (!tmpPath.startsWith(userDir + path.sep)) {
-      throw new AppError(400, 'Некорректный временный путь сохранения.');
-    }
+  try {
+    const runSaveTx = db.transaction(() => {
+      const existing = db
+        .prepare(
+          `SELECT id, file_path FROM emulator_save_states
+           WHERE user_id = ? AND game_id = ? AND slot = ?`
+        )
+        .get(params.userId, safeGameId, slot) as { id: number; file_path: string } | undefined;
 
-    try {
-      fs.writeFileSync(tmpPath, gzipped, { mode: 0o600 });
-      fs.renameSync(tmpPath, absPath);
-    } catch (ioErr) {
-      try {
-        if (fs.existsSync(tmpPath)) {
-          fs.unlinkSync(tmpPath);
+      if (!existing) {
+        const currentTotal = countUserSaveStates(db, params.userId);
+        if (currentTotal >= MAX_TOTAL_SAVE_STATES) {
+          throw new AppError(
+            409,
+            'Достигнут лимит 20 облачных сохранений. Удалите один из старых слотов.'
+          );
         }
-      } catch {
-        // Ignore cleanup failure
+      } else {
+        previousFilePath = existing.file_path;
       }
-      throw ioErr;
+
+      db.prepare(
+        `INSERT INTO emulator_save_states (
+           user_id, game_id, game_title, platform, slot, file_path, size_bytes, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, game_id, slot) DO UPDATE SET
+           game_title = excluded.game_title,
+           platform = excluded.platform,
+           file_path = excluded.file_path,
+           size_bytes = excluded.size_bytes,
+           updated_at = excluded.updated_at`
+      ).run(
+        params.userId,
+        safeGameId,
+        safeTitle,
+        safePlatform,
+        slot,
+        relFilePath,
+        compressedSize,
+        nowIso
+      );
+
+      const savedRow = db
+        .prepare(
+          `SELECT id, user_id, game_id, game_title, platform, slot, file_path, size_bytes, updated_at
+           FROM emulator_save_states
+           WHERE user_id = ? AND game_id = ? AND slot = ?`
+        )
+        .get(params.userId, safeGameId, slot) as SaveStateRow;
+
+      const totalUsed = countUserSaveStates(db, params.userId);
+      return {
+        state: mapRowToMeta(savedRow),
+        totalUsed,
+        maxTotal: MAX_TOTAL_SAVE_STATES,
+        maxPerGame: MAX_SAVE_STATES_PER_GAME,
+      };
+    });
+
+    response = runSaveTx.immediate();
+  } catch (err) {
+    // Transaction rolled back (e.g. quota 409) — remove newly created file from disk
+    await fs.promises.unlink(absPath).catch(() => {});
+    throw err;
+  }
+
+  // Transaction committed — remove superseded file if slot was overwritten
+  if (previousFilePath && previousFilePath !== relFilePath) {
+    try {
+      const oldAbsPath = resolveStoredFileSafely(
+        rootDir,
+        params.userId,
+        previousFilePath,
+        safeGameId,
+        slot
+      );
+      if (oldAbsPath !== absPath) {
+        await fs.promises.unlink(oldAbsPath).catch(() => {});
+      }
+    } catch {
+      // Non-fatal cleanup error
     }
+  }
 
-    db.prepare(
-      `INSERT INTO emulator_save_states (
-         user_id, game_id, game_title, platform, slot, file_path, size_bytes, updated_at
-       )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, game_id, slot) DO UPDATE SET
-         game_title = excluded.game_title,
-         platform = excluded.platform,
-         file_path = excluded.file_path,
-         size_bytes = excluded.size_bytes,
-         updated_at = excluded.updated_at`
-    ).run(
-      params.userId,
-      safeGameId,
-      safeTitle,
-      safePlatform,
-      slot,
-      relFilePath,
-      compressedSize,
-      nowIso
-    );
-
-    const savedRow = db
-      .prepare(
-        `SELECT id, user_id, game_id, game_title, platform, slot, file_path, size_bytes, updated_at
-         FROM emulator_save_states
-         WHERE user_id = ? AND game_id = ? AND slot = ?`
-      )
-      .get(params.userId, safeGameId, slot) as SaveStateRow;
-
-    const totalUsed = countUserSaveStates(db, params.userId);
-    return {
-      state: mapRowToMeta(savedRow),
-      totalUsed,
-      maxTotal: MAX_TOTAL_SAVE_STATES,
-      maxPerGame: MAX_SAVE_STATES_PER_GAME,
-    };
-  });
-
-  return runSaveTx.immediate();
+  return response;
 }
 
 /**
- * Loads and decompresses a user's cloud save state from disk (strictly scoped by `userId`).
+ * Loads and decompresses a user's cloud save state from disk asynchronously (strictly scoped by `userId`).
  */
-export function loadUserSaveState(
+export async function loadUserSaveState(
   db: AppDatabase,
   params: {
     userId: number;
@@ -336,7 +355,7 @@ export function loadUserSaveState(
     slot: unknown;
     saveStatesRootDir?: string;
   }
-): { buffer: Buffer; meta: EmulatorSaveStateMeta } {
+): Promise<{ buffer: Buffer; meta: EmulatorSaveStateMeta }> {
   const safeGameId = validateSaveStateGameId(params.gameId);
   const slot = validateSaveStateSlot(params.slot);
   const rootDir = params.saveStatesRootDir ?? getDefaultSaveStatesRootDir();
@@ -354,14 +373,19 @@ export function loadUserSaveState(
   }
 
   const absPath = resolveStoredFileSafely(rootDir, params.userId, row.file_path, safeGameId, slot);
-  if (!fs.existsSync(absPath)) {
-    throw new AppError(404, 'Файл облачного сохранения не найден на сервере.');
+  let compressed: Buffer;
+  try {
+    compressed = await fs.promises.readFile(absPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new AppError(404, 'Файл облачного сохранения не найден на сервере.');
+    }
+    throw new AppError(500, 'Не удалось прочитать файл облачного сохранения.');
   }
 
-  const compressed = fs.readFileSync(absPath);
   let decompressed: Buffer;
   try {
-    decompressed = zlib.gunzipSync(compressed, { maxOutputLength: MAX_SAVE_STATE_RAW_BYTES });
+    decompressed = await gunzipAsync(compressed, { maxOutputLength: MAX_SAVE_STATE_RAW_BYTES });
   } catch {
     throw new AppError(500, 'Не удалось распаковать файл облачного сохранения.');
   }
@@ -373,9 +397,10 @@ export function loadUserSaveState(
 }
 
 /**
- * Deletes a user's cloud save state from SQLite and removes its `.state.gz` file from disk.
+ * Deletes a user's cloud save state from SQLite in a short transaction and removes
+ * its `.state.gz` file asynchronously after commit.
  */
-export function deleteUserSaveState(
+export async function deleteUserSaveState(
   db: AppDatabase,
   params: {
     userId: number;
@@ -383,7 +408,7 @@ export function deleteUserSaveState(
     slot: unknown;
     saveStatesRootDir?: string;
   }
-): EmulatorSaveStateDeleteResponse {
+): Promise<EmulatorSaveStateDeleteResponse> {
   const safeGameId = validateSaveStateGameId(params.gameId);
   const slot = validateSaveStateSlot(params.slot);
   const rootDir = params.saveStatesRootDir ?? getDefaultSaveStatesRootDir();
@@ -406,23 +431,78 @@ export function deleteUserSaveState(
        WHERE user_id = ? AND game_id = ? AND slot = ?`
     ).run(params.userId, safeGameId, slot);
 
-    const absPath = resolveStoredFileSafely(rootDir, params.userId, row.file_path, safeGameId, slot);
-    try {
-      if (fs.existsSync(absPath)) {
-        fs.unlinkSync(absPath);
-      }
-    } catch {
-      // Do not fail SQL deletion if the file was already removed externally
-    }
-
     const totalUsed = countUserSaveStates(db, params.userId);
     return {
-      ok: true as const,
-      totalUsed,
-      maxTotal: MAX_TOTAL_SAVE_STATES,
-      maxPerGame: MAX_SAVE_STATES_PER_GAME,
+      filePath: row.file_path,
+      response: {
+        ok: true as const,
+        totalUsed,
+        maxTotal: MAX_TOTAL_SAVE_STATES,
+        maxPerGame: MAX_SAVE_STATES_PER_GAME,
+      },
     };
   });
 
-  return deleteTx.immediate();
+  const { filePath, response } = deleteTx.immediate();
+
+  try {
+    const absPath = resolveStoredFileSafely(rootDir, params.userId, filePath, safeGameId, slot);
+    await fs.promises.unlink(absPath).catch(() => {});
+  } catch {
+    // Non-fatal cleanup failure
+  }
+
+  return response;
+}
+
+/**
+ * Removes all cloud save states associated with a deleted retro game (both DB rows and disk files).
+ */
+export function deleteSaveStatesForGame(
+  db: AppDatabase,
+  gameId: string,
+  saveStatesRootDir?: string
+): { deleted_rows: number; deleted_files: number } {
+  const trimmed = String(gameId ?? '').trim();
+  if (!trimmed) return { deleted_rows: 0, deleted_files: 0 };
+
+  const rootDir = saveStatesRootDir ?? getDefaultSaveStatesRootDir();
+  const rows = db
+    .prepare(
+      `SELECT user_id, game_id, slot, file_path
+       FROM emulator_save_states
+       WHERE game_id = ?`
+    )
+    .all(trimmed) as Array<{
+    user_id: number;
+    game_id: string;
+    slot: number;
+    file_path: string;
+  }>;
+
+  if (rows.length === 0) {
+    return { deleted_rows: 0, deleted_files: 0 };
+  }
+
+  const info = db.prepare('DELETE FROM emulator_save_states WHERE game_id = ?').run(trimmed);
+  let deletedFiles = 0;
+
+  for (const row of rows) {
+    try {
+      const slot: 1 | 2 = row.slot === 2 ? 2 : 1;
+      const safeId = SAFE_GAME_ID_RE.test(row.game_id) ? row.game_id : 'unknown';
+      const absPath = resolveStoredFileSafely(rootDir, row.user_id, row.file_path, safeId, slot);
+      if (fs.existsSync(absPath)) {
+        fs.unlinkSync(absPath);
+        deletedFiles += 1;
+      }
+    } catch {
+      // Non-fatal file cleanup failure
+    }
+  }
+
+  return {
+    deleted_rows: Number(info.changes) || 0,
+    deleted_files: deletedFiles,
+  };
 }

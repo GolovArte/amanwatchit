@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Box, Disc3, Gamepad2, Globe, LayoutGrid, Play, Plus, Search, Users, X } from 'lucide-react';
+import { AlertTriangle, Box, Disc3, Gamepad2, Globe, LayoutGrid, Play, Plus, RotateCcw, Search, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   PLATFORM_META_BY_NAME,
@@ -15,6 +15,7 @@ import {
 import { RETRO_GAMES } from './games';
 import {
   getCachedCoverUrl,
+  getCoverCacheKey,
   getCoverUrlCandidates,
   setCachedCoverUrl,
 } from './coverArt';
@@ -29,20 +30,33 @@ import { unlockRetroLaunchAudio } from './shelf3d/launchAudio';
 import { useConnectedGamepads } from './useConnectedGamepads';
 
 function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
+  const cacheKey = getCoverCacheKey(game);
   const cachedUrl = getCachedCoverUrl(game);
   const candidates = useMemo(() => {
     if (cachedUrl === null) return [];
     if (typeof cachedUrl === 'string') return [cachedUrl];
     return getCoverUrlCandidates(game);
   }, [cachedUrl, game]);
-  const [candidateIdx, setCandidateIdx] = useState(0);
+
+  const [attempt, setAttempt] = useState<{
+    key: string;
+    idx: number;
+    loadedUrl: string | null;
+  }>({
+    key: cacheKey,
+    idx: 0,
+    loadedUrl: null,
+  });
+
+  const isSameGame = attempt.key === cacheKey;
+  const effectiveIdx = isSameGame ? attempt.idx : 0;
+  const loadedUrl = isSameGame ? attempt.loadedUrl : null;
   const meta = PLATFORM_META_BY_NAME[game.platform];
 
-  useEffect(() => {
-    setCandidateIdx(0);
-  }, [game.id, game.cover, game.title, cachedUrl]);
-
-  const currentUrl = candidates[candidateIdx];
+  // Lock onto loadedUrl / cachedUrl synchronously during render so candidates shrinking
+  // to [cachedUrl] after candidate k >= 1 succeeds never causes a 1-frame fallback flash.
+  const currentUrl =
+    loadedUrl ?? (typeof cachedUrl === 'string' ? cachedUrl : candidates[effectiveIdx]);
 
   if (currentUrl) {
     return (
@@ -51,14 +65,25 @@ function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
           src={currentUrl}
           alt={`Обложка ${game.title}`}
           loading="lazy"
+          crossOrigin="anonymous"
           referrerPolicy="no-referrer"
-          onLoad={() => setCachedCoverUrl(game, currentUrl)}
+          onLoad={() => {
+            setCachedCoverUrl(game, currentUrl);
+            if (loadedUrl !== currentUrl) {
+              setAttempt({ key: cacheKey, idx: 0, loadedUrl: currentUrl });
+            }
+          }}
           onError={() => {
-            const nextIdx = candidateIdx + 1;
+            if (loadedUrl !== null) {
+              // Ignore stale error if already switched or fallback needed
+              setAttempt({ key: cacheKey, idx: effectiveIdx + 1, loadedUrl: null });
+              return;
+            }
+            const nextIdx = effectiveIdx + 1;
             if (nextIdx >= candidates.length) {
               setCachedCoverUrl(game, null);
             }
-            setCandidateIdx(nextIdx);
+            setAttempt({ key: cacheKey, idx: nextIdx, loadedUrl: null });
           }}
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
@@ -101,6 +126,7 @@ export function RetroEmulatorPage() {
   const [selectedPlatform, setSelectedPlatform] = useState<RetroPlatform | 'all'>('all');
   const [multiplayerFilter, setMultiplayerFilter] = useState<'all' | 'coop' | 'netplay'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'shelf3d' | 'grid'>('shelf3d');
   const [launchState, setLaunchState] = useState<{
     phase: RetroLaunchPhase;
@@ -108,13 +134,25 @@ export function RetroEmulatorPage() {
   }>({ phase: 'shelf', game: null });
   const gamepads = useConnectedGamepads();
 
+  useEffect(() => {
+    if (searchQuery === '') {
+      setDebouncedSearchQuery('');
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   const gamesQuery = useQuery({
     queryKey: ['retro-games'],
     queryFn: api.listRetroGames,
   });
 
   const catalogGames: readonly RetroGameEntry[] =
-    gamesQuery.data ?? (import.meta.env.DEV ? RETRO_GAMES : []);
+    gamesQuery.data ??
+    (import.meta.env.DEV && !gamesQuery.isLoading && !gamesQuery.isError ? RETRO_GAMES : []);
 
   const matchesMultiplayerFilter = useCallback(
     (game: RetroGameEntry, filter: 'all' | 'coop' | 'netplay') => {
@@ -154,10 +192,16 @@ export function RetroEmulatorPage() {
   }, [catalogGames, selectedPlatform]);
 
   const visibleGames = useMemo(() => {
-    const base = filterRetroGames(catalogGames, selectedPlatform, searchQuery);
+    const base = filterRetroGames(catalogGames, selectedPlatform, debouncedSearchQuery);
     if (multiplayerFilter === 'all') return base;
     return base.filter((game) => matchesMultiplayerFilter(game, multiplayerFilter));
-  }, [catalogGames, matchesMultiplayerFilter, multiplayerFilter, searchQuery, selectedPlatform]);
+  }, [
+    catalogGames,
+    debouncedSearchQuery,
+    matchesMultiplayerFilter,
+    multiplayerFilter,
+    selectedPlatform,
+  ]);
 
   const isEmulatorReadyRef = useRef(false);
   const isEmulatorErrorRef = useRef(false);
@@ -208,7 +252,76 @@ export function RetroEmulatorPage() {
   const isInserting = launchState.phase === 'inserting' && launchState.game !== null;
   const isPlaying = launchState.phase === 'playing' && launchState.game !== null;
   const isEjecting = launchState.phase === 'ejecting' && launchState.game !== null;
+  const isTransitionLocked = isInserting || isEjecting;
   const shouldMountPlayer = (isInserting || isPlaying) && launchState.game !== null;
+
+  // Safety guard: never leave launchState stuck in inserting/ejecting if 3D shelf unmounts to grid view
+  useEffect(() => {
+    if (viewMode !== 'grid') return;
+    setLaunchState((prev) => {
+      if (prev.phase === 'inserting' && prev.game) {
+        return { phase: 'playing', game: prev.game };
+      }
+      if (prev.phase === 'ejecting') {
+        return { phase: 'shelf', game: null };
+      }
+      return prev;
+    });
+  }, [viewMode]);
+
+  // Browser Back protection: pressing Back during active game returns to shelf instead of leaving /retro
+  const historyGuardActiveRef = useRef(false);
+  const handleExitPlayerRef = useRef(handleExitPlayer);
+  useEffect(() => {
+    handleExitPlayerRef.current = handleExitPlayer;
+  }, [handleExitPlayer]);
+
+  useEffect(() => {
+    if (shouldMountPlayer) {
+      if (!historyGuardActiveRef.current) {
+        try {
+          window.history.pushState({ retroPlaying: true }, '');
+          historyGuardActiveRef.current = true;
+        } catch {
+          // Ignore restricted history APIs
+        }
+      }
+
+      const onPopState = () => {
+        if (!historyGuardActiveRef.current) return;
+        historyGuardActiveRef.current = false;
+        handleExitPlayerRef.current();
+      };
+      window.addEventListener('popstate', onPopState);
+      return () => {
+        window.removeEventListener('popstate', onPopState);
+      };
+    }
+
+    if (historyGuardActiveRef.current) {
+      historyGuardActiveRef.current = false;
+      try {
+        const st = window.history.state as { retroPlaying?: boolean } | null;
+        if (st && st.retroPlaying) {
+          window.history.back();
+        }
+      } catch {
+        // Ignore history navigation errors
+      }
+    }
+    return undefined;
+  }, [shouldMountPlayer]);
+
+  // Confirm accidental tab close/reload while actively playing
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isPlaying]);
 
   return (
     <div className="relative">
@@ -264,6 +377,7 @@ export function RetroEmulatorPage() {
           <RetroShowcaseMascots
             activePlatform={selectedPlatform}
             gamepadCount={gamepads.length}
+            paused={isPlaying}
           />
           <div className="flex flex-wrap items-center justify-end gap-3 text-xs text-[#9A968E]">
             <span>
@@ -295,7 +409,13 @@ export function RetroEmulatorPage() {
       </header>
 
       {/* Platform & Multiplayer Tabs + Search & View Mode Tabs */}
-      <section aria-label="Фильтры каталога" className="space-y-3.5">
+      <section
+        aria-label="Фильтры каталога"
+        aria-disabled={isTransitionLocked}
+        className={`space-y-3.5 transition-opacity ${
+          isTransitionLocked ? 'pointer-events-none opacity-60' : ''
+        }`}
+      >
         {/* Top Tab Row: Platforms on the left, Multiplayer filter directly to the right */}
         <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-x-6 gap-y-2 border-b border-white/[0.08]">
           <div
@@ -306,9 +426,10 @@ export function RetroEmulatorPage() {
             <button
               type="button"
               role="tab"
+              disabled={isTransitionLocked}
               aria-selected={selectedPlatform === 'all'}
               onClick={() => setSelectedPlatform('all')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 selectedPlatform === 'all'
                   ? 'border-[#D4A853] text-[#F5F3EE]'
                   : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -332,9 +453,10 @@ export function RetroEmulatorPage() {
                   key={meta.platform}
                   type="button"
                   role="tab"
+                  disabled={isTransitionLocked}
                   aria-selected={isActive}
                   onClick={() => setSelectedPlatform(meta.platform)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                     isActive
                       ? 'border-[#D4A853] text-[#F5F3EE]'
                       : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -361,12 +483,13 @@ export function RetroEmulatorPage() {
           >
             <button
               type="button"
+              disabled={isTransitionLocked}
               aria-pressed={multiplayerFilter === 'coop'}
               onClick={() =>
                 setMultiplayerFilter((prev) => (prev === 'coop' ? 'all' : 'coop'))
               }
               title="Игры для 2 и более игроков (локально или по сети)"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 multiplayerFilter === 'coop'
                   ? 'border-[#D4A853] text-[#F5F3EE]'
                   : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -390,12 +513,13 @@ export function RetroEmulatorPage() {
 
             <button
               type="button"
+              disabled={isTransitionLocked}
               aria-pressed={multiplayerFilter === 'netplay'}
               onClick={() =>
                 setMultiplayerFilter((prev) => (prev === 'netplay' ? 'all' : 'netplay'))
               }
               title="Игры с поддержкой онлайн-мультиплеера (EmulatorJS Netplay)"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 multiplayerFilter === 'netplay'
                   ? 'border-[#34D399] text-[#F5F3EE]'
                   : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -428,18 +552,20 @@ export function RetroEmulatorPage() {
             />
             <input
               type="search"
+              disabled={isTransitionLocked}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Поиск по названию..."
               aria-label="Поиск игры по названию"
-              className="w-full h-10 pl-9 pr-9 rounded-xl bg-[#141419] border border-white/10 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none transition-colors"
+              className="w-full h-10 pl-9 pr-9 rounded-xl bg-[#141419] border border-white/10 text-sm text-[#F5F3EE] placeholder:text-[#68655F] focus:border-[#D4A853] focus:outline-none transition-colors disabled:cursor-not-allowed"
             />
             {searchQuery && (
               <button
                 type="button"
+                disabled={isTransitionLocked}
                 onClick={() => setSearchQuery('')}
                 aria-label="Очистить поиск"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#9A968E] hover:text-[#F5F3EE] cursor-pointer disabled:cursor-not-allowed"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -454,9 +580,10 @@ export function RetroEmulatorPage() {
             <button
               type="button"
               role="tab"
+              disabled={isTransitionLocked}
               aria-selected={viewMode === 'shelf3d'}
               onClick={() => setViewMode('shelf3d')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 viewMode === 'shelf3d'
                   ? 'border-[#D4A853] text-[#F5F3EE]'
                   : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -472,9 +599,10 @@ export function RetroEmulatorPage() {
             <button
               type="button"
               role="tab"
+              disabled={isTransitionLocked}
               aria-selected={viewMode === 'grid'}
               onClick={() => setViewMode('grid')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 viewMode === 'grid'
                   ? 'border-[#D4A853] text-[#F5F3EE]'
                   : 'border-transparent text-[#9A968E] hover:text-[#F5F3EE] hover:border-white/20'
@@ -501,7 +629,82 @@ export function RetroEmulatorPage() {
       )}
 
       {/* Games Showcase (3D Cartridge Shelf or 2D Grid) */}
-      {visibleGames.length === 0 ? (
+      {gamesQuery.isLoading && !gamesQuery.data ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border border-white/[0.08] bg-[#141419]/80 p-12 text-center space-y-3"
+        >
+          <div className="w-8 h-8 rounded-full border-2 border-[#D4A853]/25 border-t-[#D4A853] animate-spin mx-auto" />
+          <p className="font-display text-lg text-[#F5F3EE]">Загружаем каталог ретро-игр…</p>
+          <p className="text-sm text-[#9A968E]">Проверяем доступные картриджи и образы на сервере.</p>
+        </div>
+      ) : gamesQuery.isError && !gamesQuery.data ? (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#EF4444]/35 bg-[#1A1113]/90 p-10 text-center space-y-3"
+        >
+          <AlertTriangle className="w-8 h-8 text-[#F87171] mx-auto" aria-hidden="true" />
+          <p className="font-display text-xl text-[#F5F3EE]">Не удалось загрузить каталог игр</p>
+          <p className="text-sm text-[#D4D0C8] max-w-md mx-auto">
+            {gamesQuery.error instanceof Error
+              ? gamesQuery.error.message
+              : 'Сервер временно не ответил. Проверьте подключение и попробуйте снова.'}
+          </p>
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => void gamesQuery.refetch()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-xs font-semibold text-[#0B0B0E] hover:bg-[#E5BC6B] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Повторить</span>
+            </button>
+          </div>
+        </div>
+      ) : viewMode === 'shelf3d' ? (
+        <div className="relative">
+          <RetroCartridgeShelf3D
+            games={visibleGames}
+            launchPhase={launchState.phase}
+            ejectingGame={isEjecting ? launchState.game : null}
+            paused={isPlaying || visibleGames.length === 0}
+            isEmulatorReadyRef={isEmulatorReadyRef}
+            isEmulatorErrorRef={isEmulatorErrorRef}
+            onLaunchStart={handleStartLaunchAnimation}
+            onLaunchGame={handleCompleteLaunch}
+            onEjectComplete={handleEjectComplete}
+          />
+          {visibleGames.length === 0 && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#141419]/96 p-10 text-center space-y-3">
+              <Gamepad2 className="w-8 h-8 text-[#D4A853]/70 mx-auto" aria-hidden="true" />
+              <p className="font-display text-xl text-[#F5F3EE]">Игры не найдены</p>
+              <p className="text-sm text-[#9A968E] max-w-md mx-auto">
+                {multiplayerFilter !== 'all'
+                  ? 'По выбранному фильтру мультиплеера игр не нашлось. Попробуйте выбрать другую платформу или сбросить фильтр.'
+                  : selectedPlatform !== 'all' && !searchQuery.trim()
+                    ? `Для консоли ${selectedPlatform} пока нет доступных игр в каталоге.`
+                    : 'По вашему запросу ничего не нашлось. Попробуйте изменить название или сбросить фильтр.'}
+              </p>
+              {(selectedPlatform !== 'all' || multiplayerFilter !== 'all' || searchQuery.trim()) && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlatform('all');
+                      setMultiplayerFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="inline-flex items-center justify-center px-4 py-2 min-h-[40px] rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 text-xs font-semibold text-[#D4A853] hover:bg-[#D4A853] hover:text-[#0B0B0E] transition-colors cursor-pointer"
+                  >
+                    Сбросить фильтры
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : visibleGames.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#141419]/80 p-10 text-center space-y-3">
           <Gamepad2 className="w-8 h-8 text-[#D4A853]/70 mx-auto" aria-hidden="true" />
           <p className="font-display text-xl text-[#F5F3EE]">Игры не найдены</p>
@@ -509,7 +712,7 @@ export function RetroEmulatorPage() {
             {multiplayerFilter !== 'all'
               ? 'По выбранному фильтру мультиплеера игр не нашлось. Попробуйте выбрать другую платформу или сбросить фильтр.'
               : selectedPlatform !== 'all' && !searchQuery.trim()
-                ? `Для консоли ${selectedPlatform} пока нет записей в каталоге games.ts.`
+                ? `Для консоли ${selectedPlatform} пока нет доступных игр в каталоге.`
                 : 'По вашему запросу ничего не нашлось. Попробуйте изменить название или сбросить фильтр.'}
           </p>
           {(selectedPlatform !== 'all' || multiplayerFilter !== 'all' || searchQuery.trim()) && (
@@ -528,18 +731,6 @@ export function RetroEmulatorPage() {
             </div>
           )}
         </div>
-      ) : viewMode === 'shelf3d' ? (
-        <RetroCartridgeShelf3D
-          games={visibleGames}
-          launchPhase={launchState.phase}
-          ejectingGame={isEjecting ? launchState.game : null}
-          paused={isPlaying}
-          isEmulatorReadyRef={isEmulatorReadyRef}
-          isEmulatorErrorRef={isEmulatorErrorRef}
-          onLaunchStart={handleStartLaunchAnimation}
-          onLaunchGame={handleCompleteLaunch}
-          onEjectComplete={handleEjectComplete}
-        />
       ) : (
         <section
           aria-label="Каталог ретро-игр"

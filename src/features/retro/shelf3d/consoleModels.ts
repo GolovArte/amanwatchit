@@ -1474,16 +1474,16 @@ function createNesGlbConsoleRig(
   const cableRig = attachAvCable(group, tracker, glb.rearAvPort, 0xef4444, isSoftwareGl);
 
   // Normalized NES GLB cartridge width (local Z depth) is 1.746; fit cleanly inside NES_Cart_Bed
-  const slotCartridgeScale = THREE.MathUtils.clamp((glb.slotBay.width * 0.945) / 1.746, 0.62, 0.8);
+  const slotCartridgeScale = THREE.MathUtils.clamp((glb.slotBay.width * 0.94) / 1.746, 0.62, 0.8);
   const slotEntryLocal = new THREE.Vector3(
     glb.slotBay.centerX,
-    glb.slotBay.centerY + 0.05,
-    glb.slotBay.frontZ + 0.58
+    glb.slotBay.centerY,
+    glb.slotBay.frontZ + 0.72
   );
   const slotSeatedLocal = new THREE.Vector3(
     glb.slotBay.centerX,
-    glb.slotBay.centerY + 0.01,
-    glb.slotBay.minZ + 0.05
+    glb.slotBay.centerY,
+    glb.slotBay.minZ + 0.08
   );
 
   return {
@@ -1960,11 +1960,11 @@ export async function createConsoleModelAsync(
           ledSize: [0.075, 0.038, 0.04],
           cableColorHex: 0xef4444,
           cartridgeWidth: 1.96,
-          minCartScale: 0.58,
+          minCartScale: 0.4,
           maxCartScale: 0.78,
-          slotFitFactor: 0.96,
+          slotFitFactor: 0.94,
           entryLift: 1.06,
-          seatDrop: 0.32,
+          seatDrop: 0.24,
         });
       }
       case 'segaSaturn': {

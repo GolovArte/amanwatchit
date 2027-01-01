@@ -2121,6 +2121,10 @@ export function runMigrations(db: AppDatabase): void {
       size_mb REAL CHECK (size_mb IS NULL OR size_mb >= 0),
       release_year INTEGER CHECK (release_year IS NULL OR (release_year >= 1970 AND release_year <= 2100)),
       description TEXT,
+      max_players INTEGER NOT NULL DEFAULT 1 CHECK (max_players >= 1 AND max_players <= 8),
+      netplay_supported INTEGER NOT NULL DEFAULT 0 CHECK (netplay_supported IN (0, 1)),
+      cover_name TEXT,
+      game_parent_url TEXT,
       is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
       created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2187,6 +2191,29 @@ export function runMigrations(db: AppDatabase): void {
         ON retro_games(created_at DESC);
       COMMIT;
     `);
+  }
+
+  // Idempotent column migrations for retro_games (max_players, netplay_supported, cover_name, game_parent_url)
+  const retroGamesColumns = new Set(
+    (
+      db.prepare(`PRAGMA table_info(retro_games)`).all() as Array<{ name: string }>
+    ).map((col) => col.name)
+  );
+  if (!retroGamesColumns.has('max_players')) {
+    db.exec(
+      `ALTER TABLE retro_games ADD COLUMN max_players INTEGER NOT NULL DEFAULT 1 CHECK (max_players >= 1 AND max_players <= 8);`
+    );
+  }
+  if (!retroGamesColumns.has('netplay_supported')) {
+    db.exec(
+      `ALTER TABLE retro_games ADD COLUMN netplay_supported INTEGER NOT NULL DEFAULT 0 CHECK (netplay_supported IN (0, 1));`
+    );
+  }
+  if (!retroGamesColumns.has('cover_name')) {
+    db.exec(`ALTER TABLE retro_games ADD COLUMN cover_name TEXT;`);
+  }
+  if (!retroGamesColumns.has('game_parent_url')) {
+    db.exec(`ALTER TABLE retro_games ADD COLUMN game_parent_url TEXT;`);
   }
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries

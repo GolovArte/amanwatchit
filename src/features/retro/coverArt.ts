@@ -18,19 +18,27 @@ export const LIBRETRO_THUMBNAIL_REPOS: Record<EmulatorCore, string> = {
 
 /**
  * Список репозиториев `libretro-thumbnails` для каждого ядра.
- * Для `gb` (Game Boy / Color) ищем в обоих репозиториях: GBC и оригинальном GB.
+ * Для `gb` (Game Boy / Color) по умолчанию в приоритете оригинальный GB, затем GBC.
  */
 export const LIBRETRO_THUMBNAIL_REPO_LISTS: Record<EmulatorCore, readonly string[]> = {
   nes: ['Nintendo_-_Nintendo_Entertainment_System'],
   snes: ['Nintendo_-_Super_Nintendo_Entertainment_System'],
   segaMD: ['Sega_-_Mega_Drive_-_Genesis'],
-  gb: ['Nintendo_-_Game_Boy_Color', 'Nintendo_-_Game_Boy'],
+  gb: ['Nintendo_-_Game_Boy', 'Nintendo_-_Game_Boy_Color'],
   gba: ['Nintendo_-_Game_Boy_Advance'],
   n64: ['Nintendo_-_Nintendo_64'],
   psx: ['Sony_-_PlayStation'],
   fbneo: ['SNK_-_Neo_Geo'],
   segaSaturn: ['Sega_-_Saturn'],
 };
+
+const GBC_FIRST_REPOS: readonly string[] = [
+  'Nintendo_-_Game_Boy_Color',
+  'Nintendo_-_Game_Boy',
+];
+
+const GBC_INDICATOR_RE =
+  /\b(GBC|DX|Color|Crystal|Gold|Silver|Shantae|Oracle\s+of\s+(Ages|Seasons))\b|\.gbc\b/i;
 
 const LIBRETRO_BASE_URL = 'https://raw.githubusercontent.com/libretro-thumbnails';
 
@@ -46,24 +54,71 @@ const SECONDARY_REGION_TAGS = [
 const EXISTING_REGION_TAG_RE =
   /\((USA|Europe|Japan|World|Australia|France|Germany|Spain|Italy|Korea|Brazil|Canada|Asia|USA,\s*Europe|USA,\s*Australia|Japan,\s*USA|Europe,\s*Australia)(?:,\s*[A-Za-z]+)*\)/i;
 
-type CoverLookupGame = Pick<RetroGameEntry, 'title' | 'core' | 'cover' | 'coverName'>;
+export const MAX_COVER_URL_CANDIDATES = 12;
+export const NEGATIVE_COVER_CACHE_TTL_MS = 7 * 60 * 1000;
+
+type CoverLookupGame = Pick<RetroGameEntry, 'title' | 'core' | 'cover' | 'coverName'> & {
+  romPath?: string;
+};
+
+export interface CoverCacheEntry {
+  url: string | null;
+  expiresAt: number | null;
+}
 
 /**
- * Модульный кэш найденных URL обложек (`string` — успешный URL, `null` — обложка не найдена),
+ * Модульный кэш найденных URL обложек (`string` — успешный URL, `null` — временный негативный кэш с TTL),
  * общий для 3D-полки и 2D-сетки.
  */
-export const resolvedCoverUrlCache = new Map<string, string | null>();
+export const resolvedCoverUrlCache = new Map<string, CoverCacheEntry>();
 
 export function getCoverCacheKey(game: CoverLookupGame): string {
   return `${game.core}|${game.coverName ?? ''}|${game.title}|${game.cover ?? ''}`;
 }
 
-export function getCachedCoverUrl(game: CoverLookupGame): string | null | undefined {
-  return resolvedCoverUrlCache.get(getCoverCacheKey(game));
+export function getCachedCoverUrl(
+  game: CoverLookupGame,
+  now: number = Date.now()
+): string | null | undefined {
+  const key = getCoverCacheKey(game);
+  const entry = resolvedCoverUrlCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt !== null && now >= entry.expiresAt) {
+    resolvedCoverUrlCache.delete(key);
+    return undefined;
+  }
+  return entry.url;
 }
 
-export function setCachedCoverUrl(game: CoverLookupGame, url: string | null): void {
-  resolvedCoverUrlCache.set(getCoverCacheKey(game), url);
+export function setCachedCoverUrl(
+  game: CoverLookupGame,
+  url: string | null,
+  options?: { isTransientFailure?: boolean; now?: number }
+): void {
+  const key = getCoverCacheKey(game);
+  if (url === null) {
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOffline || options?.isTransientFailure) {
+      return;
+    }
+    const now = options?.now ?? Date.now();
+    resolvedCoverUrlCache.set(key, {
+      url: null,
+      expiresAt: now + NEGATIVE_COVER_CACHE_TTL_MS,
+    });
+    return;
+  }
+  resolvedCoverUrlCache.set(key, { url, expiresAt: null });
+}
+
+function getReposForGame(game: CoverLookupGame): readonly string[] {
+  if (game.core === 'gb') {
+    const probeText = `${game.coverName ?? ''} ${game.title} ${game.romPath ?? ''}`;
+    if (GBC_INDICATOR_RE.test(probeText)) {
+      return GBC_FIRST_REPOS;
+    }
+  }
+  return LIBRETRO_THUMBNAIL_REPO_LISTS[game.core];
 }
 
 /**
@@ -115,10 +170,10 @@ function replaceAmpersandWithDash(title: string): string {
 }
 
 /**
- * Генерирует упорядоченный список No-Intro вариантов названия игры (без дубликатов):
+ * Генерирует упорядоченный список No-Intro вариантов названия игры (без дубликатов и без сырого `:`):
  * 1. Замена `:` на ` - ` и перенос начального артикля `The ` -> `, The` (перед разделителем или в конец).
  * 2. Нормализация `vs.` -> `vs`, ` / ` -> ` `, ` & ` -> ` - `.
- * 3. Исходное название (fallback через `sanitizeLibretroName`).
+ * 3. Вариант без переноса `The ` (если применимо).
  */
 export function buildNoIntroTitleVariants(baseTitle: string): string[] {
   const trimmed = baseTitle.trim().replace(/\s+/g, ' ');
@@ -154,8 +209,10 @@ export function buildNoIntroTitleVariants(baseTitle: string): string[] {
     push(normalizeSpecialTokens(replaceAmpersandWithDash(colonToDash)));
   }
 
-  // 4. Raw original title fallback (e.g. sanitized via `_`)
-  push(trimmed);
+  // Do NOT push raw `trimmed` when it contains `:` (libretro-thumbnails uses ` - `, never `_ ` from raw `:`)
+  if (!trimmed.includes(':')) {
+    push(trimmed);
+  }
 
   return variants;
 }
@@ -181,19 +238,21 @@ export function getCoverUrl(game: CoverLookupGame): string {
 }
 
 /**
- * Возвращает упорядоченный список URL-кандидатов для загрузки обложки:
+ * Возвращает упорядоченный и ограниченный по длине список URL-кандидатов для загрузки обложки:
  * 1) Пользовательское поле `cover` (если задано).
- * 2) No-Intro / Redump / FBNeo варианты по `coverName` (если задано) и `title`
- *    по всем репозиториям ядра (`gb` -> GBC + GB, `fbneo` -> `SNK_-_Neo_Geo`, `segaSaturn` -> `Sega_-_Saturn`).
+ * 2) Приоритетные No-Intro / Redump / FBNeo варианты по `coverName` и `title`
+ *    с дедупликацией и лимитом кандидатов для предотвращения шторма 404.
  */
 export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
-  const pushUnique = (url: string) => {
+  const pushUnique = (url: string): boolean => {
+    if (urls.length >= MAX_COVER_URL_CANDIDATES) return false;
     if (url && !seen.has(url)) {
       seen.add(url);
       urls.push(url);
     }
+    return urls.length < MAX_COVER_URL_CANDIDATES;
   };
 
   const customCover = typeof game.cover === 'string' ? game.cover.trim() : '';
@@ -201,7 +260,7 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
     pushUnique(customCover);
   }
 
-  const repos = LIBRETRO_THUMBNAIL_REPO_LISTS[game.core];
+  const repos = getReposForGame(game);
   const lookupSeeds: string[] = [];
   const pushSeed = (value: string | undefined) => {
     const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -222,6 +281,8 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
   const preferUntaggedFirst = game.core === 'fbneo';
 
   for (const rawSeed of lookupSeeds) {
+    if (urls.length >= MAX_COVER_URL_CANDIDATES) break;
+
     // Strip Russian demo hint like "(пример NES)" if present
     const cleanTitle = rawSeed.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || rawSeed;
     const regionMatch = EXISTING_REGION_TAG_RE.exec(cleanTitle);
@@ -234,56 +295,52 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
       for (const variant of titleVariants) {
         const combined = `${variant} ${suffixPart}`;
         for (const repo of repos) {
-          pushUnique(buildLibretroBoxartUrl(repo, combined));
+          if (!pushUnique(buildLibretroBoxartUrl(repo, combined))) return urls;
         }
       }
-      for (const repo of repos) {
-        pushUnique(buildLibretroBoxartUrl(repo, cleanTitle));
+      if (!cleanTitle.includes(':') || titleVariants.length === 0) {
+        for (const repo of repos) {
+          if (!pushUnique(buildLibretroBoxartUrl(repo, cleanTitle))) return urls;
+        }
       }
     } else {
       const titleVariants = buildNoIntroTitleVariants(cleanTitle);
+      const topVariants = titleVariants.slice(0, 2);
+      const primaryVariant = titleVariants[0];
 
       if (preferUntaggedFirst) {
-        for (const variant of titleVariants) {
+        for (const variant of topVariants) {
           for (const repo of repos) {
-            pushUnique(buildLibretroBoxartUrl(repo, variant));
+            if (!pushUnique(buildLibretroBoxartUrl(repo, variant))) return urls;
           }
         }
       }
 
-      // 1. Primary regional tags first (highest hit rate in No-Intro / Redump)
-      for (const variant of titleVariants) {
+      // 1. Primary regional tags across top canonical variants (highest hit rate in No-Intro / Redump)
+      for (const variant of topVariants) {
         for (const tag of PRIMARY_REGION_TAGS) {
           const tagged = `${variant} ${tag}`;
           for (const repo of repos) {
-            pushUnique(buildLibretroBoxartUrl(repo, tagged));
+            if (!pushUnique(buildLibretroBoxartUrl(repo, tagged))) return urls;
           }
         }
       }
 
-      // 2. Secondary regional tags (important for Japan-only Saturn titles like Radiant Silvergun)
-      for (const variant of titleVariants) {
+      // 2. Secondary regional tags strictly for the top canonical variant
+      if (primaryVariant) {
         for (const tag of SECONDARY_REGION_TAGS) {
-          const tagged = `${variant} ${tag}`;
+          const tagged = `${primaryVariant} ${tag}`;
           for (const repo of repos) {
-            pushUnique(buildLibretroBoxartUrl(repo, tagged));
+            if (!pushUnique(buildLibretroBoxartUrl(repo, tagged))) return urls;
           }
         }
       }
 
-      // 3. Fallback without regional tag
-      if (!preferUntaggedFirst) {
-        for (const variant of titleVariants) {
-          for (const repo of repos) {
-            pushUnique(buildLibretroBoxartUrl(repo, variant));
-          }
+      // 3. Fallback without regional tag for top canonical variant
+      if (!preferUntaggedFirst && primaryVariant) {
+        for (const repo of repos) {
+          if (!pushUnique(buildLibretroBoxartUrl(repo, primaryVariant))) return urls;
         }
-      }
-    }
-
-    if (rawSeed !== cleanTitle) {
-      for (const repo of repos) {
-        pushUnique(buildLibretroBoxartUrl(repo, rawSeed));
       }
     }
   }

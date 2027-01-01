@@ -301,6 +301,7 @@ import {
 } from './services/nyQuestService.ts';
 import { getCurrentAppVersion, type AppVersionInfo } from './services/versionService.ts';
 import {
+  cleanupOrphanUploadedRoms,
   createRetroGame,
   deleteRetroGame,
   getRetroCoverById,
@@ -630,6 +631,12 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     windowMs: 60 * 1000,
     maxRequests: 60,
     message: 'Слишком много операций с облачными сохранениями. Подождите немного.',
+  });
+
+  const retroRomUploadRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 20,
+    message: 'Слишком много загрузок ROM. Подождите минуту.',
   });
 
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
@@ -4053,36 +4060,91 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   });
 
-  router.post('/admin/retro/roms/upload', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
-    try {
-      let rawFilename = 'rom.zip';
-      if (typeof req.headers['x-rom-filename'] === 'string') {
-        try {
-          rawFilename = decodeURIComponent(req.headers['x-rom-filename']);
-        } catch {
-          throw new AppError(400, 'Некорректное имя ROM-файла в заголовке.');
+  router.post(
+    '/admin/retro/roms/upload',
+    requireAdmin,
+    retroRomUploadRateLimiter,
+    async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const rawContentType = String(req.headers['content-type'] ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (
+          rawContentType &&
+          (rawContentType === 'application/json' ||
+            rawContentType.endsWith('+json') ||
+            rawContentType.startsWith('text/') ||
+            rawContentType.startsWith('multipart/') ||
+            rawContentType === 'application/x-www-form-urlencoded')
+        ) {
+          throw new AppError(
+            400,
+            'Неподдерживаемый Content-Type. Отправляйте ROM-файл бинарным потоком (application/octet-stream).'
+          );
         }
-      }
-      const rawCore =
-        typeof req.headers['x-rom-core'] === 'string' ? req.headers['x-rom-core'].trim() : '';
-      const declaredLen = req.headers['content-length']
-        ? Number(req.headers['content-length'])
-        : undefined;
+        if (req.readableEnded) {
+          throw new AppError(400, 'Загруженный файл пуст или тело запроса уже было прочитано.');
+        }
 
-      const saved = await saveUploadedRetroRomStream(req, {
-        core: rawCore,
-        originalFilename: rawFilename,
-        declaredContentLength: declaredLen,
-      });
-      res.status(201).json(saved);
-    } catch (err) {
-      next(err);
+        let rawFilename = 'rom.zip';
+        if (typeof req.headers['x-rom-filename'] === 'string') {
+          try {
+            rawFilename = decodeURIComponent(req.headers['x-rom-filename']);
+          } catch {
+            throw new AppError(400, 'Некорректное имя ROM-файла в заголовке.');
+          }
+        }
+        const rawCore =
+          typeof req.headers['x-rom-core'] === 'string' ? req.headers['x-rom-core'].trim() : '';
+        const declaredLen = req.headers['content-length']
+          ? Number(req.headers['content-length'])
+          : undefined;
+
+        const saved = await saveUploadedRetroRomStream(req, {
+          core: rawCore,
+          originalFilename: rawFilename,
+          declaredContentLength: declaredLen,
+          db,
+        });
+        res.status(201).json(saved);
+      } catch (err) {
+        if (isAppError(err) && err.statusCode === 413) {
+          if (!res.headersSent) {
+            res.setHeader('Connection', 'close');
+            res.status(413).json({ detail: err.detail });
+          }
+          res.once('finish', () => {
+            try {
+              req.destroy();
+            } catch {
+              // ignore stream destroy errors after response flush
+            }
+          });
+          return;
+        }
+        next(err);
+      }
     }
-  });
+  );
+
+  router.post(
+    '/admin/retro/roms/cleanup-orphans',
+    requireAdmin,
+    (_req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = cleanupOrphanUploadedRoms(db);
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     '/admin/retro/covers/upload',
     requireAdmin,
+    retroRomUploadRateLimiter,
     express.raw({
       type: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/octet-stream'],
       limit: '6mb',
@@ -4124,7 +4186,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       const gameId = Array.isArray(req.params.gameId)
         ? req.params.gameId[0]
         : String(req.params.gameId ?? '');
-      const deleted = deleteRetroGame(db, gameId);
+      const deleted = deleteRetroGame(db, gameId, undefined, saveStatesRootDir);
       res.json(deleted);
     } catch (err) {
       next(err);
@@ -4165,7 +4227,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       type: 'application/octet-stream',
       limit: '25mb',
     }),
-    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const gameId = Array.isArray(req.params.gameId)
           ? req.params.gameId[0]
@@ -4190,7 +4252,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
             : queryPlatform;
 
         const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const saved = saveUserSaveState(db, {
+        const saved = await saveUserSaveState(db, {
           userId: req.currentUser!.id,
           gameId,
           slot,
@@ -4213,7 +4275,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   emulatorStatesRouter.get(
     '/states/:gameId/:slot',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const gameId = Array.isArray(req.params.gameId)
           ? req.params.gameId[0]
@@ -4222,7 +4284,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
           ? req.params.slot[0]
           : String(req.params.slot ?? '');
 
-        const { buffer } = loadUserSaveState(db, {
+        const { buffer } = await loadUserSaveState(db, {
           userId: req.currentUser!.id,
           gameId,
           slot,
@@ -4243,7 +4305,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     '/states/:gameId/:slot',
     requireAuth,
     emulatorSaveStateRateLimiter,
-    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const gameId = Array.isArray(req.params.gameId)
           ? req.params.gameId[0]
@@ -4252,7 +4314,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
           ? req.params.slot[0]
           : String(req.params.slot ?? '');
 
-        const deleted = deleteUserSaveState(db, {
+        const deleted = await deleteUserSaveState(db, {
           userId: req.currentUser!.id,
           gameId,
           slot,

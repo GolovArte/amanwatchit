@@ -103,7 +103,8 @@ export function startDailyBonusScheduler(db: AppDatabase): () => void {
           cleanup.orphan_media.news_deleted +
           cleanup.orphan_media.den_deleted +
           cleanup.orphan_media.shop_deleted +
-          cleanup.orphan_media.year_recap_deleted;
+          cleanup.orphan_media.year_recap_deleted +
+          cleanup.orphan_media.retro_covers_deleted;
         if (
           cleanup.expired_trade_cooldowns_deleted > 0 ||
           cleanup.old_minigame_sessions_deleted > 0 ||

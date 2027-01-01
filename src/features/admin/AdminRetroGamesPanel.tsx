@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileArchive,
   Gamepad2,
+  HardDrive,
   ImagePlus,
   Pencil,
   Plus,
@@ -23,6 +24,7 @@ import {
   RETRO_PLATFORMS,
   SATURN_BIOS_PATH,
   isDiscCore,
+  isNetplayCapableCore,
   type RetroPlatform,
 } from '../retro/emulatorConfig';
 import type { RetroGameDTO, RetroPlatformDTO } from '../../types';
@@ -68,6 +70,10 @@ export function AdminRetroGamesPanel() {
   const [yearInput, setYearInput] = useState('');
   const [biosPath, setBiosPath] = useState('');
   const [description, setDescription] = useState('');
+  const [maxPlayers, setMaxPlayers] = useState('1');
+  const [netplaySupported, setNetplaySupported] = useState(false);
+  const [coverName, setCoverName] = useState('');
+  const [gameParentUrl, setGameParentUrl] = useState('');
 
   const [romUploading, setRomUploading] = useState(false);
   const [romUploadProgress, setRomUploadProgress] = useState(0);
@@ -79,9 +85,22 @@ export function AdminRetroGamesPanel() {
   const [editYear, setEditYear] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editBiosPath, setEditBiosPath] = useState('');
+  const [editMaxPlayers, setEditMaxPlayers] = useState('1');
+  const [editNetplaySupported, setEditNetplaySupported] = useState(false);
+  const [editCoverName, setEditCoverName] = useState('');
+  const [editGameParentUrl, setEditGameParentUrl] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const selectedMeta = PLATFORM_META_BY_NAME[platform];
+  const selectedCoreFolder =
+    selectedMeta.core === 'segaMD'
+      ? 'sega-md'
+      : selectedMeta.core === 'segaSaturn'
+        ? 'saturn'
+        : selectedMeta.core === 'fbneo'
+          ? 'neogeo'
+          : selectedMeta.core;
+  const selectedNetplayCapable = isNetplayCapableCore(selectedMeta.core);
 
   const gamesQuery = useQuery({
     queryKey: ['retro-games'],
@@ -103,6 +122,10 @@ export function AdminRetroGamesPanel() {
     setYearInput('');
     setBiosPath('');
     setDescription('');
+    setMaxPlayers('1');
+    setNetplaySupported(false);
+    setCoverName('');
+    setGameParentUrl('');
     setRomUploadProgress(0);
     if (romInputRef.current) romInputRef.current.value = '';
     if (coverInputRef.current) coverInputRef.current.value = '';
@@ -110,9 +133,15 @@ export function AdminRetroGamesPanel() {
 
   const handlePlatformChange = (nextPlatform: RetroPlatformDTO) => {
     setPlatform(nextPlatform);
+    const nextMeta = PLATFORM_META_BY_NAME[nextPlatform];
+    if (!isNetplayCapableCore(nextMeta.core)) {
+      setNetplaySupported(false);
+    }
+    if (nextPlatform !== 'Neo Geo') {
+      setGameParentUrl('');
+    }
     // If an uploaded ROM no longer matches the new core's required extension (.zip vs .chd), clear it
     if (romPath) {
-      const nextMeta = PLATFORM_META_BY_NAME[nextPlatform];
       if (!romPath.toLowerCase().endsWith(nextMeta.expectedExt)) {
         setRomPath('');
         setSizeMB(undefined);
@@ -170,6 +199,7 @@ export function AdminRetroGamesPanel() {
     mutationFn: () => {
       const trimmedYear = yearInput.trim();
       const parsedYear = trimmedYear ? Number(trimmedYear) : undefined;
+      const parsedMaxPlayers = Math.min(8, Math.max(1, Number(maxPlayers) || 1));
       return api.createRetroGame({
         title: title.trim(),
         platform,
@@ -184,6 +214,11 @@ export function AdminRetroGamesPanel() {
         sizeMB,
         year: parsedYear,
         description: description.trim() || undefined,
+        maxPlayers: parsedMaxPlayers,
+        netplaySupported: selectedNetplayCapable ? netplaySupported : false,
+        coverName: coverName.trim() || undefined,
+        gameParentUrl:
+          platform === 'Neo Geo' && gameParentUrl.trim() ? gameParentUrl.trim() : undefined,
       });
     },
     onSuccess: (created) => {
@@ -197,13 +232,18 @@ export function AdminRetroGamesPanel() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (gameId: string) => {
+    mutationFn: (game: RetroGameDTO) => {
       const trimmedYear = editYear.trim();
-      return api.updateRetroGame(gameId, {
+      const parsedMaxPlayers = Math.min(8, Math.max(1, Number(editMaxPlayers) || 1));
+      return api.updateRetroGame(game.id, {
         title: editTitle.trim(),
         year: trimmedYear ? Number(trimmedYear) : null,
         description: editDescription.trim() || null,
         biosPath: editBiosPath.trim() || null,
+        maxPlayers: parsedMaxPlayers,
+        netplaySupported: isNetplayCapableCore(game.core) ? editNetplaySupported : false,
+        coverName: editCoverName.trim() || null,
+        gameParentUrl: game.core === 'fbneo' ? editGameParentUrl.trim() || null : null,
       });
     },
     onSuccess: (updated) => {
@@ -234,12 +274,38 @@ export function AdminRetroGamesPanel() {
     },
   });
 
+  const cleanupOrphansMutation = useMutation({
+    mutationFn: () => api.cleanupOrphanRetroRoms(),
+    onSuccess: (res) => {
+      const freedMb = (res.freed_bytes / (1024 * 1024)).toFixed(2);
+      if (res.deleted_files === 0 && res.deleted_tmp === 0) {
+        notify('Неиспользуемых ROM-файлов (старше 24 ч) не найдено.', 'info');
+      } else {
+        notify(
+          `Очищено файлов: ROM — ${res.deleted_files}, временных — ${res.deleted_tmp} (освобождено ${freedMb} МБ).`,
+          'success'
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ['retro-games'] });
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось выполнить очистку неиспользуемых ROM.',
+        'error'
+      );
+    },
+  });
+
   const startEdit = (game: RetroGameDTO) => {
     setEditingId(game.id);
     setEditTitle(game.title);
     setEditYear(typeof game.year === 'number' ? String(game.year) : '');
     setEditDescription(game.description ?? '');
     setEditBiosPath(game.biosPath ?? '');
+    setEditMaxPlayers(String(game.maxPlayers ?? 1));
+    setEditNetplaySupported(Boolean(game.netplaySupported && isNetplayCapableCore(game.core)));
+    setEditCoverName(game.coverName ?? '');
+    setEditGameParentUrl(game.gameParentUrl ?? '');
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
@@ -379,7 +445,7 @@ export function AdminRetroGamesPanel() {
                     type="text"
                     value={romPath}
                     onChange={(e) => setRomPath(e.target.value)}
-                    placeholder={`/roms/uploads/${selectedMeta.core === 'segaMD' ? 'sega-md' : selectedMeta.core}/game${selectedMeta.expectedExt}`}
+                    placeholder={`/roms/uploads/${selectedCoreFolder}/game${selectedMeta.expectedExt}`}
                     required
                     className="w-full px-3 py-2 rounded-lg border border-white/10 bg-[#141419] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                   />
@@ -475,24 +541,92 @@ export function AdminRetroGamesPanel() {
             </div>
           </div>
 
-          {(platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#D4D0C8]">
-                Путь к BIOS на сервере (по умолчанию подставляется из конфига)
+                Макс. игроков (1–8)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={maxPlayers}
+                onChange={(e) => setMaxPlayers(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm font-mono text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[#D4D0C8]">
+                Имя для поиска обложки (coverName)
               </label>
               <input
                 type="text"
-                value={biosPath}
-                onChange={(e) => setBiosPath(e.target.value)}
-                placeholder={
-                  platform === 'Neo Geo'
-                    ? NEOGEO_BIOS_PATH
-                    : platform === 'Sega Saturn'
-                      ? SATURN_BIOS_PATH
-                      : '/roms/bios/scph5501.bin'
-                }
-                className="w-full px-3.5 py-2 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                value={coverName}
+                onChange={(e) => setCoverName(e.target.value)}
+                maxLength={160}
+                placeholder="Опционально (например, Metal Slug)"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
               />
+            </div>
+
+            <div className="flex items-end pb-1">
+              <label
+                className={`inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] w-full ${
+                  selectedNetplayCapable ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedNetplayCapable && netplaySupported}
+                  disabled={!selectedNetplayCapable}
+                  onChange={(e) => setNetplaySupported(e.target.checked)}
+                  className="accent-[#D4A853] w-4 h-4"
+                />
+                <span className="text-xs text-[#D4D0C8]">
+                  {selectedNetplayCapable
+                    ? 'Поддержка Netplay (мультиплеер)'
+                    : 'Netplay недоступен для 3D-ядра'}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {(platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#D4D0C8]">
+                  Путь к BIOS на сервере (по умолчанию подставляется из конфига)
+                </label>
+                <input
+                  type="text"
+                  value={biosPath}
+                  onChange={(e) => setBiosPath(e.target.value)}
+                  placeholder={
+                    platform === 'Neo Geo'
+                      ? NEOGEO_BIOS_PATH
+                      : platform === 'Sega Saturn'
+                        ? SATURN_BIOS_PATH
+                        : '/bios/scph5501.bin'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                />
+              </div>
+
+              {platform === 'Neo Geo' && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[#D4D0C8]">
+                    Родительский ROM для клонов (gameParentUrl, опционально)
+                  </label>
+                  <input
+                    type="text"
+                    value={gameParentUrl}
+                    onChange={(e) => setGameParentUrl(e.target.value)}
+                    placeholder="/roms/uploads/neogeo/mslug.zip"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -533,12 +667,28 @@ export function AdminRetroGamesPanel() {
       {/* Catalog List */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
-            Каталог игр ({gamesQuery.data?.length ?? 0})
-          </h3>
-          <span className="text-xs text-[#9A968E]">
-            Через админку: <span className="font-mono text-[#F5F3EE]">{adminCount}</span>
-          </span>
+          <div className="flex items-center gap-3">
+            <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
+              Каталог игр ({gamesQuery.data?.length ?? 0})
+            </h3>
+            <span className="text-xs text-[#9A968E]">
+              Через админку: <span className="font-mono text-[#F5F3EE]">{adminCount}</span>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={cleanupOrphansMutation.isPending}
+            onClick={() => cleanupOrphansMutation.mutate()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <HardDrive className="w-3.5 h-3.5" />
+            <span>
+              {cleanupOrphansMutation.isPending
+                ? 'Очищаем…'
+                : 'Очистить неиспользуемые ROM'}
+            </span>
+          </button>
         </div>
 
         {gamesQuery.isLoading ? (
@@ -670,38 +820,96 @@ export function AdminRetroGamesPanel() {
                   </div>
 
                   {isEditing && (
-                    <div className="pt-3 mt-2 border-t border-white/[0.07] grid grid-cols-1 sm:grid-cols-4 gap-3">
-                      <input
-                        type="text"
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        placeholder="Название игры"
-                        className="sm:col-span-3 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
-                      />
-                      <input
-                        type="number"
-                        min={1970}
-                        max={2100}
-                        value={editYear}
-                        onChange={(e) => setEditYear(e.target.value)}
-                        placeholder="Год"
-                        className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
-                      />
-                      <input
-                        type="text"
-                        value={editDescription}
-                        onChange={(e) => setEditDescription(e.target.value)}
-                        placeholder="Описание (необязательно)"
-                        className="sm:col-span-3 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
-                      />
-                      <button
-                        type="button"
-                        disabled={!editTitle.trim() || updateMutation.isPending}
-                        onClick={() => updateMutation.mutate(game.id)}
-                        className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
-                      >
-                        {updateMutation.isPending ? 'Сохранение…' : 'Сохранить'}
-                      </button>
+                    <div className="pt-3 mt-2 border-t border-white/[0.07] space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          placeholder="Название игры"
+                          className="sm:col-span-2 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                        <input
+                          type="number"
+                          min={1970}
+                          max={2100}
+                          value={editYear}
+                          onChange={(e) => setEditYear(e.target.value)}
+                          placeholder="Год"
+                          className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={8}
+                          value={editMaxPlayers}
+                          onChange={(e) => setEditMaxPlayers(e.target.value)}
+                          placeholder="Игроков (1–8)"
+                          aria-label="Максимум игроков"
+                          className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          type="text"
+                          value={editBiosPath}
+                          onChange={(e) => setEditBiosPath(e.target.value)}
+                          placeholder="Путь к BIOS (например /bios/neogeo.zip)"
+                          className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                        <input
+                          type="text"
+                          value={editCoverName}
+                          onChange={(e) => setEditCoverName(e.target.value)}
+                          placeholder="coverName (для libretro-обложки)"
+                          className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                        <label
+                          className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] ${
+                            isNetplayCapableCore(game.core)
+                              ? 'cursor-pointer'
+                              : 'opacity-50 cursor-not-allowed'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isNetplayCapableCore(game.core) && editNetplaySupported}
+                            disabled={!isNetplayCapableCore(game.core)}
+                            onChange={(e) => setEditNetplaySupported(e.target.checked)}
+                            className="accent-[#D4A853] w-3.5 h-3.5"
+                          />
+                          <span className="text-xs text-[#D4D0C8]">Netplay</span>
+                        </label>
+                      </div>
+
+                      {game.core === 'fbneo' && (
+                        <input
+                          type="text"
+                          value={editGameParentUrl}
+                          onChange={(e) => setEditGameParentUrl(e.target.value)}
+                          placeholder="gameParentUrl для клонов Neo Geo (например /roms/uploads/neogeo/mslug.zip)"
+                          className="w-full px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <input
+                          type="text"
+                          value={editDescription}
+                          onChange={(e) => setEditDescription(e.target.value)}
+                          placeholder="Описание (необязательно)"
+                          className="sm:col-span-3 px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                        />
+                        <button
+                          type="button"
+                          disabled={!editTitle.trim() || updateMutation.isPending}
+                          onClick={() => updateMutation.mutate(game)}
+                          className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 cursor-pointer"
+                        >
+                          {updateMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

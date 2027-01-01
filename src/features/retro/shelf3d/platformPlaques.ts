@@ -642,6 +642,8 @@ interface CachedPlaqueAssets {
   faceMat: THREE.MeshStandardMaterial;
   neonMat: THREE.MeshStandardMaterial;
   logoRequested: boolean;
+  loadedLogoImg: HTMLImageElement | null;
+  lastCount: number;
 }
 
 export interface PlatformPlaquePool {
@@ -650,6 +652,7 @@ export interface PlatformPlaquePool {
     count: number,
     onTextureUpdated?: () => void
   ) => THREE.Group;
+  pruneUnused: (activeKeys: ReadonlySet<PlaquePlatformKey>) => void;
   dispose: () => void;
 }
 
@@ -685,7 +688,7 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
     envMapIntensity: 1.0,
   });
 
-  const cache = new Map<string, CachedPlaqueAssets>();
+  const cache = new Map<PlaquePlatformKey, CachedPlaqueAssets>();
   const abortController = new AbortController();
   let disposed = false;
 
@@ -695,13 +698,17 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
     onTextureUpdated?: () => void
   ): CachedPlaqueAssets => {
     const key = mapCoreToPlaqueKey(core);
-    const cacheKey = `${key}:${count}`;
-    const existing = cache.get(cacheKey);
+    const style = PLATFORM_PLAQUE_STYLE[key];
+    const existing = cache.get(key);
     if (existing) {
+      if (existing.lastCount !== count) {
+        existing.lastCount = count;
+        paintMuseumPlaqueCanvas(existing.canvas, key, style, count, existing.loadedLogoImg);
+        existing.texture.needsUpdate = true;
+      }
       return existing;
     }
 
-    const style = PLATFORM_PLAQUE_STYLE[key];
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
     canvas.height = 256;
@@ -736,8 +743,10 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
       faceMat,
       neonMat,
       logoRequested: false,
+      loadedLogoImg: null,
+      lastCount: count,
     };
-    cache.set(cacheKey, entry);
+    cache.set(key, entry);
 
     // Optional SVG/PNG logo loading: redraws CanvasTexture in-place when available
     if (style.logoUrl && !entry.logoRequested) {
@@ -752,9 +761,10 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
       abortController.signal.addEventListener('abort', cleanup, { once: true });
       img.onload = () => {
         cleanup();
-        if (disposed || abortController.signal.aborted) return;
+        if (disposed || abortController.signal.aborted || cache.get(key) !== entry) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          paintMuseumPlaqueCanvas(entry.canvas, key, style, count, img);
+          entry.loadedLogoImg = img;
+          paintMuseumPlaqueCanvas(entry.canvas, key, style, entry.lastCount, img);
           entry.texture.needsUpdate = true;
           onTextureUpdated?.();
         }
@@ -805,6 +815,17 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
       }
 
       return group;
+    },
+
+    pruneUnused(activeKeys) {
+      for (const [key, entry] of cache.entries()) {
+        if (!activeKeys.has(key)) {
+          entry.texture.dispose();
+          entry.faceMat.dispose();
+          entry.neonMat.dispose();
+          cache.delete(key);
+        }
+      }
     },
 
     dispose() {

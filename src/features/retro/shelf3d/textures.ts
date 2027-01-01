@@ -5,6 +5,18 @@ import {
   getCoverUrlCandidates,
   setCachedCoverUrl,
 } from '../coverArt';
+
+// Боковые наклейки/корешки отображаются и рисуются только для коробок Sega Saturn, Neo Geo и PlayStation.
+export const SPINE_COVER_CORES: ReadonlySet<EmulatorCore> = new Set([
+  'segaSaturn',
+  'fbneo',
+  'psx',
+]);
+
+export function hasSpineCover(core: EmulatorCore): boolean {
+  return SPINE_COVER_CORES.has(core);
+}
+
 const SHELF_BACKDROP_URLS: Record<EmulatorCore, string> = {
   nes: '/src/assets/images/retro_shelf_nes_1798667514517.webp',
   snes: '/src/assets/images/retro_shelf_snes_1798667516855.webp',
@@ -828,6 +840,8 @@ export function createPlatformPlaqueTexture(
   return configureColorTexture(canvas, maxAnisotropy);
 }
 
+const COVER_IMAGE_TIMEOUT_MS = 12000;
+
 function loadImageWithCors(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -838,18 +852,33 @@ function loadImageWithCors(url: string, signal: AbortSignal): Promise<HTMLImageE
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
 
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = '';
+      reject(new DOMException(`Timed out loading ${url}`, 'TimeoutError'));
+    }, COVER_IMAGE_TIMEOUT_MS);
+
     const cleanup = () => {
+      window.clearTimeout(timeoutId);
       img.onload = null;
       img.onerror = null;
       signal.removeEventListener('abort', onAbort);
     };
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
+      img.src = '';
       reject(new DOMException('Aborted', 'AbortError'));
     };
 
     signal.addEventListener('abort', onAbort, { once: true });
     img.onload = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         resolve(img);
@@ -858,6 +887,8 @@ function loadImageWithCors(url: string, signal: AbortSignal): Promise<HTMLImageE
       }
     };
     img.onerror = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(new Error(`Failed to load ${url}`));
     };
@@ -1112,14 +1143,13 @@ function drawCoverImageOntoSpineCanvas(
   img: HTMLImageElement,
   game: RetroGameEntry,
   maxAnisotropy: number
-): THREE.CanvasTexture {
+): THREE.CanvasTexture | null {
+  if (!hasSpineCover(game.core)) {
+    return null;
+  }
   // Sega Saturn Japanese CD Jewel Case keeps its signature obi spine card (game title + red Saturn stripe)
   if (game.core === 'segaSaturn') {
     return createSaturnSpineCardTexture(game, maxAnisotropy, img);
-  }
-  // Nintendo 64 collector spine keeps the crisp vertical game title clearly readable when stored sideways
-  if (game.core === 'n64') {
-    return createN64SpineTexture(game, maxAnisotropy, img);
   }
   const theme = CONSOLE_THEMES[game.core];
   const width = 144;
@@ -1143,8 +1173,8 @@ function drawCoverImageOntoSpineCanvas(
   ctx.fillRect(0, topBandH, width, 4);
 
   // Artwork slice filling the spine edge-to-edge below the accent band.
-  // Bias crop center slightly right (0.56) so left boxart spine bars (GBA/Genesis/PS1) are skipped
-  // and the hero game illustration sits front-and-center on the cartridge spine.
+  // Bias crop center slightly right (0.57) so left boxart spine bars are skipped
+  // and the hero game illustration sits front-and-center on the spine.
   const artY = topBandH + 4;
   const artH = height - artY;
   const imgW = img.naturalWidth;
@@ -1153,7 +1183,7 @@ function drawCoverImageOntoSpineCanvas(
 
   const srcH = imgH;
   const srcW = Math.min(imgW, Math.max(imgW * 0.34, srcH * spineRatio * 1.15));
-  const preferredCenterX = imgW * (game.core === 'nes' || game.core === 'snes' ? 0.5 : 0.57);
+  const preferredCenterX = imgW * 0.57;
   const srcX = Math.max(0, Math.min(imgW - srcW, preferredCenterX - srcW * 0.5));
 
   ctx.drawImage(img, srcX, 0, srcW, srcH, 0, artY, width, artH);
@@ -1176,14 +1206,14 @@ function drawCoverImageOntoSpineCanvas(
   return configureColorTexture(canvas, maxAnisotropy);
 }
 
-interface LoadedCartridgeCoverTextures {
+export interface LoadedCartridgeCoverTextures {
   frontTexture: THREE.CanvasTexture;
-  spineTexture: THREE.CanvasTexture;
+  spineTexture: THREE.CanvasTexture | null;
 }
 
 /**
  * Асинхронно пытается загрузить обложку игры (сначала `game.cover`, затем `libretro-thumbnails`)
- * и создаёт сразу обе текстуры: для лицевой наклейки и для бокового корешка.
+ * и создаёт текстуру лицевой наклейки (и корешка строго для платформ из `SPINE_COVER_CORES`).
  */
 export async function loadCoverTexturesAsync(
   game: RetroGameEntry,
@@ -1208,8 +1238,14 @@ export async function loadCoverTexturesAsync(
   }
 
   const candidates = getCoverUrlCandidates(game);
+  let hadTransientFailure = false;
+
   for (const url of candidates) {
     if (signal.aborted) return null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      hadTransientFailure = true;
+      break;
+    }
     try {
       const img = await loadImageWithCors(url, signal);
       if (signal.aborted) return null;
@@ -1218,15 +1254,112 @@ export async function loadCoverTexturesAsync(
         frontTexture: drawCoverImageOntoLabelCanvas(img, game, maxAnisotropy),
         spineTexture: drawCoverImageOntoSpineCanvas(img, game, maxAnisotropy),
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+        hadTransientFailure = true;
+        if (err.name === 'AbortError') return null;
+      }
       // Try next candidate or gracefully fall back to canvas label
     }
   }
 
   if (!signal.aborted) {
-    setCachedCoverUrl(game, null);
+    setCachedCoverUrl(game, null, { isTransientFailure: hadTransientFailure });
   }
   return null;
+}
+
+export interface CoverTextureQueue {
+  enqueue: (
+    key: string,
+    game: RetroGameEntry,
+    priority: 'high' | 'low',
+    onLoaded: (loaded: LoadedCartridgeCoverTextures) => void
+  ) => void;
+  prioritize: (key: string) => void;
+  reset: (signal: AbortSignal) => void;
+}
+
+/**
+ * Очередь асинхронной загрузки обложек с ограничением параллельности (по умолчанию 5)
+ * и приоритизацией видимых на экране картриджей.
+ */
+export function createCoverTextureQueue(
+  maxAnisotropy: number,
+  maxConcurrent = 5
+): CoverTextureQueue {
+  interface QueuedTask {
+    key: string;
+    game: RetroGameEntry;
+    onLoaded: (loaded: LoadedCartridgeCoverTextures) => void;
+  }
+
+  let currentSignal: AbortSignal = new AbortController().signal;
+  let generation = 0;
+  let inFlight = 0;
+  const highQueue: QueuedTask[] = [];
+  const lowQueue: QueuedTask[] = [];
+  const queuedKeys = new Set<string>();
+
+  const drain = () => {
+    const myGen = generation;
+    const signal = currentSignal;
+    while (inFlight < maxConcurrent && !signal.aborted && myGen === generation) {
+      const next = highQueue.shift() ?? lowQueue.shift();
+      if (!next) break;
+      queuedKeys.delete(next.key);
+      inFlight += 1;
+
+      void loadCoverTexturesAsync(next.game, maxAnisotropy, signal)
+        .then((loaded) => {
+          if (!loaded) return;
+          if (signal.aborted || myGen !== generation) {
+            loaded.frontTexture.dispose();
+            loaded.spineTexture?.dispose();
+            return;
+          }
+          next.onLoaded(loaded);
+        })
+        .catch(() => {
+          // Ignore transient/aborted cover load errors
+        })
+        .finally(() => {
+          inFlight = Math.max(0, inFlight - 1);
+          if (myGen === generation && !signal.aborted) {
+            drain();
+          }
+        });
+    }
+  };
+
+  return {
+    enqueue(key, game, priority, onLoaded) {
+      if (currentSignal.aborted || queuedKeys.has(key)) return;
+      queuedKeys.add(key);
+      const task: QueuedTask = { key, game, onLoaded };
+      if (priority === 'high') {
+        highQueue.push(task);
+      } else {
+        lowQueue.push(task);
+      }
+      drain();
+    },
+    prioritize(key) {
+      const lowIdx = lowQueue.findIndex((t) => t.key === key);
+      if (lowIdx >= 0) {
+        const [task] = lowQueue.splice(lowIdx, 1);
+        highQueue.unshift(task);
+        drain();
+      }
+    },
+    reset(signal) {
+      generation += 1;
+      currentSignal = signal;
+      highQueue.length = 0;
+      lowQueue.length = 0;
+      queuedKeys.clear();
+    },
+  };
 }
 
 /**

@@ -24,6 +24,7 @@ import {
 export interface RetroShowcaseMascotsProps {
   activePlatform: RetroMascotFilter;
   gamepadCount: number;
+  paused?: boolean;
 }
 
 const DEFAULT_SNEZHOK: MascotAnimFrame = {
@@ -59,6 +60,7 @@ const DEFAULT_UGOLYOK: MascotAnimFrame = {
 export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
   activePlatform,
   gamepadCount,
+  paused = false,
 }) => {
   const {
     enabled: anyMascotEnabled,
@@ -135,9 +137,9 @@ export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
     }
   }, [activePlatform, gamepadCount, showQuip, showSnezhok]);
 
-  // Quantized 24 FPS canvas animation loop
+  // Quantized 24 FPS canvas animation loop (pauses completely during gameplay or hidden tab)
   useEffect(() => {
-    if (!showSnezhok && !showUgolyok) return;
+    if ((!showSnezhok && !showUgolyok) || paused) return;
 
     if (prefersReducedMotion) {
       sFrameRef.current = { ...DEFAULT_SNEZHOK, pose: 'sit_b' };
@@ -148,8 +150,13 @@ export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
 
     let rafId = 0;
     let lastDrawMs = 0;
+    let disposed = false;
 
     const tick = (nowMs: number) => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+        rafId = 0;
+        return;
+      }
       rafId = window.requestAnimationFrame(tick);
       if (nowMs - lastDrawMs < MASCOT_FRAME_MS * 0.92) return;
       lastDrawMs = nowMs;
@@ -217,9 +224,42 @@ export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
       }
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [prefersReducedMotion, showSnezhok, showUgolyok, ugolyokCrying]);
+    const startLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        lastDrawMs = 0;
+        startLoop();
+      }
+    };
+
+    startLoop();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    return () => {
+      disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [prefersReducedMotion, showSnezhok, showUgolyok, ugolyokCrying, paused]);
 
   if (!showSnezhok && !showUgolyok) return null;
 
@@ -262,6 +302,7 @@ export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
             facingLeft={false}
             sizePx={sizePx}
             staticPoseKey={staticKey}
+            paused={paused}
           />
         </button>
       )}
@@ -286,6 +327,7 @@ export const RetroShowcaseMascots: React.FC<RetroShowcaseMascotsProps> = ({
             staticPoseKey={staticKey}
             cacheKey="ugolyok_v2"
             spriteUrls={UGOLYOK_V2_MASCOT_SPRITE_URLS}
+            paused={paused}
           />
           {ugolyokCrying && (
             <UgolyokCryingOverlay

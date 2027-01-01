@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { Gamepad2, Keyboard } from 'lucide-react';
 import { PLATFORM_META_BY_NAME, type RetroPlatform } from './emulatorConfig';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
@@ -56,6 +56,9 @@ const ClassicControllerDiagram: React.FC<{
   activeZone: ActiveZone;
   onSelectZone: (zone: ActiveZone) => void;
 }> = ({ activeZone, onSelectZone }) => {
+  const uid = useId();
+  const bodyGradId = `${uid}-body-classic`;
+  const wellGradId = `${uid}-well-classic`;
   const isDpad = activeZone === 'dpad';
   const isActions = activeZone === 'actions';
   const isShoulders = activeZone === 'shoulders';
@@ -69,11 +72,11 @@ const ClassicControllerDiagram: React.FC<{
       className="w-full h-auto block select-none"
     >
       <defs>
-        <linearGradient id="ctrl-body-classic" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={bodyGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#262632" />
           <stop offset="100%" stopColor="#171720" />
         </linearGradient>
-        <linearGradient id="ctrl-well-classic" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={wellGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#111118" />
           <stop offset="100%" stopColor="#1C1C26" />
         </linearGradient>
@@ -169,7 +172,7 @@ const ClassicControllerDiagram: React.FC<{
            C 230 172, 210 186, 184 186
            C 146 186, 116 158, 116 120
            C 116 82, 146 52, 186 52 Z"
-        fill="url(#ctrl-body-classic)"
+        fill={`url(#${bodyGradId})`}
         stroke="rgba(255,255,255,0.14)"
         strokeWidth="1.5"
       />
@@ -200,7 +203,7 @@ const ClassicControllerDiagram: React.FC<{
           cx="180"
           cy="118"
           r="38"
-          fill="url(#ctrl-well-classic)"
+          fill={`url(#${wellGradId})`}
           stroke={isDpad ? '#D4A853' : 'rgba(255,255,255,0.08)'}
           strokeWidth={isDpad ? '1.6' : '1'}
         />
@@ -374,7 +377,7 @@ const ClassicControllerDiagram: React.FC<{
           cx="380"
           cy="118"
           r="38"
-          fill="url(#ctrl-well-classic)"
+          fill={`url(#${wellGradId})`}
           stroke={isActions ? '#D4A853' : 'rgba(255,255,255,0.08)'}
           strokeWidth={isActions ? '1.6' : '1'}
         />
@@ -480,6 +483,8 @@ const N64ControllerDiagram: React.FC<{
   activeZone: ActiveZone;
   onSelectZone: (zone: ActiveZone) => void;
 }> = ({ activeZone, onSelectZone }) => {
+  const uid = useId();
+  const bodyGradId = `${uid}-body-n64`;
   const isStick = activeZone === 'stick';
   const isAB = activeZone === 'ab';
   const isC = activeZone === 'cbuttons';
@@ -495,7 +500,7 @@ const N64ControllerDiagram: React.FC<{
       className="w-full h-auto block select-none"
     >
       <defs>
-        <linearGradient id="ctrl-body-n64" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={bodyGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#262834" />
           <stop offset="100%" stopColor="#161720" />
         </linearGradient>
@@ -598,7 +603,7 @@ const N64ControllerDiagram: React.FC<{
            C 164 188, 151 182, 149 168
            L 140 112
            C 138 76, 158 54, 192 54 Z"
-        fill="url(#ctrl-body-n64)"
+        fill={`url(#${bodyGradId})`}
         stroke="rgba(255,255,255,0.15)"
         strokeWidth="1.5"
       />
