@@ -670,7 +670,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, X-Requested-With, X-Audio-Filename, X-Rom-Filename, X-Rom-Core, X-Game-Title, X-Game-Platform'
+        'Content-Type, X-Requested-With, X-Audio-Filename, X-Rom-Filename, X-Rom-Core, X-Rom-Platform, X-Game-Title, X-Game-Platform'
       );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
@@ -4216,12 +4216,17 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
         }
         const rawCore =
           typeof req.headers['x-rom-core'] === 'string' ? req.headers['x-rom-core'].trim() : '';
+        const rawPlatform =
+          typeof req.headers['x-rom-platform'] === 'string'
+            ? req.headers['x-rom-platform'].trim()
+            : undefined;
         const declaredLen = req.headers['content-length']
           ? Number(req.headers['content-length'])
           : undefined;
 
         const saved = await saveUploadedRetroRomStream(req, {
           core: rawCore,
+          platform: rawPlatform,
           originalFilename: rawFilename,
           declaredContentLength: declaredLen,
           db,

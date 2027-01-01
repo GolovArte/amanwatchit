@@ -2393,7 +2393,8 @@ export const api = {
   uploadRetroRom(
     file: File,
     core: RetroEmulatorCoreDTO,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    platform?: string
   ): Promise<RetroRomUploadResponseDTO> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -2403,6 +2404,9 @@ export const api = {
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.setRequestHeader('X-Rom-Filename', encodeURIComponent(file.name || 'rom.zip'));
       xhr.setRequestHeader('X-Rom-Core', core);
+      if (platform) {
+        xhr.setRequestHeader('X-Rom-Platform', platform);
+      }
 
       if (onProgress && xhr.upload) {
         xhr.upload.onprogress = (ev) => {

@@ -1363,6 +1363,96 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       db.close();
     }
   });
+
+  it('preserves exact unhashed .zip filenames for CPS and Neo Geo arcade ROMs and normalizes legacy hashed uploads', async () => {
+    const tmpRomsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-arcade-names-'));
+    tempDirsToCleanup.push(tmpRomsRoot);
+
+    const db = createDatabase(':memory:');
+    const app = createApiApp(db);
+    try {
+      const adminAgent = request.agent(app);
+      const adminRes = await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'arcade_admin', password: 'password123' })
+        .expect(201);
+      const adminId = adminRes.body.id as number;
+
+      const sampleArcadeZip = buildSingleFileZipBuffer(
+        'rom_prog.bin',
+        Buffer.from('FBNEO_ARCADE_ROMSET_DATA_0123456789')
+      );
+
+      // 1. Capcom Arcade (cps) preserves exact .zip filename without hash suffix in /roms/uploads/cps/
+      const cpsJojo = await saveUploadedRetroRomStream(Readable.from([sampleArcadeZip]), {
+        core: 'fbneo',
+        platform: 'cps',
+        originalFilename: 'jojoban.zip',
+        romsRootDir: tmpRomsRoot,
+        db,
+      });
+      expect(cpsJojo.rom_path).toBe('/roms/uploads/cps/jojoban.zip');
+      expect(fs.existsSync(path.join(tmpRomsRoot, 'uploads', 'cps', 'jojoban.zip'))).toBe(true);
+
+      const cpsAvsp = await saveUploadedRetroRomStream(Readable.from([sampleArcadeZip]), {
+        core: 'fbneo',
+        platform: 'Capcom Arcade',
+        originalFilename: 'AVSP.ZIP',
+        romsRootDir: tmpRomsRoot,
+        db,
+      });
+      expect(cpsAvsp.rom_path).toBe('/roms/uploads/cps/avsp.zip');
+      expect(fs.existsSync(path.join(tmpRomsRoot, 'uploads', 'cps', 'avsp.zip'))).toBe(true);
+
+      // 2. Neo Geo (neogeo) preserves exact .zip filename without hash suffix in /roms/uploads/neogeo/
+      const neoMslug = await saveUploadedRetroRomStream(Readable.from([sampleArcadeZip]), {
+        core: 'fbneo',
+        platform: 'neogeo',
+        originalFilename: 'mslug.zip',
+        romsRootDir: tmpRomsRoot,
+        db,
+      });
+      expect(neoMslug.rom_path).toBe('/roms/uploads/neogeo/mslug.zip');
+      expect(fs.existsSync(path.join(tmpRomsRoot, 'uploads', 'neogeo', 'mslug.zip'))).toBe(true);
+
+      // 3. If a .zip was uploaded under another core (with an 8-hex hash suffix) before switching platform
+      //    to Capcom Arcade, createRetroGame strips the hash suffix and moves it to /roms/uploads/cps/<romset>.zip
+      const misfiledUpload = await saveUploadedRetroRomStream(Readable.from([sampleArcadeZip]), {
+        core: 'nes',
+        originalFilename: 'sfiii3nr1.zip',
+        romsRootDir: tmpRomsRoot,
+        db,
+      });
+      expect(misfiledUpload.rom_path).toMatch(/^\/roms\/uploads\/nes\/sfiii3nr1-[a-f0-9]{8}\.zip$/);
+
+      const createdCps = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Street Fighter III: 3rd Strike',
+          platform: 'Capcom Arcade',
+          core: 'fbneo',
+          romPath: misfiledUpload.rom_path,
+        },
+        tmpRomsRoot
+      );
+      expect(createdCps.romPath).toBe('/roms/uploads/cps/sfiii3nr1.zip');
+      expect(createdCps.romSet).toBe('sfiii3nr1');
+      expect(fs.existsSync(path.join(tmpRomsRoot, 'uploads', 'cps', 'sfiii3nr1.zip'))).toBe(true);
+
+      // 4. player.html passes exact FBNeo ROM-set name without hash suffix to window.EJS_gameName
+      const playerHtml = fs.readFileSync(
+        path.resolve(process.cwd(), 'public', 'emulator', 'player.html'),
+        'utf8'
+      );
+      expect(playerHtml).toContain(
+        "window.EJS_gameName = core === 'fbneo' && fbneoRomSetName ? fbneoRomSetName : gameTitle;"
+      );
+      expect(playerHtml).toContain('resolveFbneoRomSetName');
+    } finally {
+      db.close();
+    }
+  });
 });
 
 

@@ -894,11 +894,53 @@
           }
         }
 
+        function stripUploadHashSuffix(stem) {
+          var cleaned = String(stem || '').trim().toLowerCase();
+          var hashMatch = cleaned.match(/^([a-z0-9_-]+)-[a-f0-9]{8}$/);
+          return hashMatch ? hashMatch[1] : cleaned;
+        }
+
+        function extractRomBaseName(rawUrl) {
+          var cleanPath = String(rawUrl || '').split(/[?#]/)[0];
+          var slashIdx = cleanPath.lastIndexOf('/');
+          var base = slashIdx >= 0 ? cleanPath.slice(slashIdx + 1) : cleanPath;
+          try {
+            return decodeURIComponent(base);
+          } catch (_e) {
+            return base;
+          }
+        }
+
+        function resolveFbneoRomSetName(rawRomSet, rawGameUrl) {
+          var fromParam = stripUploadHashSuffix(String(rawRomSet || '').replace(/\.zip$/i, ''));
+          if (
+            fromParam &&
+            /^[a-z0-9_-]+$/.test(fromParam) &&
+            fromParam !== 'neogeo' &&
+            fromParam !== 'qsound'
+          ) {
+            return fromParam;
+          }
+          var fileName = extractRomBaseName(rawGameUrl);
+          var fromUrl = stripUploadHashSuffix(fileName.replace(/\.zip$/i, ''));
+          if (
+            fromUrl &&
+            /^[a-z0-9_-]+$/.test(fromUrl) &&
+            fromUrl !== 'neogeo' &&
+            fromUrl !== 'qsound'
+          ) {
+            return fromUrl;
+          }
+          return '';
+        }
+
         var params = new URLSearchParams(window.location.search);
         var core = (params.get('core') || '').trim();
         var platformParam = (params.get('platform') || '').trim().toLowerCase();
         var isCapcomArcade = core === 'fbneo' && platformParam === 'cps';
         var gameUrl = (params.get('game') || '').trim();
+        var romSetParam = (params.get('romSet') || '').trim();
+        var fbneoRomSetName = core === 'fbneo' ? resolveFbneoRomSetName(romSetParam, gameUrl) : '';
         var gameTitle = sanitizeGameTitle(params.get('title') || '');
         var gameIdParam = (params.get('gameId') || '').trim();
         var netplayParam = (params.get('netplay') || '').trim();
@@ -1428,13 +1470,14 @@
           window.EJS_player = '#game';
           window.EJS_core = core;
           window.EJS_gameUrl = resolvedGameUrl;
-          window.EJS_gameName = gameTitle;
+          window.EJS_gameName = core === 'fbneo' && fbneoRomSetName ? fbneoRomSetName : gameTitle;
           window.EJS_pathtodata = dataPath;
           window.EJS_threads = Boolean(
             window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
           );
           console.info('[RetroEmulator] Boot config:', {
             core: core,
+            EJS_gameName: window.EJS_gameName,
             EJS_threads: window.EJS_threads,
             crossOriginIsolated: Boolean(window.crossOriginIsolated),
             sharedArrayBuffer: typeof SharedArrayBuffer !== 'undefined',
@@ -1663,7 +1706,33 @@
               });
             })
             .then(function () {
-              if (!parentUrl) return gameUrl;
+              var resolveFbneoGameSource = function () {
+                var actualFileName = extractRomBaseName(gameUrl).toLowerCase();
+                var expectedFileName = fbneoRomSetName ? fbneoRomSetName + '.zip' : '';
+                // Fast path: URL already ends with exact unhashed <romset>.zip (e.g. /roms/uploads/cps/jojoban.zip)
+                if (!expectedFileName || actualFileName === expectedFileName) {
+                  return Promise.resolve(gameUrl);
+                }
+                // Legacy fallback: if an older DB entry still has a hashed filename (e.g. jojoban-a1b2c3d4.zip),
+                // wrap the archive in a File with the clean <romset>.zip name so FBNeo recognizes the ROM set.
+                return fetch(gameUrl, { cache: 'default' })
+                  .then(function (resp) {
+                    if (!resp.ok) {
+                      return gameUrl;
+                    }
+                    return resp.blob().then(function (blob) {
+                      if (typeof File === 'function') {
+                        return new File([blob], expectedFileName, { type: 'application/zip' });
+                      }
+                      return gameUrl;
+                    });
+                  })
+                  .catch(function () {
+                    return gameUrl;
+                  });
+              };
+
+              if (!parentUrl) return resolveFbneoGameSource();
               return probeAssetWithHead(parentUrl, {
                 errorCode: 'rom_not_found',
                 errorTitle: 'Не найден родительский ROM-набор ' + fbneoPlatformLabel,
@@ -1682,9 +1751,7 @@
                   ' не найден по пути public' +
                   parentUrl +
                   '.',
-              }).then(function () {
-                return gameUrl;
-              });
+              }).then(resolveFbneoGameSource);
             });
         } else if (core === 'segaSaturn') {
           // CRITICAL for Sega Saturn (Yabause):

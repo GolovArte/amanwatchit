@@ -232,9 +232,14 @@ export function AdminRetroGamesPanel() {
     setRomUploading(true);
     setRomUploadProgress(0);
     try {
-      const result = await api.uploadRetroRom(file, selectedMeta.core, (pct) => {
-        setRomUploadProgress(pct);
-      });
+      const result = await api.uploadRetroRom(
+        file,
+        selectedMeta.core,
+        (pct) => {
+          setRomUploadProgress(pct);
+        },
+        selectedMeta.id
+      );
       setRomPath(result.rom_path);
       setSizeMB(result.size_mb);
       setUploadedRomName(result.original_name);

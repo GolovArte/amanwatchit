@@ -861,10 +861,14 @@ export function createRetroGame(
 
   const { platform, core } = assertValidPlatformAndCore(input.platform, input.core);
 
-  const romPath = String(input.romPath ?? '').trim();
-  if (!romPath.startsWith('/roms/')) {
+  const rawRomPath = String(input.romPath ?? '').trim();
+  if (!rawRomPath.startsWith('/roms/')) {
     throw new AppError(400, 'Путь к ROM-файлу должен начинаться с «/roms/».');
   }
+  const romPath =
+    core === 'fbneo'
+      ? normalizeUploadedFbneoRomPath(db, platform, rawRomPath, romsRootDir)
+      : rawRomPath;
   const romValidation = validateGameRomPath(core, romPath);
   if (!romValidation.ok) {
     throw new AppError(400, romValidation.reason);
@@ -1225,6 +1229,7 @@ export async function saveUploadedRetroRomStream(
   stream: Readable,
   options: {
     core: string;
+    platform?: string;
     originalFilename: string;
     declaredContentLength?: number;
     romsRootDir?: string;
@@ -1236,9 +1241,11 @@ export async function saveUploadedRetroRomStream(
     throw new AppError(400, 'Неизвестное ядро консоли. Выберите платформу из списка.');
   }
   const core: EmulatorCore = coreRaw;
+  const isArcadeExactZip = core === 'fbneo' || isArcadePlatformIdentifier(options.platform);
 
   const originalBaseName = path.basename(String(options.originalFilename ?? '').trim() || 'rom');
-  const ext = path.extname(originalBaseName).toLowerCase();
+  const rawExt = path.extname(originalBaseName);
+  const ext = rawExt.toLowerCase();
 
   let autoZipNeeded = false;
   if (isDiscCore(core)) {
@@ -1254,10 +1261,10 @@ export async function saveUploadedRetroRomStream(
     autoZipNeeded = false;
   } else if (RAW_ROM_EXTENSIONS_BY_CORE[core].has(ext)) {
     autoZipNeeded = true;
-  } else if (core === 'fbneo') {
+  } else if (isArcadeExactZip) {
     throw new AppError(
       400,
-      'Для Neo Geo / Capcom Arcade (FBNeo) поддерживаются только готовые ROM-наборы .zip с точным именем набора (например, mslug.zip или dino.zip).'
+      'Для Neo Geo / Capcom Arcade (FBNeo) поддерживаются только готовые ROM-наборы .zip с точным именем набора (например, mslug.zip, jojoban.zip или avsp.zip).'
     );
   } else {
     const allowedRaw = Array.from(RAW_ROM_EXTENSIONS_BY_CORE[core]).join(', ');
@@ -1267,24 +1274,24 @@ export async function saveUploadedRetroRomStream(
     );
   }
 
-  const rawStem = path.basename(originalBaseName, ext);
+  const rawStem = path.basename(originalBaseName, rawExt);
   const coreFolder =
     core === 'segaMD'
       ? 'sega-md'
       : core === 'segaSaturn'
         ? 'saturn'
-        : core === 'fbneo'
-          ? 'neogeo'
+        : isArcadeExactZip
+          ? resolveArcadeUploadFolder(options.platform)
           : core;
 
-  // For Neo Geo / Capcom Arcade (FBNeo): validate strict Latin ROM-set name up front and forbid `neogeo.zip` / `qsound.zip` (BIOS collision)
+  // For Neo Geo / Capcom Arcade (FBNeo): preserve exact Latin ROM-set .zip filename without hash suffix and forbid `neogeo.zip` / `qsound.zip` (BIOS collision)
   let fbneoFileName: string | null = null;
-  if (core === 'fbneo') {
+  if (isArcadeExactZip) {
     const cleanFbneoStem = rawStem.toLowerCase().replace(/[^a-z0-9_-]/g, '');
     if (!cleanFbneoStem || cleanFbneoStem === 'neogeo' || cleanFbneoStem === 'qsound') {
       throw new AppError(
         400,
-        'Для FBNeo (Neo Geo / Capcom Arcade) назовите файл латиницей по точному имени ROM-сета (например, mslug.zip или dino.zip). Имена neogeo.zip и qsound.zip зарезервированы для системных BIOS.'
+        'Для FBNeo (Neo Geo / Capcom Arcade) назовите файл латиницей по точному имени ROM-сета (например, mslug.zip, jojoban.zip или avsp.zip). Имена neogeo.zip и qsound.zip зарезервированы для системных BIOS.'
       );
     }
     fbneoFileName = `${cleanFbneoStem}.zip`;
@@ -1468,7 +1475,7 @@ export async function saveUploadedRetroRomStream(
     if (autoZipNeeded) {
       finalSizeBytes = await buildSingleFileZipFile(originalBaseName, tmpPath, finalPath);
       await fs.promises.unlink(tmpPath).catch(() => {});
-    } else if (core === 'fbneo') {
+    } else if (isArcadeExactZip) {
       // Atomic no-overwrite placement for FBNeo ROM sets (link fails with EEXIST if another upload raced)
       try {
         await fs.promises.link(tmpPath, finalPath);
@@ -1506,6 +1513,100 @@ export async function saveUploadedRetroRomStream(
   } finally {
     activeRomUploads = Math.max(0, activeRomUploads - 1);
   }
+}
+
+function isArcadePlatformIdentifier(platform?: string): boolean {
+  const normalized = String(platform ?? '').trim().toLowerCase();
+  return (
+    normalized === 'cps' ||
+    normalized === 'capcom arcade' ||
+    normalized === 'cps1' ||
+    normalized === 'cps2' ||
+    normalized === 'cps3' ||
+    normalized === 'neogeo' ||
+    normalized === 'neo geo'
+  );
+}
+
+function resolveArcadeUploadFolder(platform?: string): 'cps' | 'neogeo' {
+  const normalized = String(platform ?? '').trim().toLowerCase();
+  if (
+    normalized === 'cps' ||
+    normalized === 'capcom arcade' ||
+    normalized === 'cps1' ||
+    normalized === 'cps2' ||
+    normalized === 'cps3'
+  ) {
+    return 'cps';
+  }
+  return 'neogeo';
+}
+
+function normalizeUploadedFbneoRomPath(
+  db: AppDatabase,
+  platform: RetroPlatform,
+  rawRomPath: string,
+  romsRootDir?: string
+): string {
+  if (!rawRomPath.startsWith('/roms/uploads/')) {
+    return rawRomPath;
+  }
+  const cleanRel = rawRomPath.split(/[?#]/)[0];
+  if (!cleanRel.toLowerCase().endsWith('.zip')) {
+    return rawRomPath;
+  }
+
+  const targetFolder = resolveArcadeUploadFolder(platform);
+  const rawBaseName = path.basename(cleanRel, path.extname(cleanRel));
+  const hashMatch = rawBaseName.match(/^([a-z0-9_-]+)-[a-f0-9]{8}$/i);
+  const strippedStem = (hashMatch ? hashMatch[1] : rawBaseName)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+
+  if (!strippedStem || strippedStem === 'neogeo' || strippedStem === 'qsound') {
+    return rawRomPath;
+  }
+
+  const desiredRomPath = `/roms/uploads/${targetFolder}/${strippedStem}.zip`;
+  if (desiredRomPath === cleanRel) {
+    return rawRomPath;
+  }
+
+  const romsRoot = getPublicRomsRootDir(romsRootDir);
+  const uploadsDir = getUploadedRomsDir(romsRootDir);
+  const sourceAbsPath = resolveConfinedFilePath(romsRoot, cleanRel.slice('/roms/'.length));
+  if (!sourceAbsPath || !fs.existsSync(sourceAbsPath)) {
+    return rawRomPath;
+  }
+
+  const targetDir = path.resolve(uploadsDir, targetFolder);
+  const targetAbsPath = resolveConfinedFilePath(targetDir, `${strippedStem}.zip`);
+  if (!targetDir.startsWith(uploadsDir + path.sep) || !targetAbsPath) {
+    return rawRomPath;
+  }
+
+  if (dbHasRomPath(db, desiredRomPath) || fs.existsSync(targetAbsPath)) {
+    throw new AppError(
+      409,
+      `ROM-набор FBNeo «${strippedStem}.zip» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+    );
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true });
+  try {
+    fs.linkSync(sourceAbsPath, targetAbsPath);
+    fs.unlinkSync(sourceAbsPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      throw new AppError(
+        409,
+        `ROM-набор FBNeo «${strippedStem}.zip» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+      );
+    }
+    fs.renameSync(sourceAbsPath, targetAbsPath);
+  }
+
+  return desiredRomPath;
 }
 
 function dbHasRomPath(db: AppDatabase, romPath: string): boolean {
