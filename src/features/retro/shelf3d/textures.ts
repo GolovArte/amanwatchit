@@ -28,15 +28,31 @@ export function hasSpineCover(key: MediaVisualKey): boolean {
 }
 
 const SHELF_BACKDROP_URLS: Partial<Record<MediaVisualKey, string>> = {
-  nes: '/src/assets/images/retro_shelf_nes_1798667514517.webp',
-  snes: '/src/assets/images/retro_shelf_snes_1798667516855.webp',
-  segaMD: '/src/assets/images/retro_shelf_segamd_1798667515087.webp',
-  gb: '/src/assets/images/retro_shelf_gb_1798667517022.webp',
-  gba: '/src/assets/images/retro_shelf_gba_1798667518873.webp',
-  n64: '/src/assets/images/retro_shelf_n64_1798706524556.webp',
-  psx: '/src/assets/images/retro_shelf_psx_1798667517689.webp',
-  fbneo: '/src/assets/images/retro_shelf_neogeo_1798705809700.webp',
-  segaSaturn: '/src/assets/images/retro_shelf_saturn_1798705809938.webp',
+  nes: '/assets/aistudio/nes_0da9677e.jpg',
+  snes: '/assets/aistudio/snes_c2afee87.jpg',
+  segaMD: '/assets/aistudio/megadrive_d7d098cd.jpg',
+  gb: '/assets/aistudio/gb_cb712d20.jpg',
+  gba: '/assets/aistudio/gba_03cdc3f8.jpg',
+  n64: '/assets/aistudio/n64_39a8887e.jpg',
+  psx: '/assets/aistudio/psx_f55bb786.jpg',
+  fbneo: '/assets/aistudio/neogeo_da12374a.jpg',
+  cps: '/assets/aistudio/cps2_eb0d71d8.jpg',
+  segaSaturn: '/assets/aistudio/saturn_46bb337d.jpg',
+};
+
+// Vertical crop anchor (0 = bottom, 0.5 = center, 1 = top) for cover-scaled shelf backdrops.
+// New wide platform banners fade to white along the bottom edge, so bias upward to frame logos & characters cleanly.
+const SHELF_BACKDROP_VERTICAL_ANCHOR: Partial<Record<MediaVisualKey, number>> = {
+  nes: 0.78,
+  snes: 0.68,
+  segaMD: 0.74,
+  gb: 0.76,
+  gba: 0.76,
+  n64: 0.76,
+  psx: 0.8,
+  fbneo: 0.74,
+  cps: 0.76,
+  segaSaturn: 0.8,
 };
 
 interface ConsoleVisualTheme {
@@ -1661,10 +1677,11 @@ export async function loadShelfBackdropTextureAsync(
     const safePanelAspect = Math.max(0.5, panelAspect);
     const imgAspect = img.naturalWidth / img.naturalHeight;
     if (safePanelAspect > imgAspect) {
-      // Shelf niche is wider than the artwork: span 100% width and crop top/bottom evenly
+      // Shelf niche is wider than the artwork: span 100% width and crop vertically around the platform anchor
       const repeatY = imgAspect / safePanelAspect;
+      const vAnchor = SHELF_BACKDROP_VERTICAL_ANCHOR[key] ?? 0.5;
       tex.repeat.set(1, repeatY);
-      tex.offset.set(0, (1 - repeatY) * 0.5);
+      tex.offset.set(0, (1 - repeatY) * vAnchor);
     } else {
       // Shelf niche is taller than the artwork: span 100% height and crop left/right evenly
       const repeatX = safePanelAspect / imgAspect;
