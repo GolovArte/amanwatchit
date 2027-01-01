@@ -40,7 +40,9 @@ export type TransactionReason =
   | 'news_like_reward'
   | 'year_recap_fill_reward'
   | 'year_recap_view_reward'
-  | 'ny_quest_reward';
+  | 'ny_quest_reward'
+  | 'retro_playtime'
+  | 'retro_challenge';
 
 export type SpinStatus = 'pending' | 'completed';
 
@@ -806,6 +808,8 @@ export const TRANSACTION_REASON_LABELS: Record<TransactionReason, string> = {
   year_recap_fill_reward: 'Итоги года: все категории заполнены',
   year_recap_view_reward: 'Итоги года: просмотр итогов участников',
   ny_quest_reward: 'Новогодний квест: возвращение Снежка',
+  retro_playtime: 'Ретро-эмулятор: активная игра',
+  retro_challenge: 'Ретро-эмулятор: испытание',
 };
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
@@ -1428,6 +1432,7 @@ export type RetroPlatformDTO =
   | 'Nintendo 64'
   | 'PS1'
   | 'Neo Geo'
+  | 'Capcom Arcade'
   | 'Sega Saturn';
 
 export interface RetroGameDTO {
@@ -1466,6 +1471,45 @@ export interface RetroCoverUploadResponseDTO {
   content_type: string;
   size_bytes: number;
 }
+
+export interface RetroRewardsSettingsDTO {
+  publicAccessEnabled: boolean;
+  playtimeRewardsEnabled: boolean;
+  playtimeIntervalMinutes: number;
+  playtimeCoinsPerInterval: number;
+  playtimeDailyCapCoins: number;
+}
+
+export interface RetroConfigDTO extends RetroRewardsSettingsDTO {
+  retroPublicAccessEnabled: boolean;
+  canAccessRetro: boolean;
+  todayEarnedCoins: number;
+}
+
+export interface RetroPlaySessionStartDTO {
+  sessionId: string;
+  settings: RetroRewardsSettingsDTO;
+  todayEarnedCoins: number;
+  dailyCapCoins: number;
+}
+
+export interface RetroPlaySessionHeartbeatDTO {
+  activeSeconds: number;
+  coinsAwardedNow: number;
+  sessionCoinsAwarded: number;
+  todayEarnedCoins: number;
+  dailyCapCoins: number;
+  nextRewardInSeconds: number;
+  credited: boolean;
+  coinsBalance?: number;
+}
+
+export interface RetroPlaySessionEndDTO {
+  ok: true;
+  sessionId: string;
+  status: 'ended';
+}
+
 
 
 

@@ -18,6 +18,7 @@ import {
   isNetplayCapableCore,
   type EmulatorCore,
   type RetroGameEntry,
+  type RetroPlatform,
   type RetroPlatformMeta,
 } from '../emulatorConfig';
 import {
@@ -53,7 +54,9 @@ import {
   createBackdropVignetteTexture,
   createCoverTextureQueue,
   createDarkSatinShelfTexture,
+  getMediaVisualKey,
   loadShelfBackdropTextureAsync,
+  type MediaVisualKey,
 } from './textures';
 
 export type RetroLaunchPhase = 'shelf' | 'inserting' | 'playing' | 'ejecting';
@@ -72,6 +75,8 @@ interface RetroCartridgeShelf3DProps {
 
 interface TierRuntime {
   core: EmulatorCore;
+  platform: RetroPlatform;
+  visualKey: MediaVisualKey;
   tierY: number;
   group: THREE.Group;
   slots: SlotMeta[];
@@ -352,7 +357,7 @@ export function RetroCartridgeShelf3D({
     nudgeScrollX: (delta: number) => void;
     nudgeScrollY: (delta: number) => void;
     focusGameX: (gameId: string) => void;
-    preloadConsole: (core: EmulatorCore) => void;
+    preloadConsole: (key: MediaVisualKey) => void;
     startLaunch: (game: RetroGameEntry) => boolean;
     skipLaunch: () => void;
     startEject: (game: RetroGameEntry) => boolean;
@@ -405,7 +410,7 @@ export function RetroCartridgeShelf3D({
       const selected = gamesByIdRef.current.get(selectedGameId);
       if (selected) {
         // Preload console GLB + warm up GPU shaders/textures in background while user inspects the cover
-        sceneApiRef.current?.preloadConsole(selected.core);
+        sceneApiRef.current?.preloadConsole(getMediaVisualKey(selected));
       }
     }
     sceneApiRef.current?.wakeLoop();
@@ -886,9 +891,9 @@ export function RetroCartridgeShelf3D({
     let ejectToken = 0;
     let pendingRebuildList: readonly RetroGameEntry[] | null = null;
 
-    // Persistent per-platform console rig cache (Map<EmulatorCore, ConsoleRig>) with GPU warm-up
-    const consoleRigCache = new Map<EmulatorCore, ConsoleRig>();
-    const consoleRigPromises = new Map<EmulatorCore, Promise<ConsoleRig>>();
+    // Persistent per-platform console rig cache (Map<MediaVisualKey, ConsoleRig>) with GPU warm-up
+    const consoleRigCache = new Map<MediaVisualKey, ConsoleRig>();
+    const consoleRigPromises = new Map<MediaVisualKey, Promise<ConsoleRig>>();
 
     const resetConsoleRigVisualState = (rig: ConsoleRig) => {
       rig.setLidOpen(0);
@@ -995,7 +1000,7 @@ export function RetroCartridgeShelf3D({
       if (!tier.backdropLoaded) {
         tier.backdropLoaded = true;
         void loadShelfBackdropTextureAsync(
-          tier.core,
+          tier.visualKey,
           tier.backdropW / tier.backdropH,
           maxAnisotropy,
           controller.signal
@@ -1017,7 +1022,7 @@ export function RetroCartridgeShelf3D({
       }
 
       // 2. Lazy Draco GLB cartridge model upgrade for visible tier only
-      if (!tier.glbLoaded && isGlbCartridgeCore(tier.core)) {
+      if (!tier.glbLoaded && tier.visualKey !== 'cps' && isGlbCartridgeCore(tier.core)) {
         tier.glbLoaded = true;
         const glbCore: GlbCartridgeCore = tier.core;
         const cached = getCachedCartridgeGlbTemplate(glbCore);
@@ -1217,7 +1222,7 @@ export function RetroCartridgeShelf3D({
       const tiers = groupGamesByPlatform(list);
       const activePlaqueKeys = new Set<PlaquePlatformKey>();
       for (let i = 0; i < tiers.length; i += 1) {
-        activePlaqueKeys.add(mapCoreToPlaqueKey(tiers[i].meta.core));
+        activePlaqueKeys.add(mapCoreToPlaqueKey(tiers[i].meta.core, tiers[i].meta.platform));
       }
       plaquePool.pruneUnused(activePlaqueKeys);
 
@@ -1292,8 +1297,9 @@ export function RetroCartridgeShelf3D({
         const tierY = -t * TIER_STEP;
         tierYs.push(tierY);
 
+        const tierVisualKey = getMediaVisualKey(tier.meta);
         const tierGroup = new THREE.Group();
-        tierGroup.name = `shelf-tier-${tier.meta.core}`;
+        tierGroup.name = `shelf-tier-${tierVisualKey}`;
         addStatic(tierGroup);
 
         // Wooden plank (top surface sits cleanly at `y = tierY`)
@@ -1311,7 +1317,8 @@ export function RetroCartridgeShelf3D({
         const plaqueGroup = plaquePool.createPlaqueGroup(
           tier.meta.core,
           tier.games.length,
-          wakeLoop
+          wakeLoop,
+          tier.meta.platform
         );
         plaqueGroup.position.set(0, tierY - 0.16, 1.315);
         tierGroup.add(plaqueGroup);
@@ -1340,6 +1347,8 @@ export function RetroCartridgeShelf3D({
 
         const tierRuntime: TierRuntime = {
           core: tier.meta.core,
+          platform: tier.meta.platform,
+          visualKey: tierVisualKey,
           tierY,
           group: tierGroup,
           slots: [],
@@ -1568,38 +1577,38 @@ export function RetroCartridgeShelf3D({
       }
     };
 
-    const ensureConsoleRig = (core: EmulatorCore): Promise<ConsoleRig> => {
-      const cached = consoleRigCache.get(core);
+    const ensureConsoleRig = (visualKey: MediaVisualKey): Promise<ConsoleRig> => {
+      const cached = consoleRigCache.get(visualKey);
       if (cached) {
         return Promise.resolve(cached);
       }
-      const inflight = consoleRigPromises.get(core);
+      const inflight = consoleRigPromises.get(visualKey);
       if (inflight) {
         return inflight;
       }
-      const promise = createConsoleModelAsync(core, isSoftwareGl)
+      const promise = createConsoleModelAsync(visualKey, isSoftwareGl)
         .then((rig) => {
-          consoleRigPromises.delete(core);
+          consoleRigPromises.delete(visualKey);
           if (disposed) {
             rig.dispose();
             throw new Error('Scene disposed');
           }
           warmUpConsoleRig(rig);
-          consoleRigCache.set(core, rig);
+          consoleRigCache.set(visualKey, rig);
           return rig;
         })
         .catch((err) => {
-          consoleRigPromises.delete(core);
+          consoleRigPromises.delete(visualKey);
           throw err;
         });
-      consoleRigPromises.set(core, promise);
+      consoleRigPromises.set(visualKey, promise);
       return promise;
     };
 
-    const preloadConsole = (core: EmulatorCore) => {
+    const preloadConsole = (visualKey: MediaVisualKey) => {
       if (disposed) return;
-      prefetchConsoleModel(core);
-      void ensureConsoleRig(core).catch(() => {
+      prefetchConsoleModel(visualKey);
+      void ensureConsoleRig(visualKey).catch(() => {
         // Non-fatal background preload failure; startLaunch handles fallback cleanly
       });
     };
@@ -1793,7 +1802,8 @@ export function RetroCartridgeShelf3D({
       canvas.style.cursor = 'pointer';
 
       // Fast path: model already preloaded & GPU-warmed when user clicked the cartridge
-      const cachedRig = consoleRigCache.get(game.core);
+      const visualKey = getMediaVisualKey(game);
+      const cachedRig = consoleRigCache.get(visualKey);
       if (cachedRig) {
         setIsLoadingConsole(false);
         beginLaunchWithConsole(game, slot, cachedRig);
@@ -1805,7 +1815,7 @@ export function RetroCartridgeShelf3D({
 
       // If user clicked "Играть" immediately before preload finished, await model readiness first,
       // and ONLY THEN begin timeline from t = 0 (never popping in mid-animation).
-      void ensureConsoleRig(game.core)
+      void ensureConsoleRig(visualKey)
         .then((consoleRig) => {
           if (disposed || myToken !== launchToken) {
             return;
@@ -2081,13 +2091,14 @@ export function RetroCartridgeShelf3D({
       canvas.style.cursor = 'pointer';
 
       // Fast path: console is already cached & GPU-warmed in consoleRigCache
-      const cachedRig = consoleRigCache.get(game.core);
+      const visualKey = getMediaVisualKey(game);
+      const cachedRig = consoleRigCache.get(visualKey);
       if (cachedRig) {
         beginEjectWithConsole(game, slot, cachedRig);
         return true;
       }
 
-      void ensureConsoleRig(game.core)
+      void ensureConsoleRig(visualKey)
         .then((consoleRig) => {
           if (disposed || myToken !== ejectToken) return;
           beginEjectWithConsole(game, slot, consoleRig);
@@ -2543,7 +2554,7 @@ export function RetroCartridgeShelf3D({
             if (!launch.insertTriggered) {
               launch.insertTriggered = true;
               launch.recoilVel = consoleRig.recoilAxis === 'y' ? -2.35 : -2.0;
-              playConsoleInsertSound(launch.game.core);
+              playConsoleInsertSound(launch.game.core, getMediaVisualKey(launch.game));
             }
           }
 
@@ -2618,7 +2629,7 @@ export function RetroCartridgeShelf3D({
             if (!launch.insertTriggered) {
               launch.insertTriggered = true;
               launch.recoilVel = -1.75;
-              playConsoleInsertSound(launch.game.core);
+              playConsoleInsertSound(launch.game.core, getMediaVisualKey(launch.game));
             }
             consoleRig.setLedIntensity(easeOutQuad(clamp01((t - 1.38) / 0.12)));
           }
@@ -2895,7 +2906,7 @@ export function RetroCartridgeShelf3D({
             if (!eject.ejectSoundTriggered) {
               eject.ejectSoundTriggered = true;
               eject.recoilVel = consoleRig.recoilAxis === 'y' ? 2.15 : 1.85;
-              playConsoleEjectSound(eject.game.core);
+              playConsoleEjectSound(eject.game.core, getMediaVisualKey(eject.game));
             }
             const pPop = easeOutCubic(clamp01((t - EJECT_PHASE1_END_SEC) / 0.33));
             const springBump = Math.sin(pPop * Math.PI) * 0.14 * eject.fitScale;
@@ -2941,7 +2952,7 @@ export function RetroCartridgeShelf3D({
           if (t >= 0.35 && !eject.ejectSoundTriggered) {
             eject.ejectSoundTriggered = true;
             eject.recoilVel = 1.45;
-            playConsoleEjectSound(eject.game.core);
+            playConsoleEjectSound(eject.game.core, getMediaVisualKey(eject.game));
           }
 
           // Jewel case glides back in to receive the CD (0.44 – 0.68 s), then returns to shelf in Phase 3

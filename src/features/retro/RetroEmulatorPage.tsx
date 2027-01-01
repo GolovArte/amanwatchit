@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Box, Disc3, Gamepad2, Globe, LayoutGrid, Play, Plus, RotateCcw, Search, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
 import {
   PLATFORM_META_BY_NAME,
   RETRO_PLATFORMS,
@@ -123,6 +124,7 @@ function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
 }
 
 export function RetroEmulatorPage() {
+  const { user } = useAuth();
   const [selectedPlatform, setSelectedPlatform] = useState<RetroPlatform | 'all'>('all');
   const [multiplayerFilter, setMultiplayerFilter] = useState<'all' | 'coop' | 'netplay'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -397,13 +399,15 @@ export function RetroEmulatorPage() {
                 {gamepads.length}
               </strong>
             </span>
-            <Link
-              to="/admin?tab=retro"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 text-xs font-medium text-[#F5F3EE] hover:bg-[#D4A853]/20 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
-              <span>Добавить ROM</span>
-            </Link>
+            {user?.role === 'admin' && (
+              <Link
+                to="/admin?tab=retro"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/12 text-xs font-medium text-[#F5F3EE] hover:bg-[#D4A853]/20 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
+                <span>Добавить ROM</span>
+              </Link>
+            )}
           </div>
         </div>
       </header>

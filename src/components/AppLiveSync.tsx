@@ -16,6 +16,7 @@ interface NotificationEventPayload {
     | 'inventory_grants'
     | 'year_recap'
     | 'ny_quest'
+    | 'retro_config'
     | 'all';
   action?: 'published' | 'cleared' | 'created' | 'updated' | 'seen' | 'deleted';
   announcement_id?: number;
@@ -387,6 +388,10 @@ export function AppLiveSync() {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('ny-quest:updated'));
         }
+      }
+      if (payload.scope === 'retro_config' || payload.scope === 'all') {
+        void queryClient.invalidateQueries({ queryKey: ['retro-config'] });
+        void queryClient.invalidateQueries({ queryKey: ['admin-retro-rewards-settings'] });
       }
     };
 

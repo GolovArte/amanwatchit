@@ -1,4 +1,5 @@
 import { isDiscCore, type EmulatorCore } from '../emulatorConfig';
+import type { MediaVisualKey } from './textures';
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -67,16 +68,94 @@ function withReadyAudioContext(playFn: (ctx: AudioContext) => void): void {
 }
 
 /**
- * Проигрывает короткий процедурный звук вставки картриджа / закрытия крышки CD
+ * Проигрывает короткий процедурный звук вставки картриджа / закрытия крышки CD / броска жетона CPS
  * и включения питания ретро-консоли (без внешних аудиофайлов).
  */
-export function playConsoleInsertSound(core: EmulatorCore): void {
+export function playConsoleInsertSound(
+  core: EmulatorCore,
+  visualKey?: MediaVisualKey
+): void {
   withReadyAudioContext((ctx) => {
     try {
       const now = ctx.currentTime;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.24, now);
     master.connect(ctx.destination);
+
+    if (visualKey === 'cps') {
+      // Iconic Capcom Arcade "Coin Insert" sound:
+      // 1) Crisp metallic coin-mech drop clink
+      const clinkSrc = ctx.createBufferSource();
+      clinkSrc.buffer = getNoiseBuffer(ctx);
+      const clinkBp = ctx.createBiquadFilter();
+      clinkBp.type = 'bandpass';
+      clinkBp.frequency.setValueAtTime(3800, now);
+      clinkBp.Q.setValueAtTime(3.6, now);
+      const clinkGain = ctx.createGain();
+      clinkGain.gain.setValueAtTime(0.001, now);
+      clinkGain.gain.exponentialRampToValueAtTime(0.55, now + 0.003);
+      clinkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
+      clinkSrc.connect(clinkBp);
+      clinkBp.connect(clinkGain);
+      clinkGain.connect(master);
+      clinkSrc.start(now);
+      clinkSrc.stop(now + 0.045);
+
+      // Brief metallic coin resonance overtones
+      [2960, 4480].forEach((freq, idx) => {
+        const ping = ctx.createOscillator();
+        ping.type = 'sine';
+        ping.frequency.setValueAtTime(freq, now + idx * 0.012);
+        const pGain = ctx.createGain();
+        pGain.gain.setValueAtTime(0.001, now + idx * 0.012);
+        pGain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.012 + 0.003);
+        pGain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.012 + 0.042);
+        ping.connect(pGain);
+        pGain.connect(master);
+        ping.start(now + idx * 0.012);
+        ping.stop(now + idx * 0.012 + 0.048);
+      });
+
+      // 2) Classic 2-note bright arcade credit chime (B5 -> E6)
+      const coinNotes: ReadonlyArray<{ freq: number; offset: number; dur: number }> = [
+        { freq: 987.77, offset: 0.055, dur: 0.075 },
+        { freq: 1318.51, offset: 0.125, dur: 0.24 },
+      ];
+      coinNotes.forEach(({ freq, offset, dur }) => {
+        const t0 = now + offset;
+        const sq = ctx.createOscillator();
+        sq.type = 'square';
+        sq.frequency.setValueAtTime(freq, t0);
+
+        const tri = ctx.createOscillator();
+        tri.type = 'triangle';
+        tri.frequency.setValueAtTime(freq * 2, t0);
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(4200, t0);
+
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, t0);
+        nGain.gain.linearRampToValueAtTime(0.19, t0 + 0.007);
+        nGain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+
+        const triGain = ctx.createGain();
+        triGain.gain.setValueAtTime(0.07, t0);
+
+        sq.connect(lp);
+        tri.connect(triGain);
+        triGain.connect(lp);
+        lp.connect(nGain);
+        nGain.connect(master);
+
+        sq.start(t0);
+        tri.start(t0);
+        sq.stop(t0 + dur + 0.02);
+        tri.stop(t0 + dur + 0.02);
+      });
+      return;
+    }
 
     const discMode = isDiscCore(core);
 
@@ -308,7 +387,10 @@ export function playCrtPowerOffSound(): void {
  * Проигрывает процедурный звук извлечения картриджа (пружинный щелчок)
  * или открытия крышки CD-привода.
  */
-export function playConsoleEjectSound(core: EmulatorCore): void {
+export function playConsoleEjectSound(
+  core: EmulatorCore,
+  visualKey?: MediaVisualKey
+): void {
   withReadyAudioContext((ctx) => {
     try {
       const now = ctx.currentTime;
@@ -316,7 +398,7 @@ export function playConsoleEjectSound(core: EmulatorCore): void {
     master.gain.setValueAtTime(0.22, now);
     master.connect(ctx.destination);
 
-    const discMode = isDiscCore(core);
+    const discMode = visualKey !== 'cps' && isDiscCore(core);
 
     // 1. Crisp plastic latch release noise burst
     const latchSrc = ctx.createBufferSource();

@@ -1,6 +1,11 @@
 import type { AppDatabase } from '../db/database.ts';
 import { getMiniGameMetadata, type CoinTransactionDTO } from '../../src/types/index.ts';
+import { RETRO_GAMES } from '../../src/features/retro/games.ts';
 import { AppError } from '../core/errors.ts';
+
+const BUILTIN_RETRO_GAME_TITLE_BY_ID = new Map<string, string>(
+  RETRO_GAMES.map((g) => [g.id, g.title])
+);
 
 export function getDailyCoinsAmount(): number {
   const parsed = Number(process.env.DAILY_COINS_AMOUNT ?? '10');
@@ -196,12 +201,25 @@ export function adminGrantCoins(
   return tx.immediate();
 }
 
-function enrichTransactionRow(row: CoinTransactionDTO): CoinTransactionDTO {
+type RawCoinTransactionRow = CoinTransactionDTO & {
+  related_retro_game_title?: string | null;
+};
+
+function enrichTransactionRow(rawRow: RawCoinTransactionRow): CoinTransactionDTO {
+  const { related_retro_game_title: retroTitleFromDb, ...row } = rawRow;
   if (!row.related_game_id) {
     return {
       ...row,
       related_game_id: null,
       related_game_title: null,
+    };
+  }
+  if (row.reason === 'retro_playtime' || row.reason === 'retro_challenge') {
+    const resolvedRetroTitle =
+      retroTitleFromDb ?? BUILTIN_RETRO_GAME_TITLE_BY_ID.get(row.related_game_id) ?? row.related_game_id;
+    return {
+      ...row,
+      related_game_title: resolvedRetroTitle,
     };
   }
   if (row.related_game_id === 'idle_rpg') {
@@ -213,7 +231,7 @@ function enrichTransactionRow(row: CoinTransactionDTO): CoinTransactionDTO {
   const meta = getMiniGameMetadata(row.related_game_id);
   return {
     ...row,
-    related_game_title: meta?.title ?? row.related_game_id,
+    related_game_title: meta?.title ?? retroTitleFromDb ?? row.related_game_id,
   };
 }
 
@@ -229,6 +247,7 @@ export function listUserTransactions(db: AppDatabase, userId: number, limit = 10
          ct.related_lot_id,
          ct.related_catalog_item_id,
          ct.related_game_id,
+         rg.title AS related_retro_game_title,
          ct.related_shop_item_id,
          si.name AS related_shop_item_name,
          ct.related_news_post_id,
@@ -243,11 +262,12 @@ export function listUserTransactions(db: AppDatabase, userId: number, limit = 10
        LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
        LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
        LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
+       LEFT JOIN retro_games rg ON rg.id = ct.related_game_id
        WHERE ct.user_id = ?
        ORDER BY ct.id DESC
        LIMIT ?`
     )
-    .all(userId, limit) as CoinTransactionDTO[];
+    .all(userId, limit) as RawCoinTransactionRow[];
 
   return rows.map(enrichTransactionRow);
 }
@@ -321,6 +341,7 @@ export function listAllTransactions(
            ct.related_lot_id,
            ct.related_catalog_item_id,
            ct.related_game_id,
+           rg.title AS related_retro_game_title,
            ct.related_shop_item_id,
            si.name AS related_shop_item_name,
            ct.related_news_post_id,
@@ -335,11 +356,12 @@ export function listAllTransactions(
          LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
          LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
          LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
+         LEFT JOIN retro_games rg ON rg.id = ct.related_game_id
          WHERE ct.created_at >= ? AND ct.created_at < ?
          ORDER BY ct.id DESC
          LIMIT ?`
       )
-      .all(startUtc, endUtc, limit) as CoinTransactionDTO[];
+      .all(startUtc, endUtc, limit) as RawCoinTransactionRow[];
 
     return rows.map(enrichTransactionRow);
   }
@@ -355,6 +377,7 @@ export function listAllTransactions(
          ct.related_lot_id,
          ct.related_catalog_item_id,
          ct.related_game_id,
+         rg.title AS related_retro_game_title,
          ct.related_shop_item_id,
          si.name AS related_shop_item_name,
          ct.related_news_post_id,
@@ -369,10 +392,11 @@ export function listAllTransactions(
        LEFT JOIN titles t_direct ON t_direct.id = ct.related_title_id
        LEFT JOIN shop_items si ON si.id = ct.related_shop_item_id
        LEFT JOIN news_posts np ON np.id = ct.related_news_post_id
+       LEFT JOIN retro_games rg ON rg.id = ct.related_game_id
        ORDER BY ct.id DESC
        LIMIT ?`
     )
-    .all(limit) as CoinTransactionDTO[];
+    .all(limit) as RawCoinTransactionRow[];
 
   return rows.map(enrichTransactionRow);
 }

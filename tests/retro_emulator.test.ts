@@ -6,9 +6,11 @@ import zlib from 'zlib';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  CPS_QSOUND_BIOS_PATH,
   EMULATOR_DATA_PATH,
   NEOGEO_BIOS_PATH,
   PLATFORM_META_BY_NAME,
+  PS1_BIOS_PATH,
   RETRO_PLATFORMS,
   SATURN_BIOS_PATH,
   buildEmulatorPlayerUrl,
@@ -38,6 +40,14 @@ import {
   pickRetroClickLine,
   pickRetroPlatformLine,
 } from '../src/features/retro/retroMascotLogic';
+import {
+  PLATFORM_PLAQUE_STYLE,
+  mapCoreToPlaqueKey,
+} from '../src/features/retro/shelf3d/platformPlaques';
+import {
+  getMediaVisualKey,
+  hasSpineCover,
+} from '../src/features/retro/shelf3d/textures';
 import express from 'express';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
@@ -70,7 +80,7 @@ afterEach(() => {
 });
 
 describe('Retro Emulator config and catalog', () => {
-  it('maps all 9 supported platforms to exact EmulatorJS cores, BIOS constants, and extensions', () => {
+  it('maps all 10 supported platforms to exact EmulatorJS cores, BIOS constants, and extensions', () => {
     expect(PLATFORM_META_BY_NAME['NES'].core).toBe('nes');
     expect(PLATFORM_META_BY_NAME['SNES'].core).toBe('snes');
     expect(PLATFORM_META_BY_NAME['Sega Mega Drive'].core).toBe('segaMD');
@@ -79,9 +89,19 @@ describe('Retro Emulator config and catalog', () => {
     expect(PLATFORM_META_BY_NAME['Nintendo 64'].core).toBe('n64');
     expect(PLATFORM_META_BY_NAME['PS1'].core).toBe('psx');
     expect(PLATFORM_META_BY_NAME['Neo Geo'].core).toBe('fbneo');
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].core).toBe('fbneo');
     expect(PLATFORM_META_BY_NAME['Sega Saturn'].core).toBe('segaSaturn');
 
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].id).toBe('cps');
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].name).toBe('Capcom Arcade');
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].shortName).toBe('CPS');
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].netplaySupported).toBe(true);
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].requiresBios).toBe(false);
+    expect(PLATFORM_META_BY_NAME['Capcom Arcade'].biosPath).toBe(CPS_QSOUND_BIOS_PATH);
+
+    expect(PS1_BIOS_PATH).toBe('/bios/scph5501.bin');
     expect(NEOGEO_BIOS_PATH).toBe('/bios/neogeo.zip');
+    expect(CPS_QSOUND_BIOS_PATH).toBe('/bios/qsound.zip');
     expect(SATURN_BIOS_PATH).toBe('/bios/saturn_bios.bin');
     expect(PLATFORM_META_BY_NAME['Nintendo 64'].requiresBios).toBe(false);
     expect(PLATFORM_META_BY_NAME['Nintendo 64'].performanceWarning).toBeTruthy();
@@ -175,10 +195,24 @@ describe('Retro Emulator config and catalog', () => {
     ]);
     expect(n64Games.every((g) => resolveGameBiosPath(g) === undefined)).toBe(true);
 
-    const neoGeoGames = RETRO_GAMES.filter((g) => g.core === 'fbneo');
+    const neoGeoGames = RETRO_GAMES.filter((g) => g.platform === 'Neo Geo');
     expect(neoGeoGames.map((g) => g.romSet)).toEqual(['mslug', 'kof98', 'samsho2', 'garou']);
     expect(neoGeoGames.every((g) => resolveGameBiosPath(g) === NEOGEO_BIOS_PATH)).toBe(true);
     expect(neoGeoGames.every((g) => g.maxPlayers === 2 && g.netplaySupported === true)).toBe(true);
+
+    const cpsGames = RETRO_GAMES.filter((g) => g.platform === 'Capcom Arcade');
+    expect(cpsGames).toHaveLength(6);
+    expect(cpsGames.map((g) => g.romSet)).toEqual([
+      'dino',
+      'avsp',
+      'ddsom',
+      'mvsc',
+      'sfiii3',
+      'jojoba',
+    ]);
+    expect(cpsGames.every((g) => g.core === 'fbneo')).toBe(true);
+    expect(cpsGames.every((g) => resolveGameBiosPath(g) === CPS_QSOUND_BIOS_PATH)).toBe(true);
+    expect(cpsGames.every((g) => g.maxPlayers === 2 && g.netplaySupported === true)).toBe(true);
 
     const saturnGames = RETRO_GAMES.filter((g) => g.core === 'segaSaturn');
     expect(saturnGames).toHaveLength(4);
@@ -242,6 +276,19 @@ describe('Retro Emulator config and catalog', () => {
     expect(n64Url.searchParams.get('bios')).toBeNull();
     expect(n64Url.searchParams.get('netplay')).toBe('0');
     expect(n64Url.searchParams.get('netplayUrl')).toBeNull();
+
+    // Capcom Arcade (CPS) uses fbneo with optional QSound BIOS (/bios/qsound.zip) and supports Netplay
+    const cpsGame = RETRO_GAMES.find((g) => g.platform === 'Capcom Arcade')!;
+    const cpsUrl = new URL(
+      buildEmulatorPlayerUrl(cpsGame, { netplayUrl: 'https://netplay.example.com' }),
+      'http://localhost:3000'
+    );
+    expect(cpsUrl.searchParams.get('core')).toBe('fbneo');
+    expect(cpsUrl.searchParams.get('platform')).toBe('cps');
+    expect(cpsUrl.searchParams.get('game')).toBe(cpsGame.romPath);
+    expect(cpsUrl.searchParams.get('bios')).toBe(CPS_QSOUND_BIOS_PATH);
+    expect(cpsUrl.searchParams.get('netplay')).toBe('1');
+    expect(cpsUrl.searchParams.get('netplayUrl')).toBe('https://netplay.example.com');
   });
 
   it('filters catalog games by platform and case-insensitive title search', () => {
@@ -253,6 +300,10 @@ describe('Retro Emulator config and catalog', () => {
     expect(n64Only).toHaveLength(6);
     expect(n64Only.every((g) => g.core === 'n64')).toBe(true);
 
+    const cpsOnly = filterRetroGames(RETRO_GAMES, 'Capcom Arcade', '');
+    expect(cpsOnly).toHaveLength(6);
+    expect(cpsOnly.every((g) => g.core === 'fbneo' && g.platform === 'Capcom Arcade')).toBe(true);
+
     const saturnOnly = filterRetroGames(RETRO_GAMES, 'Sega Saturn', '');
     expect(saturnOnly).toHaveLength(4);
     expect(saturnOnly.every((g) => g.core === 'segaSaturn')).toBe(true);
@@ -262,6 +313,39 @@ describe('Retro Emulator config and catalog', () => {
 
     const empty = filterRetroGames(RETRO_GAMES, 'GBA', 'nonexistent-game-xyz');
     expect(empty).toHaveLength(0);
+  });
+
+  it('configures Capcom Arcade 3D shelf plaque, spine end-label, and FBNeo/MAME cover repositories', () => {
+    expect(mapCoreToPlaqueKey('fbneo', 'Capcom Arcade')).toBe('cps');
+    expect(mapCoreToPlaqueKey('fbneo', 'Neo Geo')).toBe('neogeo');
+    expect(PLATFORM_PLAQUE_STYLE.cps).toEqual({
+      title: 'CAPCOM ARCADE',
+      subtitle: 'CPS-1 / 2 / 3',
+      accentColor: '#facc15',
+    });
+
+    expect(getMediaVisualKey({ core: 'fbneo', platform: 'Capcom Arcade' })).toBe('cps');
+    expect(getMediaVisualKey({ core: 'fbneo', platform: 'Neo Geo' })).toBe('fbneo');
+    expect(hasSpineCover('cps')).toBe(true);
+
+    const cpsCover = getCoverUrl({
+      title: 'Cadillacs and Dinosaurs',
+      coverName: 'Cadillacs and Dinosaurs (World 930201)',
+      core: 'fbneo',
+      platform: 'Capcom Arcade',
+    });
+    expect(cpsCover).toBe(
+      'https://raw.githubusercontent.com/libretro-thumbnails/FBNeo_-_Arcade_Games/master/Named_Boxarts/Cadillacs%20and%20Dinosaurs%20(World%20930201).png'
+    );
+
+    const cpsCandidates = getCoverUrlCandidates({
+      title: 'Alien vs. Predator',
+      core: 'fbneo',
+      platform: 'Capcom Arcade',
+    });
+    expect(cpsCandidates[0]).toContain('/FBNeo_-_Arcade_Games/');
+    expect(cpsCandidates.some((u) => u.includes('/MAME/'))).toBe(true);
+    expect(cpsCandidates.some((u) => u.includes('/SNK_-_Neo_Geo/'))).toBe(false);
   });
 
   it('validates postMessage payloads from the isolated emulator iframe', () => {
@@ -374,24 +458,49 @@ describe('Retro Emulator config and catalog', () => {
       'Nintendo_-_Game_Boy_Color',
     ]);
 
+    const maxGbCandidates = MAX_COVER_URL_CANDIDATES * LIBRETRO_THUMBNAIL_REPO_LISTS.gb.length;
+
     // Standard GB titles prioritize Nintendo_-_Game_Boy first, while GBC titles prioritize Game_Boy_Color
     const classicGb = getCoverUrlCandidates({ title: 'Tetris', core: 'gb' });
     expect(classicGb[0]).toContain('/Nintendo_-_Game_Boy/');
+    expect(classicGb.length).toBeLessThanOrEqual(maxGbCandidates);
     expect(classicGb.some((u) => u.includes('/Nintendo_-_Game_Boy_Color/'))).toBe(true);
+    expect(classicGb.some((u) => u.endsWith('Tetris%20(USA)%20(SGB%20Enhanced).png'))).toBe(true);
+    expect(classicGb.some((u) => u.endsWith('Tetris%20(USA)%20(GB%20Compatible).png'))).toBe(true);
+    expect(classicGb.some((u) => u.endsWith('Tetris%20(Japan).png'))).toBe(true);
+    expect(classicGb.some((u) => u.endsWith('/Tetris.png'))).toBe(true);
 
     const gbcDx = getCoverUrlCandidates({
       title: "The Legend of Zelda: Link's Awakening DX",
       core: 'gb',
     });
     expect(gbcDx[0]).toContain('/Nintendo_-_Game_Boy_Color/');
-    expect(gbcDx.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
+    expect(gbcDx.length).toBeLessThanOrEqual(maxGbCandidates);
+    expect(
+      gbcDx.some(
+        (u) =>
+          u.includes('/Nintendo_-_Game_Boy_Color/') &&
+          u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20DX%20(USA%2C%20Europe)%20(GB%20Compatible).png")
+      )
+    ).toBe(true);
+    expect(
+      gbcDx.some((u) =>
+        u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20DX%20(Japan).png")
+      )
+    ).toBe(true);
+    expect(
+      gbcDx.some((u) =>
+        u.endsWith("/Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20DX.png")
+      )
+    ).toBe(true);
 
-    // GBC / GB dual-repo lookup with candidate cap
+    // GBC / GB dual-repo lookup with scaled multi-repo candidate cap
     for (const title of ['Donkey Kong Country', 'Metal Gear Solid']) {
       const gbCandidates = getCoverUrlCandidates({ title, core: 'gb' });
-      expect(gbCandidates.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
+      expect(gbCandidates.length).toBeLessThanOrEqual(maxGbCandidates);
       expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy_Color/'))).toBe(true);
       expect(gbCandidates.some((u) => u.includes('/Nintendo_-_Game_Boy/'))).toBe(true);
+      expect(gbCandidates.some((u) => u.endsWith('(Japan).png'))).toBe(true);
     }
 
     // Colon -> ` - ` + `(USA, Australia)`, and NO redundant raw-colon `_ ` 404 fallback
@@ -414,17 +523,39 @@ describe('Retro Emulator config and catalog', () => {
     });
     expect(lionKing.some((u) => u.endsWith('Lion%20King%2C%20The%20(World).png'))).toBe(true);
 
-    // Leading `The ` before subtitle separator + `(USA, Europe)` in GB repo
+    // Mid-title lowercase `the` -> `The` for case-sensitive libretro-thumbnails filenames
+    expect(buildNoIntroTitleVariants('Sonic the Hedgehog')).toContain('Sonic The Hedgehog');
+    const sonic = getCoverUrlCandidates({
+      title: 'Sonic the Hedgehog',
+      core: 'segaMD',
+    });
+    expect(sonic.some((u) => u.endsWith('Sonic%20The%20Hedgehog%20(USA).png'))).toBe(true);
+
+    // Leading `The ` before subtitle separator + `(USA, Europe)` + `(SGB Enhanced)` + `(Japan)` in GB repo
     const zelda = getCoverUrlCandidates({
       title: "The Legend of Zelda: Link's Awakening",
       core: 'gb',
     });
-    expect(zelda.length).toBeLessThanOrEqual(MAX_COVER_URL_CANDIDATES);
+    expect(zelda.length).toBeLessThanOrEqual(maxGbCandidates);
     expect(
       zelda.some(
         (u) =>
           u.includes('/Nintendo_-_Game_Boy/') &&
           u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20(USA%2C%20Europe).png")
+      )
+    ).toBe(true);
+    expect(
+      zelda.some(
+        (u) =>
+          u.includes('/Nintendo_-_Game_Boy/') &&
+          u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20(USA)%20(SGB%20Enhanced).png")
+      )
+    ).toBe(true);
+    expect(
+      zelda.some(
+        (u) =>
+          u.includes('/Nintendo_-_Game_Boy/') &&
+          u.endsWith("Legend%20of%20Zelda%2C%20The%20-%20Link's%20Awakening%20(Japan).png")
       )
     ).toBe(true);
 
@@ -614,10 +745,32 @@ describe('Retro ROM upload service & Admin RBAC', () => {
       expect(createdN64.core).toBe('n64');
       expect(createdN64.biosPath).toBeUndefined();
 
+      const createdCps = createRetroGame(
+        db,
+        adminId,
+        {
+          title: 'Cadillacs and Dinosaurs',
+          platform: 'Capcom Arcade',
+          core: 'fbneo',
+          romPath: '/roms/cps/dino.zip',
+          biosPath: CPS_QSOUND_BIOS_PATH,
+          maxPlayers: 2,
+          netplaySupported: true,
+          year: 1993,
+        },
+        tmpRomsRoot
+      );
+      expect(createdCps.platform).toBe('Capcom Arcade');
+      expect(createdCps.core).toBe('fbneo');
+      expect(createdCps.romSet).toBe('dino');
+      expect(createdCps.biosPath).toBe(CPS_QSOUND_BIOS_PATH);
+      expect(createdCps.netplaySupported).toBe(true);
+
       const catalog = listRetroGames(db, tmpRomsRoot);
       expect(catalog.some((g) => g.id === created.id)).toBe(true);
       expect(catalog.some((g) => g.core === 'n64' && g.title === 'Super Mario 64')).toBe(true);
       expect(catalog.some((g) => g.core === 'fbneo' && g.romSet === 'mslug')).toBe(true);
+      expect(catalog.some((g) => g.platform === 'Capcom Arcade' && g.romSet === 'dino')).toBe(true);
 
       const deleted = deleteRetroGame(db, created.id, tmpRomsRoot);
       expect(deleted.deleted_file).toBe(true);
@@ -846,10 +999,12 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       expect(playerRes.headers['cross-origin-opener-policy']).toBeUndefined();
       expect(playerRes.headers['cross-origin-embedder-policy']).toBeUndefined();
 
-      // Dynamic /bios mount: directory did not exist at mount time, now add neogeo.zip at runtime
+      // Dynamic /bios mount: directory did not exist at mount time, now add neogeo.zip & optional qsound.zip at runtime
       await adminAgent.get('/bios/neogeo.zip').expect(404);
+      await adminAgent.head('/bios/qsound.zip').expect(404);
       fs.mkdirSync(path.join(tmpPublicDir, 'bios'), { recursive: true });
       fs.writeFileSync(path.join(tmpPublicDir, 'bios', 'neogeo.zip'), 'BIOS_BYTES');
+      fs.writeFileSync(path.join(tmpPublicDir, 'bios', 'qsound.zip'), 'QSOUND_BIOS');
       const biosRes = await adminAgent
         .get('/bios/neogeo.zip')
         .buffer(true)
@@ -860,6 +1015,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
         })
         .expect(200);
       expect((biosRes.body as Buffer).toString('utf8')).toBe('BIOS_BYTES');
+      await adminAgent.head('/bios/qsound.zip').expect(200);
     } finally {
       db.close();
     }
@@ -996,7 +1152,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       })
     ).rejects.toThrow(/лимит/i);
 
-    // 6. Neo Geo (fbneo): forbids neogeo.zip (400) and forbids silent overwrite (409)
+    // 6. FBNeo (Neo Geo / Capcom Arcade): forbids neogeo.zip & qsound.zip (400) and forbids silent overwrite (409)
     const validNeoZip = buildSingleFileZipBuffer('201-p1.bin', Buffer.from('NEOGEO_ROM_DATA_12345678'));
     await expect(
       saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
@@ -1005,6 +1161,13 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
         romsRootDir: tmpRomsRoot,
       })
     ).rejects.toThrow(/neogeo\.zip/i);
+    await expect(
+      saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
+        core: 'fbneo',
+        originalFilename: 'qsound.zip',
+        romsRootDir: tmpRomsRoot,
+      })
+    ).rejects.toThrow(/qsound\.zip/i);
 
     const firstNeo = await saveUploadedRetroRomStream(Readable.from([validNeoZip]), {
       core: 'fbneo',

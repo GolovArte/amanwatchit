@@ -1,4 +1,4 @@
-import type { EmulatorCore, RetroGameEntry } from './emulatorConfig';
+import type { EmulatorCore, RetroGameEntry, RetroPlatform } from './emulatorConfig';
 
 /**
  * Основной репозиторий базы `libretro-thumbnails` для каждого ядра EmulatorJS.
@@ -37,27 +37,45 @@ const GBC_FIRST_REPOS: readonly string[] = [
   'Nintendo_-_Game_Boy',
 ];
 
+export const CPS_ARCADE_REPOS: readonly string[] = [
+  'FBNeo_-_Arcade_Games',
+  'MAME',
+];
+
 const GBC_INDICATOR_RE =
   /\b(GBC|DX|Color|Crystal|Gold|Silver|Shantae|Oracle\s+of\s+(Ages|Seasons))\b|\.gbc\b/i;
 
 const LIBRETRO_BASE_URL = 'https://raw.githubusercontent.com/libretro-thumbnails';
 
 const PRIMARY_REGION_TAGS = ['(USA)', '(USA, Europe)', '(World)'] as const;
-const SECONDARY_REGION_TAGS = [
-  '(Europe)',
+const PRIORITY_SECONDARY_REGION_TAGS = ['(Europe)', '(Japan)'] as const;
+const EXTRA_SECONDARY_REGION_TAGS = [
   '(USA, Australia)',
   '(Japan, USA)',
-  '(Japan)',
   '(USA) (Rev 1)',
+] as const;
+
+const GB_SGB_ENHANCED_TAGS = [
+  '(USA) (SGB Enhanced)',
+  '(USA, Europe) (SGB Enhanced)',
+  '(World) (SGB Enhanced)',
+] as const;
+
+const GBC_COMPATIBLE_TAGS = [
+  '(USA) (GB Compatible)',
+  '(USA, Europe) (GB Compatible)',
+  '(World) (GB Compatible)',
 ] as const;
 
 const EXISTING_REGION_TAG_RE =
   /\((USA|Europe|Japan|World|Australia|France|Germany|Spain|Italy|Korea|Brazil|Canada|Asia|USA,\s*Europe|USA,\s*Australia|Japan,\s*USA|Europe,\s*Australia)(?:,\s*[A-Za-z]+)*\)/i;
 
+/** Базовый лимит URL-кандидатов на один репозиторий (для multi-repo ядер масштабируется на `repos.length`). */
 export const MAX_COVER_URL_CANDIDATES = 12;
 export const NEGATIVE_COVER_CACHE_TTL_MS = 7 * 60 * 1000;
 
 type CoverLookupGame = Pick<RetroGameEntry, 'title' | 'core' | 'cover' | 'coverName'> & {
+  platform?: RetroPlatform;
   romPath?: string;
 };
 
@@ -73,7 +91,8 @@ export interface CoverCacheEntry {
 export const resolvedCoverUrlCache = new Map<string, CoverCacheEntry>();
 
 export function getCoverCacheKey(game: CoverLookupGame): string {
-  return `${game.core}|${game.coverName ?? ''}|${game.title}|${game.cover ?? ''}`;
+  const platformKey = game.platform === 'Capcom Arcade' ? 'cps' : game.core;
+  return `${platformKey}|${game.coverName ?? ''}|${game.title}|${game.cover ?? ''}`;
 }
 
 export function getCachedCoverUrl(
@@ -112,6 +131,9 @@ export function setCachedCoverUrl(
 }
 
 function getReposForGame(game: CoverLookupGame): readonly string[] {
+  if (game.platform === 'Capcom Arcade') {
+    return CPS_ARCADE_REPOS;
+  }
   if (game.core === 'gb') {
     const probeText = `${game.coverName ?? ''} ${game.title} ${game.romPath ?? ''}`;
     if (GBC_INDICATOR_RE.test(probeText)) {
@@ -169,11 +191,16 @@ function replaceAmpersandWithDash(title: string): string {
     .trim();
 }
 
+function capitalizeMidTitleThe(title: string): string {
+  return title.replace(/\bthe\b/g, 'The');
+}
+
 /**
  * Генерирует упорядоченный список No-Intro вариантов названия игры (без дубликатов и без сырого `:`):
  * 1. Замена `:` на ` - ` и перенос начального артикля `The ` -> `, The` (перед разделителем или в конец).
- * 2. Нормализация `vs.` -> `vs`, ` / ` -> ` `, ` & ` -> ` - `.
- * 3. Вариант без переноса `The ` (если применимо).
+ * 2. Вариант с заглавным `The` в середине названия (`\bthe\b` -> `The`, например `Sonic The Hedgehog`).
+ * 3. Нормализация `vs.` -> `vs`, ` / ` -> ` `, ` & ` -> ` - `.
+ * 4. Вариант без переноса `The ` (если применимо).
  */
 export function buildNoIntroTitleVariants(baseTitle: string): string[] {
   const trimmed = baseTitle.trim().replace(/\s+/g, ' ');
@@ -191,19 +218,28 @@ export function buildNoIntroTitleVariants(baseTitle: string): string[] {
 
   const colonToDash = trimmed.replace(/\s*:\s*/g, ' - ').replace(/\s+/g, ' ').trim();
   const withTheMoved = moveLeadingArticleThe(colonToDash);
+  const canonicalPrimary = normalizeSpecialTokens(withTheMoved);
 
   // 1. Most likely No-Intro canonical form: `, The` + ` - ` + normalized `vs`/`/`
-  push(normalizeSpecialTokens(withTheMoved));
+  push(canonicalPrimary);
   push(withTheMoved);
 
-  // 2. Ampersand-as-dash variant (e.g. `Spider-Man & Venom: Maximum Carnage` -> `Spider-Man - Venom - Maximum Carnage`)
+  // 2. Case-sensitive mid-title `The` variant (e.g. `Sonic the Hedgehog` -> `Sonic The Hedgehog`)
+  push(capitalizeMidTitleThe(canonicalPrimary));
+  push(capitalizeMidTitleThe(withTheMoved));
+
+  // 3. Ampersand-as-dash variant (e.g. `Spider-Man & Venom: Maximum Carnage` -> `Spider-Man - Venom - Maximum Carnage`)
   if (withTheMoved.includes('&')) {
-    push(normalizeSpecialTokens(replaceAmpersandWithDash(withTheMoved)));
+    const ampNorm = normalizeSpecialTokens(replaceAmpersandWithDash(withTheMoved));
+    push(ampNorm);
+    push(capitalizeMidTitleThe(ampNorm));
     push(replaceAmpersandWithDash(withTheMoved));
   }
 
-  // 3. Variant keeping leading `The ` if present, with `:` -> ` - `
-  push(normalizeSpecialTokens(colonToDash));
+  // 4. Variant keeping leading `The ` if present, with `:` -> ` - `
+  const colonNorm = normalizeSpecialTokens(colonToDash);
+  push(colonNorm);
+  push(capitalizeMidTitleThe(colonNorm));
   push(colonToDash);
   if (colonToDash.includes('&')) {
     push(normalizeSpecialTokens(replaceAmpersandWithDash(colonToDash)));
@@ -229,7 +265,8 @@ export function getCoverUrl(game: CoverLookupGame): string {
   if (customCover) {
     return customCover;
   }
-  const repo = LIBRETRO_THUMBNAIL_REPOS[game.core];
+  const repo =
+    game.platform === 'Capcom Arcade' ? CPS_ARCADE_REPOS[0] : LIBRETRO_THUMBNAIL_REPOS[game.core];
   const lookupName =
     typeof game.coverName === 'string' && game.coverName.trim()
       ? game.coverName.trim()
@@ -244,15 +281,18 @@ export function getCoverUrl(game: CoverLookupGame): string {
  *    с дедупликацией и лимитом кандидатов для предотвращения шторма 404.
  */
 export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
+  const repos = getReposForGame(game);
+  const maxCandidates = MAX_COVER_URL_CANDIDATES * Math.max(1, repos.length);
+
   const urls: string[] = [];
   const seen = new Set<string>();
   const pushUnique = (url: string): boolean => {
-    if (urls.length >= MAX_COVER_URL_CANDIDATES) return false;
+    if (urls.length >= maxCandidates) return false;
     if (url && !seen.has(url)) {
       seen.add(url);
       urls.push(url);
     }
-    return urls.length < MAX_COVER_URL_CANDIDATES;
+    return urls.length < maxCandidates;
   };
 
   const customCover = typeof game.cover === 'string' ? game.cover.trim() : '';
@@ -260,7 +300,6 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
     pushUnique(customCover);
   }
 
-  const repos = getReposForGame(game);
   const lookupSeeds: string[] = [];
   const pushSeed = (value: string | undefined) => {
     const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -281,7 +320,7 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
   const preferUntaggedFirst = game.core === 'fbneo';
 
   for (const rawSeed of lookupSeeds) {
-    if (urls.length >= MAX_COVER_URL_CANDIDATES) break;
+    if (urls.length >= maxCandidates) break;
 
     // Strip Russian demo hint like "(пример NES)" if present
     const cleanTitle = rawSeed.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || rawSeed;
@@ -317,18 +356,33 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
       }
 
       // 1. Primary regional tags across top canonical variants (highest hit rate in No-Intro / Redump)
-      for (const variant of topVariants) {
+      // On multi-repo cores (`gb`), probe all repos for the primary variant and primary repo for the 2nd variant
+      // so hardware suffixes, `(Japan)`, and untagged fallbacks always fit within the budget.
+      for (let vIdx = 0; vIdx < topVariants.length; vIdx += 1) {
+        const variant = topVariants[vIdx];
+        const variantRepos = vIdx === 0 || repos.length === 1 ? repos : [repos[0]];
         for (const tag of PRIMARY_REGION_TAGS) {
           const tagged = `${variant} ${tag}`;
-          for (const repo of repos) {
+          for (const repo of variantRepos) {
             if (!pushUnique(buildLibretroBoxartUrl(repo, tagged))) return urls;
           }
         }
       }
 
-      // 2. Secondary regional tags strictly for the top canonical variant
+      // 2. Game Boy / GBC hardware suffixes immediately after primary regional tags
+      if (game.core === 'gb' && primaryVariant) {
+        for (const repo of repos) {
+          const hwTags =
+            repo === 'Nintendo_-_Game_Boy_Color' ? GBC_COMPATIBLE_TAGS : GB_SGB_ENHANCED_TAGS;
+          for (const tag of hwTags) {
+            if (!pushUnique(buildLibretroBoxartUrl(repo, `${primaryVariant} ${tag}`))) return urls;
+          }
+        }
+      }
+
+      // 3. High-priority secondary regional tags (`(Europe)`, `(Japan)`) for the top canonical variant
       if (primaryVariant) {
-        for (const tag of SECONDARY_REGION_TAGS) {
+        for (const tag of PRIORITY_SECONDARY_REGION_TAGS) {
           const tagged = `${primaryVariant} ${tag}`;
           for (const repo of repos) {
             if (!pushUnique(buildLibretroBoxartUrl(repo, tagged))) return urls;
@@ -336,10 +390,20 @@ export function getCoverUrlCandidates(game: CoverLookupGame): string[] {
         }
       }
 
-      // 3. Fallback without regional tag for top canonical variant
+      // 4. Guaranteed untagged fallback before lower-frequency regional variants
       if (!preferUntaggedFirst && primaryVariant) {
         for (const repo of repos) {
           if (!pushUnique(buildLibretroBoxartUrl(repo, primaryVariant))) return urls;
+        }
+      }
+
+      // 5. Additional secondary regional tags (`(USA, Australia)`, `(Japan, USA)`, `(USA) (Rev 1)`)
+      if (primaryVariant) {
+        for (const tag of EXTRA_SECONDARY_REGION_TAGS) {
+          const tagged = `${primaryVariant} ${tag}`;
+          for (const repo of repos) {
+            if (!pushUnique(buildLibretroBoxartUrl(repo, tagged))) return urls;
+          }
         }
       }
     }

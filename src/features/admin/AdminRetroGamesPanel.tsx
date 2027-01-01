@@ -1,16 +1,19 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  Coins,
   Disc3,
   ExternalLink,
   FileArchive,
   Gamepad2,
+  Globe,
   HardDrive,
   ImagePlus,
   Pencil,
   Plus,
+  Save,
   Trash2,
   Upload,
   X,
@@ -19,8 +22,10 @@ import {
 import { ApiError, api } from '../../api/client';
 import { useToast } from '../../components/Layout';
 import {
+  CPS_QSOUND_BIOS_PATH,
   NEOGEO_BIOS_PATH,
   PLATFORM_META_BY_NAME,
+  PS1_BIOS_PATH,
   RETRO_PLATFORMS,
   SATURN_BIOS_PATH,
   isDiscCore,
@@ -38,6 +43,7 @@ const ACCEPT_BY_PLATFORM: Record<RetroPlatform, string> = {
   'Nintendo 64': '.zip,.z64,.n64,.v64',
   PS1: '.chd',
   'Neo Geo': '.zip',
+  'Capcom Arcade': '.zip',
   'Sega Saturn': '.chd',
 };
 
@@ -50,6 +56,7 @@ const FORMAT_HINT_BY_PLATFORM: Record<RetroPlatform, string> = {
   'Nintendo 64': '.zip (рекомендуется) или .z64 / .n64 / .v64 (упакуется в .zip автоматически, до 128 МБ). BIOS не требуется',
   PS1: 'Строго CD-образ .chd (архивы .zip для PS1 не допускаются, до 700 МБ)',
   'Neo Geo': 'Набор ROM FBNeo в .zip с точным именем (mslug.zip, kof98.zip). Нужен BIOS /bios/neogeo.zip',
+  'Capcom Arcade': 'Набор ROM FBNeo Non-merged в .zip с точным именем (dino.zip, avsp.zip, mvsc.zip). Опциональный BIOS для QSound: /bios/qsound.zip',
   'Sega Saturn': 'CD-образ .chd (архивы .zip не допускаются, до 700 МБ). Нужен BIOS /bios/saturn_bios.bin',
 };
 
@@ -91,21 +98,82 @@ export function AdminRetroGamesPanel() {
   const [editGameParentUrl, setEditGameParentUrl] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // Access & playtime rewards settings state
+  const [publicAccessEnabled, setPublicAccessEnabled] = useState(false);
+  const [playtimeRewardsEnabled, setPlaytimeRewardsEnabled] = useState(true);
+  const [playtimeIntervalMinutes, setPlaytimeIntervalMinutes] = useState('10');
+  const [playtimeCoinsPerInterval, setPlaytimeCoinsPerInterval] = useState('10');
+  const [playtimeDailyCapCoins, setPlaytimeDailyCapCoins] = useState('50');
+
   const selectedMeta = PLATFORM_META_BY_NAME[platform];
   const selectedCoreFolder =
-    selectedMeta.core === 'segaMD'
-      ? 'sega-md'
-      : selectedMeta.core === 'segaSaturn'
-        ? 'saturn'
-        : selectedMeta.core === 'fbneo'
-          ? 'neogeo'
-          : selectedMeta.core;
+    platform === 'Capcom Arcade'
+      ? 'cps'
+      : selectedMeta.core === 'segaMD'
+        ? 'sega-md'
+        : selectedMeta.core === 'segaSaturn'
+          ? 'saturn'
+          : selectedMeta.core === 'fbneo'
+            ? 'neogeo'
+            : selectedMeta.core;
   const selectedNetplayCapable = isNetplayCapableCore(selectedMeta.core);
 
   const gamesQuery = useQuery({
     queryKey: ['retro-games'],
     queryFn: api.listRetroGames,
   });
+
+  const rewardsSettingsQuery = useQuery({
+    queryKey: ['admin-retro-rewards-settings'],
+    queryFn: api.getAdminRetroRewardsSettings,
+  });
+
+  useEffect(() => {
+    const s = rewardsSettingsQuery.data;
+    if (!s) return;
+    setPublicAccessEnabled(s.publicAccessEnabled);
+    setPlaytimeRewardsEnabled(s.playtimeRewardsEnabled);
+    setPlaytimeIntervalMinutes(String(s.playtimeIntervalMinutes));
+    setPlaytimeCoinsPerInterval(String(s.playtimeCoinsPerInterval));
+    setPlaytimeDailyCapCoins(String(s.playtimeDailyCapCoins));
+  }, [rewardsSettingsQuery.data]);
+
+  const saveRewardsSettingsMutation = useMutation({
+    mutationFn: () => {
+      const parsedInterval = Number(playtimeIntervalMinutes);
+      const parsedCoins = Number(playtimeCoinsPerInterval);
+      const parsedCap = Number(playtimeDailyCapCoins);
+      return api.updateAdminRetroRewardsSettings({
+        publicAccessEnabled,
+        playtimeRewardsEnabled,
+        playtimeIntervalMinutes: parsedInterval,
+        playtimeCoinsPerInterval: parsedCoins,
+        playtimeDailyCapCoins: parsedCap,
+      });
+    },
+    onSuccess: (updated) => {
+      setPublicAccessEnabled(updated.publicAccessEnabled);
+      setPlaytimeRewardsEnabled(updated.playtimeRewardsEnabled);
+      setPlaytimeIntervalMinutes(String(updated.playtimeIntervalMinutes));
+      setPlaytimeCoinsPerInterval(String(updated.playtimeCoinsPerInterval));
+      setPlaytimeDailyCapCoins(String(updated.playtimeDailyCapCoins));
+      void queryClient.invalidateQueries({ queryKey: ['admin-retro-rewards-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['retro-config'] });
+      notify('Настройки доступа и наград раздела «Ретро» сохранены.', 'success');
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.detail : 'Не удалось сохранить настройки раздела «Ретро».',
+        'error'
+      );
+    },
+  });
+
+  const handleSaveRewardsSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saveRewardsSettingsMutation.isPending) return;
+    saveRewardsSettingsMutation.mutate();
+  };
 
   const adminCount = useMemo(
     () => (gamesQuery.data ?? []).filter((g) => g.source === 'admin').length,
@@ -137,8 +205,16 @@ export function AdminRetroGamesPanel() {
     if (!isNetplayCapableCore(nextMeta.core)) {
       setNetplaySupported(false);
     }
-    if (nextPlatform !== 'Neo Geo') {
+    if (nextMeta.core !== 'fbneo') {
       setGameParentUrl('');
+    }
+    if (
+      nextPlatform !== 'PS1' &&
+      nextPlatform !== 'Neo Geo' &&
+      nextPlatform !== 'Capcom Arcade' &&
+      nextPlatform !== 'Sega Saturn'
+    ) {
+      setBiosPath('');
     }
     // If an uploaded ROM no longer matches the new core's required extension (.zip vs .chd), clear it
     if (romPath) {
@@ -207,7 +283,10 @@ export function AdminRetroGamesPanel() {
         romPath: romPath.trim(),
         cover: coverUrl.trim() || undefined,
         biosPath:
-          (platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') &&
+          (platform === 'PS1' ||
+            platform === 'Neo Geo' ||
+            platform === 'Capcom Arcade' ||
+            platform === 'Sega Saturn') &&
           biosPath.trim()
             ? biosPath.trim()
             : undefined,
@@ -218,7 +297,7 @@ export function AdminRetroGamesPanel() {
         netplaySupported: selectedNetplayCapable ? netplaySupported : false,
         coverName: coverName.trim() || undefined,
         gameParentUrl:
-          platform === 'Neo Geo' && gameParentUrl.trim() ? gameParentUrl.trim() : undefined,
+          selectedMeta.core === 'fbneo' && gameParentUrl.trim() ? gameParentUrl.trim() : undefined,
       });
     },
     onSuccess: (created) => {
@@ -326,9 +405,20 @@ export function AdminRetroGamesPanel() {
             </h2>
           </div>
           <p className="text-xs sm:text-sm text-[#9A968E] leading-relaxed">
-            Страница <span className="font-mono text-[#D4D0C8]">/retro</span> и загрузка ROM
-            скрыты от всех участников и доступны только администратору. Загруженные сырые картриджные
-            ROM автоматически упаковываются в <span className="font-mono text-[#D4D0C8]">.zip</span>.
+            {rewardsSettingsQuery.data?.publicAccessEnabled ? (
+              <>
+                Раздел <span className="font-mono text-[#D4D0C8]">/retro</span> открыт для всех
+                авторизованных участников клуба. Загрузка и управление ROM доступны только
+                администратору.
+              </>
+            ) : (
+              <>
+                Страница <span className="font-mono text-[#D4D0C8]">/retro</span> и загрузка ROM
+                сейчас скрыты от участников и доступны только администратору.
+              </>
+            )}{' '}
+            Загруженные сырые картриджные ROM автоматически упаковываются в{' '}
+            <span className="font-mono text-[#D4D0C8]">.zip</span>.
           </p>
         </div>
 
@@ -340,6 +430,202 @@ export function AdminRetroGamesPanel() {
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
         </Link>
       </div>
+
+      {/* Access & Playtime Rewards Settings */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
+          <div className="flex items-center gap-2">
+            <Coins className="w-4 h-4 text-[#D4A853]" />
+            <h3 className="font-display text-lg font-semibold text-[#F5F3EE]">
+              Настройки доступа и наград
+            </h3>
+          </div>
+          <span className="text-xs text-[#9A968E]">
+            Анти-AFK: активная вкладка + ввод + смена кадров
+          </span>
+        </div>
+
+        {rewardsSettingsQuery.isLoading ? (
+          <div className="text-xs text-[#9A968E] py-2">Загрузка настроек…</div>
+        ) : (
+          <form onSubmit={handleSaveRewardsSettings} className="space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {/* Public Access Toggle */}
+              <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0E] p-4 flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`mt-0.5 w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                      publicAccessEnabled
+                        ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
+                        : 'border-white/10 bg-[#141419] text-[#9A968E]'
+                    }`}
+                  >
+                    <Globe className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#F5F3EE]">
+                      Открыть раздел «Ретро» для всех пользователей
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#9A968E] leading-relaxed">
+                      Показывает пункт «Ретро» в меню и открывает доступ к эмулятору всем
+                      авторизованным участникам. Админ-загрузка ROM остаётся закрытой.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={publicAccessEnabled}
+                  aria-label="Открыть раздел Ретро для всех пользователей"
+                  onClick={() => setPublicAccessEnabled((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer mt-0.5 ${
+                    publicAccessEnabled
+                      ? 'border-[#D4A853] bg-[#D4A853]/85'
+                      : 'border-white/15 bg-[#141419]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full transition-transform duration-200 ${
+                      publicAccessEnabled
+                        ? 'translate-x-5 bg-[#0B0B0E]'
+                        : 'translate-x-1 bg-[#9A968E]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Playtime Rewards Toggle */}
+              <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0E] p-4 flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`mt-0.5 w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                      playtimeRewardsEnabled
+                        ? 'border-[#D4A853]/45 bg-[#D4A853]/12 text-[#D4A853]'
+                        : 'border-white/10 bg-[#141419] text-[#9A968E]'
+                    }`}
+                  >
+                    <Coins className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#F5F3EE]">
+                      Награды за активное время игры
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#9A968E] leading-relaxed">
+                      Автоматически начисляет клубные е-баллы за каждые N минут реальной игры в
+                      эмуляторе с дневным ограничением.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={playtimeRewardsEnabled}
+                  aria-label="Включить награды за активное время игры"
+                  onClick={() => setPlaytimeRewardsEnabled((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer mt-0.5 ${
+                    playtimeRewardsEnabled
+                      ? 'border-[#D4A853] bg-[#D4A853]/85'
+                      : 'border-white/15 bg-[#141419]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full transition-transform duration-200 ${
+                      playtimeRewardsEnabled
+                        ? 'translate-x-5 bg-[#0B0B0E]'
+                        : 'translate-x-1 bg-[#9A968E]'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Numeric Parameters */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="retro-playtime-interval"
+                  className="block text-xs font-medium text-[#D4D0C8]"
+                >
+                  Интервал (минут, 1–60)
+                </label>
+                <input
+                  id="retro-playtime-interval"
+                  type="number"
+                  min={1}
+                  max={60}
+                  step={1}
+                  required
+                  value={playtimeIntervalMinutes}
+                  onChange={(e) => setPlaytimeIntervalMinutes(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                />
+                <p className="text-[11px] text-[#9A968E]">
+                  Через сколько минут активной игры выдаётся награда
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="retro-playtime-coins"
+                  className="block text-xs font-medium text-[#D4D0C8]"
+                >
+                  Е-баллов за интервал (1–200)
+                </label>
+                <input
+                  id="retro-playtime-coins"
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  required
+                  value={playtimeCoinsPerInterval}
+                  onChange={(e) => setPlaytimeCoinsPerInterval(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                />
+                <p className="text-[11px] text-[#9A968E]">
+                  Сколько е-баллов начисляется за один интервал
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="retro-playtime-cap"
+                  className="block text-xs font-medium text-[#D4D0C8]"
+                >
+                  Дневной лимит е-баллов (0–1000)
+                </label>
+                <input
+                  id="retro-playtime-cap"
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step={1}
+                  required
+                  value={playtimeDailyCapCoins}
+                  onChange={(e) => setPlaytimeDailyCapCoins(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-sm font-mono tabular-nums text-[#F5F3EE] focus:outline-none focus:border-[#D4A853]/60"
+                />
+                <p className="text-[11px] text-[#9A968E]">
+                  Максимум е-баллов в сутки на участника (0 — начисление отключено)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-white/[0.07]">
+              <button
+                type="submit"
+                disabled={saveRewardsSettingsMutation.isPending}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  {saveRewardsSettingsMutation.isPending ? 'Сохраняем…' : 'Сохранить настройки'}
+                </span>
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
 
       {/* Add New ROM Form */}
       <section className="rounded-xl border border-white/[0.08] bg-[#141419] p-5 sm:p-6 space-y-5">
@@ -592,11 +878,16 @@ export function AdminRetroGamesPanel() {
             </div>
           </div>
 
-          {(platform === 'PS1' || platform === 'Neo Geo' || platform === 'Sega Saturn') && (
+          {(platform === 'PS1' ||
+            platform === 'Neo Geo' ||
+            platform === 'Capcom Arcade' ||
+            platform === 'Sega Saturn') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[#D4D0C8]">
-                  Путь к BIOS на сервере (по умолчанию подставляется из конфига)
+                  {platform === 'Capcom Arcade'
+                    ? 'Путь к BIOS на сервере (опционально для QSound, по умолчанию /bios/qsound.zip)'
+                    : 'Путь к BIOS на сервере (по умолчанию подставляется из конфига)'}
                 </label>
                 <input
                   type="text"
@@ -605,15 +896,17 @@ export function AdminRetroGamesPanel() {
                   placeholder={
                     platform === 'Neo Geo'
                       ? NEOGEO_BIOS_PATH
-                      : platform === 'Sega Saturn'
-                        ? SATURN_BIOS_PATH
-                        : '/bios/scph5501.bin'
+                      : platform === 'Capcom Arcade'
+                        ? CPS_QSOUND_BIOS_PATH
+                        : platform === 'Sega Saturn'
+                          ? SATURN_BIOS_PATH
+                          : PS1_BIOS_PATH
                   }
                   className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                 />
               </div>
 
-              {platform === 'Neo Geo' && (
+              {selectedMeta.core === 'fbneo' && (
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-[#D4D0C8]">
                     Родительский ROM для клонов (gameParentUrl, опционально)
@@ -622,7 +915,11 @@ export function AdminRetroGamesPanel() {
                     type="text"
                     value={gameParentUrl}
                     onChange={(e) => setGameParentUrl(e.target.value)}
-                    placeholder="/roms/uploads/neogeo/mslug.zip"
+                    placeholder={
+                      platform === 'Capcom Arcade'
+                        ? '/roms/cps/sfiii3.zip'
+                        : '/roms/uploads/neogeo/mslug.zip'
+                    }
                     className="w-full px-3.5 py-2.5 rounded-lg border border-white/10 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                   />
                 </div>
@@ -855,7 +1152,11 @@ export function AdminRetroGamesPanel() {
                           type="text"
                           value={editBiosPath}
                           onChange={(e) => setEditBiosPath(e.target.value)}
-                          placeholder="Путь к BIOS (например /bios/neogeo.zip)"
+                          placeholder={
+                            game.platform === 'Capcom Arcade'
+                              ? 'Опциональный BIOS (по умолчанию /bios/qsound.zip)'
+                              : 'Путь к BIOS (например /bios/neogeo.zip)'
+                          }
                           className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                         />
                         <input
@@ -888,7 +1189,7 @@ export function AdminRetroGamesPanel() {
                           type="text"
                           value={editGameParentUrl}
                           onChange={(e) => setEditGameParentUrl(e.target.value)}
-                          placeholder="gameParentUrl для клонов Neo Geo (например /roms/uploads/neogeo/mslug.zip)"
+                          placeholder="gameParentUrl для клонов FBNeo (например /roms/uploads/neogeo/mslug.zip)"
                           className="w-full px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                         />
                       )}

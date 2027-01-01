@@ -1,17 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
   Cloud,
+  Coins,
   Globe,
   HelpCircle,
   Maximize2,
   Minimize2,
   RotateCcw,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
+import { ApiError, api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
+import type { RetroRewardsSettingsDTO } from '../../types';
 import {
   PLATFORM_META_BY_NAME,
   buildEmulatorPlayerUrl,
@@ -56,6 +61,24 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
+const HEARTBEAT_INTERVAL_MS = 30_000;
+
+interface PlaytimeRewardTrackerState {
+  settings: RetroRewardsSettingsDTO;
+  activeSeconds: number;
+  sessionCoinsAwarded: number;
+  todayEarnedCoins: number;
+  dailyCapCoins: number;
+  nextRewardInSeconds: number;
+}
+
+function formatCountdownClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 /**
  * Isolated EmulatorJS console screen.
  * Mounts `/emulator/player.html` inside a dedicated <iframe> as soon as a game launch begins
@@ -89,7 +112,8 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     onEmulatorErrorRef.current = onEmulatorError;
   }, [onEmulatorError]);
 
-  const { user } = useAuth();
+  const { user, updateBalanceLocal } = useAuth();
+  const queryClient = useQueryClient();
   const [sessionNonce, setSessionNonce] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showMultiplayerGuide, setShowMultiplayerGuide] = useState(false);
@@ -104,12 +128,27 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const [cloudBusyAction, setCloudBusyAction] = useState<string | null>(null);
   const [cloudFeedback, setCloudFeedback] = useState<CloudSaveFeedback | null>(null);
 
+  const [playtimeTracker, setPlaytimeTracker] = useState<PlaytimeRewardTrackerState | null>(null);
+  const [rewardToast, setRewardToast] = useState<{ id: number; amount: number } | null>(null);
+  const activePlaySessionIdRef = useRef<string | null>(null);
+  const rewardToastTimerRef = useRef<number | null>(null);
+
   const pendingStateRequestsRef = useRef<
     Map<
       string,
       {
         resolve: (value: ArrayBuffer | undefined) => void;
         reject: (err: Error) => void;
+        timer: number;
+      }
+    >
+  >(new Map());
+
+  const pendingActivityRequestsRef = useRef<
+    Map<
+      string,
+      {
+        resolve: (value: { hasInputActivity: boolean; frameHash: string }) => void;
         timer: number;
       }
     >
@@ -343,6 +382,16 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             new Error(event.data.error || 'Эмулятор не смог обработать состояние игры.')
           );
         }
+      } else if (event.data.type === 'EJS_ACTIVITY_SAMPLE') {
+        const pending = pendingActivityRequestsRef.current.get(event.data.requestId);
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingActivityRequestsRef.current.delete(event.data.requestId);
+          pending.resolve({
+            hasInputActivity: event.data.hasInputActivity,
+            frameHash: event.data.frameHash,
+          });
+        }
       }
     };
 
@@ -354,6 +403,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         pending.reject(new Error('Плеер эмулятора был закрыт.'));
       }
       pendingStateRequestsRef.current.clear();
+      for (const pending of pendingActivityRequestsRef.current.values()) {
+        window.clearTimeout(pending.timer);
+        pending.resolve({ hasInputActivity: false, frameHash: '' });
+      }
+      pendingActivityRequestsRef.current.clear();
     };
   }, []);
 
@@ -366,7 +420,186 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       pending.reject(new Error('Сессия эмулятора перезапущена.'));
     }
     pendingStateRequestsRef.current.clear();
+    for (const pending of pendingActivityRequestsRef.current.values()) {
+      window.clearTimeout(pending.timer);
+      pending.resolve({ hasInputActivity: false, frameHash: '' });
+    }
+    pendingActivityRequestsRef.current.clear();
   }, [game.id, sessionNonce]);
+
+  const requestIframeActivitySample = useCallback((): Promise<{
+    hasInputActivity: boolean;
+    frameHash: string;
+  }> => {
+    const contentWindow = iframeRef.current?.contentWindow;
+    if (!contentWindow) {
+      return Promise.resolve({ hasInputActivity: false, frameHash: '' });
+    }
+    const requestId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingActivityRequestsRef.current.delete(requestId);
+        resolve({ hasInputActivity: false, frameHash: '' });
+      }, 5_000);
+      pendingActivityRequestsRef.current.set(requestId, { resolve, timer });
+      try {
+        contentWindow.postMessage(
+          { type: 'EJS_SAMPLE_ACTIVITY', requestId },
+          window.location.origin
+        );
+      } catch {
+        window.clearTimeout(timer);
+        pendingActivityRequestsRef.current.delete(requestId);
+        resolve({ hasInputActivity: false, frameHash: '' });
+      }
+    });
+  }, []);
+
+  const endActivePlaySession = useCallback((keepalive = false) => {
+    const sid = activePlaySessionIdRef.current;
+    if (!sid) return;
+    activePlaySessionIdRef.current = null;
+    void api.endRetroSession(sid, keepalive).catch(() => {});
+  }, []);
+
+  // Clean up reward toast timer on unmount
+  useEffect(() => {
+    return () => {
+      if (rewardToastTimerRef.current !== null) {
+        window.clearTimeout(rewardToastTimerRef.current);
+        rewardToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Start playtime reward session once EmulatorJS emits EJS_READY and send anti-AFK heartbeats every 30s
+  useEffect(() => {
+    if (!user || loadState !== 'ready') {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let heartbeatTimer: number | null = null;
+    let heartbeatInFlight = false;
+
+    const showAwardBadge = (amount: number) => {
+      if (rewardToastTimerRef.current !== null) {
+        window.clearTimeout(rewardToastTimerRef.current);
+      }
+      setRewardToast({ id: Date.now(), amount });
+      rewardToastTimerRef.current = window.setTimeout(() => {
+        rewardToastTimerRef.current = null;
+        setRewardToast(null);
+      }, 5_000);
+    };
+
+    const runHeartbeat = async () => {
+      if (cancelled || heartbeatInFlight) return;
+      const sessionId = activePlaySessionIdRef.current;
+      if (!sessionId) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      heartbeatInFlight = true;
+      try {
+        const sample = await requestIframeActivitySample();
+        if (cancelled || activePlaySessionIdRef.current !== sessionId) return;
+        const isFocused =
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          !document.hidden;
+        const res = await api.heartbeatRetroSession(sessionId, {
+          hasInputActivity: sample.hasInputActivity,
+          frameHash: sample.frameHash,
+          isFocused,
+        });
+        if (cancelled || activePlaySessionIdRef.current !== sessionId) return;
+        setPlaytimeTracker((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeSeconds: res.activeSeconds,
+                sessionCoinsAwarded: res.sessionCoinsAwarded,
+                todayEarnedCoins: res.todayEarnedCoins,
+                dailyCapCoins: res.dailyCapCoins,
+                nextRewardInSeconds: res.nextRewardInSeconds,
+              }
+            : prev
+        );
+        if (res.coinsAwardedNow > 0) {
+          showAwardBadge(res.coinsAwardedNow);
+          if (typeof res.coinsBalance === 'number') {
+            updateBalanceLocal(res.coinsBalance);
+          }
+          void queryClient.invalidateQueries({ queryKey: ['me'] });
+          void queryClient.invalidateQueries({ queryKey: ['my-transactions'] });
+          void queryClient.invalidateQueries({ queryKey: ['admin-transactions'] });
+          void queryClient.invalidateQueries({ queryKey: ['retro-config'] });
+        }
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+          if (activePlaySessionIdRef.current === sessionId) {
+            activePlaySessionIdRef.current = null;
+          }
+        }
+      } finally {
+        heartbeatInFlight = false;
+      }
+    };
+
+    api
+      .startRetroSession(game.id)
+      .then((started) => {
+        if (cancelled) {
+          void api.endRetroSession(started.sessionId, true).catch(() => {});
+          return;
+        }
+        activePlaySessionIdRef.current = started.sessionId;
+        const intervalSec = started.settings.playtimeIntervalMinutes * 60;
+        const capReached =
+          !started.settings.playtimeRewardsEnabled ||
+          started.dailyCapCoins <= 0 ||
+          started.todayEarnedCoins >= started.dailyCapCoins;
+        setPlaytimeTracker({
+          settings: started.settings,
+          activeSeconds: 0,
+          sessionCoinsAwarded: 0,
+          todayEarnedCoins: started.todayEarnedCoins,
+          dailyCapCoins: started.dailyCapCoins,
+          nextRewardInSeconds: capReached ? 0 : intervalSec,
+        });
+        heartbeatTimer = window.setInterval(() => {
+          void runHeartbeat();
+        }, HEARTBEAT_INTERVAL_MS);
+      })
+      .catch(() => {
+        // Non-fatal: emulator still plays normally even if reward session could not start
+      });
+
+    const handlePageHide = () => {
+      endActivePlaySession(true);
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pagehide', handlePageHide);
+      if (heartbeatTimer !== null) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      endActivePlaySession(true);
+    };
+  }, [
+    user?.id,
+    loadState,
+    game.id,
+    sessionNonce,
+    requestIframeActivitySample,
+    endActivePlaySession,
+    updateBalanceLocal,
+    queryClient,
+  ]);
 
   const requestEmulatorState = useCallback((): Promise<ArrayBuffer> => {
     const contentWindow = iframeRef.current?.contentWindow;
@@ -584,11 +817,12 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
 
   const handleRestart = useCallback(() => {
     if (!romValidation.ok) return;
+    endActivePlaySession(true);
     abortCloudRequests();
     setCloudBusyAction(null);
     setCloudLoadingList(false);
     setSessionNonce((prev) => prev + 1);
-  }, [romValidation.ok, abortCloudRequests]);
+  }, [romValidation.ok, abortCloudRequests, endActivePlaySession]);
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -606,11 +840,37 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   }, []);
 
   const handleBack = useCallback(() => {
+    endActivePlaySession(true);
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
     onBack();
-  }, [onBack]);
+  }, [onBack, endActivePlaySession]);
+
+  const rewardIntervalSeconds = playtimeTracker
+    ? playtimeTracker.settings.playtimeIntervalMinutes * 60
+    : 0;
+  const rewardCapReached = Boolean(
+    playtimeTracker &&
+      playtimeTracker.dailyCapCoins > 0 &&
+      playtimeTracker.todayEarnedCoins >= playtimeTracker.dailyCapCoins
+  );
+  const rewardProgressPct =
+    playtimeTracker && rewardIntervalSeconds > 0 && !rewardCapReached
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              ((rewardIntervalSeconds - playtimeTracker.nextRewardInSeconds) /
+                rewardIntervalSeconds) *
+                100
+            )
+          )
+        )
+      : rewardCapReached
+        ? 100
+        : 0;
 
   return (
     <div className="space-y-5">
@@ -639,6 +899,67 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#F5F3EE] truncate">
             {game.title}
           </h1>
+
+          {/* Compact Playtime Reward Progress Strip & Coin Award Badge */}
+          {user &&
+            playtimeTracker &&
+            playtimeTracker.settings.playtimeRewardsEnabled &&
+            playtimeTracker.dailyCapCoins > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-[#B8B4AC]">
+                <div className="inline-flex items-center gap-2">
+                  <Coins className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
+                  {rewardCapReached ? (
+                    <span className="text-[#86EFAC] font-medium">
+                      Дневной лимит достигнут
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        До{' '}
+                        <strong className="font-mono text-[#D4A853]">
+                          +{playtimeTracker.settings.playtimeCoinsPerInterval} Е
+                        </strong>
+                        :{' '}
+                        <strong className="font-mono tabular-nums text-[#F5F3EE]">
+                          {formatCountdownClock(playtimeTracker.nextRewardInSeconds)}
+                        </strong>
+                      </span>
+                      <div
+                        aria-hidden="true"
+                        className="w-20 h-1.5 rounded-full bg-white/10 overflow-hidden"
+                      >
+                        <div
+                          className="h-full bg-[#D4A853] transition-all duration-300"
+                          style={{ width: `${rewardProgressPct}%` }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <span aria-hidden="true" className="text-white/20">
+                  ·
+                </span>
+
+                <span className="font-mono tabular-nums text-[#9A968E]">
+                  сегодня{' '}
+                  <strong className="text-[#F5F3EE]">{playtimeTracker.todayEarnedCoins}</strong> /{' '}
+                  {playtimeTracker.dailyCapCoins} е-баллов
+                </span>
+
+                {rewardToast && (
+                  <span
+                    key={rewardToast.id}
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#22C55E]/40 bg-[#112018] text-[#86EFAC] font-medium animate-pulse"
+                  >
+                    <Sparkles className="w-3 h-3 text-[#D4A853] shrink-0" aria-hidden="true" />
+                    <span>+{rewardToast.amount} е-баллов за игру в Ретро</span>
+                  </span>
+                )}
+              </div>
+            )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -906,7 +1227,9 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 px-3 py-2 text-xs font-mono text-[#D4A853] break-all space-y-1">
                 <div>ROM: {game.romPath}</div>
                 {resolvedBiosPath && (
-                  <div className="text-[#9A968E]">BIOS: {resolvedBiosPath}</div>
+                  <div className="text-[#9A968E]">
+                    {platformMeta.requiresBios ? 'BIOS' : 'BIOS (опц.)'}: {resolvedBiosPath}
+                  </div>
                 )}
               </div>
 

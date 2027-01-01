@@ -1,12 +1,12 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Layout, ToastProvider } from './components/Layout';
 import { AppLiveSync } from './components/AppLiveSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { SiteThemeProvider } from './hooks/useSiteTheme';
-import { ApiError } from './api/client';
+import { ApiError, api } from './api/client';
 import { EldoriaPortalProvider } from './features/idleRpg/EldoriaPortalTransition';
 import { NyQuestProvider } from './features/nyQuest/NyQuestProvider';
 import { NyQuestClueOverlay } from './features/nyQuest/NyQuestClueOverlay';
@@ -227,6 +227,38 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function RequireRetroAccess({ children }: { children: React.ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const retroConfigQuery = useQuery({
+    queryKey: ['retro-config', user?.id ?? null],
+    queryFn: api.getRetroConfig,
+    enabled: Boolean(user && !isAdmin && user.terms_accepted !== false),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  if (isLoading) return <FullPageLoader />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.terms_accepted === false) return <div className="min-h-[60vh]" />;
+  if (isAdmin) return <>{children}</>;
+  if (retroConfigQuery.isLoading) return <FullPageLoader />;
+  if (!retroConfigQuery.data?.retroPublicAccessEnabled) {
+    return (
+      <div className="max-w-lg mx-auto py-16 text-center space-y-3">
+        <h1 className="font-display text-2xl font-semibold text-[#F5F3EE]">
+          Доступ только для администратора
+        </h1>
+        <p className="text-sm text-[#9A968E]">
+          Раздел «Ретро-эмулятор» сейчас закрыт для участников клуба. Администратор может открыть
+          его в настройках раздела.
+        </p>
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
 function RootRedirect() {
   const { user, isLoading } = useAuth();
   if (isLoading) return <FullPageLoader />;
@@ -364,9 +396,9 @@ export default function App() {
                         <Route
                           path="/retro"
                           element={
-                            <RequireAdmin>
+                            <RequireRetroAccess>
                               <RetroEmulatorPage />
-                            </RequireAdmin>
+                            </RequireRetroAccess>
                           }
                         />
                         <Route

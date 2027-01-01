@@ -127,10 +127,15 @@ import type {
   YearRecapRewardType,
   YearRecapYearDTO,
   YouTubePreviewDTO,
+  RetroConfigDTO,
   RetroCoverUploadResponseDTO,
   RetroEmulatorCoreDTO,
   RetroGameDTO,
+  RetroPlaySessionEndDTO,
+  RetroPlaySessionHeartbeatDTO,
+  RetroPlaySessionStartDTO,
   RetroPlatformDTO,
+  RetroRewardsSettingsDTO,
   RetroRomUploadResponseDTO,
 } from '../types';
 
@@ -2320,9 +2325,69 @@ export const api = {
     });
   },
 
-  // Retro Console Emulator (Admin-only)
+  // Retro Console Emulator
+  getRetroConfig(): Promise<RetroConfigDTO> {
+    return requestJson<RetroConfigDTO>('/retro/config');
+  },
+
   listRetroGames(): Promise<RetroGameDTO[]> {
     return requestJson<RetroGameDTO[]>('/retro/games');
+  },
+
+  startRetroSession(gameId: string): Promise<RetroPlaySessionStartDTO> {
+    return requestJson<RetroPlaySessionStartDTO>('/retro/sessions/start', {
+      method: 'POST',
+      body: { gameId },
+    });
+  },
+
+  heartbeatRetroSession(
+    sessionId: string,
+    payload: { hasInputActivity: boolean; frameHash: string; isFocused: boolean }
+  ): Promise<RetroPlaySessionHeartbeatDTO> {
+    return requestJson<RetroPlaySessionHeartbeatDTO>(
+      `/retro/sessions/${encodeURIComponent(sessionId)}/heartbeat`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+
+  endRetroSession(sessionId: string, keepalive = false): Promise<RetroPlaySessionEndDTO | void> {
+    if (keepalive && typeof fetch === 'function') {
+      return fetch(`${API_BASE}/retro/sessions/${encodeURIComponent(sessionId)}/end`, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'WatchlistWheel',
+        },
+        body: '{}',
+      })
+        .then(() => undefined)
+        .catch(() => undefined);
+    }
+    return requestJson<RetroPlaySessionEndDTO>(
+      `/retro/sessions/${encodeURIComponent(sessionId)}/end`,
+      {
+        method: 'POST',
+      }
+    );
+  },
+
+  getAdminRetroRewardsSettings(): Promise<RetroRewardsSettingsDTO> {
+    return requestJson<RetroRewardsSettingsDTO>('/admin/retro/rewards-settings');
+  },
+
+  updateAdminRetroRewardsSettings(
+    payload: Partial<RetroRewardsSettingsDTO>
+  ): Promise<RetroRewardsSettingsDTO> {
+    return requestJson<RetroRewardsSettingsDTO>('/admin/retro/rewards-settings', {
+      method: 'PUT',
+      body: payload,
+    });
   },
 
   uploadRetroRom(

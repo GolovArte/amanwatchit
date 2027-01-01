@@ -320,6 +320,9 @@
           fbneo: '/bios/neogeo.zip',
           segaSaturn: '/bios/saturn_bios.bin',
         };
+        var OPTIONAL_BIOS_BY_PLATFORM = {
+          cps: '/bios/qsound.zip',
+        };
 
         var overlayEl = document.getElementById('status-overlay');
         var cardEl = document.getElementById('status-card');
@@ -383,7 +386,200 @@
           return null;
         }
 
-        // Same-origin postMessage bridge for cloud save states (EJS_GET_STATE / EJS_LOAD_STATE)
+        // Anti-AFK input activity tracker (keyboard, pointer/touch, and gamepad polling)
+        var inputActivitySinceLastSample = false;
+        var lastGamepadSignature = '';
+        var activitySampleCanvas = null;
+        var activitySampleCtx = null;
+
+        function markInputActivity() {
+          inputActivitySinceLastSample = true;
+        }
+
+        function pollGamepadInputActivity() {
+          try {
+            if (!navigator || typeof navigator.getGamepads !== 'function') return;
+            var pads = navigator.getGamepads();
+            if (!pads) return;
+            var parts = [];
+            var hasActivePress = false;
+            for (var i = 0; i < pads.length; i += 1) {
+              var pad = pads[i];
+              if (!pad || !pad.connected) continue;
+              var btns = pad.buttons || [];
+              var axes = pad.axes || [];
+              var bMask = '';
+              for (var b = 0; b < btns.length; b += 1) {
+                var btn = btns[b];
+                var pressed = Boolean(btn && (btn.pressed || (typeof btn.value === 'number' && btn.value > 0.2)));
+                if (pressed) hasActivePress = true;
+                bMask += pressed ? '1' : '0';
+              }
+              var aMask = '';
+              for (var a = 0; a < axes.length; a += 1) {
+                var val = typeof axes[a] === 'number' ? axes[a] : 0;
+                var q = Math.abs(val) > 0.25 ? Math.round(val * 4) : 0;
+                if (q !== 0) hasActivePress = true;
+                aMask += (a > 0 ? ',' : '') + q;
+              }
+              parts.push(i + ':' + bMask + ':' + aMask);
+            }
+            var signature = parts.join('|');
+            if (lastGamepadSignature && signature !== lastGamepadSignature) {
+              inputActivitySinceLastSample = true;
+            } else if (!lastGamepadSignature && hasActivePress) {
+              inputActivitySinceLastSample = true;
+            }
+            lastGamepadSignature = signature;
+          } catch (_gpErr) {
+            // Ignore gamepad API access restrictions
+          }
+        }
+
+        window.addEventListener('keydown', markInputActivity, true);
+        window.addEventListener('keyup', markInputActivity, true);
+        window.addEventListener('pointerdown', markInputActivity, true);
+        window.addEventListener('mousedown', markInputActivity, true);
+        window.addEventListener('touchstart', markInputActivity, { capture: true, passive: true });
+        var gamepadPollTimer = window.setInterval(function () {
+          if (document.visibilityState === 'visible') {
+            pollGamepadInputActivity();
+          }
+        }, 500);
+        window.addEventListener('pagehide', function () {
+          if (gamepadPollTimer) {
+            window.clearInterval(gamepadPollTimer);
+            gamepadPollTimer = null;
+          }
+        });
+
+        function computeFnv1aHexBytes(bytes) {
+          var hash = 0x811c9dc5;
+          var len = bytes.length;
+          var step = len > 4096 ? Math.max(1, Math.floor(len / 4096)) : 1;
+          for (var i = 0; i < len; i += step) {
+            hash ^= bytes[i] & 0xff;
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16).padStart(8, '0');
+        }
+
+        function computeFnv1aHexString(str) {
+          var hash = 0x811c9dc5;
+          var len = str.length;
+          var step = len > 4096 ? Math.max(1, Math.floor(len / 4096)) : 1;
+          for (var i = 0; i < len; i += step) {
+            hash ^= str.charCodeAt(i) & 0xff;
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return (hash >>> 0).toString(16).padStart(8, '0');
+        }
+
+        function isUniformRgbaBuffer(data) {
+          if (!data || data.length < 4) return true;
+          var r0 = data[0];
+          var g0 = data[1];
+          var b0 = data[2];
+          var a0 = data[3];
+          for (var i = 4; i < data.length; i += 4) {
+            if (
+              data[i] !== r0 ||
+              data[i + 1] !== g0 ||
+              data[i + 2] !== b0 ||
+              data[i + 3] !== a0
+            ) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        function findActiveGameCanvas() {
+          if (!gameRootEl) return null;
+          var preferred = gameRootEl.querySelector('canvas.ejs_canvas');
+          if (preferred && preferred.width > 0 && preferred.height > 0) {
+            return preferred;
+          }
+          var canvases = gameRootEl.querySelectorAll('canvas');
+          var best = null;
+          var bestArea = 0;
+          for (var i = 0; i < canvases.length; i += 1) {
+            var c = canvases[i];
+            var area = (c.width || 0) * (c.height || 0);
+            if (area > bestArea) {
+              bestArea = area;
+              best = c;
+            }
+          }
+          return best;
+        }
+
+        function hashFromGameManagerScreenshot(gameManager) {
+          if (!gameManager || typeof gameManager.screenshot !== 'function') {
+            return Promise.resolve('fallback');
+          }
+          try {
+            return Promise.resolve(gameManager.screenshot())
+              .then(function (rawShot) {
+                if (!rawShot) return 'fallback';
+                if (rawShot instanceof Uint8Array) {
+                  return rawShot.length > 0 ? 'ss:' + computeFnv1aHexBytes(rawShot) : 'fallback';
+                }
+                if (rawShot instanceof ArrayBuffer) {
+                  var u8 = new Uint8Array(rawShot);
+                  return u8.length > 0 ? 'ss:' + computeFnv1aHexBytes(u8) : 'fallback';
+                }
+                if (ArrayBuffer.isView(rawShot)) {
+                  var viewU8 = new Uint8Array(rawShot.buffer, rawShot.byteOffset, rawShot.byteLength);
+                  return viewU8.length > 0 ? 'ss:' + computeFnv1aHexBytes(viewU8) : 'fallback';
+                }
+                if (typeof rawShot === 'string') {
+                  return rawShot.length > 0 ? 'ss:' + computeFnv1aHexString(rawShot) : 'fallback';
+                }
+                if (typeof Blob !== 'undefined' && rawShot instanceof Blob && typeof rawShot.arrayBuffer === 'function') {
+                  return rawShot.arrayBuffer().then(function (buf) {
+                    var blobU8 = new Uint8Array(buf);
+                    return blobU8.length > 0 ? 'ss:' + computeFnv1aHexBytes(blobU8) : 'fallback';
+                  });
+                }
+                return 'fallback';
+              })
+              .catch(function () {
+                return 'fallback';
+              });
+          } catch (_shotErr) {
+            return Promise.resolve('fallback');
+          }
+        }
+
+        function sampleFrameHash(gameManager) {
+          try {
+            var canvas = findActiveGameCanvas();
+            if (canvas) {
+              if (!activitySampleCanvas) {
+                activitySampleCanvas = document.createElement('canvas');
+                activitySampleCanvas.width = 16;
+                activitySampleCanvas.height = 16;
+                activitySampleCtx = activitySampleCanvas.getContext('2d', {
+                  willReadFrequently: true,
+                });
+              }
+              if (activitySampleCtx) {
+                activitySampleCtx.clearRect(0, 0, 16, 16);
+                activitySampleCtx.drawImage(canvas, 0, 0, 16, 16);
+                var imgData = activitySampleCtx.getImageData(0, 0, 16, 16).data;
+                if (!isUniformRgbaBuffer(imgData)) {
+                  return Promise.resolve('px:' + computeFnv1aHexBytes(imgData));
+                }
+              }
+            }
+          } catch (_canvasErr) {
+            // Fall back to gameManager.screenshot() below
+          }
+          return hashFromGameManagerScreenshot(gameManager);
+        }
+
+        // Same-origin postMessage bridge for cloud save states & activity sampling
         window.addEventListener('message', function (event) {
           if (event.origin !== window.location.origin) return;
           if (window.parent && event.source !== window.parent) return;
@@ -391,10 +587,40 @@
           if (!data || typeof data !== 'object') return;
 
           var msgType = data.type;
-          if (msgType !== 'EJS_GET_STATE' && msgType !== 'EJS_LOAD_STATE') return;
+          if (
+            msgType !== 'EJS_GET_STATE' &&
+            msgType !== 'EJS_LOAD_STATE' &&
+            msgType !== 'EJS_SAMPLE_ACTIVITY'
+          ) {
+            return;
+          }
 
           var requestId = typeof data.requestId === 'string' ? data.requestId : '';
           var gameManager = window.EJS_emulator && window.EJS_emulator.gameManager;
+
+          if (msgType === 'EJS_SAMPLE_ACTIVITY') {
+            pollGamepadInputActivity();
+            var hadInput = Boolean(inputActivitySinceLastSample);
+            inputActivitySinceLastSample = false;
+            sampleFrameHash(gameManager)
+              .then(function (frameHash) {
+                postToParent({
+                  type: 'EJS_ACTIVITY_SAMPLE',
+                  requestId: requestId,
+                  hasInputActivity: hadInput,
+                  frameHash: typeof frameHash === 'string' ? frameHash : 'fallback',
+                });
+              })
+              .catch(function () {
+                postToParent({
+                  type: 'EJS_ACTIVITY_SAMPLE',
+                  requestId: requestId,
+                  hasInputActivity: hadInput,
+                  frameHash: 'fallback',
+                });
+              });
+            return;
+          }
 
           if (msgType === 'EJS_GET_STATE') {
             if (!gameManager || typeof gameManager.getState !== 'function') {
@@ -658,6 +884,8 @@
 
         var params = new URLSearchParams(window.location.search);
         var core = (params.get('core') || '').trim();
+        var platformParam = (params.get('platform') || '').trim().toLowerCase();
+        var isCapcomArcade = core === 'fbneo' && platformParam === 'cps';
         var gameUrl = (params.get('game') || '').trim();
         var gameTitle = sanitizeGameTitle(params.get('title') || '');
         var gameIdParam = (params.get('gameId') || '').trim();
@@ -704,8 +932,9 @@
             extErrorMessage =
               'Для Sega Saturn используйте CD-образы формата .chd (предпочтительно) или .cue. Не используйте .zip — распаковка диска в RAM ломает запуск.';
           } else if (core === 'fbneo') {
-            extErrorMessage =
-              'Для Neo Geo (FBNeo) требуется целый ROM-набор .zip с точным именем набора (например, mslug.zip).';
+            extErrorMessage = isCapcomArcade
+              ? 'Для Capcom Arcade (CPS / FBNeo) требуется ROM-набор .zip (FBNeo Non-merged, например dino.zip или mvsc.zip).'
+              : 'Для Neo Geo (FBNeo) требуется целый ROM-набор .zip с точным именем набора (например, mslug.zip).';
           } else if (core === 'n64') {
             extErrorMessage =
               'Для Nintendo 64 поддерживаются файлы .zip (рекомендуется) или .z64 / .n64 / .v64.';
@@ -714,10 +943,18 @@
           return;
         }
 
+        var isBiosOptional = false;
         if (biosUrl && !isSafePrefixedPath(biosUrl, '/bios/')) {
           biosUrl = '';
         }
-        if (!biosUrl && Object.prototype.hasOwnProperty.call(REQUIRED_BIOS_BY_CORE, core)) {
+        if (isCapcomArcade) {
+          // Capcom Arcade (CPS-1 / CPS-2 / CPS-3) supports optional QSound BIOS (/bios/qsound.zip).
+          // It is probed via HEAD before launch: if missing, biosUrl is cleared so games still start cleanly.
+          isBiosOptional = true;
+          if (!biosUrl && Object.prototype.hasOwnProperty.call(OPTIONAL_BIOS_BY_PLATFORM, platformParam)) {
+            biosUrl = OPTIONAL_BIOS_BY_PLATFORM[platformParam];
+          }
+        } else if (!biosUrl && Object.prototype.hasOwnProperty.call(REQUIRED_BIOS_BY_CORE, core)) {
           biosUrl = REQUIRED_BIOS_BY_CORE[core];
         }
         if (parentUrl && !isSafePrefixedPath(parentUrl, '/roms/')) {
@@ -1199,7 +1436,7 @@
             });
           }
           if (biosUrl) {
-            // Neo Geo BIOS (/bios/neogeo.zip) is passed whole as a .zip archive; Saturn BIOS is /bios/saturn_bios.bin
+            // Neo Geo (/bios/neogeo.zip) & Capcom QSound (/bios/qsound.zip) are passed whole as .zip archives; Saturn BIOS is /bios/saturn_bios.bin
             window.EJS_biosUrl = biosUrl;
           }
           if (parentUrl) {
@@ -1296,8 +1533,9 @@
         postToParent({
           type: 'retro-emulator:status',
           status: 'checking',
-          detail:
-            core === 'fbneo' || core === 'segaSaturn'
+          detail: isCapcomArcade
+            ? 'Проверяем аркадный ROM-набор Capcom Arcade на сервере…'
+            : core === 'fbneo' || core === 'segaSaturn'
               ? 'Проверяем образ игры и BIOS на сервере…'
               : core === 'n64'
                 ? 'Проверяем файл картриджа Nintendo 64 на сервере…'
@@ -1305,37 +1543,62 @@
         });
         setLoadingState(
           'Загружаем «' + gameTitle + '»…',
-          core === 'fbneo' || core === 'segaSaturn'
-            ? 'Проверяем наличие файла игры и системного BIOS на сервере.'
-            : core === 'n64'
-              ? 'Проверяем наличие ROM-файла Nintendo 64 на сервере перед запуском ядра.'
-              : 'Получаем ROM-файл с сервера.'
+          isCapcomArcade
+            ? 'Проверяем наличие ROM-набора Capcom Arcade (FBNeo Non-merged) на сервере.'
+            : core === 'fbneo' || core === 'segaSaturn'
+              ? 'Проверяем наличие файла игры и системного BIOS на сервере.'
+              : core === 'n64'
+                ? 'Проверяем наличие ROM-файла Nintendo 64 на сервере перед запуском ядра.'
+                : 'Получаем ROM-файл с сервера.'
         );
 
         var prepareRomPromise;
         if (core === 'fbneo') {
-          // CRITICAL for FBNeo (Neo Geo):
-          // 1) Verify ROM set (.zip) and whole neogeo.zip BIOS (plus optional parent ROM) via HEAD.
-          // 2) Pass the original server URL (e.g. /roms/neogeo/mslug.zip) directly to EJS_gameUrl —
+          // CRITICAL for FBNeo (Neo Geo & Capcom Arcade CPS):
+          // 1) Verify ROM set (.zip) and BIOS (only when required, e.g. Neo Geo; Capcom CPS needs NO BIOS) via HEAD.
+          // 2) Pass the original server URL (e.g. /roms/cps/dino.zip) directly to EJS_gameUrl —
           //    NEVER a blob: URL — because FBNeo identifies the game strictly by the .zip filename.
+          var fbneoPlatformLabel = isCapcomArcade ? 'Capcom Arcade' : 'Neo Geo';
           prepareRomPromise = probeAssetWithHead(gameUrl, {
             errorCode: 'rom_not_found',
-            errorTitle: 'ROM-набор Neo Geo не найден на сервере',
+            errorTitle: 'ROM-набор ' + fbneoPlatformLabel + ' не найден на сервере',
             missingMessage: function (status) {
               return (
                 'Сервер вернул код ' +
                 status +
-                '. Разместите FBNeo ROM-набор (.zip с точным именем набора) в папке public' +
+                '. Разместите FBNeo ROM-набор (' +
+                (isCapcomArcade ? 'FBNeo Non-merged .zip' : '.zip с точным именем набора') +
+                ') в папке public' +
                 gameUrl +
                 '.'
               );
             },
             htmlFallbackMessage:
-              'Вместо ROM-архива Neo Geo сервер вернул HTML-страницу. Проверьте наличие файла public' +
+              'Вместо ROM-архива ' +
+              fbneoPlatformLabel +
+              ' сервер вернул HTML-страницу. Проверьте наличие файла public' +
               gameUrl +
               '.',
           })
             .then(function () {
+              if (!biosUrl) {
+                return;
+              }
+              if (isBiosOptional) {
+                // Optional BIOS (e.g. Capcom Arcade QSound /bios/qsound.zip):
+                // If present on the server (2xx non-HTML), keep biosUrl for window.EJS_biosUrl;
+                // if missing or unreachable, clear biosUrl and continue launching without blocking.
+                return probeAssetWithHead(biosUrl, {
+                  errorCode: 'bios_not_found',
+                  errorTitle: 'Опциональный BIOS не найден',
+                  missingMessage: function () {
+                    return '';
+                  },
+                  htmlFallbackMessage: '',
+                }).catch(function () {
+                  biosUrl = '';
+                });
+              }
               return probeAssetWithHead(biosUrl, {
                 errorCode: 'bios_not_found',
                 errorTitle: 'Не найден BIOS Neo Geo (neogeo.zip)',
@@ -1358,7 +1621,7 @@
               if (!parentUrl) return gameUrl;
               return probeAssetWithHead(parentUrl, {
                 errorCode: 'rom_not_found',
-                errorTitle: 'Не найден родительский ROM-набор Neo Geo',
+                errorTitle: 'Не найден родительский ROM-набор ' + fbneoPlatformLabel,
                 missingMessage: function (status) {
                   return (
                     'Для клона игры требуется родительский архив public' +
@@ -1369,7 +1632,11 @@
                   );
                 },
                 htmlFallbackMessage:
-                  'Родительский ROM-набор Neo Geo не найден по пути public' + parentUrl + '.',
+                  'Родительский ROM-набор ' +
+                  fbneoPlatformLabel +
+                  ' не найден по пути public' +
+                  parentUrl +
+                  '.',
               }).then(function () {
                 return gameUrl;
               });

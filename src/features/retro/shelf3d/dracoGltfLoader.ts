@@ -977,9 +977,15 @@ export async function loadSegaMdGlbModel(
 ): Promise<LoadedTopSlotConsoleGlb> {
   const gltf = await parseDracoGlb(url);
   const model = gltf.scene;
-  model.updateMatrixWorld(true);
 
-  const rawBox = new THREE.Box3().setFromObject(model);
+  // Undo baked -74.11 deg yaw in sega_md_console.glb so front controller ports & sloped lip align straight along +Z
+  const alignGroup = new THREE.Group();
+  alignGroup.name = 'sega-md-glb-align';
+  alignGroup.rotation.y = THREE.MathUtils.degToRad(74.11);
+  alignGroup.add(model);
+  alignGroup.updateMatrixWorld(true);
+
+  const rawBox = new THREE.Box3().setFromObject(alignGroup);
   const rawSize = rawBox.getSize(new THREE.Vector3());
   const rawCenter = rawBox.getCenter(new THREE.Vector3());
 
@@ -989,34 +995,53 @@ export async function loadSegaMdGlbModel(
   const root = new THREE.Group();
   root.name = 'sega-md-glb-normalized';
 
-  model.scale.multiplyScalar(scaleFactor);
-  model.position.set(
+  alignGroup.scale.multiplyScalar(scaleFactor);
+  alignGroup.position.set(
     -rawCenter.x * scaleFactor,
     -rawBox.min.y * scaleFactor,
     -rawCenter.z * scaleFactor
   );
-  root.add(model);
+  root.add(alignGroup);
 
-  tuneStandardMaterials(root, isSoftwareGl, 0.68);
+  tuneStandardMaterials(root, isSoftwareGl, 0.78);
   root.updateMatrixWorld(true);
+
+  // Locate built-in emissive-mapped Power LED material so it starts unlit and glows red on power-up
+  let ledMaterial: THREE.MeshStandardMaterial | null = null;
+  root.traverse((obj) => {
+    if (ledMaterial || !(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i += 1) {
+      const m = mats[i];
+      if (m instanceof THREE.MeshStandardMaterial && m.emissiveMap) {
+        m.emissiveIntensity = 0;
+        m.needsUpdate = true;
+        ledMaterial = m;
+        return;
+      }
+    }
+  });
 
   const normBox = new THREE.Box3().setFromObject(root);
   const normSize = normBox.getSize(new THREE.Vector3());
 
+  // Calibrated to the inner cartridge slot opening inside the circular dome (X in [-0.163, +0.759], Z in [-0.452, -0.273])
   const slot = {
-    centerX: 0.04,
-    topY: normBox.max.y - 0.04,
-    centerZ: -0.14,
-    width: normSize.x * 0.44,
+    centerX: 0.298,
+    topY: normBox.max.y - 0.06,
+    centerZ: -0.362,
+    width: Math.min(normSize.x * 0.335, 0.92),
   };
 
-  const ledPosition = new THREE.Vector3(-0.78, normBox.max.y * 0.72, normBox.max.z * 0.66);
-  const rearAvPort = new THREE.Vector3(0.45, normBox.max.y * 0.36, normBox.min.z - 0.02);
+  // Exact 3D location of the circular red Power LED on the front rim of the dome
+  const ledPosition = new THREE.Vector3(0.298, 0.51, 0.592);
+  // Rear 8-pin A/V OUT jack on the back-left panel
+  const rearAvPort = new THREE.Vector3(-0.52, normBox.max.y * 0.32, normBox.min.z - 0.02);
 
   return {
     root,
     ledPosition,
-    ledMaterial: null,
+    ledMaterial,
     slot,
     rearAvPort,
     dispose() {

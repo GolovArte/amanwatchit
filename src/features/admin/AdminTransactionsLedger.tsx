@@ -16,6 +16,7 @@ type TransactionCategoryTab =
   | 'news_like_reward'
   | 'year_recap'
   | 'minigame_reward'
+  | 'retro'
   | 'admin_grant'
   | 'bet'
   | 'shop_purchase'
@@ -40,6 +41,11 @@ const CATEGORY_TABS: Array<{
     matches: (r) => r === 'year_recap_fill_reward' || r === 'year_recap_view_reward',
   },
   { key: 'minigame_reward', label: 'Мини-игры', matches: (r) => r === 'minigame_reward' },
+  {
+    key: 'retro',
+    label: 'Ретро',
+    matches: (r) => r === 'retro_playtime' || r === 'retro_challenge',
+  },
   { key: 'admin_grant', label: 'От админа', matches: (r) => r === 'admin_grant' },
   { key: 'bet', label: 'Ставки', matches: (r) => r === 'bet' },
   {
@@ -91,6 +97,7 @@ export function AdminTransactionsLedger() {
       news_like_reward: 0,
       year_recap: 0,
       minigame_reward: 0,
+      retro: 0,
       admin_grant: 0,
       bet: 0,
       shop_purchase: 0,
@@ -104,7 +111,9 @@ export function AdminTransactionsLedger() {
       } else if (tx.reason === 'watched_review_reward' || tx.reason === 'watched_milestone_bonus') {
         counts.reviews += 1;
       } else if (tx.reason === 'minigame_reward') counts.minigame_reward += 1;
-      else if (tx.reason === 'admin_grant') counts.admin_grant += 1;
+      else if (tx.reason === 'retro_playtime' || tx.reason === 'retro_challenge') {
+        counts.retro += 1;
+      } else if (tx.reason === 'admin_grant') counts.admin_grant += 1;
       else if (tx.reason === 'bet') counts.bet += 1;
       else if (
         tx.reason === 'shop_purchase' ||
@@ -330,11 +339,14 @@ export function AdminTransactionsLedger() {
                   <td className="py-3 px-4 text-xs text-[#9A968E]">
                     {tx.related_shop_item_name
                       ? `Предмет: ${tx.related_shop_item_name}`
-                      : tx.related_news_post_title
-                        ? `Пост: ${tx.related_news_post_title}`
-                        : tx.related_news_post_id
-                          ? `Пост #${tx.related_news_post_id}`
-                          : tx.related_title_name ?? tx.granted_date ?? '—'}
+                      : (tx.reason === 'retro_playtime' || tx.reason === 'retro_challenge') &&
+                          tx.related_game_title
+                        ? `Игра: ${tx.related_game_title}`
+                        : tx.related_news_post_title
+                          ? `Пост: ${tx.related_news_post_title}`
+                          : tx.related_news_post_id
+                            ? `Пост #${tx.related_news_post_id}`
+                            : tx.related_title_name ?? tx.granted_date ?? '—'}
                   </td>
                   <td
                     className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${

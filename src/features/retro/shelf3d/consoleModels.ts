@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { EmulatorCore } from '../emulatorConfig';
+import type { MediaVisualKey } from './textures';
 import {
   GB_CONSOLE_GLB_URL,
   GBA_CONSOLE_GLB_URL,
@@ -510,14 +511,19 @@ function buildDiscDriveAssembly(
  * Создаёт процедурную 3D-модель ретро-консоли по требованию (только для выбранной платформы).
  * Вся геометрия, материалы и процедурные текстуры освобождаются через `rig.dispose()`.
  */
-export function createConsoleModel(core: EmulatorCore, isSoftwareGl: boolean): ConsoleRig {
+export function createConsoleModel(
+  visualKey: MediaVisualKey,
+  isSoftwareGl: boolean
+): ConsoleRig {
+  const core: EmulatorCore = visualKey === 'cps' ? 'fbneo' : visualKey;
   const tracker = createTracker(isSoftwareGl);
   const group = new THREE.Group();
-  group.name = `console-${core}`;
+  group.name = `console-${visualKey}`;
 
   let ledMat: THREE.MeshStandardMaterial | null = null;
   let ledBaseColor = new THREE.Color(0xff2b2b);
   let ledPointLight: THREE.PointLight | null = null;
+  let neonAccentMat: THREE.MeshStandardMaterial | null = null;
   let screenMat: THREE.MeshStandardMaterial | null = null;
   let screenGlowColor = new THREE.Color(0x9cb858);
 
@@ -569,7 +575,7 @@ export function createConsoleModel(core: EmulatorCore, isSoftwareGl: boolean): C
     }
   };
 
-  switch (core) {
+  switch (visualKey) {
     case 'nes': {
       // Classic two-tone boxy NES Front-Loader with hinged cartridge bay door
       showcaseScale = 0.96;
@@ -1104,6 +1110,120 @@ export function createConsoleModel(core: EmulatorCore, isSoftwareGl: boolean): C
       break;
     }
 
+    case 'cps': {
+      // Procedural Capcom Arcade Mini-Cabinet / CPS-2 A-Board Dock with glowing neon stripe,
+      // top arcade board bay, coin slot, and miniature 6-button fighting control skirt
+      showcaseScale = 0.96;
+      showcaseRotX = 0.27;
+      showcaseRotY = -0.2;
+      slotCartridgeQuat = makeTopSlotQuat();
+      slotCartridgeScale = 0.58;
+      slotEntryLocal = new THREE.Vector3(0, 1.66, -0.18);
+      slotSeatedLocal = new THREE.Vector3(0, 0.52, -0.18);
+
+      const cabBodyMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x131826, roughness: 0.42, metalness: 0.16 })
+      );
+      const capcomBlueMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.34, metalness: 0.22 })
+      );
+      const darkDeckMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x1c2338, roughness: 0.38, metalness: 0.2 })
+      );
+      const slotMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x06080f, roughness: 0.86, metalness: 0.05 })
+      );
+      const chromeMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.88 })
+      );
+      neonAccentMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          emissive: new THREE.Color(0xfacc15),
+          emissiveIntensity: 0.55,
+          roughness: 0.2,
+          metalness: 0.15,
+        })
+      );
+      const coinGlowMat = tracker.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: new THREE.Color(0xef4444),
+          emissiveIntensity: 0.75,
+          roughness: 0.25,
+          metalness: 0.1,
+        })
+      );
+
+      // Sturdy dark-navy arcade mini-cabinet base + signature Capcom blue side bolsters
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(2.74, 0.52, 2.12)), cabBodyMat, 0, 0.26, 0);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.22, 0.64, 2.2)), capcomBlueMat, -1.36, 0.32, 0);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.22, 0.64, 2.2)), capcomBlueMat, 1.36, 0.32, 0);
+
+      // Upper CPS-2 A-Board docking cradle + side cooling louvers
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(2.42, 0.16, 1.78)), darkDeckMat, 0, 0.56, -0.08);
+      const ventGeo = tracker.trackGeo(new THREE.BoxGeometry(0.32, 0.024, 0.07));
+      for (let i = 0; i < 4; i += 1) {
+        tracker.addMesh(group, ventGeo, slotMat, -0.98, 0.645, -0.68 + i * 0.15);
+        tracker.addMesh(group, ventGeo, slotMat, 0.98, 0.645, -0.68 + i * 0.15);
+      }
+
+      // Signature glowing Capcom yellow neon stripe across the front upper fascia + side neon trims
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(2.46, 0.055, 0.06)), neonAccentMat, 0, 0.54, 1.06);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.045, 0.56, 0.05)), neonAccentMat, -1.25, 0.32, 1.09);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.045, 0.56, 0.05)), neonAccentMat, 1.25, 0.32, 1.09);
+
+      // Wide CPS-2 board docking slot + hinged protective arcade shutter
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(1.48, 0.11, 0.42)), slotMat, 0, 0.61, -0.18);
+      const shutterPivot = new THREE.Group();
+      shutterPivot.position.set(0, 0.65, -0.37);
+      group.add(shutterPivot);
+      tracker.addMesh(shutterPivot, tracker.trackGeo(new THREE.BoxGeometry(1.42, 0.032, 0.36)), capcomBlueMat, 0, 0, 0.18);
+      lidSetter = (amount01: number) => {
+        shutterPivot.rotation.x = -THREE.MathUtils.clamp(amount01, 0, 1) * 1.18;
+      };
+
+      // Front miniature arcade control deck apron (angled toward viewer):
+      // joystick on left + 6 colorful Capcom fighting buttons on right
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(2.34, 0.16, 0.44)), capcomBlueMat, 0, 0.42, 0.88, 0.24, 0, 0);
+
+      // Mini arcade joystick (dust washer + chrome shaft + yellow ball-top)
+      const washerGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.11, 0.12, 0.024, 16));
+      tracker.addMesh(group, washerGeo, slotMat, -0.68, 0.52, 0.86, 0.24, 0, 0);
+      const shaftGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 12));
+      tracker.addMesh(group, shaftGeo, chromeMat, -0.68, 0.59, 0.88, 0.24, 0, 0);
+      const ballGeo = tracker.trackGeo(new THREE.SphereGeometry(0.072, 16, 12));
+      tracker.addMesh(group, ballGeo, neonAccentMat, -0.68, 0.67, 0.9);
+
+      // 6 colorful mini fighting buttons (2 rows x 3 cols)
+      const miniBtnGeo = tracker.trackGeo(new THREE.CylinderGeometry(0.056, 0.062, 0.038, 14));
+      const miniBtnSpecs: ReadonlyArray<{ x: number; z: number; hex: number }> = [
+        { x: 0.2, z: 0.78, hex: 0x38bdf8 },
+        { x: 0.38, z: 0.76, hex: 0xfacc15 },
+        { x: 0.56, z: 0.78, hex: 0xef4444 },
+        { x: 0.18, z: 0.94, hex: 0x22c55e },
+        { x: 0.36, z: 0.92, hex: 0xf97316 },
+        { x: 0.54, z: 0.94, hex: 0xa855f7 },
+      ];
+      for (const spec of miniBtnSpecs) {
+        const bMat = tracker.trackMat(
+          new THREE.MeshStandardMaterial({ color: spec.hex, roughness: 0.28, metalness: 0.12 })
+        );
+        tracker.addMesh(group, miniBtnGeo, bMat, spec.x, 0.5 + (0.86 - spec.z) * 0.24, spec.z, 0.24, 0, 0);
+      }
+
+      // Lower front illuminated coin return & coin-insert slot
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.56, 0.24, 0.06)), darkDeckMat, 0, 0.17, 1.06);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.14, 0.11, 0.04)), coinGlowMat, -0.12, 0.19, 1.09);
+      tracker.addMesh(group, tracker.trackGeo(new THREE.BoxGeometry(0.14, 0.11, 0.04)), slotMat, 0.12, 0.17, 1.09);
+
+      // Warm golden Capcom neon LED + dynamic PointLight
+      makeLed(group, 0xfacc15, 0, 0.54, 1.08, 0.26, 0.052, 0.04);
+
+      cableRig = attachAvCable(group, tracker, new THREE.Vector3(0.46, 0.22, -1.08), 0xfacc15, isSoftwareGl);
+      break;
+    }
+
     case 'segaSaturn': {
       // Sleek matte charcoal Sega Saturn with hinged circular CD lid
       mediaType = 'disc';
@@ -1258,6 +1378,9 @@ export function createConsoleModel(core: EmulatorCore, isSoftwareGl: boolean): C
       if (ledMat) {
         ledMat.emissiveIntensity = clamped * 3.4;
         ledMat.color.copy(ledBaseColor).multiplyScalar(0.15 + clamped * 0.85);
+      }
+      if (neonAccentMat) {
+        neonAccentMat.emissiveIntensity = 0.45 + clamped * 2.4;
       }
       if (ledPointLight) {
         ledPointLight.intensity = clamped * 1.9;
@@ -1714,7 +1837,9 @@ function createTopSlotGlbConsoleRig(
       const activeLedMat = glb.ledMaterial ?? fallbackLedMat;
       if (activeLedMat) {
         activeLedMat.emissiveIntensity = clamped * 4.0;
-        activeLedMat.color.copy(ledBaseColor).multiplyScalar(0.18 + clamped * 0.82);
+        if (!activeLedMat.emissiveMap) {
+          activeLedMat.color.copy(ledBaseColor).multiplyScalar(0.18 + clamped * 0.82);
+        }
       }
       if (glb.screenMaterial) {
         glb.screenMaterial.emissiveIntensity = clamped * 0.65;
@@ -1886,7 +2011,7 @@ function createSegaSaturnGlbConsoleRig(
   };
 }
 
-const CONSOLE_GLB_URL_BY_CORE: Partial<Record<EmulatorCore, string>> = {
+const CONSOLE_GLB_URL_BY_CORE: Partial<Record<MediaVisualKey, string>> = {
   psx: PLAYSTATION_ONE_GLB_URL,
   nes: NES_CONSOLE_GLB_URL,
   snes: SNES_CONSOLE_GLB_URL,
@@ -1900,8 +2025,8 @@ const CONSOLE_GLB_URL_BY_CORE: Partial<Record<EmulatorCore, string>> = {
 /**
  * Предзагружает внешние GLB-ассеты и Draco-декодер для платформ, использующих GLTF-модели.
  */
-export function prefetchConsoleModel(core: EmulatorCore): void {
-  const url = CONSOLE_GLB_URL_BY_CORE[core];
+export function prefetchConsoleModel(visualKey: MediaVisualKey): void {
+  const url = CONSOLE_GLB_URL_BY_CORE[visualKey];
   if (url) {
     void prefetchDracoGlb(url).catch(() => {});
   }
@@ -1912,11 +2037,11 @@ export function prefetchConsoleModel(core: EmulatorCore): void {
  * (с откатом на процедурную модель в случае ошибки), а для остальных платформ возвращает процедурную модель.
  */
 export async function createConsoleModelAsync(
-  core: EmulatorCore,
+  visualKey: MediaVisualKey,
   isSoftwareGl: boolean
 ): Promise<ConsoleRig> {
   try {
-    switch (core) {
+    switch (visualKey) {
       case 'psx': {
         const glb = await loadPlayStationGlbModel(isSoftwareGl);
         return createPlayStationGlbConsoleRig(glb, isSoftwareGl);
@@ -1941,11 +2066,11 @@ export async function createConsoleModelAsync(
           ledSize: [0.065, 0.03, 0.04],
           cableColorHex: 0x3b82f6,
           cartridgeWidth: 1.72,
-          minCartScale: 0.56,
-          maxCartScale: 0.78,
-          slotFitFactor: 0.96,
-          entryLift: 1.02,
-          seatDrop: 0.32,
+          minCartScale: 0.4,
+          maxCartScale: 0.65,
+          slotFitFactor: 0.9,
+          entryLift: 0.98,
+          seatDrop: 0.18,
         });
       }
       case 'n64': {
@@ -2013,7 +2138,7 @@ export async function createConsoleModelAsync(
         break;
     }
   } catch (err) {
-    console.warn(`[RetroShelf3D] Не удалось загрузить GLB консоли ${core}, используется резервная модель:`, err);
+    console.warn(`[RetroShelf3D] Не удалось загрузить GLB консоли ${visualKey}, используется резервная модель:`, err);
   }
-  return createConsoleModel(core, isSoftwareGl);
+  return createConsoleModel(visualKey, isSoftwareGl);
 }

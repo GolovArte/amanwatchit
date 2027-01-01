@@ -1,4 +1,5 @@
 import {
+  CPS_QSOUND_BIOS_PATH,
   NEOGEO_BIOS_PATH,
   SATURN_BIOS_PATH,
   type RetroGameEntry,
@@ -9,7 +10,7 @@ import {
  *
  * Как добавить свои игры:
  * 1. Поместите файлы ROM в папку `public/roms/` (например, `public/roms/nes/mario.zip`).
- *    Системные BIOS размещаются в `public/bios/` (`neogeo.zip` целиком и `saturn_bios.bin`).
+ *    Системные BIOS размещаются в `public/bios/` (`neogeo.zip`, `saturn_bios.bin`, опционально `qsound.zip` и `scph5501.bin`).
  * 2. Добавьте или отредактируйте запись в массиве `RETRO_GAMES` ниже.
  *
  * Соответствие платформ и ядер EmulatorJS:
@@ -21,6 +22,7 @@ import {
  * - 'Nintendo 64'      -> core: 'n64'        (форматы .zip [рекомендуется], .z64, .n64, .v64; BIOS не требуется)
  * - 'PS1'              -> core: 'psx'        (строго формат .chd, не .zip)
  * - 'Neo Geo'          -> core: 'fbneo'      (формат .zip, имя файла = romSet + '.zip', BIOS /bios/neogeo.zip)
+ * - 'Capcom Arcade'    -> core: 'fbneo'      (формат .zip из ромсета FBNeo Non-merged, опциональный BIOS /bios/qsound.zip)
  * - 'Sega Saturn'      -> core: 'segaSaturn' (предпочтительно .chd, не .zip, BIOS /bios/saturn_bios.bin)
  */
 export const RETRO_GAMES: readonly RetroGameEntry[] = [
@@ -342,5 +344,108 @@ export const RETRO_GAMES: readonly RetroGameEntry[] = [
     year: 1998,
     description:
       'Яркий 3D-платформер от Rare о медведе Банджо и птице Казуи с остроумными загадками и музыкой Гранта Киркхоупа.',
+  },
+  // --- Capcom Arcade (CPS-1 / CPS-2 / CPS-3 · ядро fbneo, FBNeo Non-merged .zip, опциональный BIOS: /bios/qsound.zip) ---
+  {
+    id: 'cps-cadillacs-and-dinosaurs',
+    gameId: 1022,
+    title: 'Cadillacs and Dinosaurs',
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'dino',
+    romPath: '/roms/cps/dino.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: 'Cadillacs and Dinosaurs',
+    sizeMB: 4.1,
+    year: 1993,
+    description:
+      'Культовый кооперативный beat-em-up Capcom на плате CPS-1 про динозавров, постапокалипсис и бессмертный розовый кадиллак. Набор FBNeo: dino.zip.',
+  },
+  {
+    id: 'cps-alien-vs-predator',
+    gameId: 1023,
+    title: 'Alien vs. Predator',
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'avsp',
+    romPath: '/roms/cps/avsp.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: 'Alien vs. Predator',
+    sizeMB: 11.4,
+    year: 1994,
+    description:
+      'Ураганный аркадный beat-em-up на системе CPS-2 с четырьмя героями, оружием и толпами ксеноморфов. Набор FBNeo: avsp.zip.',
+  },
+  {
+    id: 'cps-dd-shadow-over-mystara',
+    gameId: 1024,
+    title: 'Dungeons & Dragons: Shadow over Mystara',
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'ddsom',
+    romPath: '/roms/cps/ddsom.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: 'Dungeons & Dragons - Shadow over Mystara',
+    sizeMB: 16.8,
+    year: 1996,
+    description:
+      'Легендарный фэнтезийный экшен-RPG с магией, разветвлёнными маршрутами, лутом и кооперативом на CPS-2. Набор FBNeo: ddsom.zip.',
+  },
+  {
+    id: 'cps-marvel-vs-capcom',
+    gameId: 1025,
+    title: 'Marvel vs. Capcom: Clash of Super Heroes',
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'mvsc',
+    romPath: '/roms/cps/mvsc.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: 'Marvel vs. Capcom - Clash of Super Heroes',
+    sizeMB: 23.5,
+    year: 1998,
+    description:
+      'Взрывной командный кроссовер-файтинг 2-на-2 с гиперкомбо и звёздами Marvel и Capcom на CPS-2. Набор FBNeo: mvsc.zip.',
+  },
+  {
+    id: 'cps-street-fighter-iii-3rd-strike',
+    gameId: 1026,
+    title: 'Street Fighter III: 3rd Strike',
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'sfiii3',
+    romPath: '/roms/cps/sfiii3.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: 'Street Fighter III 3rd Strike - Fight for the Future',
+    sizeMB: 67.2,
+    year: 1999,
+    description:
+      'Вершина 2D-анимации Capcom на плате CPS-3 с культовой механикой парирования и идеальным балансом дуэлей. Набор FBNeo: sfiii3.zip.',
+  },
+  {
+    id: 'cps-jojo-heritage-for-the-future',
+    gameId: 1027,
+    title: "JoJo's Bizarre Adventure: Heritage for the Future",
+    platform: 'Capcom Arcade',
+    core: 'fbneo',
+    romSet: 'jojoba',
+    romPath: '/roms/cps/jojoba.zip',
+    biosPath: CPS_QSOUND_BIOS_PATH,
+    maxPlayers: 2,
+    netplaySupported: true,
+    coverName: "JoJo's Bizarre Adventure - Heritage for the Future",
+    sizeMB: 49.5,
+    year: 1999,
+    description:
+      'Стильный 2D-файтинг Capcom на CPS-3 по «Stardust Crusaders» с боевыми стендами и фирменной хореографией атак. Набор FBNeo: jojoba.zip.',
   },
 ];

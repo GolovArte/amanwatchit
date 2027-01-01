@@ -9,6 +9,7 @@ export interface NotificationPushPayload {
     | 'inventory_grants'
     | 'year_recap'
     | 'ny_quest'
+    | 'retro_config'
     | 'all';
   action: 'published' | 'cleared' | 'created' | 'updated' | 'seen' | 'deleted';
   announcement_id?: number;

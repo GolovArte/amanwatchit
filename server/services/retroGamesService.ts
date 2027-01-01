@@ -49,7 +49,7 @@ const RAW_ROM_EXTENSIONS_BY_CORE: Record<
   gb: new Set(['.gb', '.gbc']),
   gba: new Set(['.gba']),
   n64: new Set(['.z64', '.n64', '.v64']),
-  fbneo: new Set([]), // Neo Geo requires exact FBNeo ROM set .zip (never auto-zipped raw files)
+  fbneo: new Set([]), // Neo Geo & Capcom Arcade require exact FBNeo ROM set .zip (never auto-zipped raw files)
 };
 
 const VALID_PLATFORMS = new Set<string>(Object.keys(PLATFORM_META_BY_NAME));
@@ -792,7 +792,7 @@ function parseOptionalNetplaySupported(
   if (enabled && !isNetplayCapableCore(core)) {
     throw new AppError(
       400,
-      'Netplay поддерживается только для 2D-консолей (NES, SNES, Sega MD, GB, GBA, Neo Geo).'
+      'Netplay поддерживается только для 2D-консолей (NES, SNES, Sega MD, GB, GBA, Neo Geo, Capcom Arcade).'
     );
   }
   return enabled ? 1 : 0;
@@ -1257,7 +1257,7 @@ export async function saveUploadedRetroRomStream(
   } else if (core === 'fbneo') {
     throw new AppError(
       400,
-      'Для Neo Geo (FBNeo) поддерживаются только готовые ROM-наборы .zip с точным именем набора (например, mslug.zip).'
+      'Для Neo Geo / Capcom Arcade (FBNeo) поддерживаются только готовые ROM-наборы .zip с точным именем набора (например, mslug.zip или dino.zip).'
     );
   } else {
     const allowedRaw = Array.from(RAW_ROM_EXTENSIONS_BY_CORE[core]).join(', ');
@@ -1277,14 +1277,14 @@ export async function saveUploadedRetroRomStream(
           ? 'neogeo'
           : core;
 
-  // For Neo Geo (FBNeo): validate strict Latin ROM-set name up front and forbid `neogeo.zip` (BIOS collision)
+  // For Neo Geo / Capcom Arcade (FBNeo): validate strict Latin ROM-set name up front and forbid `neogeo.zip` / `qsound.zip` (BIOS collision)
   let fbneoFileName: string | null = null;
   if (core === 'fbneo') {
     const cleanFbneoStem = rawStem.toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (!cleanFbneoStem || cleanFbneoStem === 'neogeo') {
+    if (!cleanFbneoStem || cleanFbneoStem === 'neogeo' || cleanFbneoStem === 'qsound') {
       throw new AppError(
         400,
-        'Для Neo Geo (FBNeo) назовите файл латиницей по точному имени ROM-сета (например, mslug.zip или kof98.zip). Имя neogeo.zip зарезервировано для системного BIOS.'
+        'Для FBNeo (Neo Geo / Capcom Arcade) назовите файл латиницей по точному имени ROM-сета (например, mslug.zip или dino.zip). Имена neogeo.zip и qsound.zip зарезервированы для системных BIOS.'
       );
     }
     fbneoFileName = `${cleanFbneoStem}.zip`;
@@ -1340,7 +1340,7 @@ export async function saveUploadedRetroRomStream(
       if (usedInDb || fs.existsSync(candidatePath)) {
         throw new AppError(
           409,
-          `ROM-набор Neo Geo «${fbneoFileName}» уже занят на сервере. Удалите существующую игру или используйте другое имя набора.`
+          `ROM-набор FBNeo «${fbneoFileName}» уже занят на сервере. Удалите существующую игру или используйте другое имя набора.`
         );
       }
     }
@@ -1477,13 +1477,13 @@ export async function saveUploadedRetroRomStream(
         if ((linkErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
           throw new AppError(
             409,
-            `ROM-набор Neo Geo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+            `ROM-набор FBNeo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
           );
         }
         if (fs.existsSync(finalPath)) {
           throw new AppError(
             409,
-            `ROM-набор Neo Geo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
+            `ROM-набор FBNeo «${finalFileName}» уже существует на сервере. Удалите старую игру или используйте другое имя набора.`
           );
         }
         await fs.promises.rename(tmpPath, finalPath);

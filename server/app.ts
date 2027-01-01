@@ -316,6 +316,15 @@ import {
   loadUserSaveState,
   saveUserSaveState,
 } from './services/emulatorSaveStateService.ts';
+import {
+  canUserAccessRetro,
+  endRetroPlaySession,
+  getRetroConfigForUser,
+  getRetroRewardsSettings,
+  heartbeatRetroPlaySession,
+  startRetroPlaySession,
+  updateRetroRewardsSettings,
+} from './services/retroRewardsService.ts';
 
 export interface AuthenticatedRequest extends Request {
   currentUser?: UserDTO;
@@ -639,6 +648,17 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     message: 'Слишком много загрузок ROM. Подождите минуту.',
   });
 
+  const retroSessionRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Слишком частые запросы игровой сессии ретро-эмулятора. Подождите немного.',
+    keyGenerator: (req) => {
+      const authReq = req as AuthenticatedRequest;
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      return authReq.currentUser?.id ? `retro:user:${authReq.currentUser.id}:${ip}` : `retro:ip:${ip}`;
+    },
+  });
+
   // Strict CORS restricted to allowed origin (no wildcard on authenticated API)
   const apiCorsAndCsrfMiddleware = (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -727,6 +747,18 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
     if (req.currentUser.role !== 'admin') {
       next(new AppError(403, 'Недостаточно прав. Действие доступно только администратору.'));
+      return;
+    }
+    next();
+  };
+
+  const requireRetroAccess = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.currentUser) {
+      next(new AppError(401, 'Требуется авторизация.'));
+      return;
+    }
+    if (!canUserAccessRetro(db, req.currentUser)) {
+      next(new AppError(403, 'Доступ к ретро-эмулятору открыт только администратору.'));
       return;
     }
     next();
@@ -4038,12 +4070,20 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     }
   );
 
-  // Retro Console Emulator catalog & admin ROM management (admin-only)
-  router.get('/retro/games', requireAdmin, (_req, res) => {
+  // Retro Console Emulator config, catalog, playtime rewards & admin management
+  router.get('/retro/config', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(getRetroConfigForUser(db, req.currentUser!));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/retro/games', requireRetroAccess, (_req, res) => {
     res.json(listRetroGames(db));
   });
 
-  router.get('/retro/covers/:coverId', requireAdmin, (req, res, next) => {
+  router.get('/retro/covers/:coverId', requireRetroAccess, (req, res, next) => {
     try {
       const coverId = Array.isArray(req.params.coverId)
         ? req.params.coverId[0]
@@ -4059,6 +4099,83 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
       next(err);
     }
   });
+
+  router.post(
+    '/retro/sessions/start',
+    requireRetroAccess,
+    retroSessionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const result = startRetroPlaySession(db, req.currentUser!.id, req.body?.gameId);
+        res.status(201).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/retro/sessions/:sessionId/heartbeat',
+    requireRetroAccess,
+    retroSessionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const sessionId = Array.isArray(req.params.sessionId)
+          ? req.params.sessionId[0]
+          : String(req.params.sessionId ?? '');
+        const result = heartbeatRetroPlaySession(db, req.currentUser!.id, sessionId, {
+          hasInputActivity: req.body?.hasInputActivity,
+          frameHash: req.body?.frameHash,
+          isFocused: req.body?.isFocused,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/retro/sessions/:sessionId/end',
+    requireRetroAccess,
+    retroSessionRateLimiter,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const sessionId = Array.isArray(req.params.sessionId)
+          ? req.params.sessionId[0]
+          : String(req.params.sessionId ?? '');
+        const result = endRetroPlaySession(db, req.currentUser!.id, sessionId);
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get('/admin/retro/rewards-settings', requireAdmin, (_req, res, next) => {
+    try {
+      res.json(getRetroRewardsSettings(db));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put(
+    '/admin/retro/rewards-settings',
+    requireAdmin,
+    (req: AuthenticatedRequest, res, next) => {
+      try {
+        const updated = updateRetroRewardsSettings(db, req.currentUser!, req.body ?? {});
+        realtimeHub.notifyAllAuthenticated({
+          scope: 'retro_config',
+          action: 'updated',
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     '/admin/retro/roms/upload',

@@ -8,15 +8,19 @@ import {
 } from './dracoGltfLoader';
 import {
   CONSOLE_THEMES,
+  createCpsEndLabelTexture,
   createFallbackLabelTexture,
   createFallbackSpineTexture,
   createSaturnSpineCardTexture,
+  getMediaVisualKey,
   hasSpineCover,
+  type MediaVisualKey,
 } from './textures';
 
 export interface CartridgeRig {
   gameId: string;
   core: EmulatorCore;
+  visualKey: MediaVisualKey;
   group: THREE.Group;
   hitMesh: THREE.Mesh;
   spineWidth: number;
@@ -71,7 +75,7 @@ export interface CartridgeResourcePool {
   readonly hitMat: THREE.MeshBasicMaterial;
   readonly shelfDarkMat: THREE.MeshStandardMaterial;
   readonly activeDarkMat: THREE.MeshStandardMaterial;
-  getCorePool: (core: EmulatorCore) => CorePoolEntry;
+  getCorePool: (key: MediaVisualKey) => CorePoolEntry;
   setShelfDim: (dimFactor: number) => void;
   dispose: () => void;
 }
@@ -99,7 +103,7 @@ function createExtrudedSideProfile(
   return geo;
 }
 
-function buildCoreGeometryKit(core: EmulatorCore): {
+function buildCoreGeometryKit(core: MediaVisualKey): {
   dims: CoreDimensions;
   geometries: Record<string, THREE.BufferGeometry>;
 } {
@@ -345,6 +349,46 @@ function buildCoreGeometryKit(core: EmulatorCore): {
       };
     }
 
+    case 'cps': {
+      // Distinct Capcom CPS-2 Arcade Board Case (B-Board):
+      // Chunkier, wider cobalt-blue plastic shell with decorative ventilation ribs along edges,
+      // yellow Capcom top accent rail, JAMMA/CPS bottom connector guard, wide artwork bezel, and End Label spine.
+      const spineWidth = 0.48;
+      const height = 2.08;
+      const depth = 2.14;
+      const halfZ = depth / 2;
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfZ + 0.06, 0.04);
+      shape.lineTo(halfZ - 0.06, 0.04);
+      shape.lineTo(halfZ - 0.03, 0.14);
+      shape.lineTo(halfZ - 0.03, height - 0.12);
+      shape.quadraticCurveTo(halfZ - 0.03, height - 0.02, halfZ - 0.13, height - 0.02);
+      shape.lineTo(-halfZ + 0.13, height - 0.02);
+      shape.quadraticCurveTo(-halfZ + 0.03, height - 0.02, -halfZ + 0.03, height - 0.12);
+      shape.lineTo(-halfZ + 0.03, 0.14);
+      shape.closePath();
+
+      const labelW = 1.64;
+      const labelH = 1.28;
+
+      return {
+        dims: { spineWidth, height, depth },
+        geometries: {
+          body: createExtrudedSideProfile(shape, spineWidth, 0.032, 0.034),
+          connectorGuard: new THREE.BoxGeometry(spineWidth * 0.84, 0.1, depth * 0.86),
+          pcb: new THREE.BoxGeometry(spineWidth * 0.44, 0.04, depth * 0.74),
+          ventPanel: new THREE.BoxGeometry(0.02, 0.42, depth - 0.24),
+          ventRib: new THREE.BoxGeometry(0.028, 0.028, depth - 0.34),
+          edgeVent: new THREE.BoxGeometry(spineWidth * 0.74, 0.032, 0.03),
+          bezel: new THREE.BoxGeometry(0.016, labelH + 0.036, labelW + 0.036),
+          frontPlane: new THREE.PlaneGeometry(labelW, labelH),
+          stripe: new THREE.BoxGeometry(spineWidth * 0.7, 0.022, labelW * 0.92),
+          spinePlane: new THREE.PlaneGeometry(spineWidth * 0.82, height - 0.2),
+          hit: new THREE.BoxGeometry(spineWidth + 0.08, height + 0.08, depth + 0.08),
+        },
+      };
+    }
+
     case 'segaSaturn': {
       // Japanese-style Sega Saturn CD Jewel Case: slim crystal acrylic case, dark tray, red Saturn accent bar, obi spine card
       const spineWidth = 0.23;
@@ -394,20 +438,20 @@ function buildCoreGeometryKit(core: EmulatorCore): {
   }
 }
 
-function createCoreMaterialSet(core: EmulatorCore, isSoftwareGl: boolean): CoreMaterialPair {
+function createCoreMaterialSet(core: MediaVisualKey, isSoftwareGl: boolean): CoreMaterialPair {
   const theme = CONSOLE_THEMES[core];
   const isJewelCase = core === 'psx' || core === 'segaSaturn';
   const shellRoughness = isJewelCase
     ? theme.shellRoughness
-    : Math.min(0.65, Math.max(0.55, theme.shellRoughness));
+    : Math.min(0.65, Math.max(0.52, theme.shellRoughness));
 
   const shell = new THREE.MeshStandardMaterial({
     color: theme.shellHex,
     emissive: 0x000000,
     emissiveIntensity: 0,
     roughness: shellRoughness,
-    metalness: 0.06,
-    envMapIntensity: 0.3,
+    metalness: core === 'cps' ? 0.1 : 0.06,
+    envMapIntensity: core === 'cps' ? 0.36 : 0.3,
   });
   const accent = new THREE.MeshStandardMaterial({
     color: theme.shellAccentHex,
@@ -420,11 +464,11 @@ function createCoreMaterialSet(core: EmulatorCore, isSoftwareGl: boolean): CoreM
 
   const pair: CoreMaterialPair = { shell, accent };
 
-  if (core === 'nes' || core === 'segaMD' || core === 'fbneo' || core === 'segaSaturn') {
+  if (core === 'nes' || core === 'segaMD' || core === 'fbneo' || core === 'cps' || core === 'segaSaturn') {
     pair.stripe = new THREE.MeshStandardMaterial({
       color: new THREE.Color(theme.stripeHex),
-      roughness: core === 'fbneo' ? 0.32 : core === 'nes' ? 0.42 : 0.35,
-      metalness: core === 'fbneo' ? 0.45 : core === 'nes' ? 0.05 : 0.1,
+      roughness: core === 'fbneo' || core === 'cps' ? 0.32 : core === 'nes' ? 0.42 : 0.35,
+      metalness: core === 'fbneo' ? 0.45 : core === 'cps' ? 0.24 : core === 'nes' ? 0.05 : 0.1,
     });
   }
 
@@ -487,7 +531,7 @@ export function createCartridgeResourcePool(
   });
   const activeDarkMat = shelfDarkMat.clone();
 
-  const coreCache = new Map<EmulatorCore, CorePoolEntry>();
+  const coreCache = new Map<MediaVisualKey, CorePoolEntry>();
   const shelfDimmables: DimmableEntry[] = [
     { mat: shelfDarkMat, baseColor: shelfDarkMat.color.clone() },
   ];
@@ -502,7 +546,7 @@ export function createCartridgeResourcePool(
     }
   };
 
-  const getCorePool = (core: EmulatorCore): CorePoolEntry => {
+  const getCorePool = (core: MediaVisualKey): CorePoolEntry => {
     const existing = coreCache.get(core);
     if (existing) return existing;
 
@@ -591,7 +635,8 @@ export function createCartridgeModel(
   pool: CartridgeResourcePool,
   options?: { deferGlb?: boolean }
 ): CartridgeRig {
-  const corePool = pool.getCorePool(game.core);
+  const visualKey = getMediaVisualKey(game);
+  const corePool = pool.getCorePool(visualKey);
   const { dims, geometries: g, shelfMats: sm, activeMats: am } = corePool;
 
   const group = new THREE.Group();
@@ -617,10 +662,14 @@ export function createCartridgeModel(
     return mesh;
   };
 
-  const showSpineCover = hasSpineCover(game.core);
+  const showSpineCover = hasSpineCover(visualKey);
   const fallbackFrontTex = createFallbackLabelTexture(game, pool.maxAnisotropy);
   const initialCustomSpineTex =
-    game.core === 'segaSaturn' ? createSaturnSpineCardTexture(game, pool.maxAnisotropy) : null;
+    visualKey === 'segaSaturn'
+      ? createSaturnSpineCardTexture(game, pool.maxAnisotropy)
+      : visualKey === 'cps'
+        ? createCpsEndLabelTexture(game, pool.maxAnisotropy)
+        : null;
   const initialSpineTex = showSpineCover
     ? initialCustomSpineTex ?? corePool.fallbackSpineTex
     : null;
@@ -751,14 +800,14 @@ export function createCartridgeModel(
   };
 
   const cachedGlbTemplate =
-    !options?.deferGlb && isGlbCartridgeCore(game.core)
+    !options?.deferGlb && visualKey !== 'cps' && isGlbCartridgeCore(game.core)
       ? getCachedCartridgeGlbTemplate(game.core)
       : null;
 
   if (cachedGlbTemplate) {
     mountGlbVisuals(cachedGlbTemplate);
   } else {
-    switch (game.core) {
+    switch (visualKey) {
       case 'nes': {
         const halfX = spineWidth / 2;
         const lowerH = 0.26;
@@ -908,6 +957,49 @@ export function createCartridgeModel(
       break;
     }
 
+    case 'cps': {
+      // Chunky Capcom CPS-2 Board Case: cobalt-blue plastic shell, decorative ventilation louvers,
+      // yellow Capcom top accent rail, recessed wide artwork bezel, and End Label spine.
+      const halfX = spineWidth / 2;
+      const labelY = 0.84;
+
+      addSwappable(g.body, sm.shell, am.shell, 0, 0, 0);
+      addSwappable(g.connectorGuard, sm.accent, am.accent, 0, 0.06, 0);
+      addSwappable(g.pcb, pool.shelfDarkMat, pool.activeDarkMat, 0, 0.02, 0);
+
+      // Decorative upper front ventilation louver bank (signature CPS-2 airflow slots)
+      addSwappable(g.ventPanel, sm.accent, am.accent, halfX - 0.002, height - 0.28, 0);
+      for (let i = 0; i < 5; i += 1) {
+        addSwappable(
+          g.ventRib,
+          pool.shelfDarkMat,
+          pool.activeDarkMat,
+          halfX + 0.009,
+          height - 0.13 - i * 0.072,
+          0
+        );
+      }
+      // Subtle edge ventilation slats along the back edge (-Z)
+      for (let i = 0; i < 7; i += 1) {
+        addSwappable(
+          g.edgeVent,
+          pool.shelfDarkMat,
+          pool.activeDarkMat,
+          0,
+          0.34 + i * 0.22,
+          -halfZ + 0.008
+        );
+      }
+
+      addSwappable(g.bezel, pool.shelfDarkMat, pool.activeDarkMat, halfX + 0.003, labelY, 0);
+      addFrontPlane(halfX + 0.014, labelY, 0);
+      if (sm.stripe && am.stripe) {
+        addSwappable(g.stripe, sm.stripe, am.stripe, 0, height - 0.001, 0);
+      }
+      addSpinePlane(height * 0.5, halfZ + 0.004);
+      break;
+    }
+
     case 'segaSaturn': {
       const halfX = spineWidth / 2;
 
@@ -971,6 +1063,7 @@ export function createCartridgeModel(
   return {
     gameId: game.id,
     core: game.core,
+    visualKey,
     group,
     hitMesh,
     get spineWidth() {

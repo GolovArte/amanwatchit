@@ -1,23 +1,33 @@
 import * as THREE from 'three';
-import type { EmulatorCore, RetroGameEntry } from '../emulatorConfig';
+import type { EmulatorCore, RetroGameEntry, RetroPlatform } from '../emulatorConfig';
 import {
   getCachedCoverUrl,
   getCoverUrlCandidates,
   setCachedCoverUrl,
 } from '../coverArt';
 
-// Боковые наклейки/корешки отображаются и рисуются только для коробок Sega Saturn, Neo Geo и PlayStation.
-export const SPINE_COVER_CORES: ReadonlySet<EmulatorCore> = new Set([
+export type MediaVisualKey = EmulatorCore | 'cps';
+
+export function getMediaVisualKey(item: {
+  core: EmulatorCore;
+  platform?: RetroPlatform;
+}): MediaVisualKey {
+  return item.platform === 'Capcom Arcade' ? 'cps' : item.core;
+}
+
+// Боковые наклейки/корешки отображаются и рисуются для коробок Sega Saturn, Neo Geo, Capcom Arcade CPS и PlayStation.
+export const SPINE_COVER_CORES: ReadonlySet<MediaVisualKey> = new Set([
   'segaSaturn',
   'fbneo',
+  'cps',
   'psx',
 ]);
 
-export function hasSpineCover(core: EmulatorCore): boolean {
-  return SPINE_COVER_CORES.has(core);
+export function hasSpineCover(key: MediaVisualKey): boolean {
+  return SPINE_COVER_CORES.has(key);
 }
 
-const SHELF_BACKDROP_URLS: Record<EmulatorCore, string> = {
+const SHELF_BACKDROP_URLS: Partial<Record<MediaVisualKey, string>> = {
   nes: '/src/assets/images/retro_shelf_nes_1798667514517.webp',
   snes: '/src/assets/images/retro_shelf_snes_1798667516855.webp',
   segaMD: '/src/assets/images/retro_shelf_segamd_1798667515087.webp',
@@ -44,7 +54,7 @@ interface ConsoleVisualTheme {
   spineAccent: string;
 }
 
-export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
+export const CONSOLE_THEMES: Record<MediaVisualKey, ConsoleVisualTheme> = {
   nes: {
     badge: 'NINTENDO ENTERTAINMENT SYSTEM',
     shortBadge: 'NES',
@@ -157,6 +167,20 @@ export const CONSOLE_THEMES: Record<EmulatorCore, ConsoleVisualTheme> = {
     spineText: '#fef3c7',
     spineAccent: '#f59e0b',
   },
+  cps: {
+    badge: 'CAPCOM ARCADE · CPS-1 / 2 / 3',
+    shortBadge: 'CAPCOM CPS',
+    shellHex: 0x1e3a8a,
+    shellAccentHex: 0x172554,
+    shellRoughness: 0.54,
+    labelBgTop: '#172554',
+    labelBgBottom: '#091026',
+    stripeHex: '#facc15',
+    secondaryStripeHex: '#1d4ed8',
+    spineBg: '#172554',
+    spineText: '#facc15',
+    spineAccent: '#facc15',
+  },
   segaSaturn: {
     badge: 'SEGA SATURN',
     shortBadge: 'SATURN',
@@ -214,12 +238,14 @@ function wrapCanvasText(
   return lines;
 }
 
-function getLabelCanvasDimensions(core: EmulatorCore): { width: number; height: number } {
+function getLabelCanvasDimensions(key: MediaVisualKey): { width: number; height: number } {
   // Exact 1:1 aspect ratio match with each console's 3D front label PlaneGeometry
-  switch (core) {
+  switch (key) {
     case 'psx':
     case 'segaSaturn':
       return { width: 540, height: 522 };
+    case 'cps':
+      return { width: 640, height: 500 };
     case 'fbneo':
       return { width: 616, height: 482 };
     case 'snes':
@@ -257,8 +283,9 @@ export function createFallbackLabelTexture(
   game: RetroGameEntry,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const theme = CONSOLE_THEMES[game.core];
-  const { width, height } = getLabelCanvasDimensions(game.core);
+  const visualKey = getMediaVisualKey(game);
+  const theme = CONSOLE_THEMES[visualKey];
+  const { width, height } = getLabelCanvasDimensions(visualKey);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -299,7 +326,15 @@ export function createFallbackLabelTexture(
     ctx.textBaseline = 'middle';
     ctx.fillText(isSaturn ? 'SEGA SATURN' : 'PlayStation', 0, 0);
     ctx.restore();
-  } else if (game.core === 'fbneo') {
+  } else if (visualKey === 'cps') {
+    // Signature Capcom CPS-2 blue + golden yellow arcade header & diagonal sheen
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(0, 0, width, 24);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 0, width, 12);
+    ctx.fillStyle = '#0a1026';
+    ctx.fillRect(0, 24, width, 4);
+  } else if (visualKey === 'fbneo') {
     // Iconic Neo Geo AES gold arcade banner & diagonal pro-gear spec stripes
     ctx.fillStyle = '#0d0d11';
     ctx.fillRect(0, 0, width, 24);
@@ -412,10 +447,10 @@ export function createFallbackLabelTexture(
  * до загрузки обложки или если обложка недоступна. Переиспользуется всеми картриджами ядра.
  */
 export function createFallbackSpineTexture(
-  core: EmulatorCore,
+  key: MediaVisualKey,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const theme = CONSOLE_THEMES[core];
+  const theme = CONSOLE_THEMES[key];
   const width = 144;
   const height = 576;
   const canvas = document.createElement('canvas');
@@ -590,6 +625,129 @@ export function createSaturnSpineCardTexture(
   sideGrad.addColorStop(0.12, 'rgba(255,255,255,0.12)');
   sideGrad.addColorStop(0.86, 'rgba(255,255,255,0.04)');
   sideGrad.addColorStop(1, 'rgba(0,0,0,0.34)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  return configureColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Создаёт аутентичную торцевую наклейку (End Label) для аркадной платы Capcom CPS-2:
+ * фирменный сине-жёлтый блок CAPCOM CPS, мини-превью обложки (при загрузке) и чёткое название игры.
+ */
+export function createCpsEndLabelTexture(
+  game: RetroGameEntry,
+  maxAnisotropy: number,
+  coverImg?: HTMLImageElement
+): THREE.CanvasTexture {
+  const width = 168;
+  const height = 576;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return configureColorTexture(canvas, maxAnisotropy);
+  }
+
+  // Deep Capcom CPS-2 cobalt blue casing border & dark arcade label inset
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, '#1e3a8a');
+  bgGrad.addColorStop(0.5, '#172554');
+  bgGrad.addColorStop(1, '#0c1638');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Outer signature Capcom yellow accent frame
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(6, 6, width - 12, height - 12);
+
+  // Top CAPCOM CPS arcade marquee cap
+  const headerH = 98;
+  const headerGrad = ctx.createLinearGradient(8, 8, width - 8, headerH);
+  headerGrad.addColorStop(0, '#2563eb');
+  headerGrad.addColorStop(1, '#1d4ed8');
+  ctx.fillStyle = headerGrad;
+  ctx.fillRect(8, 8, width - 16, headerH - 8);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(8, headerH, width - 16, 6);
+
+  ctx.fillStyle = '#facc15';
+  ctx.font = '900 22px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('CAPCOM', width * 0.5, 42);
+
+  ctx.fillStyle = '#e0f2fe';
+  ctx.font = '800 13px ui-monospace, SFMono-Regular, monospace';
+  ctx.fillText('CPS ARCADE', width * 0.5, 74);
+
+  // Optional crisp cover art thumbnail inset right below header when loaded
+  let titleTopY = headerH + 18;
+  if (coverImg && coverImg.naturalWidth > 0 && coverImg.naturalHeight > 0) {
+    const thumbH = 88;
+    const thumbW = width - 28;
+    ctx.drawImage(coverImg, 14, headerH + 14, thumbW, thumbH);
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(14, headerH + 14, thumbW, thumbH);
+    titleTopY = headerH + thumbH + 26;
+  }
+
+  // Bottom CPS board serial / year footer
+  const footerH = 62;
+  const footerY = height - 8 - footerH;
+  ctx.fillStyle = '#0d1530';
+  ctx.fillRect(8, footerY, width - 16, footerH);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(8, footerY, width - 16, 4);
+
+  ctx.fillStyle = '#facc15';
+  ctx.font = '800 14px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const serialTag = typeof game.year === 'number' ? `CPS · ${game.year}` : 'CPS-2 BOARD';
+  ctx.fillText(serialTag, width * 0.5, footerY + 24);
+
+  if (game.romSet) {
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.72)';
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(game.romSet.toUpperCase(), width * 0.5, footerY + 46);
+  }
+
+  // Crisp vertical game title along the End Label
+  const cleanTitle = game.title.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || game.title;
+  const titleAreaH = Math.max(120, footerY - titleTopY - 14);
+  const titleCenterY = titleTopY + titleAreaH * 0.5;
+
+  ctx.save();
+  ctx.translate(width * 0.5, titleCenterY);
+  ctx.rotate(Math.PI / 2);
+  let fontSize = 26;
+  ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  while (fontSize > 14 && ctx.measureText(cleanTitle).width > titleAreaH) {
+    fontSize -= 1;
+    ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  }
+  let displayTitle = cleanTitle;
+  while (displayTitle.length > 4 && ctx.measureText(displayTitle).width > titleAreaH) {
+    displayTitle = `${displayTitle.slice(0, -2)}…`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+  ctx.fillText(displayTitle, 2, 2);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(displayTitle, 0, 0);
+  ctx.restore();
+
+  // Subtle 3D side shading along spine curvature
+  const sideGrad = ctx.createLinearGradient(0, 0, width, 0);
+  sideGrad.addColorStop(0, 'rgba(0,0,0,0.34)');
+  sideGrad.addColorStop(0.14, 'rgba(255,255,255,0.09)');
+  sideGrad.addColorStop(0.86, 'rgba(255,255,255,0.04)');
+  sideGrad.addColorStop(1, 'rgba(0,0,0,0.38)');
   ctx.fillStyle = sideGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -896,7 +1054,7 @@ function loadImageWithCors(url: string, signal: AbortSignal): Promise<HTMLImageE
   });
 }
 
-const CARTRIDGE_SERIAL_PREFIX: Record<EmulatorCore, string> = {
+const CARTRIDGE_SERIAL_PREFIX: Record<MediaVisualKey, string> = {
   nes: 'NES-001',
   snes: 'SNS-006',
   segaMD: 'MK-1600',
@@ -905,6 +1063,7 @@ const CARTRIDGE_SERIAL_PREFIX: Record<EmulatorCore, string> = {
   n64: 'NUS-006',
   psx: 'SLUS-00',
   fbneo: 'NGH-001',
+  cps: 'CPS2-00',
   segaSaturn: 'GS-9001',
 };
 
@@ -982,8 +1141,9 @@ function drawCoverImageOntoLabelCanvas(
   game: RetroGameEntry,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
-  const theme = CONSOLE_THEMES[game.core];
-  const { width, height } = getLabelCanvasDimensions(game.core);
+  const visualKey = getMediaVisualKey(game);
+  const theme = CONSOLE_THEMES[visualKey];
+  const { width, height } = getLabelCanvasDimensions(visualKey);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -996,7 +1156,7 @@ function drawCoverImageOntoLabelCanvas(
   const boxRatio = width / height;
   const mismatch = Math.max(imgRatio / boxRatio, boxRatio / imgRatio);
   const cleanTitle = game.title.replace(/\s*\(пример[^)]*\)\s*/gi, '').trim() || game.title;
-  const serial = CARTRIDGE_SERIAL_PREFIX[game.core];
+  const serial = CARTRIDGE_SERIAL_PREFIX[visualKey];
 
   if (mismatch <= 1.26) {
     // Proportions match the physical cartridge sticker closely: fill 100% full-bleed edge-to-edge!
@@ -1144,14 +1304,19 @@ function drawCoverImageOntoSpineCanvas(
   game: RetroGameEntry,
   maxAnisotropy: number
 ): THREE.CanvasTexture | null {
-  if (!hasSpineCover(game.core)) {
+  const visualKey = getMediaVisualKey(game);
+  if (!hasSpineCover(visualKey)) {
     return null;
   }
   // Sega Saturn Japanese CD Jewel Case keeps its signature obi spine card (game title + red Saturn stripe)
-  if (game.core === 'segaSaturn') {
+  if (visualKey === 'segaSaturn') {
     return createSaturnSpineCardTexture(game, maxAnisotropy, img);
   }
-  const theme = CONSOLE_THEMES[game.core];
+  // Capcom Arcade CPS-2 Board Case uses its signature cobalt-blue & gold End Label with thumbnail inset
+  if (visualKey === 'cps') {
+    return createCpsEndLabelTexture(game, maxAnisotropy, img);
+  }
+  const theme = CONSOLE_THEMES[visualKey];
   const width = 144;
   const height = 576;
   const canvas = document.createElement('canvas');
@@ -1324,8 +1489,9 @@ export function createCoverTextureQueue(
           // Ignore transient/aborted cover load errors
         })
         .finally(() => {
+          if (myGen !== generation) return;
           inFlight = Math.max(0, inFlight - 1);
-          if (myGen === generation && !signal.aborted) {
+          if (!signal.aborted) {
             drain();
           }
         });
@@ -1354,6 +1520,7 @@ export function createCoverTextureQueue(
     },
     reset(signal) {
       generation += 1;
+      inFlight = 0;
       currentSignal = signal;
       highQueue.length = 0;
       lowQueue.length = 0;
@@ -1363,18 +1530,120 @@ export function createCoverTextureQueue(
 }
 
 /**
+ * Создаёт процедурный тёмно-синий с золотым аркадный градиент-фон для полки Capcom Arcade (CPS)
+ * без сетевых запросов и ошибок 404.
+ */
+export function createCpsArcadeBackdropTexture(
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const width = 1024;
+  const height = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Deep arcade cabinet navy-to-cobalt gradient
+    const bg = ctx.createLinearGradient(0, 0, 0, height);
+    bg.addColorStop(0, '#050b1f');
+    bg.addColorStop(0.42, '#0f2154');
+    bg.addColorStop(0.76, '#172554');
+    bg.addColorStop(1, '#091028');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    // Dual atmospheric neon arcade glows (Capcom blue + warm golden horizon)
+    const blueGlow = ctx.createRadialGradient(width * 0.28, height * 0.36, 18, width * 0.28, height * 0.36, width * 0.44);
+    blueGlow.addColorStop(0, 'rgba(37, 99, 235, 0.46)');
+    blueGlow.addColorStop(0.55, 'rgba(29, 78, 216, 0.16)');
+    blueGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = blueGlow;
+    ctx.fillRect(0, 0, width, height);
+
+    const goldGlow = ctx.createRadialGradient(width * 0.72, height * 0.68, 12, width * 0.72, height * 0.68, width * 0.42);
+    goldGlow.addColorStop(0, 'rgba(250, 204, 21, 0.32)');
+    goldGlow.addColorStop(0.5, 'rgba(234, 179, 8, 0.11)');
+    goldGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = goldGlow;
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle 90s Capcom fighting stage perspective floor grid
+    const horizonY = Math.round(height * 0.62);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.14)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i <= 8; i += 1) {
+      const t = i / 8;
+      const y = horizonY + Math.pow(t, 1.75) * (height - horizonY);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.14)';
+    const vanishX = width * 0.5;
+    for (let i = -8; i <= 8; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(vanishX + i * 24, horizonY);
+      ctx.lineTo(vanishX + i * 140, height);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Glowing golden arcade horizon ribbon
+    const horizonGrad = ctx.createLinearGradient(0, horizonY - 12, 0, horizonY + 12);
+    horizonGrad.addColorStop(0, 'rgba(250, 204, 21, 0)');
+    horizonGrad.addColorStop(0.5, 'rgba(250, 204, 21, 0.32)');
+    horizonGrad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+    ctx.fillStyle = horizonGrad;
+    ctx.fillRect(0, horizonY - 12, width, 24);
+
+    // Faint diagonal arcade energy beams
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.06)';
+    ctx.lineWidth = 18;
+    for (let x = -180; x < width + 240; x += 220) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 180, horizonY);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Subtle CRT scanline texture across the backdrop
+    ctx.fillStyle = 'rgba(2, 6, 20, 0.16)';
+    for (let y = 0; y < height; y += 6) {
+      ctx.fillRect(0, y, width, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * Загружает тематический фон задней стенки для полки конкретной консоли
  * с точным cover-масштабированием через texture.repeat и texture.offset —
  * изображение занимает всю ширину и высоту ниши без пустых чёрных зон и искажения пропорций.
  */
 export async function loadShelfBackdropTextureAsync(
-  core: EmulatorCore,
+  key: MediaVisualKey,
   panelAspect: number,
   maxAnisotropy: number,
   signal: AbortSignal
 ): Promise<THREE.Texture | null> {
-  const url = SHELF_BACKDROP_URLS[core];
-  if (!url) return null;
+  const url = SHELF_BACKDROP_URLS[key];
+  if (!url) {
+    if (key === 'cps' && !signal.aborted) {
+      return createCpsArcadeBackdropTexture(maxAnisotropy);
+    }
+    return null;
+  }
   try {
     const img = await loadImageWithCors(url, signal);
     if (signal.aborted) return null;
@@ -1406,6 +1675,9 @@ export async function loadShelfBackdropTextureAsync(
     tex.needsUpdate = true;
     return tex;
   } catch {
+    if (key === 'cps' && !signal.aborted) {
+      return createCpsArcadeBackdropTexture(maxAnisotropy);
+    }
     return null;
   }
 }

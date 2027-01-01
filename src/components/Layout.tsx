@@ -157,6 +157,17 @@ export function Layout() {
     staleTime: 60_000,
   });
 
+  const retroConfigQuery = useQuery({
+    queryKey: ['retro-config', user?.id ?? null],
+    queryFn: api.getRetroConfig,
+    enabled: Boolean(user),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const canAccessRetro =
+    user?.role === 'admin' || Boolean(retroConfigQuery.data?.retroPublicAccessEnabled);
+
   const unreadNewsCount = newsUnreadQuery.data?.unread_count ?? 0;
   const hasUnreadNews = Boolean(user && newsUnreadQuery.data?.has_unread);
 
@@ -185,12 +196,10 @@ export function Layout() {
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
-    ...(user?.role === 'admin'
-      ? [
-          { to: '/retro', label: 'Ретро', mobileLabel: 'Ретро-эмулятор' },
-          { to: '/admin', label: 'Админ' },
-        ]
+    ...(canAccessRetro
+      ? [{ to: '/retro', label: 'Ретро', mobileLabel: 'Ретро-эмулятор' }]
       : []),
+    ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
   ];
 
   return (

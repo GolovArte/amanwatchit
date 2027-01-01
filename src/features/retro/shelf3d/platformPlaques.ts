@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { EmulatorCore } from '../emulatorConfig';
+import type { EmulatorCore, RetroPlatform } from '../emulatorConfig';
 
 export type PlaquePlatformKey =
   | 'nes'
@@ -9,6 +9,7 @@ export type PlaquePlatformKey =
   | 'gb'
   | 'gba'
   | 'neogeo'
+  | 'cps'
   | 'psx'
   | 'saturn';
 
@@ -56,6 +57,11 @@ export const PLATFORM_PLAQUE_STYLE: Record<PlaquePlatformKey, PlatformPlaqueStyl
     subtitle: 'MAX 330 MEGA',
     accentColor: '#d4af37',
   },
+  cps: {
+    title: 'CAPCOM ARCADE',
+    subtitle: 'CPS-1 / 2 / 3',
+    accentColor: '#facc15',
+  },
   psx: {
     title: 'PLAYSTATION',
     subtitle: 'CD-ROM',
@@ -68,7 +74,11 @@ export const PLATFORM_PLAQUE_STYLE: Record<PlaquePlatformKey, PlatformPlaqueStyl
   },
 };
 
-export function mapCoreToPlaqueKey(core: EmulatorCore): PlaquePlatformKey {
+export function mapCoreToPlaqueKey(
+  core: EmulatorCore,
+  platform?: RetroPlatform
+): PlaquePlatformKey {
+  if (platform === 'Capcom Arcade') return 'cps';
   if (core === 'fbneo') return 'neogeo';
   if (core === 'segaSaturn') return 'saturn';
   return core;
@@ -395,6 +405,99 @@ function drawProceduralPlatformIcon(
       break;
     }
 
+    case 'cps': {
+      // Signature Capcom blue badge (#1d4ed8) + Capcom yellow frame (#facc15)
+      // with stylized arcade joystick (left) and 6 colorful fighting buttons (2x3 right)
+      const w = size * 1.18;
+      const h = size * 0.86;
+      const bgGrad = ctx.createLinearGradient(-w * 0.5, -h * 0.5, w * 0.5, h * 0.5);
+      bgGrad.addColorStop(0, '#2563eb');
+      bgGrad.addColorStop(0.55, '#1d4ed8');
+      bgGrad.addColorStop(1, '#1e3a8a');
+
+      drawRoundedRectPath(ctx, -w * 0.5, -h * 0.5, w, h, 12);
+      ctx.fillStyle = bgGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      // Subtle inner arcade control panel bevel
+      drawRoundedRectPath(ctx, -w * 0.43, -h * 0.39, w * 0.86, h * 0.78, 7);
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.32)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Left: arcade joystick dust washer + chrome shaft + glossy ball-top
+      const jx = -w * 0.25;
+      const jy = 14;
+      ctx.beginPath();
+      ctx.ellipse(jx, jy + 3, 17, 9.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(8, 12, 28, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Metallic shaft
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(jx, jy + 1);
+      ctx.lineTo(jx + 5, jy - 24);
+      ctx.stroke();
+
+      // Ball-top knob
+      const ballX = jx + 6;
+      const ballY = jy - 28;
+      const ballGrad = ctx.createRadialGradient(ballX - 4, ballY - 4, 2, ballX, ballY, 14);
+      ballGrad.addColorStop(0, '#fef08a');
+      ballGrad.addColorStop(0.35, '#facc15');
+      ballGrad.addColorStop(1, '#ca8a04');
+      ctx.beginPath();
+      ctx.arc(ballX, ballY, 13.5, 0, Math.PI * 2);
+      ctx.fillStyle = ballGrad;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(ballX - 4, ballY - 4.5, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fill();
+
+      // Right: 6 colorful Capcom fighting buttons (2 rows x 3 columns, classic slight arcade curve)
+      const buttons: ReadonlyArray<{ x: number; y: number; color: string }> = [
+        // Top row: LP, MP, HP
+        { x: w * 0.04, y: -11, color: '#38bdf8' },
+        { x: w * 0.21, y: -16, color: '#facc15' },
+        { x: w * 0.37, y: -13, color: '#ef4444' },
+        // Bottom row: LK, MK, HK
+        { x: w * 0.02, y: 15, color: '#22c55e' },
+        { x: w * 0.19, y: 10, color: '#f97316' },
+        { x: w * 0.35, y: 13, color: '#a855f7' },
+      ];
+      for (const btn of buttons) {
+        ctx.beginPath();
+        ctx.arc(btn.x, btn.y, 10.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(btn.x, btn.y, 8.2, 0, Math.PI * 2);
+        ctx.fillStyle = btn.color;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(btn.x - 2.4, btn.y - 2.6, 2.4, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+        ctx.fill();
+      }
+      break;
+    }
+
     case 'psx': {
       // Authentic PlayStation symbols △ ○ × □ in their signature colors
       ctx.lineWidth = 6.5;
@@ -650,7 +753,8 @@ export interface PlatformPlaquePool {
   createPlaqueGroup: (
     core: EmulatorCore,
     count: number,
-    onTextureUpdated?: () => void
+    onTextureUpdated?: () => void,
+    platform?: RetroPlatform
   ) => THREE.Group;
   pruneUnused: (activeKeys: ReadonlySet<PlaquePlatformKey>) => void;
   dispose: () => void;
@@ -695,9 +799,10 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
   const getOrCreateAssets = (
     core: EmulatorCore,
     count: number,
-    onTextureUpdated?: () => void
+    onTextureUpdated?: () => void,
+    platform?: RetroPlatform
   ): CachedPlaqueAssets => {
-    const key = mapCoreToPlaqueKey(core);
+    const key = mapCoreToPlaqueKey(core, platform);
     const style = PLATFORM_PLAQUE_STYLE[key];
     const existing = cache.get(key);
     if (existing) {
@@ -783,8 +888,8 @@ export function createPlatformPlaquePool(maxAnisotropy: number): PlatformPlaqueP
   const rivetOffsetY = backingH * 0.5 - 0.028;
 
   return {
-    createPlaqueGroup(core, count, onTextureUpdated) {
-      const assets = getOrCreateAssets(core, count, onTextureUpdated);
+    createPlaqueGroup(core, count, onTextureUpdated, platform) {
+      const assets = getOrCreateAssets(core, count, onTextureUpdated, platform);
       const group = new THREE.Group();
 
       // 1. Beveled dark brushed-metal backing housing

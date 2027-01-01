@@ -199,7 +199,9 @@ export function runMigrations(db: AppDatabase): void {
         'news_like_reward',
         'year_recap_fill_reward',
         'year_recap_view_reward',
-        'ny_quest_reward'
+        'ny_quest_reward',
+        'retro_playtime',
+        'retro_challenge'
       )),
       related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
       related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -1205,11 +1207,17 @@ export function runMigrations(db: AppDatabase): void {
       !coinTxSchemaRow.sql.includes("'news_like_reward'") ||
       !coinTxSchemaRow.sql.includes("'year_recap_fill_reward'") ||
       !coinTxSchemaRow.sql.includes("'year_recap_view_reward'") ||
-      !coinTxSchemaRow.sql.includes("'ny_quest_reward'"))
+      !coinTxSchemaRow.sql.includes("'ny_quest_reward'") ||
+      !coinTxSchemaRow.sql.includes("'retro_playtime'") ||
+      !coinTxSchemaRow.sql.includes("'retro_challenge'"))
   ) {
     const existingCoinTxCols = db
       .prepare('PRAGMA table_info(coin_transactions)')
       .all() as Array<{ name: string }>;
+    const hasRelatedLotCol = existingCoinTxCols.some((c) => c.name === 'related_lot_id');
+    const hasRelatedCatalogItemCol = existingCoinTxCols.some(
+      (c) => c.name === 'related_catalog_item_id'
+    );
     const hasRelatedGameCol = existingCoinTxCols.some((c) => c.name === 'related_game_id');
     const hasRelatedTitleCol = existingCoinTxCols.some((c) => c.name === 'related_title_id');
     const hasRelatedShopItemCol = existingCoinTxCols.some(
@@ -1242,7 +1250,9 @@ export function runMigrations(db: AppDatabase): void {
               'news_like_reward',
               'year_recap_fill_reward',
               'year_recap_view_reward',
-              'ny_quest_reward'
+              'ny_quest_reward',
+              'retro_playtime',
+              'retro_challenge'
             )),
             related_lot_id INTEGER REFERENCES auction_lots(id) ON DELETE SET NULL,
             related_catalog_item_id INTEGER REFERENCES catalog_items(id) ON DELETE SET NULL,
@@ -1262,8 +1272,8 @@ export function runMigrations(db: AppDatabase): void {
             user_id,
             amount,
             reason,
-            related_lot_id,
-            related_catalog_item_id,
+            ${hasRelatedLotCol ? 'related_lot_id' : 'NULL'},
+            ${hasRelatedCatalogItemCol ? 'related_catalog_item_id' : 'NULL'},
             ${hasRelatedTitleCol ? 'related_title_id' : 'NULL'},
             ${hasRelatedGameCol ? 'related_game_id' : 'NULL'},
             ${hasRelatedShopItemCol ? 'related_shop_item_id' : 'NULL'},
@@ -2113,7 +2123,7 @@ export function runMigrations(db: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS retro_games (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
-      platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Sega Saturn')),
+      platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Capcom Arcade', 'Sega Saturn')),
       core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'n64', 'psx', 'fbneo', 'segaSaturn')),
       rom_path TEXT NOT NULL,
       cover_url TEXT,
@@ -2158,20 +2168,49 @@ export function runMigrations(db: AppDatabase): void {
       ON emulator_save_states(user_id);
   `);
 
-  // Idempotent migration to expand retro_games CHECK constraints for Neo Geo (fbneo), Sega Saturn (segaSaturn) & Nintendo 64 (n64)
+  // Idempotent migration to expand retro_games CHECK constraints for Neo Geo (fbneo), Capcom Arcade (fbneo), Sega Saturn (segaSaturn) & Nintendo 64 (n64)
   const retroGamesSchemaRow = db
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'retro_games'`)
     .get() as { sql?: string } | undefined;
   if (
     retroGamesSchemaRow?.sql &&
-    (!retroGamesSchemaRow.sql.includes("'fbneo'") || !retroGamesSchemaRow.sql.includes("'n64'"))
+    (!retroGamesSchemaRow.sql.includes("'fbneo'") ||
+      !retroGamesSchemaRow.sql.includes("'n64'") ||
+      !retroGamesSchemaRow.sql.includes("'Capcom Arcade'"))
   ) {
+    const existingRetroCols = new Set(
+      (db.prepare(`PRAGMA table_info(retro_games)`).all() as Array<{ name: string }>).map(
+        (col) => col.name
+      )
+    );
+    const targetRetroCols = [
+      'id',
+      'title',
+      'platform',
+      'core',
+      'rom_path',
+      'cover_url',
+      'bios_path',
+      'size_mb',
+      'release_year',
+      'description',
+      'max_players',
+      'netplay_supported',
+      'cover_name',
+      'game_parent_url',
+      'is_uploaded_rom',
+      'created_by_user_id',
+      'created_at',
+      'updated_at',
+    ];
+    const sharedRetroColsSql = targetRetroCols.filter((c) => existingRetroCols.has(c)).join(', ');
+
     db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE retro_games_new (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
-        platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Sega Saturn')),
+        platform TEXT NOT NULL CHECK (platform IN ('NES', 'SNES', 'Sega Mega Drive', 'Game Boy / Color', 'GBA', 'Nintendo 64', 'PS1', 'Neo Geo', 'Capcom Arcade', 'Sega Saturn')),
         core TEXT NOT NULL CHECK (core IN ('nes', 'snes', 'segaMD', 'gb', 'gba', 'n64', 'psx', 'fbneo', 'segaSaturn')),
         rom_path TEXT NOT NULL,
         cover_url TEXT,
@@ -2179,12 +2218,16 @@ export function runMigrations(db: AppDatabase): void {
         size_mb REAL CHECK (size_mb IS NULL OR size_mb >= 0),
         release_year INTEGER CHECK (release_year IS NULL OR (release_year >= 1970 AND release_year <= 2100)),
         description TEXT,
+        max_players INTEGER NOT NULL DEFAULT 1 CHECK (max_players >= 1 AND max_players <= 8),
+        netplay_supported INTEGER NOT NULL DEFAULT 0 CHECK (netplay_supported IN (0, 1)),
+        cover_name TEXT,
+        game_parent_url TEXT,
         is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
         created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
-      INSERT INTO retro_games_new SELECT * FROM retro_games;
+      INSERT INTO retro_games_new (${sharedRetroColsSql}) SELECT ${sharedRetroColsSql} FROM retro_games;
       DROP TABLE retro_games;
       ALTER TABLE retro_games_new RENAME TO retro_games;
       CREATE INDEX IF NOT EXISTS idx_retro_games_created_at
@@ -2215,6 +2258,24 @@ export function runMigrations(db: AppDatabase): void {
   if (!retroGamesColumns.has('game_parent_url')) {
     db.exec(`ALTER TABLE retro_games ADD COLUMN game_parent_url TEXT;`);
   }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS retro_play_sessions (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id TEXT NOT NULL,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_heartbeat_at TEXT NOT NULL DEFAULT (datetime('now')),
+      active_seconds INTEGER NOT NULL DEFAULT 0,
+      coins_awarded INTEGER NOT NULL DEFAULT 0,
+      last_frame_hash TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_play_sessions_user_started
+      ON retro_play_sessions(user_id, started_at);
+    CREATE INDEX IF NOT EXISTS idx_retro_play_sessions_user_status
+      ON retro_play_sessions(user_id, status);
+  `);
 
   // Deduplicate any historical duplicate (added_by_user_id, title_id) rows in watched_entries
   // before enforcing the partial unique index.

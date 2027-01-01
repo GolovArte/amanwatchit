@@ -444,15 +444,18 @@ export function ProfilePage({ embedded = false }: { embedded?: boolean }) {
                     <td className="py-3.5 px-4 text-xs text-[#9A968E]">
                       {tx.related_shop_item_name
                         ? `Предмет: ${tx.related_shop_item_name}`
-                        : tx.related_news_post_title
-                          ? `Пост: ${tx.related_news_post_title}`
-                          : tx.related_news_post_id
-                            ? `Пост #${tx.related_news_post_id}`
-                            : tx.related_title_name
-                              ? `Тайтл: ${tx.related_title_name}`
-                              : tx.granted_date
-                                ? `За дату ${tx.granted_date}`
-                                : '—'}
+                        : (tx.reason === 'retro_playtime' || tx.reason === 'retro_challenge') &&
+                            tx.related_game_title
+                          ? `Игра: ${tx.related_game_title}`
+                          : tx.related_news_post_title
+                            ? `Пост: ${tx.related_news_post_title}`
+                            : tx.related_news_post_id
+                              ? `Пост #${tx.related_news_post_id}`
+                              : tx.related_title_name
+                                ? `Тайтл: ${tx.related_title_name}`
+                                : tx.granted_date
+                                  ? `За дату ${tx.granted_date}`
+                                  : '—'}
                     </td>
                     <td
                       className={`py-3.5 px-4 text-right font-mono font-semibold tabular-nums ${

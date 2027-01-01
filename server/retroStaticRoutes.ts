@@ -5,6 +5,7 @@ import { Readable } from 'stream';
 import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
 import type { AppDatabase } from './db/database.ts';
 import { getSessionContextByToken } from './services/authService.ts';
+import { canUserAccessRetro } from './services/retroRewardsService.ts';
 import { createRateLimiter, SESSION_COOKIE_NAME } from './core/security.ts';
 
 const PROTECTED_RETRO_PREFIXES = [
@@ -143,7 +144,7 @@ export function mountRetroStaticRoutes(
       res.status(401).json({ detail: 'Требуется авторизация.' });
       return;
     }
-    if (sessionCtx.user.role !== 'admin') {
+    if (!canUserAccessRetro(db, sessionCtx.user)) {
       res.status(403).json({ detail: 'Доступ к ретро-эмулятору открыт только администратору.' });
       return;
     }
@@ -381,7 +382,7 @@ export function mountRetroStaticRoutes(
   });
 
   // Dynamically mount `public/roms/` and `public/bios/` unconditionally (without startup fs.existsSync gates)
-  // so files placed on disk at runtime (e.g. neogeo.zip, saturn_bios.bin) work immediately without restart.
+  // so files placed on disk at runtime (e.g. neogeo.zip, qsound.zip, scph5501.bin, saturn_bios.bin) work immediately without restart.
   const publicRomsDir = path.resolve(publicDir, 'roms');
   try {
     fs.mkdirSync(publicRomsDir, { recursive: true });
