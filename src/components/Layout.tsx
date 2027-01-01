@@ -182,7 +182,9 @@ export function Layout() {
     { to: '/news', label: 'Новости' },
     { to: '/watched', label: 'Просмотр' },
     { to: '/calendar', label: 'Календарь' },
-    { to: '/year-recap', label: 'Итоги', mobileLabel: 'Итоги года', isFestive: true },
+    ...(canAccessRetro
+      ? [{ to: '/retro', label: 'Gameflix', mobileLabel: 'Gameflix' }]
+      : []),
     ...(canAccessRescuePage && !nyQuestCompleted
       ? [
           {
@@ -196,9 +198,6 @@ export function Layout() {
     { to: '/earn', label: 'Заработать' },
     { to: '/shop', label: 'Магазин' },
     { to: '/den', label: 'Берлога' },
-    ...(canAccessRetro
-      ? [{ to: '/retro', label: 'Ретро', mobileLabel: 'Ретро-эмулятор' }]
-      : []),
     ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Админ' }] : []),
   ];
 

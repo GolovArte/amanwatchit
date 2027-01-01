@@ -81,6 +81,7 @@ interface TierRuntime {
   group: THREE.Group;
   slots: SlotMeta[];
   backdropMat: THREE.MeshStandardMaterial;
+  backdropMesh: THREE.Mesh;
   backdropW: number;
   backdropH: number;
   backdropLoaded: boolean;
@@ -996,12 +997,13 @@ export function RetroCartridgeShelf3D({
       const controller = coverAbortController;
       if (!controller || controller.signal.aborted) return;
 
-      // 1. Lazy shelf backdrop artwork load
+      // 1. Lazy shelf backdrop artwork load (cap width at baseline 9.6 so wider shelves do not stretch/zoom further)
       if (!tier.backdropLoaded) {
         tier.backdropLoaded = true;
+        const effectiveBackdropW = Math.min(tier.backdropW, 9.6);
         void loadShelfBackdropTextureAsync(
           tier.visualKey,
-          tier.backdropW / tier.backdropH,
+          effectiveBackdropW / tier.backdropH,
           maxAnisotropy,
           controller.signal
         ).then((tex) => {
@@ -1011,6 +1013,7 @@ export function RetroCartridgeShelf3D({
             return;
           }
           dynamicTextures.push(tex);
+          tier.backdropMesh.scale.set(effectiveBackdropW / tier.backdropW, 1, 1);
           tier.backdropMat.color.setHex(0xeae8e2);
           tier.backdropMat.map = tex;
           tier.backdropMat.emissive.setHex(0xffffff);
@@ -1328,7 +1331,7 @@ export function RetroCartridgeShelf3D({
         ledBar.position.set(0, tierY + TIER_STEP - TIER_PLANK_THICKNESS - 0.015, 0.94);
         tierGroup.add(ledBar);
 
-        // Full-width, full-height platform artwork backdrop with cover scaling & edge-only vignette
+        // Platform artwork backdrop with cover scaling capped at baseline 9.6 width
         const backdropMat = new THREE.MeshStandardMaterial({
           color: 0x131520,
           roughness: 0.78,
@@ -1353,6 +1356,7 @@ export function RetroCartridgeShelf3D({
           group: tierGroup,
           slots: [],
           backdropMat,
+          backdropMesh: backdropPlane,
           backdropW,
           backdropH,
           backdropLoaded: false,

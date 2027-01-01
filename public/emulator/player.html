@@ -946,6 +946,7 @@
         var netplayParam = (params.get('netplay') || '').trim();
         var netplayUrlParam = (params.get('netplayUrl') || '').trim();
         var biosUrl = (params.get('bios') || '').trim();
+        var fbneoBiosBinary = null;
         var parentUrl = (params.get('parent') || '').trim();
         var dataPath = resolveTrustedDataPath(params.get('dataPath') || '');
 
@@ -1479,6 +1480,7 @@
             core: core,
             EJS_gameName: window.EJS_gameName,
             EJS_threads: window.EJS_threads,
+            defaultShader: core !== 'gb' && core !== 'gba' ? 'crt-easymode.glslp' : 'disabled',
             crossOriginIsolated: Boolean(window.crossOriginIsolated),
             sharedArrayBuffer: typeof SharedArrayBuffer !== 'undefined',
           });
@@ -1523,9 +1525,24 @@
               'virtual-gamepad': 'disabled',
             });
           }
+          if (core !== 'gb' && core !== 'gba') {
+            window.EJS_defaultOptions = Object.assign({}, window.EJS_defaultOptions || {}, {
+              shader: 'crt-easymode.glslp',
+            });
+          }
           if (biosUrl) {
-            // Neo Geo (/bios/neogeo.zip) & Capcom QSound (/bios/qsound.zip) are passed whole as .zip archives; Saturn BIOS is /bios/saturn_bios.bin
-            window.EJS_biosUrl = biosUrl;
+            if (core === 'fbneo' && fbneoBiosBinary) {
+              // Pass FBNeo ZIP BIOS (neogeo.zip / qsound.zip) intact via EJS_externalFiles
+              // so EmulatorJS does NOT extract the archive into individual files.
+              window.EJS_externalFiles = Object.assign({}, window.EJS_externalFiles || {});
+              window.EJS_externalFiles['/' + fbneoBiosBinary.fileName] = fbneoBiosBinary.bytes;
+              window.EJS_externalFiles[
+                '/home/web_user/retroarch/userdata/system/' + fbneoBiosBinary.fileName
+              ] = fbneoBiosBinary.bytes;
+            } else {
+              // Saturn BIOS (/bios/saturn_bios.bin) and other non-FBNeo BIOS files
+              window.EJS_biosUrl = biosUrl;
+            }
           }
           if (parentUrl) {
             // Optional parent ROM set for Neo Geo / FBNeo clone games
@@ -1672,10 +1689,73 @@
               if (!biosUrl) {
                 return;
               }
+              var loadFbneoZipBios = function () {
+                if (!biosUrl.split(/[?#]/)[0].toLowerCase().endsWith('.zip')) {
+                  return Promise.resolve();
+                }
+                var fileName =
+                  extractRomBaseName(biosUrl) || (isCapcomArcade ? 'qsound.zip' : 'neogeo.zip');
+                return fetch(biosUrl, { credentials: 'same-origin' })
+                  .then(function (res) {
+                    if (!res.ok) {
+                      throw {
+                        code: 'bios_not_found',
+                        title: isBiosOptional
+                          ? 'Опциональный BIOS не найден'
+                          : 'Не найден BIOS Neo Geo (neogeo.zip)',
+                        message:
+                          'Сервер вернул код ' +
+                          res.status +
+                          ' при загрузке архива BIOS public' +
+                          biosUrl +
+                          '.',
+                        pathHint: biosUrl,
+                      };
+                    }
+                    var contentType = (res.headers.get('content-type') || '').toLowerCase();
+                    if (contentType.indexOf('text/html') !== -1) {
+                      throw {
+                        code: 'bios_not_found',
+                        title: isBiosOptional
+                          ? 'Опциональный BIOS не найден'
+                          : 'Не найден BIOS Neo Geo (neogeo.zip)',
+                        message:
+                          'Вместо архива BIOS сервер вернул HTML-страницу. Проверьте файл public' +
+                          biosUrl +
+                          '.',
+                        pathHint: biosUrl,
+                      };
+                    }
+                    return res.arrayBuffer();
+                  })
+                  .then(function (buf) {
+                    fbneoBiosBinary = {
+                      fileName: fileName,
+                      bytes: new Uint8Array(buf),
+                    };
+                  })
+                  .catch(function (err) {
+                    if (err && err.code === 'bios_not_found') {
+                      throw err;
+                    }
+                    throw {
+                      code: 'bios_not_found',
+                      title: isBiosOptional
+                        ? 'Опциональный BIOS не найден'
+                        : 'Не найден BIOS Neo Geo (neogeo.zip)',
+                      message:
+                        'Не удалось загрузить цельный архив BIOS public' +
+                        biosUrl +
+                        ' (без распаковки).',
+                      pathHint: biosUrl,
+                    };
+                  });
+              };
+
               if (isBiosOptional) {
                 // Optional BIOS (e.g. Capcom Arcade QSound /bios/qsound.zip):
-                // If present on the server (2xx non-HTML), keep biosUrl for window.EJS_biosUrl;
-                // if missing or unreachable, clear biosUrl and continue launching without blocking.
+                // If present on the server (2xx non-HTML), fetch intact ZIP for EJS_externalFiles;
+                // if missing or unreachable, clear biosUrl & fbneoBiosBinary and continue launching.
                 return probeAssetWithHead(biosUrl, {
                   errorCode: 'bios_not_found',
                   errorTitle: 'Опциональный BIOS не найден',
@@ -1683,9 +1763,12 @@
                     return '';
                   },
                   htmlFallbackMessage: '',
-                }).catch(function () {
-                  biosUrl = '';
-                });
+                })
+                  .then(loadFbneoZipBios)
+                  .catch(function () {
+                    biosUrl = '';
+                    fbneoBiosBinary = null;
+                  });
               }
               return probeAssetWithHead(biosUrl, {
                 errorCode: 'bios_not_found',
@@ -1703,7 +1786,7 @@
                   'BIOS Neo Geo не найден. Положите цельный архив neogeo.zip в папку public' +
                   biosUrl +
                   ' (без распаковки).',
-              });
+              }).then(loadFbneoZipBios);
             })
             .then(function () {
               var resolveFbneoGameSource = function () {

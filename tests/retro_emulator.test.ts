@@ -1441,6 +1441,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       expect(fs.existsSync(path.join(tmpRomsRoot, 'uploads', 'cps', 'sfiii3nr1.zip'))).toBe(true);
 
       // 4. player.html passes exact FBNeo ROM-set name without hash suffix to window.EJS_gameName
+      //    and enables crt-easymode.glslp shader by default for all consoles except Game Boy & GBA
       const playerHtml = fs.readFileSync(
         path.resolve(process.cwd(), 'public', 'emulator', 'player.html'),
         'utf8'
@@ -1449,6 +1450,11 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
         "window.EJS_gameName = core === 'fbneo' && fbneoRomSetName ? fbneoRomSetName : gameTitle;"
       );
       expect(playerHtml).toContain('resolveFbneoRomSetName');
+      expect(playerHtml).toContain("if (core !== 'gb' && core !== 'gba') {");
+      expect(playerHtml).toContain("shader: 'crt-easymode.glslp',");
+      expect(playerHtml).toContain('var fbneoBiosBinary = null;');
+      expect(playerHtml).toContain("window.EJS_externalFiles['/' + fbneoBiosBinary.fileName] = fbneoBiosBinary.bytes;");
+      expect(playerHtml).toContain("'/home/web_user/retroarch/userdata/system/' + fbneoBiosBinary.fileName");
     } finally {
       db.close();
     }

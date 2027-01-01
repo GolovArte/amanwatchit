@@ -1645,7 +1645,7 @@ export function createCpsArcadeBackdropTexture(
 /**
  * Загружает тематический фон задней стенки для полки конкретной консоли
  * с точным cover-масштабированием через texture.repeat и texture.offset —
- * изображение занимает всю ширину и высоту ниши без пустых чёрных зон и искажения пропорций.
+ * изображение сохраняет кадрирование под целевой размер панели (ограниченный максимальной шириной полки).
  */
 export async function loadShelfBackdropTextureAsync(
   key: MediaVisualKey,
@@ -1673,17 +1673,15 @@ export async function loadShelfBackdropTextureAsync(
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
 
-    // Exact CSS object-fit: cover mapping via repeat & offset (zero black side gaps, preserved aspect ratio)
+    // Exact CSS object-fit: cover mapping via repeat & offset for the capped backdrop panel aspect
     const safePanelAspect = Math.max(0.5, panelAspect);
     const imgAspect = img.naturalWidth / img.naturalHeight;
     if (safePanelAspect > imgAspect) {
-      // Shelf niche is wider than the artwork: span 100% width and crop vertically around the platform anchor
       const repeatY = imgAspect / safePanelAspect;
       const vAnchor = SHELF_BACKDROP_VERTICAL_ANCHOR[key] ?? 0.5;
       tex.repeat.set(1, repeatY);
       tex.offset.set(0, (1 - repeatY) * vAnchor);
     } else {
-      // Shelf niche is taller than the artwork: span 100% height and crop left/right evenly
       const repeatX = safePanelAspect / imgAspect;
       tex.repeat.set(repeatX, 1);
       tex.offset.set((1 - repeatX) * 0.5, 0);
