@@ -162,13 +162,14 @@ export function mountRetroStaticRoutes(
   // so CDN subresources and external covers are never broken in embedded iframes).
   const EMULATOR_PLAYER_CSP = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.emulatorjs.org",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: https://cdn.emulatorjs.org",
     "style-src 'self' 'unsafe-inline' https://cdn.emulatorjs.org",
     "img-src 'self' blob: data: https://cdn.emulatorjs.org",
     "font-src 'self' data: https://cdn.emulatorjs.org",
     "media-src 'self' blob: data:",
     "connect-src 'self' blob: data: https://cdn.emulatorjs.org https: wss:",
     "worker-src 'self' blob:",
+    "child-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'self'",

@@ -995,6 +995,11 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       expect(playerRes.headers['x-frame-options']).toBe('SAMEORIGIN');
       expect(playerRes.headers['content-security-policy']).toContain("frame-ancestors 'self'");
       expect(playerRes.headers['content-security-policy']).toContain("object-src 'none'");
+      expect(playerRes.headers['content-security-policy']).toContain("'unsafe-eval'");
+      expect(playerRes.headers['content-security-policy']).toContain(
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: https://cdn.emulatorjs.org"
+      );
+      expect(playerRes.headers['content-security-policy']).toContain("child-src 'self' blob:");
       // COOP/COEP is disabled by default
       expect(playerRes.headers['cross-origin-opener-policy']).toBeUndefined();
       expect(playerRes.headers['cross-origin-embedder-policy']).toBeUndefined();
