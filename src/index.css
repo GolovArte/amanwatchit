@@ -2788,3 +2788,20 @@
   }
 }
 
+/* Pause parent-page CSS animations & hide ambient particle/blur backdrops while Retro Emulator
+   is actively playing to prevent main-thread UpdateLayoutTree and compositor overhead. */
+html[data-retro-playing="true"] *,
+html[data-retro-playing="true"] *::before,
+html[data-retro-playing="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+html[data-retro-playing="true"] [data-retro-player-stage="true"] .animate-spin {
+  animation-play-state: running !important;
+}
+
+html[data-retro-playing="true"] [data-retro-pause-bg="true"] {
+  visibility: hidden !important;
+}
+
+

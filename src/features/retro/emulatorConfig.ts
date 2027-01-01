@@ -124,8 +124,8 @@ export const DEFAULT_BIOS_PATH_BY_PLATFORM: Partial<Record<RetroPlatform, string
  * 1. Скачайте релиз EmulatorJS версии 4.2.3 или новее и распакуйте папку `data/` в `public/static/emulatorjs/data/`.
  * 2. Замените значение константы ниже на:
  *      export const EMULATOR_DATA_PATH = '/static/emulatorjs/data/';
- * 3. Заголовки COOP/COEP (`Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`)
- *    включены строго для маршрута `/emulator/` (подробнее в `server.ts` и `README.md`).
+ * 3. Заголовки COOP/COEP (`Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: credentialless`)
+ *    включены по умолчанию для поддержки `SharedArrayBuffer` / `EJS_threads` (подробнее в `server.ts` и `README.md`).
  */
 export const EMULATOR_DATA_PATH = 'https://cdn.emulatorjs.org/stable/data/';
 

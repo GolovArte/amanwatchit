@@ -1165,6 +1165,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       {/* Isolated Emulator Viewport (pure game screen + docked emulator buttons below) */}
       <div
         ref={stageRef}
+        data-retro-player-stage="true"
         className={`relative w-full overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0B0B0E] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
           isFullscreen
             ? 'h-screen rounded-none border-0'
@@ -1177,7 +1178,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             ref={iframeRef}
             src={iframeSrc}
             title={`Эмулятор: ${game.title}`}
-            allow="autoplay; fullscreen; gamepad"
+            allow="autoplay; fullscreen; gamepad; cross-origin-isolated"
             allowFullScreen
             onError={() => {
               const msg =

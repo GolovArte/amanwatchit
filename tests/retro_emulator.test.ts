@@ -1000,7 +1000,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
         "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: https://cdn.emulatorjs.org"
       );
       expect(playerRes.headers['content-security-policy']).toContain("child-src 'self' blob:");
-      // COOP/COEP is disabled by default
+      // Explicit enableCoopCoep: false suppresses COOP/COEP on /emulator/*
       expect(playerRes.headers['cross-origin-opener-policy']).toBeUndefined();
       expect(playerRes.headers['cross-origin-embedder-policy']).toBeUndefined();
 
@@ -1026,7 +1026,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
     }
   });
 
-  it('sets COOP/COEP on /emulator only when opt-in enabled and hardens /emulator/cdn-proxy redirects & streaming', async () => {
+  it('enables COOP same-origin + COEP credentialless by default for SharedArrayBuffer and hardens /emulator/cdn-proxy redirects & streaming', async () => {
     const tmpPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retro-coop-proxy-'));
     tempDirsToCleanup.push(tmpPublicDir);
     fs.mkdirSync(path.join(tmpPublicDir, 'emulator'), { recursive: true });
@@ -1057,7 +1057,6 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
       const app = createApiApp(db);
       mountRetroStaticRoutes(app, db, {
         publicDir: tmpPublicDir,
-        enableCoopCoep: true,
         fetchFn: mockFetch,
       });
 
@@ -1069,7 +1068,7 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
 
       const playerRes = await adminAgent.get('/emulator/player.html').expect(200);
       expect(playerRes.headers['cross-origin-opener-policy']).toBe('same-origin');
-      expect(playerRes.headers['cross-origin-embedder-policy']).toBe('require-corp');
+      expect(playerRes.headers['cross-origin-embedder-policy']).toBe('credentialless');
 
       // Redirect outside cdn.emulatorjs.org is blocked with 502
       await adminAgent.get('/emulator/cdn-proxy/evil-redirect.js').expect(502);

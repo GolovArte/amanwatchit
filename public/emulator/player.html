@@ -284,6 +284,18 @@
       html body #game.ejs_parent.has-started .ejs_virtualGamepad_parent {
         bottom: calc(var(--ejs-dock-height) + 12px) !important;
       }
+
+      /* Hide on-screen virtual touch gamepad on desktop (incl. touchscreen laptops with mouse/trackpad) */
+      html.ejs-desktop-mode .ejs_virtualGamepad_parent,
+      html.ejs-desktop-mode .ejs_virtualGamepad_open,
+      html.ejs-desktop-mode #game.ejs_parent .ejs_virtualGamepad_parent,
+      html.ejs-desktop-mode #game.ejs_parent.has-started .ejs_virtualGamepad_parent,
+      html.ejs-desktop-mode #game.ejs_parent .ejs_virtualGamepad_open {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
     </style>
   </head>
   <body>
@@ -1318,7 +1330,7 @@
               window.crossOriginIsolated &&
               effectiveDataPath.indexOf('https://cdn.emulatorjs.org/') === 0
             ) {
-              // Required so loader.js passes Cross-Origin-Embedder-Policy: require-corp when COOP/COEP is enabled
+              // Ensure loader.js passes Cross-Origin-Embedder-Policy (credentialless / require-corp) when COOP/COEP is active
               scriptEl.crossOrigin = 'anonymous';
             }
 
@@ -1418,21 +1430,54 @@
           window.EJS_gameUrl = resolvedGameUrl;
           window.EJS_gameName = gameTitle;
           window.EJS_pathtodata = dataPath;
-          window.EJS_threads = Boolean(window.crossOriginIsolated);
+          window.EJS_threads = Boolean(
+            window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+          );
+          console.info('[RetroEmulator] Boot config:', {
+            core: core,
+            EJS_threads: window.EJS_threads,
+            crossOriginIsolated: Boolean(window.crossOriginIsolated),
+            sharedArrayBuffer: typeof SharedArrayBuffer !== 'undefined',
+          });
           window.EJS_startOnLoaded = true;
           window.EJS_color = '#D4A853';
           window.EJS_backgroundColor = '#0B0B0E';
           window.EJS_language = 'ru-RU';
-          var isTouchDevice =
-            'ontouchstart' in window ||
-            (typeof navigator !== 'undefined' &&
-              ((navigator.maxTouchPoints && navigator.maxTouchPoints > 0) ||
-                /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')));
-          if (isTouchDevice) {
-            // Explicitly enable EmulatorJS virtual on-screen gamepad on mobile/touch devices (incl. N64)
+          function detectMobileTouchDevice() {
+            var ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+            var isMobileUa = /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua);
+            var hasFineHoverPrimary =
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+            var hasCoarsePrimary =
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+            // Desktop PCs & touchscreen laptops report (hover: hover) and (pointer: fine) with a desktop UA
+            if (!isMobileUa && hasFineHoverPrimary) {
+              return false;
+            }
+            return isMobileUa || hasCoarsePrimary;
+          }
+
+          var isMobileTouchDevice = detectMobileTouchDevice();
+          if (document.documentElement) {
+            if (isMobileTouchDevice) {
+              document.documentElement.classList.remove('ejs-desktop-mode');
+            } else {
+              document.documentElement.classList.add('ejs-desktop-mode');
+            }
+          }
+          if (isMobileTouchDevice) {
+            // Explicitly enable EmulatorJS virtual on-screen gamepad on mobile/tablet touch devices (incl. N64)
             window.EJS_disableVirtualGamepad = false;
             window.EJS_defaultOptions = Object.assign({}, window.EJS_defaultOptions || {}, {
               'virtual-gamepad': 'enabled',
+            });
+          } else {
+            // Disable on-screen virtual gamepad on desktop (including touch-capable laptops)
+            window.EJS_disableVirtualGamepad = true;
+            window.EJS_defaultOptions = Object.assign({}, window.EJS_defaultOptions || {}, {
+              'virtual-gamepad': 'disabled',
             });
           }
           if (biosUrl) {

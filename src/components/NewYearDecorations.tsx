@@ -165,35 +165,68 @@ export function NewYearSnowOverlay() {
     };
 
     let rafId = 0;
-    let running = !prefersReduced;
+    let retroPaused = document.documentElement.getAttribute('data-retro-playing') === 'true';
+    let pendingResize = false;
+
+    const shouldRunLoop = () => !prefersReduced && !retroPaused && !document.hidden;
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const tick = (now: number) => {
-      if (!running) return;
-      if (!document.hidden) {
-        drawFrame(now, true);
-      }
+      rafId = 0;
+      if (!shouldRunLoop()) return;
+      drawFrame(now, true);
       rafId = window.requestAnimationFrame(tick);
     };
 
-    if (prefersReduced) {
-      drawFrame(0, false);
-    } else {
-      rafId = window.requestAnimationFrame(tick);
-    }
+    const syncLoopState = () => {
+      if (!retroPaused && pendingResize) {
+        pendingResize = false;
+        resize();
+        syncFlakeCount();
+      }
+      if (shouldRunLoop()) {
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(tick);
+        }
+      } else {
+        stopLoop();
+        if (prefersReduced && !retroPaused) {
+          drawFrame(0, false);
+        }
+      }
+    };
+
+    syncLoopState();
 
     const handleMotionChange = (e: MediaQueryListEvent) => {
       prefersReduced = e.matches;
-      if (prefersReduced) {
-        running = false;
-        window.cancelAnimationFrame(rafId);
-        drawFrame(0, false);
-      } else if (!running) {
-        running = true;
-        rafId = window.requestAnimationFrame(tick);
-      }
+      syncLoopState();
+    };
+
+    const handleRetroPlayingChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ playing?: boolean }>).detail;
+      retroPaused =
+        typeof detail?.playing === 'boolean'
+          ? detail.playing
+          : document.documentElement.getAttribute('data-retro-playing') === 'true';
+      syncLoopState();
+    };
+
+    const handleVisibilityChange = () => {
+      syncLoopState();
     };
 
     const handleResize = () => {
+      if (retroPaused) {
+        pendingResize = true;
+        return;
+      }
       resize();
       syncFlakeCount();
       if (prefersReduced) {
@@ -202,12 +235,15 @@ export function NewYearSnowOverlay() {
     };
 
     window.addEventListener('resize', handleResize);
+    window.addEventListener('retro-emulator:playing-change', handleRetroPlayingChange);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     reducedMotionQuery.addEventListener('change', handleMotionChange);
 
     return () => {
-      running = false;
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('retro-emulator:playing-change', handleRetroPlayingChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       reducedMotionQuery.removeEventListener('change', handleMotionChange);
     };
   }, []);
@@ -216,6 +252,7 @@ export function NewYearSnowOverlay() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
+      data-retro-pause-bg="true"
       className="pointer-events-none fixed inset-0 z-[35] select-none"
     />
   );
@@ -229,6 +266,7 @@ export function NewYearAmbientBackdrop() {
   return (
     <div
       aria-hidden="true"
+      data-retro-pause-bg="true"
       className="pointer-events-none page-backdrop-fixed z-0 select-none overflow-hidden"
     >
       <div className="absolute -top-32 left-1/4 w-[44rem] h-[22rem] rounded-full bg-[#1E3A5F]/18 blur-[120px]" />

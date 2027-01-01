@@ -325,6 +325,28 @@ export function RetroEmulatorPage() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [isPlaying]);
 
+  // Pause parent-page CSS animations, snow/particle canvas loops, and ambient layers during active gameplay
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isPlaying) {
+      root.setAttribute('data-retro-playing', 'true');
+      window.dispatchEvent(
+        new CustomEvent('retro-emulator:playing-change', { detail: { playing: true } })
+      );
+    } else {
+      root.removeAttribute('data-retro-playing');
+      window.dispatchEvent(
+        new CustomEvent('retro-emulator:playing-change', { detail: { playing: false } })
+      );
+    }
+    return () => {
+      root.removeAttribute('data-retro-playing');
+      window.dispatchEvent(
+        new CustomEvent('retro-emulator:playing-change', { detail: { playing: false } })
+      );
+    };
+  }, [isPlaying]);
+
   return (
     <div className="relative">
       {/* Live Emulator Layer: mounts on 'inserting' & 'playing', and unmounts IMMEDIATELY on 'ejecting'

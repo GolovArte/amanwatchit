@@ -132,7 +132,7 @@ export function mountRetroStaticRoutes(
   const fetchFn = options.fetchFn ?? fetch;
   const enableEmulatorCoopCoep =
     options.enableCoopCoep ??
-    String(process.env.ENABLE_EMULATOR_COOP_COEP ?? '').toLowerCase() === 'true';
+    String(process.env.ENABLE_EMULATOR_COOP_COEP ?? 'true').toLowerCase() !== 'false';
 
   // First line of defense: decode req.path and block any encoded/obfuscated bypasses
   app.use(createRetroProtectedPathGuard());
@@ -158,8 +158,9 @@ export function mountRetroStaticRoutes(
   });
 
   // `/emulator/*`: isolated iframe player (`/emulator/player.html`).
-  // COOP/COEP headers are opt-in via ENABLE_EMULATOR_COOP_COEP=true (disabled by default
-  // so CDN subresources and external covers are never broken in embedded iframes).
+  // COOP (same-origin) + COEP (credentialless) are enabled by default so browsers grant
+  // SharedArrayBuffer (window.crossOriginIsolated === true) for multithreaded EmulatorJS cores
+  // without blocking cdn.emulatorjs.org or external images.
   const EMULATOR_PLAYER_CSP = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: https://cdn.emulatorjs.org",
@@ -181,7 +182,10 @@ export function mountRetroStaticRoutes(
     res.setHeader('Content-Security-Policy', EMULATOR_PLAYER_CSP);
     if (enableEmulatorCoopCoep) {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    } else {
+      res.removeHeader('Cross-Origin-Opener-Policy');
+      res.removeHeader('Cross-Origin-Embedder-Policy');
     }
     if (req.path.endsWith('.html')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

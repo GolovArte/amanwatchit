@@ -2311,19 +2311,30 @@ export function RetroCartridgeShelf3D({
     canvas.addEventListener('webglcontextlost', onContextLost);
     canvas.addEventListener('webglcontextrestored', onContextRestored);
 
+    let pendingResizeOnResume = false;
+    const applyContainerSize = (rawWidth: number, rawHeight: number) => {
+      if (rawWidth < 10 || rawHeight < 10) return;
+      const w = Math.max(Math.floor(rawWidth), 280);
+      const h = Math.max(Math.floor(rawHeight), 360);
+      if (w === viewportWidthRef.current && h === viewportHeightRef.current) return;
+      viewportWidthRef.current = w;
+      viewportHeightRef.current = h;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      recalcScrollBounds();
+    };
+
     const resizeObserver = new ResizeObserver((entries) => {
+      if (pausedRef.current) {
+        pendingResizeOnResume = true;
+        return;
+      }
       for (const entry of entries) {
         if (entry.contentRect.width < 10 || entry.contentRect.height < 10) {
           continue;
         }
-        const w = Math.max(Math.floor(entry.contentRect.width), 280);
-        const h = Math.max(Math.floor(entry.contentRect.height), 360);
-        viewportWidthRef.current = w;
-        viewportHeightRef.current = h;
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-        recalcScrollBounds();
+        applyContainerSize(entry.contentRect.width, entry.contentRect.height);
         wakeLoop();
       }
     });
@@ -3295,7 +3306,14 @@ export function RetroCartridgeShelf3D({
       skipEject,
       wakeLoop,
       pauseLoop: cancelScheduledTick,
-      resumeLoopIfNeeded: wakeLoop,
+      resumeLoopIfNeeded: () => {
+        if (pendingResizeOnResume && !pausedRef.current && !disposed) {
+          pendingResizeOnResume = false;
+          const rect = container.getBoundingClientRect();
+          applyContainerSize(rect.width, rect.height);
+        }
+        wakeLoop();
+      },
     };
 
     rebuildBookcase(gamesListRef.current);

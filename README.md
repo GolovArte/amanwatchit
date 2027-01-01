@@ -64,17 +64,20 @@ npm run build        # Сборка production-бандла
 1. Распакуйте папку `data/` из релиза EmulatorJS (>= 4.2.3) в `public/static/emulatorjs/data/`.
 2. Измените `EMULATOR_DATA_PATH` в `src/features/retro/emulatorConfig.ts` на `'/static/emulatorjs/data/'`.
 
-### Заголовки COOP / COEP для тяжёлых ядер (Nintendo 64 / Sega Saturn / PS1)
+### Заголовки COOP / COEP для многопоточности (`SharedArrayBuffer`)
 
-Для многопоточных ядер WebAssembly (`SharedArrayBuffer`, требуется для тяжёлых ядер **Nintendo 64 (`n64`)**, **Sega Saturn (`segaSaturn`)** и полезно для **PS1 (`psx`)**) браузеру необходимы заголовки `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp`. **Включайте их строго только для маршрута `/emulator/`**, а не для всего сайта (иначе на остальных страницах перестанут загружаться внешние постеры и встроенные медиа):
+Для многопоточных ядер WebAssembly (`EJS_threads` / `SharedArrayBuffer`, полезно для **Nintendo 64 (`n64`)**, **Sega Saturn (`segaSaturn`)** и **PS1 (`psx`)**) браузеру необходимы заголовки `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: credentialless` как на самой SPA-странице, так и на маршруте `/emulator/`. Использование `credentialless` (вместо `require-corp`) не блокирует загрузку `cdn.emulatorjs.org` и внешних обложек:
 
-- **Через Express (`server.ts`):** включены по умолчанию строго на `/emulator/` (отключение при необходимости через `DISABLE_EMULATOR_COOP_COEP=true`), а на `/roms/` и `/bios/` автоматически выставляется `Cross-Origin-Resource-Policy: same-origin`.
+- **Через Express (`server.ts`) и Vite dev-server (`vite.config.ts`):** включены по умолчанию (отключение на `/emulator/` при необходимости через `ENABLE_EMULATOR_COOP_COEP=false`), а на `/roms/` и `/bios/` автоматически выставляется `Cross-Origin-Resource-Policy: same-origin`.
 - **Через Nginx (пример):**
 
 ```nginx
+add_header Cross-Origin-Opener-Policy "same-origin" always;
+add_header Cross-Origin-Embedder-Policy "credentialless" always;
+
 location /emulator/ {
     add_header Cross-Origin-Opener-Policy "same-origin" always;
-    add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    add_header Cross-Origin-Embedder-Policy "credentialless" always;
     proxy_pass http://127.0.0.1:3000;
 }
 
