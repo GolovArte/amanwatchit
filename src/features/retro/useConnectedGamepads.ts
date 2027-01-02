@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 export interface ConnectedGamepadInfo {
   index: number;
   id: string;
+  mapping: string;
+  buttonCount: number;
 }
 
 function readConnectedGamepads(): ConnectedGamepadInfo[] {
@@ -15,7 +17,12 @@ function readConnectedGamepads(): ConnectedGamepadInfo[] {
     for (let i = 0; i < raw.length; i += 1) {
       const pad = raw[i];
       if (pad && pad.connected) {
-        list.push({ index: pad.index, id: pad.id || `Геймпад #${pad.index + 1}` });
+        list.push({
+          index: pad.index,
+          id: pad.id || `Геймпад #${pad.index + 1}`,
+          mapping: pad.mapping || '',
+          buttonCount: pad.buttons ? pad.buttons.length : 0,
+        });
       }
     }
     return list;

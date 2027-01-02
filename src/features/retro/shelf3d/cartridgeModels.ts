@@ -72,6 +72,7 @@ interface DimmableEntry {
 export interface CartridgeResourcePool {
   readonly isSoftwareGl: boolean;
   readonly maxAnisotropy: number;
+  readonly clippingPlanes: THREE.Plane[] | null;
   readonly hitMat: THREE.MeshBasicMaterial;
   readonly shelfDarkMat: THREE.MeshStandardMaterial;
   readonly activeDarkMat: THREE.MeshStandardMaterial;
@@ -438,7 +439,17 @@ function buildCoreGeometryKit(core: MediaVisualKey): {
   }
 }
 
-function createCoreMaterialSet(core: MediaVisualKey, isSoftwareGl: boolean): CoreMaterialPair {
+function applyMaterialClipping(mat: THREE.Material | undefined, planes: THREE.Plane[] | null): void {
+  if (!mat || !planes || planes.length === 0) return;
+  mat.clippingPlanes = planes;
+  mat.clipShadows = true;
+}
+
+function createCoreMaterialSet(
+  core: MediaVisualKey,
+  isSoftwareGl: boolean,
+  clippingPlanes: THREE.Plane[] | null
+): CoreMaterialPair {
   const theme = CONSOLE_THEMES[core];
   const isJewelCase = core === 'psx' || core === 'segaSaturn';
   const shellRoughness = isJewelCase
@@ -510,6 +521,13 @@ function createCoreMaterialSet(core: MediaVisualKey, isSoftwareGl: boolean): Cor
     });
   }
 
+  applyMaterialClipping(pair.shell, clippingPlanes);
+  applyMaterialClipping(pair.accent, clippingPlanes);
+  applyMaterialClipping(pair.stripe, clippingPlanes);
+  applyMaterialClipping(pair.disc, clippingPlanes);
+  applyMaterialClipping(pair.glass, clippingPlanes);
+  applyMaterialClipping(pair.rail, clippingPlanes);
+
   return pair;
 }
 
@@ -519,7 +537,8 @@ function createCoreMaterialSet(core: MediaVisualKey, isSoftwareGl: boolean): Cor
  */
 export function createCartridgeResourcePool(
   maxAnisotropy: number,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  clippingPlanes: THREE.Plane[] | null = null
 ): CartridgeResourcePool {
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
@@ -529,7 +548,9 @@ export function createCartridgeResourcePool(
     metalness: 0.08,
     envMapIntensity: 0.4,
   });
+  applyMaterialClipping(shelfDarkMat, clippingPlanes);
   const activeDarkMat = shelfDarkMat.clone();
+  applyMaterialClipping(activeDarkMat, clippingPlanes);
 
   const coreCache = new Map<MediaVisualKey, CorePoolEntry>();
   const shelfDimmables: DimmableEntry[] = [
@@ -551,8 +572,8 @@ export function createCartridgeResourcePool(
     if (existing) return existing;
 
     const { dims, geometries } = buildCoreGeometryKit(core);
-    const shelfMats = createCoreMaterialSet(core, isSoftwareGl);
-    const activeMats = createCoreMaterialSet(core, isSoftwareGl);
+    const shelfMats = createCoreMaterialSet(core, isSoftwareGl, clippingPlanes);
+    const activeMats = createCoreMaterialSet(core, isSoftwareGl, clippingPlanes);
     const fallbackSpineTex = hasSpineCover(core)
       ? createFallbackSpineTexture(core, maxAnisotropy)
       : null;
@@ -616,6 +637,7 @@ export function createCartridgeResourcePool(
   return {
     isSoftwareGl,
     maxAnisotropy,
+    clippingPlanes,
     hitMat,
     shelfDarkMat,
     activeDarkMat,
@@ -688,6 +710,7 @@ export function createCartridgeModel(
     envMapIntensity: 0.12,
     color: 0xffffff,
   });
+  applyMaterialClipping(frontMat, pool.clippingPlanes);
 
   const spineMat = showSpineCover
     ? new THREE.MeshStandardMaterial({
@@ -700,6 +723,9 @@ export function createCartridgeModel(
         color: 0xffffff,
       })
     : null;
+  if (spineMat) {
+    applyMaterialClipping(spineMat, pool.clippingPlanes);
+  }
 
   const addFrontPlane = (x: number, y: number, z: number) => {
     const mesh = new THREE.Mesh(g.frontPlane, frontMat);
@@ -765,6 +791,7 @@ export function createCartridgeModel(
   const mountGlbVisuals = (template: GlbCartridgeTemplate) => {
     if (glbApplied) return;
     glbApplied = true;
+    template.setClippingPlanes(pool.clippingPlanes);
     visualGroup.clear();
     swappables.length = 0;
 

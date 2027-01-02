@@ -3,12 +3,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   Cloud,
   Coins,
+  Copy,
   Globe,
   HelpCircle,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
+  Radio,
   RotateCcw,
   Sparkles,
   Users,
@@ -20,13 +25,17 @@ import type { RetroRewardsSettingsDTO } from '../../types';
 import {
   PLATFORM_META_BY_NAME,
   buildEmulatorPlayerUrl,
-  getConfiguredNetplayUrl,
   isEmulatorIframeMessage,
-  isNetplayCapableCore,
   resolveGameBiosPath,
   validateGameRomPath,
   type RetroGameEntry,
 } from './emulatorConfig';
+import {
+  buildRoomInviteUrl,
+  getRtcIceServers,
+  type RetroRoomDTO,
+  type RoomsServerMessage,
+} from './webrtcConfig';
 import {
   CLOUD_SAVE_MAX_TOTAL,
   CloudSaveApiError,
@@ -37,14 +46,31 @@ import {
   type CloudSaveStateMeta,
 } from './cloudSaveApi';
 import { RetroCloudSavesPanel, type CloudSaveFeedback } from './RetroCloudSavesPanel';
-import { RetroControlsGuide } from './RetroControlsGuide';
+import { RetroGameControlsCard } from './RetroGameControlsCard';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
+import {
+  GAMEPAD_PAUSE_STORAGE_KEY,
+  GAMEPAD_PAUSE_UPDATED_EVENT,
+  GamepadBindingCaptureSession,
+  GamepadPauseDetector,
+  buildGamepadBindingKey,
+  clearGamepadPauseBinding,
+  loadStoredGamepadPauseBindings,
+  saveGamepadPauseBinding,
+  type GamepadPauseBinding,
+} from './gamepadPause';
+import { notifyControlsBindingUpdated, type ControlButtonKey } from '../../data/gameControls';
 
 export interface RetroEmulatorPlayerProps {
   game: RetroGameEntry;
   gamepads: readonly ConnectedGamepadInfo[];
   hiddenBehindIntro?: boolean;
   backLabel?: string;
+  hostRoom?: RetroRoomDTO | null;
+  onCreateHostRoom?: () => void;
+  onCloseHostRoom?: () => void;
+  sendRoomSignal?: (payload: Record<string, unknown>) => boolean;
+  subscribeRoomSignal?: (listener: (msg: RoomsServerMessage) => void) => () => void;
   onEmulatorReady?: () => void;
   onEmulatorError?: (message: string) => void;
   onBack: () => void;
@@ -89,6 +115,11 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   gamepads,
   hiddenBehindIntro = false,
   backLabel = 'Назад к списку',
+  hostRoom = null,
+  onCreateHostRoom,
+  onCloseHostRoom,
+  sendRoomSignal,
+  subscribeRoomSignal,
   onEmulatorReady,
   onEmulatorError,
   onBack,
@@ -99,6 +130,8 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const hiddenBehindIntroRef = useRef(hiddenBehindIntro);
   const onEmulatorReadyRef = useRef(onEmulatorReady);
   const onEmulatorErrorRef = useRef(onEmulatorError);
+  const sendRoomSignalRef = useRef(sendRoomSignal);
+  const hostRoomRef = useRef(hostRoom);
 
   useEffect(() => {
     hiddenBehindIntroRef.current = hiddenBehindIntro;
@@ -112,12 +145,26 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     onEmulatorErrorRef.current = onEmulatorError;
   }, [onEmulatorError]);
 
+  useEffect(() => {
+    sendRoomSignalRef.current = sendRoomSignal;
+  }, [sendRoomSignal]);
+
+  useEffect(() => {
+    hostRoomRef.current = hostRoom;
+  }, [hostRoom]);
+
   const { user, updateBalanceLocal } = useAuth();
   const queryClient = useQueryClient();
   const [sessionNonce, setSessionNonce] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showMultiplayerGuide, setShowMultiplayerGuide] = useState(false);
   const [showCloudPanel, setShowCloudPanel] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [hostStreamError, setHostStreamError] = useState<string | null>(null);
+  const [liveEmulatorControls, setLiveEmulatorControls] = useState<Partial<
+    Record<ControlButtonKey, string>
+  > | null>(null);
+  const linkCopiedTimerRef = useRef<number | null>(null);
   const guideAnchorRef = useRef<HTMLDivElement | null>(null);
   const cloudAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -132,6 +179,76 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const [rewardToast, setRewardToast] = useState<{ id: number; amount: number } | null>(null);
   const activePlaySessionIdRef = useRef<string | null>(null);
   const rewardToastTimerRef = useRef<number | null>(null);
+
+  const [isEmulatorPaused, setIsEmulatorPaused] = useState(false);
+  const [pauseToast, setPauseToast] = useState<{ id: number; paused: boolean } | null>(null);
+  const pauseToastTimerRef = useRef<number | null>(null);
+  const [storedPauseBindings, setStoredPauseBindings] = useState<
+    Record<string, GamepadPauseBinding>
+  >(() => loadStoredGamepadPauseBindings());
+  const [captureTargetDeviceKey, setCaptureTargetDeviceKey] = useState<string | null>(null);
+  const [capturePreviewButtons, setCapturePreviewButtons] = useState<number[]>([]);
+
+  const storedPauseBindingsRef = useRef(storedPauseBindings);
+  const captureTargetDeviceKeyRef = useRef<string | null>(captureTargetDeviceKey);
+  const captureSessionRef = useRef<GamepadBindingCaptureSession | null>(null);
+  const capturePreviewKeyRef = useRef<string>('');
+  const pauseDetectorRef = useRef<GamepadPauseDetector>(new GamepadPauseDetector());
+
+  useEffect(() => {
+    storedPauseBindingsRef.current = storedPauseBindings;
+    pauseDetectorRef.current.markNeedsRebaseline();
+  }, [storedPauseBindings]);
+
+  useEffect(() => {
+    captureTargetDeviceKeyRef.current = captureTargetDeviceKey;
+  }, [captureTargetDeviceKey]);
+
+  const showPauseNotification = useCallback((paused: boolean) => {
+    if (pauseToastTimerRef.current !== null) {
+      window.clearTimeout(pauseToastTimerRef.current);
+    }
+    setPauseToast({ id: Date.now(), paused });
+    pauseToastTimerRef.current = window.setTimeout(() => {
+      pauseToastTimerRef.current = null;
+      setPauseToast(null);
+    }, 1700);
+  }, []);
+
+  const handleStartCapturePauseBinding = useCallback((deviceKey: string) => {
+    captureSessionRef.current = new GamepadBindingCaptureSession(deviceKey);
+    capturePreviewKeyRef.current = '';
+    setCapturePreviewButtons([]);
+    setCaptureTargetDeviceKey(deviceKey);
+    pauseDetectorRef.current.markNeedsRebaseline();
+  }, []);
+
+  const handleCancelCapturePauseBinding = useCallback(() => {
+    captureSessionRef.current = null;
+    capturePreviewKeyRef.current = '';
+    setCapturePreviewButtons([]);
+    setCaptureTargetDeviceKey(null);
+    pauseDetectorRef.current.markNeedsRebaseline();
+  }, []);
+
+  const handleSavePauseBinding = useCallback(
+    (id: string, mapping: string, buttons: readonly number[]) => {
+      saveGamepadPauseBinding(id, mapping, buttons);
+      setStoredPauseBindings(loadStoredGamepadPauseBindings());
+      captureSessionRef.current = null;
+      capturePreviewKeyRef.current = '';
+      setCapturePreviewButtons([]);
+      setCaptureTargetDeviceKey(null);
+      pauseDetectorRef.current.markNeedsRebaseline();
+    },
+    []
+  );
+
+  const handleClearPauseBinding = useCallback((id: string, mapping: string) => {
+    clearGamepadPauseBinding(id, mapping);
+    setStoredPauseBindings(loadStoredGamepadPauseBindings());
+    pauseDetectorRef.current.markNeedsRebaseline();
+  }, []);
 
   const pendingStateRequestsRef = useRef<
     Map<
@@ -154,9 +271,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     >
   >(new Map());
 
-  const supportsLocalCoop = (game.maxPlayers ?? 1) >= 2;
-  const supportsNetplay = game.netplaySupported === true && isNetplayCapableCore(game.core);
-  const configuredNetplayUrl = useMemo(() => getConfiguredNetplayUrl(), []);
+  const supportsMultiplayerRoom = (game.maxPlayers ?? 1) >= 2;
 
   useEffect(() => {
     if (!showMultiplayerGuide && !showCloudPanel) return;
@@ -270,6 +385,10 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const [loadState, setLoadState] = useState<PlayerLoadState>(() =>
     romValidation.ok ? 'checking' : 'error'
   );
+  const loadStateRef = useRef<PlayerLoadState>(loadState);
+  useEffect(() => {
+    loadStateRef.current = loadState;
+  }, [loadState]);
   const [errorMessage, setErrorMessage] = useState<string | null>(() =>
     romValidation.ok ? null : romValidation.reason
   );
@@ -392,6 +511,38 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             frameHash: event.data.frameHash,
           });
         }
+      } else if (event.data.type === 'P2P_HOST_OFFER') {
+        sendRoomSignalRef.current?.({
+          type: 'offer',
+          roomId: event.data.roomId,
+          slotIndex: event.data.slotIndex,
+          sdp: event.data.sdp,
+        });
+      } else if (event.data.type === 'P2P_HOST_ICE') {
+        sendRoomSignalRef.current?.({
+          type: 'ice-candidate',
+          roomId: event.data.roomId,
+          slotIndex: event.data.slotIndex,
+          candidate: event.data.candidate,
+        });
+      } else if (event.data.type === 'P2P_HOST_ERROR') {
+        setHostStreamError(event.data.message);
+      } else if (event.data.type === 'P2P_HOST_READY') {
+        setHostStreamError(null);
+      } else if (event.data.type === 'EJS_CONTROLS_UPDATED') {
+        const mapped: Partial<Record<ControlButtonKey, string>> = {};
+        for (const [key, val] of Object.entries(event.data.controls)) {
+          if (val !== undefined && val !== null) {
+            mapped[key as ControlButtonKey] = String(val);
+          }
+        }
+        setLiveEmulatorControls(mapped);
+        notifyControlsBindingUpdated();
+      } else if (event.data.type === 'EJS_PAUSE_STATE') {
+        setIsEmulatorPaused(event.data.paused);
+        if (event.data.source === 'gamepad' || event.data.source === 'ui') {
+          showPauseNotification(event.data.paused);
+        }
       }
     };
 
@@ -409,12 +560,281 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       }
       pendingActivityRequestsRef.current.clear();
     };
+  }, [showPauseNotification]);
+
+  // Keep saved gamepad pause bindings synced across tabs/events
+  useEffect(() => {
+    const syncBindings = () => {
+      setStoredPauseBindings(loadStoredGamepadPauseBindings());
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === GAMEPAD_PAUSE_STORAGE_KEY) {
+        syncBindings();
+      }
+    };
+    window.addEventListener(GAMEPAD_PAUSE_UPDATED_EVENT, syncBindings);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(GAMEPAD_PAUSE_UPDATED_EVENT, syncBindings);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
+
+  // Cancel interactive pause-button capture on Escape
+  useEffect(() => {
+    if (!captureTargetDeviceKey) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleCancelCapturePauseBinding();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [captureTargetDeviceKey, handleCancelCapturePauseBinding]);
+
+  // Single Gamepad API polling loop for host/local emulator pause toggle & binding capture.
+  // Runs ONLY in RetroEmulatorPlayer (never inside player.html, never in RetroGuestPlayer).
+  // Continues running while EmulatorJS is paused so the same button/combo resumes gameplay.
+  useEffect(() => {
+    if (hiddenBehindIntro) {
+      pauseDetectorRef.current.reset();
+      return undefined;
+    }
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return undefined;
+    }
+
+    let rafId = 0;
+    const detector = pauseDetectorRef.current;
+    detector.reset();
+
+    const handleRebaseline = () => {
+      detector.markNeedsRebaseline();
+    };
+
+    window.addEventListener('gamepadconnected', handleRebaseline);
+    window.addEventListener('gamepaddisconnected', handleRebaseline);
+    window.addEventListener('focus', handleRebaseline);
+    window.addEventListener('blur', handleRebaseline);
+    document.addEventListener('visibilitychange', handleRebaseline);
+
+    const tick = () => {
+      rafId = window.requestAnimationFrame(tick);
+
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        detector.markNeedsRebaseline();
+        return;
+      }
+
+      const rawPads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pads: Array<Gamepad | null> = [];
+      for (let i = 0; i < rawPads.length; i += 1) {
+        pads.push(rawPads[i] ?? null);
+      }
+
+      // While user is assigning a custom pause button/combo, capture input and NEVER trigger pause
+      const activeCapture = captureSessionRef.current;
+      if (activeCapture) {
+        const result = activeCapture.poll(pads);
+        const previewKey = result.activePreview.join('+');
+        if (previewKey !== capturePreviewKeyRef.current) {
+          capturePreviewKeyRef.current = previewKey;
+          setCapturePreviewButtons(result.activePreview);
+        }
+        if (result.completedCombo && result.completedCombo.length > 0) {
+          const targetKey = captureTargetDeviceKeyRef.current;
+          for (const pad of pads) {
+            if (!pad || !pad.connected) continue;
+            const deviceKey = buildGamepadBindingKey(pad.id, pad.mapping);
+            if (deviceKey === targetKey) {
+              handleSavePauseBinding(pad.id, pad.mapping, result.completedCombo);
+              break;
+            }
+          }
+          // Even if gamepad disconnected mid-release, exit capture cleanly
+          captureSessionRef.current = null;
+          capturePreviewKeyRef.current = '';
+          setCapturePreviewButtons([]);
+          setCaptureTargetDeviceKey(null);
+          detector.markNeedsRebaseline();
+        }
+        return;
+      }
+
+      // Wait until EmulatorJS has actually started before firing pause hotkeys
+      if (loadStateRef.current !== 'ready') {
+        detector.markNeedsRebaseline();
+        return;
+      }
+
+      const pollResult = detector.poll(pads, storedPauseBindingsRef.current);
+      if (pollResult.triggered) {
+        const contentWindow = iframeRef.current?.contentWindow;
+        if (contentWindow) {
+          try {
+            contentWindow.postMessage({ type: 'EJS_TOGGLE_PAUSE' }, window.location.origin);
+          } catch {
+            // ignore cross-origin/detached iframe errors
+          }
+        }
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('gamepadconnected', handleRebaseline);
+      window.removeEventListener('gamepaddisconnected', handleRebaseline);
+      window.removeEventListener('focus', handleRebaseline);
+      window.removeEventListener('blur', handleRebaseline);
+      document.removeEventListener('visibilitychange', handleRebaseline);
+      detector.reset();
+    };
+  }, [hiddenBehindIntro, game.id, sessionNonce, handleSavePauseBinding]);
+
+  // Bridge WebSocket room signaling into player.html iframe when hosting a P2P room
+  useEffect(() => {
+    const contentWindow = iframeRef.current?.contentWindow;
+    if (!hostRoom) {
+      setHostStreamError(null);
+      if (contentWindow) {
+        try {
+          contentWindow.postMessage({ type: 'P2P_HOST_STOP' }, window.location.origin);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    if (loadState === 'ready' && contentWindow) {
+      try {
+        contentWindow.postMessage(
+          {
+            type: 'P2P_HOST_START',
+            roomId: hostRoom.roomId,
+            iceServers: getRtcIceServers(),
+          },
+          window.location.origin
+        );
+        // Connect any guests who already joined while the emulator was still booting
+        for (const slot of hostRoom.slots) {
+          if (slot.slotIndex >= 1 && slot.occupied) {
+            contentWindow.postMessage(
+              {
+                type: 'P2P_GUEST_JOINED',
+                roomId: hostRoom.roomId,
+                slotIndex: slot.slotIndex,
+              },
+              window.location.origin
+            );
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [hostRoom?.roomId, loadState, sessionNonce]);
+
+  useEffect(() => {
+    if (!hostRoom || !subscribeRoomSignal) return;
+    const activeRoomId = hostRoom.roomId;
+    return subscribeRoomSignal((msg) => {
+      const contentWindow = iframeRef.current?.contentWindow;
+      if (!contentWindow) return;
+
+      if (msg.type === 'join-room' && msg.roomId === activeRoomId) {
+        contentWindow.postMessage(
+          {
+            type: 'P2P_GUEST_JOINED',
+            roomId: activeRoomId,
+            slotIndex: msg.slotIndex,
+          },
+          window.location.origin
+        );
+        return;
+      }
+
+      if (msg.type === 'answer' && msg.roomId === activeRoomId) {
+        contentWindow.postMessage(
+          {
+            type: 'P2P_GUEST_ANSWER',
+            roomId: activeRoomId,
+            slotIndex: msg.slotIndex,
+            sdp: msg.sdp,
+          },
+          window.location.origin
+        );
+        return;
+      }
+
+      if (
+        msg.type === 'ice-candidate' &&
+        msg.roomId === activeRoomId &&
+        msg.from === 'guest'
+      ) {
+        contentWindow.postMessage(
+          {
+            type: 'P2P_GUEST_ICE',
+            roomId: activeRoomId,
+            slotIndex: msg.slotIndex,
+            candidate: msg.candidate,
+          },
+          window.location.origin
+        );
+        return;
+      }
+
+      if (msg.type === 'leave-room' && msg.roomId === activeRoomId) {
+        contentWindow.postMessage(
+          {
+            type: 'P2P_GUEST_LEFT',
+            roomId: activeRoomId,
+            slotIndex: msg.slotIndex,
+          },
+          window.location.origin
+        );
+      }
+    });
+  }, [hostRoom?.roomId, subscribeRoomSignal]);
+
+  useEffect(() => {
+    return () => {
+      if (linkCopiedTimerRef.current !== null) {
+        window.clearTimeout(linkCopiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyInviteLink = useCallback(() => {
+    if (!hostRoom) return;
+    const url = buildRoomInviteUrl(hostRoom.roomId);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setLinkCopied(true);
+    if (linkCopiedTimerRef.current !== null) {
+      window.clearTimeout(linkCopiedTimerRef.current);
+    }
+    linkCopiedTimerRef.current = window.setTimeout(() => {
+      setLinkCopied(false);
+    }, 2400);
+  }, [hostRoom]);
 
   // Reset iframe response flag & cancel any stale state/cloud requests on game switch or restart
   useEffect(() => {
     iframeRespondedRef.current = false;
     setCloudBusyAction(null);
+    setLiveEmulatorControls(null);
+    setIsEmulatorPaused(false);
+    setPauseToast(null);
+    captureSessionRef.current = null;
+    capturePreviewKeyRef.current = '';
+    setCapturePreviewButtons([]);
+    setCaptureTargetDeviceKey(null);
+    pauseDetectorRef.current.reset();
     for (const pending of pendingStateRequestsRef.current.values()) {
       window.clearTimeout(pending.timer);
       pending.reject(new Error('Сессия эмулятора перезапущена.'));
@@ -462,12 +882,16 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     void api.endRetroSession(sid, keepalive).catch(() => {});
   }, []);
 
-  // Clean up reward toast timer on unmount
+  // Clean up reward & pause toast timers on unmount
   useEffect(() => {
     return () => {
       if (rewardToastTimerRef.current !== null) {
         window.clearTimeout(rewardToastTimerRef.current);
         rewardToastTimerRef.current = null;
+      }
+      if (pauseToastTimerRef.current !== null) {
+        window.clearTimeout(pauseToastTimerRef.current);
+        pauseToastTimerRef.current = null;
       }
     };
   }, []);
@@ -874,8 +1298,8 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Console Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+      {/* Console Header */}
+      <div className="pb-4 border-b border-white/[0.08]">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A968E]">
             <span className="font-semibold text-[#D4A853]">{game.platform}</span>
@@ -961,19 +1385,209 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               </div>
             )}
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+      {/* Compact Host Room Status Bar (shown when hosting a P2P room) */}
+      {hostRoom && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              Комната активна (Хост)
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[#F5F3EE]">
+              <Users className="h-3.5 w-3.5 text-[#D4A853]" />
+              {hostRoom.occupiedCount} / {hostRoom.maxPlayers}
+            </span>
+            <span className="flex flex-wrap items-center gap-1.5">
+              {hostRoom.slots.slice(0, hostRoom.maxPlayers).map((slot) => (
+                <span
+                  key={slot.slotIndex}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                    slot.occupied
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                      : 'border-white/10 bg-white/5 text-[#9A968E]'
+                  }`}
+                >
+                  P{slot.slotIndex + 1}
+                  {slot.username ? `: ${slot.username}` : ': свободно'}
+                </span>
+              ))}
+            </span>
+            {hostStreamError && (
+              <span className="text-rose-300">{hostStreamError}</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyInviteLink}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/15 px-3 py-1.5 text-xs font-semibold text-[#F5F3EE] hover:bg-[#D4A853]/25 transition-colors cursor-pointer"
+            >
+              {linkCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
+                  <span>Ссылка скопирована</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-[#D4A853]" />
+                  <span>Скопировать ссылку</span>
+                </>
+              )}
+            </button>
+            {onCloseHostRoom && (
+              <button
+                type="button"
+                onClick={onCloseHostRoom}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Закрыть комнату</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Heavy-platform desktop recommendation notice (e.g., Sega Saturn / Yabause) */}
+      {platformMeta.performanceWarning && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/30 bg-[#1B1214]/90 px-4 py-3 text-xs text-[#E8E6E0]">
+          <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-relaxed">{platformMeta.performanceWarning}</p>
+        </div>
+      )}
+
+      {/* Emulator Stage + Right-hand Desktop Controls Sidebar */}
+      <div className="relative flex flex-col gap-4 lg:left-1/2 lg:-translate-x-1/2 lg:w-[min(calc(100vw-3rem),1468px)] lg:flex-row lg:items-start lg:gap-6 min-[1760px]:left-0 min-[1760px]:translate-x-0 min-[1760px]:w-full">
+        {/* Isolated Emulator Viewport (pure game screen + docked emulator buttons below) */}
+        <div
+          ref={stageRef}
+          data-retro-player-stage="true"
+          className={`order-2 lg:order-1 relative w-full lg:flex-1 lg:min-w-0 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0B0B0E] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
+            isFullscreen
+              ? 'h-screen rounded-none border-0'
+              : 'aspect-[4/3] max-h-[82vh] min-h-[390px] sm:min-h-[510px]'
+          }`}
+        >
+          {iframeSrc && loadState !== 'error' && (
+            <iframe
+              key={`${game.id}-${sessionNonce}`}
+              ref={iframeRef}
+              src={iframeSrc}
+              title={`Эмулятор: ${game.title}`}
+              allow="autoplay; fullscreen; gamepad; cross-origin-isolated"
+              allowFullScreen
+              onError={() => {
+                const msg =
+                  'Не удалось открыть изолированный плеер эмулятора (/emulator/player.html).';
+                setLoadState('error');
+                setErrorMessage(msg);
+                onEmulatorErrorRef.current?.(msg);
+              }}
+              className="block w-full h-full border-0 bg-[#0B0B0E]"
+            />
+          )}
+
+          {/* Short non-blocking Pause / Resume toast notification */}
+          {pauseToast && loadState === 'ready' && (
+            <div
+              key={pauseToast.id}
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 rounded-lg border border-[#D4A853]/50 bg-[#0E0E14]/92 px-3.5 py-2 text-xs font-semibold text-[#F5F3EE] shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-sm"
+            >
+              {pauseToast.paused ? (
+                <Pause className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
+              ) : (
+                <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+              )}
+              <span>{pauseToast.paused ? 'Пауза' : 'Игра продолжена'}</span>
+            </div>
+          )}
+
+          {/* Loading status veil (removed as soon as EmulatorJS signals ready) */}
+          {(loadState === 'checking' || loadState === 'loading') && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0B0B0E] px-6 text-center"
+            >
+              <div className="w-8 h-8 rounded-full border-2 border-[#D4A853]/25 border-t-[#D4A853] animate-spin mb-3" />
+              <p className="text-sm font-medium text-[#F5F3EE]">{statusDetail}</p>
+              <p className="mt-1 text-xs font-mono text-[#9A968E]">{game.romPath}</p>
+            </div>
+          )}
+
+          {/* Clear, actionable Russian error screen instead of a blank frame */}
+          {loadState === 'error' && (
+            <div
+              role="alert"
+              className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-[#0B0B0E]/95"
+            >
+              <div className="w-full max-w-lg rounded-xl border border-[#EF4444]/40 bg-[#1A1113] p-6 text-center space-y-4 shadow-2xl">
+                <div className="mx-auto w-11 h-11 rounded-full bg-[#EF4444]/15 border border-[#EF4444]/35 flex items-center justify-center text-[#FCA5A5]">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
+                    Не удалось загрузить игру
+                  </h2>
+                  <p className="text-sm text-[#D4D0C8] leading-relaxed">
+                    {errorMessage ??
+                      'Файл игры не найден на сервере или не поддерживается выбранным ядром.'}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 px-3 py-2 text-xs font-mono text-[#D4A853] break-all space-y-1">
+                  <div>ROM: {game.romPath}</div>
+                  {resolvedBiosPath && (
+                    <div className="text-[#9A968E]">
+                      {platformMeta.requiresBios ? 'BIOS' : 'BIOS (опц.)'}: {resolvedBiosPath}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  {romValidation.ok && (
+                    <button
+                      type="button"
+                      onClick={handleRestart}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Повторить</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{backLabel}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Action Controls (wrapping row above on mobile/tablet, vertical sidebar further to the right of the full-size window on desktop) */}
+        <div className="order-1 lg:order-2 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-2 lg:gap-2.5 lg:w-[228px] lg:shrink-0 lg:rounded-2xl lg:border lg:border-white/[0.08] lg:bg-[#101016]/90 lg:p-3 min-[1760px]:absolute min-[1760px]:left-full min-[1760px]:top-0 min-[1760px]:ml-7">
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-white/25 hover:text-[#F5F3EE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-[#EF4444]/70 bg-[#DC2626] text-xs font-semibold text-white hover:bg-[#EF4444] hover:border-[#F87171] shadow-[0_4px_14px_rgba(220,38,38,0.28)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
             <span>{backLabel}</span>
           </button>
 
           {user ? (
-            <div ref={cloudAnchorRef} className="relative">
+            <div ref={cloudAnchorRef} className="relative lg:w-full">
               <button
                 type="button"
                 onClick={() => {
@@ -988,7 +1602,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                 }}
                 aria-expanded={showCloudPanel}
                 aria-haspopup="dialog"
-                className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showCloudPanel
                     ? 'border-[#D4A853]/60 bg-[#D4A853]/15 text-[#F5F3EE]'
                     : 'border-white/12 bg-[#141419] text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853]'
@@ -1022,13 +1636,24 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               )}
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-white/[0.08] bg-[#141419]/70 text-[11px] text-[#9A968E] whitespace-nowrap shrink-0">
+            <div className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] lg:w-full rounded-lg border border-white/[0.08] bg-[#141419]/70 text-[11px] text-[#9A968E] whitespace-nowrap lg:whitespace-normal lg:leading-snug shrink-0">
               <Cloud className="w-3.5 h-3.5 shrink-0 text-[#78746C]" aria-hidden="true" />
               <span>Войдите для облачных сохранений</span>
             </div>
           )}
 
-          <div ref={guideAnchorRef} className="relative">
+          {supportsMultiplayerRoom && !hostRoom && onCreateHostRoom && (
+            <button
+              type="button"
+              onClick={onCreateHostRoom}
+              className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-emerald-400/40 bg-emerald-500/15 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+              <span>Создать комнату</span>
+            </button>
+          )}
+
+          <div ref={guideAnchorRef} className="relative lg:w-full">
             <button
               type="button"
               onClick={() => {
@@ -1037,7 +1662,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               }}
               aria-expanded={showMultiplayerGuide}
               aria-haspopup="dialog"
-              className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showMultiplayerGuide
                   ? 'border-[#D4A853]/60 bg-[#D4A853]/15 text-[#F5F3EE]'
                   : 'border-white/12 bg-[#141419] text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853]'
@@ -1059,7 +1684,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                       Как играть вдвоём
                     </h2>
                     <p className="text-[11px] text-[#9A968E] mt-0.5">
-                      {supportsLocalCoop
+                      {supportsMultiplayerRoom
                         ? `Эта игра поддерживает до ${game.maxPlayers ?? 2} игроков`
                         : 'В этой игре предусмотрен одиночный режим, но управление 2-го игрока настраивается в меню'}
                     </p>
@@ -1091,35 +1716,26 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 font-semibold text-[#F5F3EE]">
                         <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
-                        <span>По сети (Netplay)</span>
+                        <span>По сети (P2P-комната)</span>
                       </div>
                       <span
                         className={`text-[10px] font-mono ${
-                          supportsNetplay ? 'text-[#34D399]' : 'text-[#9A968E]'
+                          supportsMultiplayerRoom ? 'text-[#34D399]' : 'text-[#9A968E]'
                         }`}
                       >
-                        {supportsNetplay ? 'Поддерживается' : 'Недоступно'}
+                        {supportsMultiplayerRoom ? `До ${game.maxPlayers ?? 2} игр.` : '1 игрок'}
                       </span>
                     </div>
-                    {supportsNetplay ? (
-                      <>
-                        <p className="text-[#A7A39A]">
-                          Нажмите значок <span className="text-[#F5F3EE] font-medium">Netplay</span>{' '}
-                          в нижней панели эмулятора → один игрок создаёт комнату, второй открывает
-                          эту же игру и подключается к комнате.
-                        </p>
-                        {!configuredNetplayUrl && (
-                          <p className="pt-1 text-[11px] text-[#E9CA86]">
-                            Для онлайн-комнат администратору нужно задать адрес сервера в переменной{' '}
-                            <code className="font-mono">VITE_NETPLAY_URL</code>.
-                          </p>
-                        )}
-                      </>
+                    {supportsMultiplayerRoom ? (
+                      <p className="text-[#A7A39A]">
+                        Нажмите <span className="text-[#F5F3EE] font-medium">«Создать комнату»</span>{' '}
+                        и отправьте другу ссылку-приглашение (или он найдёт комнату в блоке «Активные
+                        комнаты»). Видео, звук и кнопки передаются напрямую по WebRTC.
+                      </p>
                     ) : (
                       <p className="text-[#A7A39A]">
-                        Сетевой режим Netplay отключён для одиночных игр и тяжёлых 3D-платформ
-                        (PS1, Sega Saturn, N64). Для совместной игры используйте локальный режим за
-                        одним ПК.
+                        Эта игра рассчитана на 1 игрока. Создание онлайн-комнаты доступно для игр на
+                        2 и более игроков.
                       </p>
                     )}
                   </div>
@@ -1132,7 +1748,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             type="button"
             onClick={handleRestart}
             disabled={!romValidation.ok}
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>Перезапустить</span>
@@ -1142,7 +1758,7 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             type="button"
             onClick={handleToggleFullscreen}
             disabled={loadState === 'error'}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center lg:justify-start gap-2 px-4 py-2 min-h-[40px] lg:w-full rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isFullscreen ? (
               <Minimize2 className="w-3.5 h-3.5 shrink-0" />
@@ -1154,113 +1770,21 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         </div>
       </div>
 
-      {/* Heavy-platform desktop recommendation notice (e.g., Sega Saturn / Yabause) */}
-      {platformMeta.performanceWarning && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/30 bg-[#1B1214]/90 px-4 py-3 text-xs text-[#E8E6E0]">
-          <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="leading-relaxed">{platformMeta.performanceWarning}</p>
-        </div>
-      )}
-
-      {/* Isolated Emulator Viewport (pure game screen + docked emulator buttons below) */}
-      <div
-        ref={stageRef}
-        data-retro-player-stage="true"
-        className={`relative w-full overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0B0B0E] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
-          isFullscreen
-            ? 'h-screen rounded-none border-0'
-            : 'aspect-[4/3] max-h-[82vh] min-h-[390px] sm:min-h-[510px]'
-        }`}
-      >
-        {iframeSrc && loadState !== 'error' && (
-          <iframe
-            key={`${game.id}-${sessionNonce}`}
-            ref={iframeRef}
-            src={iframeSrc}
-            title={`Эмулятор: ${game.title}`}
-            allow="autoplay; fullscreen; gamepad; cross-origin-isolated"
-            allowFullScreen
-            onError={() => {
-              const msg =
-                'Не удалось открыть изолированный плеер эмулятора (/emulator/player.html).';
-              setLoadState('error');
-              setErrorMessage(msg);
-              onEmulatorErrorRef.current?.(msg);
-            }}
-            className="block w-full h-full border-0 bg-[#0B0B0E]"
-          />
-        )}
-
-        {/* Loading status veil (removed as soon as EmulatorJS signals ready) */}
-        {(loadState === 'checking' || loadState === 'loading') && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0B0B0E] px-6 text-center"
-          >
-            <div className="w-8 h-8 rounded-full border-2 border-[#D4A853]/25 border-t-[#D4A853] animate-spin mb-3" />
-            <p className="text-sm font-medium text-[#F5F3EE]">{statusDetail}</p>
-            <p className="mt-1 text-xs font-mono text-[#9A968E]">{game.romPath}</p>
-          </div>
-        )}
-
-        {/* Clear, actionable Russian error screen instead of a blank frame */}
-        {loadState === 'error' && (
-          <div
-            role="alert"
-            className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-[#0B0B0E]/95"
-          >
-            <div className="w-full max-w-lg rounded-xl border border-[#EF4444]/40 bg-[#1A1113] p-6 text-center space-y-4 shadow-2xl">
-              <div className="mx-auto w-11 h-11 rounded-full bg-[#EF4444]/15 border border-[#EF4444]/35 flex items-center justify-center text-[#FCA5A5]">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-
-              <div className="space-y-1.5">
-                <h2 className="font-display text-xl font-semibold text-[#F5F3EE]">
-                  Не удалось загрузить игру
-                </h2>
-                <p className="text-sm text-[#D4D0C8] leading-relaxed">
-                  {errorMessage ??
-                    'Файл игры не найден на сервере или не поддерживается выбранным ядром.'}
-                </p>
-              </div>
-
-              <div className="rounded-lg border border-white/[0.08] bg-[#0B0B0E]/80 px-3 py-2 text-xs font-mono text-[#D4A853] break-all space-y-1">
-                <div>ROM: {game.romPath}</div>
-                {resolvedBiosPath && (
-                  <div className="text-[#9A968E]">
-                    {platformMeta.requiresBios ? 'BIOS' : 'BIOS (опц.)'}: {resolvedBiosPath}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                {romValidation.ok && (
-                  <button
-                    type="button"
-                    onClick={handleRestart}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Повторить</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleBack}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[40px] rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#F5F3EE] hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>{backLabel}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Keyboard + Gamepad API guide */}
-      <RetroControlsGuide platform={game.platform} gamepads={gamepads} />
+      {/* Per-game interactive Controls block with live keyboard binding sync, gamepad badge & pause hotkey settings */}
+      <RetroGameControlsCard
+        game={game}
+        gamepads={gamepads}
+        mode="emulator"
+        liveEmulatorControls={liveEmulatorControls}
+        isEmulatorPaused={isEmulatorPaused}
+        storedPauseBindings={storedPauseBindings}
+        captureTargetDeviceKey={captureTargetDeviceKey}
+        capturePreviewButtons={capturePreviewButtons}
+        onStartCapturePauseBinding={handleStartCapturePauseBinding}
+        onCancelCapturePauseBinding={handleCancelCapturePauseBinding}
+        onSavePauseBinding={handleSavePauseBinding}
+        onClearPauseBinding={handleClearPauseBinding}
+      />
     </div>
   );
 };

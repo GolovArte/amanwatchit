@@ -24,6 +24,26 @@ import {
 } from '../src/features/retro/emulatorConfig';
 import { RETRO_GAMES } from '../src/features/retro/games';
 import {
+  DEFAULT_PLATFORM_CONTROLS,
+  GAME_CONTROLS_BY_ID,
+  PLATFORM_CONTROL_SPECS,
+  formatKeyBindingLabel,
+  readCurrentKeyboardBindings,
+  resolveGameControls,
+} from '../src/data/gameControls';
+import {
+  GamepadBindingCaptureSession,
+  GamepadPauseDetector,
+  L3_R3_COMBO,
+  MISSING_EXTRA_BUTTON_HINT,
+  buildGamepadBindingKey,
+  detectGamepadDeviceKind,
+  formatGamepadComboLabel,
+  resolveGamepadPauseProfile,
+  type GamepadLike,
+  type GamepadPauseBinding,
+} from '../src/features/retro/gamepadPause';
+import {
   LIBRETRO_THUMBNAIL_REPOS,
   LIBRETRO_THUMBNAIL_REPO_LISTS,
   MAX_COVER_URL_CANDIDATES,
@@ -65,6 +85,14 @@ import {
   saveUploadedRetroRomStream,
   updateRetroGame,
 } from '../server/services/retroGamesService.ts';
+import {
+  RetroRoomsHub,
+  type RoomClientConnection,
+} from '../server/services/retroRoomsHub.ts';
+import {
+  DEFAULT_STUN_SERVER,
+  getRtcIceServers,
+} from '../src/features/retro/webrtcConfig';
 
 process.env.NODE_ENV = 'test';
 
@@ -219,7 +247,7 @@ describe('Retro Emulator config and catalog', () => {
     expect(saturnGames.every((g) => resolveGameBiosPath(g) === SATURN_BIOS_PATH)).toBe(true);
   });
 
-  it('builds isolated iframe player URLs with core, game, title, bios, netplay, optional parent, and session nonce', () => {
+  it('builds isolated iframe player URLs with core, game, title, bios, optional parent, and session nonce (without legacy Netplay params)', () => {
     const sample = RETRO_GAMES[0];
     const url = buildEmulatorPlayerUrl(sample, { sessionNonce: 3 });
     expect(url.startsWith('/emulator/player.html?')).toBe(true);
@@ -230,65 +258,51 @@ describe('Retro Emulator config and catalog', () => {
     expect(parsed.searchParams.get('gameId')).toBe(String(sample.gameId));
     expect(parsed.searchParams.get('dataPath')).toBe(EMULATOR_DATA_PATH);
     expect(parsed.searchParams.get('v')).toBe('3');
+    expect(parsed.searchParams.get('netplay')).toBeNull();
+    expect(parsed.searchParams.get('netplayUrl')).toBeNull();
 
-    const neoGeoCloneUrl = buildEmulatorPlayerUrl(
-      {
-        id: 'neogeo-kof98h',
-        gameId: 9098,
-        title: "The King of Fighters '98 (Clone)",
-        platform: 'Neo Geo',
-        core: 'fbneo',
-        romPath: '/roms/neogeo/kof98h.zip',
-        romSet: 'kof98h',
-        gameParentUrl: '/roms/neogeo/kof98.zip',
-        maxPlayers: 2,
-        netplaySupported: true,
-      },
-      { netplayUrl: 'https://netplay.example.com' }
-    );
+    const neoGeoCloneUrl = buildEmulatorPlayerUrl({
+      id: 'neogeo-kof98h',
+      gameId: 9098,
+      title: "The King of Fighters '98 (Clone)",
+      platform: 'Neo Geo',
+      core: 'fbneo',
+      romPath: '/roms/neogeo/kof98h.zip',
+      romSet: 'kof98h',
+      gameParentUrl: '/roms/neogeo/kof98.zip',
+      maxPlayers: 2,
+      netplaySupported: true,
+    });
     const parsedClone = new URL(neoGeoCloneUrl, 'http://localhost:3000');
     expect(parsedClone.searchParams.get('core')).toBe('fbneo');
     expect(parsedClone.searchParams.get('game')).toBe('/roms/neogeo/kof98h.zip');
     expect(parsedClone.searchParams.get('gameId')).toBe('9098');
-    expect(parsedClone.searchParams.get('netplay')).toBe('1');
-    expect(parsedClone.searchParams.get('netplayUrl')).toBe('https://netplay.example.com');
+    expect(parsedClone.searchParams.get('netplay')).toBeNull();
+    expect(parsedClone.searchParams.get('netplayUrl')).toBeNull();
     expect(parsedClone.searchParams.get('bios')).toBe(NEOGEO_BIOS_PATH);
     expect(parsedClone.searchParams.get('parent')).toBe('/roms/neogeo/kof98.zip');
     expect(parsedClone.searchParams.get('romSet')).toBe('kof98h');
 
     const saturnGame = RETRO_GAMES.find((g) => g.core === 'segaSaturn')!;
-    const saturnUrl = new URL(
-      buildEmulatorPlayerUrl(saturnGame, { netplayUrl: 'https://netplay.example.com' }),
-      'http://localhost:3000'
-    );
+    const saturnUrl = new URL(buildEmulatorPlayerUrl(saturnGame), 'http://localhost:3000');
     expect(saturnUrl.searchParams.get('core')).toBe('segaSaturn');
     expect(saturnUrl.searchParams.get('bios')).toBe(SATURN_BIOS_PATH);
-    expect(saturnUrl.searchParams.get('netplay')).toBe('0');
-    expect(saturnUrl.searchParams.get('netplayUrl')).toBeNull();
+    expect(saturnUrl.searchParams.get('netplay')).toBeNull();
 
     const n64Game = RETRO_GAMES.find((g) => g.core === 'n64')!;
-    const n64Url = new URL(
-      buildEmulatorPlayerUrl(n64Game, { netplayUrl: 'https://netplay.example.com' }),
-      'http://localhost:3000'
-    );
+    const n64Url = new URL(buildEmulatorPlayerUrl(n64Game), 'http://localhost:3000');
     expect(n64Url.searchParams.get('core')).toBe('n64');
     expect(n64Url.searchParams.get('game')).toBe(n64Game.romPath);
     expect(n64Url.searchParams.get('bios')).toBeNull();
-    expect(n64Url.searchParams.get('netplay')).toBe('0');
-    expect(n64Url.searchParams.get('netplayUrl')).toBeNull();
 
-    // Capcom Arcade (CPS) uses fbneo with optional QSound BIOS (/bios/qsound.zip) and supports Netplay
+    // Capcom Arcade (CPS) uses fbneo with optional QSound BIOS (/bios/qsound.zip)
     const cpsGame = RETRO_GAMES.find((g) => g.platform === 'Capcom Arcade')!;
-    const cpsUrl = new URL(
-      buildEmulatorPlayerUrl(cpsGame, { netplayUrl: 'https://netplay.example.com' }),
-      'http://localhost:3000'
-    );
+    const cpsUrl = new URL(buildEmulatorPlayerUrl(cpsGame), 'http://localhost:3000');
     expect(cpsUrl.searchParams.get('core')).toBe('fbneo');
     expect(cpsUrl.searchParams.get('platform')).toBe('cps');
     expect(cpsUrl.searchParams.get('game')).toBe(cpsGame.romPath);
     expect(cpsUrl.searchParams.get('bios')).toBe(CPS_QSOUND_BIOS_PATH);
-    expect(cpsUrl.searchParams.get('netplay')).toBe('1');
-    expect(cpsUrl.searchParams.get('netplayUrl')).toBe('https://netplay.example.com');
+    expect(cpsUrl.searchParams.get('netplay')).toBeNull();
   });
 
   it('filters catalog games by platform and case-insensitive title search', () => {
@@ -1460,5 +1474,554 @@ describe('Retro security, static routing, streaming validation & orphan cleanup'
     }
   });
 });
+
+describe('P2P WebRTC Rooms hub, /api/rooms auth, ICE config & player.html host bridge', () => {
+  const createMockClient = (id: string, userId: number, username: string) => {
+    const messages: Record<string, unknown>[] = [];
+    const client: RoomClientConnection = {
+      id,
+      userId,
+      username,
+      sendJson(payload) {
+        messages.push(payload as Record<string, unknown>);
+      },
+    };
+    return { client, messages };
+  };
+
+  it('enforces exact slots.length === maxPlayers, routes WebRTC signaling strictly, and deletes room on host disconnect', () => {
+    const hub = new RetroRoomsHub();
+    const host = createMockClient('c-host', 1, 'host_admin');
+    const guest1 = createMockClient('c-g1', 2, 'player_two');
+    const guest2 = createMockClient('c-g2', 3, 'player_three');
+
+    hub.registerClient(host.client);
+    hub.registerClient(guest1.client);
+    hub.registerClient(guest2.client);
+
+    // Reject single-player room creation
+    const invalidRoom = hub.createRoom(host.client, {
+      gameId: 'solo-game',
+      gameTitle: 'Solo Adventure',
+      platform: 'NES',
+      maxPlayers: 1,
+    });
+    expect(invalidRoom).toBeNull();
+
+    // Create a 2-player room -> strictly 2 slots (indices 0 and 1 ONLY)
+    const room = hub.createRoom(host.client, {
+      gameId: 'cps-avsp',
+      gameTitle: 'Alien vs. Predator',
+      platform: 'Capcom Arcade',
+      maxPlayers: 2,
+    });
+    expect(room).not.toBeNull();
+    expect(room!.maxPlayers).toBe(2);
+    expect(room!.slots).toHaveLength(2);
+    expect(room!.slots[0]).toMatchObject({
+      slotIndex: 0,
+      role: 'host',
+      occupied: true,
+      username: 'host_admin',
+    });
+    expect(room!.slots[1]).toMatchObject({
+      slotIndex: 1,
+      role: 'guest',
+      occupied: false,
+      username: null,
+    });
+
+    // Guest 1 joins -> occupies slot 1
+    const joined1 = hub.joinRoom(guest1.client, room!.roomId);
+    expect(joined1).not.toBeNull();
+    expect(joined1!.slotIndex).toBe(1);
+    expect(joined1!.room.occupiedCount).toBe(2);
+    expect(joined1!.room.slots).toHaveLength(2);
+
+    // Guest 2 tries to join full 2-player room -> rejected with room_full
+    const joined2 = hub.joinRoom(guest2.client, room!.roomId);
+    expect(joined2).toBeNull();
+    expect(guest2.messages.at(-1)).toMatchObject({
+      type: 'room-error',
+      code: 'room_full',
+    });
+
+    // Host sends offer to slot 1 -> routed to guest1
+    hub.handleMessage(host.client, {
+      type: 'offer',
+      roomId: room!.roomId,
+      slotIndex: 1,
+      sdp: { type: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF' },
+    });
+    expect(guest1.messages.at(-1)).toMatchObject({
+      type: 'offer',
+      roomId: room!.roomId,
+      slotIndex: 1,
+    });
+
+    // Non-host guest2 cannot spoof offer
+    const g1CountBefore = guest1.messages.length;
+    hub.handleMessage(guest2.client, {
+      type: 'offer',
+      roomId: room!.roomId,
+      slotIndex: 1,
+      sdp: { type: 'offer', sdp: 'spoofed' },
+    });
+    expect(guest1.messages.length).toBe(g1CountBefore);
+
+    // Guest 1 sends answer -> routed to host with verified slotIndex 1
+    hub.handleMessage(guest1.client, {
+      type: 'answer',
+      roomId: room!.roomId,
+      sdp: { type: 'answer', sdp: 'v=0\r\na=setup:active' },
+    });
+    expect(host.messages.at(-1)).toMatchObject({
+      type: 'answer',
+      roomId: room!.roomId,
+      slotIndex: 1,
+    });
+
+    // Host disconnects -> room deleted, guest1 notified room-closed, rooms-updated broadcast empty
+    hub.unregisterClient(host.client.id);
+    expect(hub.listRooms()).toHaveLength(0);
+    expect(guest1.messages.some((m) => m.type === 'room-closed' && m.roomId === room!.roomId)).toBe(
+      true
+    );
+    expect(guest2.messages.at(-1)).toEqual({ type: 'rooms-updated', rooms: [] });
+  });
+
+  it('protects GET /api/rooms with retro access auth and returns live rooms', async () => {
+    const db = createDatabase(':memory:');
+    const hub = new RetroRoomsHub();
+    const app = createApiApp(db, { retroRoomsHub: hub });
+
+    try {
+      const adminAgent = request.agent(app);
+      await adminAgent
+        .post('/api/v1/auth/setup-admin')
+        .send({ username: 'rooms_admin', password: 'password123' })
+        .expect(201);
+
+      const userAgent = request.agent(app);
+      await userAgent
+        .post('/api/v1/auth/register')
+        .send({ username: 'rooms_member', password: 'password123', accepted_terms: true })
+        .expect(201);
+
+      // Unauthenticated -> 401
+      await request(app).get('/api/rooms').expect(401);
+      // Regular user without retro access -> 403
+      await userAgent.get('/api/rooms').expect(403);
+
+      // Host creates a 3-player room in memory
+      const host = createMockClient('api-host', 1, 'rooms_admin');
+      hub.registerClient(host.client);
+      hub.createRoom(host.client, {
+        gameId: 'nes-battle-city',
+        gameTitle: 'Battle City',
+        platform: 'NES',
+        maxPlayers: 2,
+      });
+
+      const res = await adminAgent.get('/api/rooms').expect(200);
+      expect(Array.isArray(res.body.rooms)).toBe(true);
+      expect(res.body.rooms).toHaveLength(1);
+      expect(res.body.rooms[0]).toMatchObject({
+        gameId: 'nes-battle-city',
+        gameTitle: 'Battle City',
+        platform: 'NES',
+        hostName: 'rooms_admin',
+        maxPlayers: 2,
+        occupiedCount: 1,
+      });
+      expect(res.body.rooms[0].slots).toHaveLength(2);
+    } finally {
+      hub.closeAll();
+      db.close();
+    }
+  });
+
+  it('builds WebRTC ICE config with default STUN and optional TURN env vars, and configures player.html host P2P capture', () => {
+    const defaultIce = getRtcIceServers({});
+    expect(defaultIce).toEqual([{ urls: DEFAULT_STUN_SERVER }]);
+
+    const turnIce = getRtcIceServers({
+      VITE_TURN_URL: 'turn:turn.example.com:3478',
+      VITE_TURN_USER: 'club',
+      VITE_TURN_PASS: 'secret',
+    });
+    expect(turnIce).toEqual([
+      { urls: DEFAULT_STUN_SERVER },
+      { urls: 'turn:turn.example.com:3478', username: 'club', credential: 'secret' },
+    ]);
+
+    const playerHtml = fs.readFileSync(
+      path.resolve(process.cwd(), 'public', 'emulator', 'player.html'),
+      'utf8'
+    );
+    expect(playerHtml).not.toContain('window.EJS_netplayServer');
+    expect(playerHtml).toContain('netplay: false');
+    expect(playerHtml).toContain('canvas.captureStream(60)');
+    expect(playerHtml).toContain('createMediaStreamDestination');
+    expect(playerHtml).toContain('ordered: false');
+    expect(playerHtml).toContain('maxRetransmits: 0');
+    expect(playerHtml).toContain('gm.simulateInput(slotIndex, button, clamped)');
+    expect(playerHtml).toContain('EJS_CONTROLS_UPDATED');
+  });
+});
+
+describe('Per-game Controls catalog, keybinding sync & DB persistence', () => {
+  it('provides platform defaults for all 10 consoles with only console-relevant buttons', () => {
+    const keys = Object.keys(DEFAULT_PLATFORM_CONTROLS);
+    expect(keys.sort()).toEqual([
+      'cps',
+      'gb',
+      'gba',
+      'megadrive',
+      'n64',
+      'neogeo',
+      'nes',
+      'psx',
+      'saturn',
+      'snes',
+    ]);
+
+    const unknownNes = resolveGameControls({
+      id: 'nes-unknown-game',
+      platform: 'NES',
+      core: 'nes',
+      romPath: '/roms/nes/unknown.zip',
+    });
+    expect(unknownNes.platformKey).toBe('nes');
+    expect(unknownNes.hasCustomDescriptions).toBe(false);
+    expect(unknownNes.actions.map((a) => a.button)).toEqual(['B', 'A', 'SELECT', 'START']);
+
+    const unknownGba = resolveGameControls({
+      id: 'gba-unknown-game',
+      platform: 'GBA',
+      core: 'gba',
+      romPath: '/roms/gba/unknown.zip',
+    });
+    expect(unknownGba.actions.map((a) => a.button)).toEqual([
+      'B',
+      'A',
+      'L',
+      'R',
+      'SELECT',
+      'START',
+    ]);
+
+    expect(PLATFORM_CONTROL_SPECS.neogeo.defaults.SELECT).toMatch(/Монета|Coin/i);
+    expect(PLATFORM_CONTROL_SPECS.cps.defaults.SELECT).toMatch(/Монета|Coin/i);
+  });
+
+  it('resolves curated per-game controls for catalog games and prioritizes custom game.controls overrides', () => {
+    const metalSlug = RETRO_GAMES.find((g) => g.id === 'neogeo-mslug');
+    expect(metalSlug).toBeDefined();
+    const resolvedMslug = resolveGameControls(metalSlug!);
+    expect(resolvedMslug.hasCustomDescriptions).toBe(true);
+    expect(resolvedMslug.actions.find((a) => a.button === 'B')?.action).toMatch(/Выстрел/i);
+    expect(resolvedMslug.actions.find((a) => a.button === 'A')?.action).toMatch(/Прыжок/i);
+    expect(resolvedMslug.actions.find((a) => a.button === 'Y')?.action).toMatch(/гранат/i);
+    expect(resolvedMslug.actions.find((a) => a.button === 'SELECT')?.action).toMatch(/Монета|Coin/i);
+
+    for (const game of RETRO_GAMES) {
+      expect(GAME_CONTROLS_BY_ID[game.id]).toBeDefined();
+      const res = resolveGameControls(game);
+      expect(res.actions.length).toBeGreaterThanOrEqual(3);
+    }
+
+    const customOverride = resolveGameControls({
+      id: 'neogeo-mslug',
+      platform: 'Neo Geo',
+      core: 'fbneo',
+      romPath: '/roms/neogeo/mslug.zip',
+      controls: { B: 'Лазерная пушка', A: 'Двойной прыжок' },
+    });
+    expect(customOverride.actions.find((a) => a.button === 'B')?.action).toBe('Лазерная пушка');
+    expect(customOverride.actions.find((a) => a.button === 'A')?.action).toBe('Двойной прыжок');
+  });
+
+  it('formats KeyboardEvent.code, keyCode numbers, and EmulatorJS key names accurately', () => {
+    expect(formatKeyBindingLabel('KeyZ')).toBe('Z');
+    expect(formatKeyBindingLabel('ArrowUp')).toBe('↑');
+    expect(formatKeyBindingLabel('ShiftRight')).toBe('Shift');
+    expect(formatKeyBindingLabel('up arrow')).toBe('↑');
+    expect(formatKeyBindingLabel(90)).toBe('Z');
+    expect(formatKeyBindingLabel(13)).toBe('Enter');
+
+    const guestBindings = readCurrentKeyboardBindings({
+      mode: 'guest',
+      guestKeyMapOverride: { 0: 'KeyJ', 8: 'KeyK', 4: 'KeyW' },
+    });
+    expect(guestBindings.B).toBe('J');
+    expect(guestBindings.A).toBe('K');
+    expect(guestBindings.UP).toBe('W');
+
+    const liveEmuBindings = readCurrentKeyboardBindings({
+      mode: 'emulator',
+      core: 'nes',
+      liveEmulatorControls: { B: 'KeyF', A: 'KeyG' },
+    });
+    expect(liveEmuBindings.B).toBe('F');
+    expect(liveEmuBindings.A).toBe('G');
+  });
+
+  it('persists and updates optional per-game controls via admin CRUD in SQLite', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const insertedUser = db
+        .prepare(
+          `INSERT INTO users (username, password_hash, role) VALUES ('ctrl_admin', 'hash', 'admin')`
+        )
+        .run();
+      const adminId = Number(insertedUser.lastInsertRowid);
+      const created = createRetroGame(db, adminId, {
+        title: 'Contra Custom',
+        platform: 'NES',
+        core: 'nes',
+        romPath: '/roms/nes/contra.zip',
+        controls: { B: 'Выстрел', A: 'Прыжок', START: 'Пауза' },
+      });
+      expect(created.controls).toEqual({
+        B: 'Выстрел',
+        A: 'Прыжок',
+        START: 'Пауза',
+      });
+
+      const updated = updateRetroGame(db, created.id, {
+        controls: { B: 'Турбо-выстрел', A: 'Прыжок' },
+      });
+      expect(updated.controls).toEqual({
+        B: 'Турбо-выстрел',
+        A: 'Прыжок',
+      });
+
+      const cleared = updateRetroGame(db, created.id, {
+        controls: null,
+      });
+      expect(cleared.controls).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+function makeMockPad(
+  overrides: Partial<GamepadLike> & { buttonCount?: number; pressed?: number[] } = {}
+): GamepadLike {
+  const count = overrides.buttonCount ?? 18;
+  const pressedSet = new Set(overrides.pressed ?? []);
+  const buttons = Array.from({ length: count }, (_, idx) => ({
+    pressed: pressedSet.has(idx),
+    value: pressedSet.has(idx) ? 1 : 0,
+  }));
+  return {
+    index: overrides.index ?? 0,
+    id: overrides.id ?? 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+    connected: overrides.connected ?? true,
+    mapping: overrides.mapping ?? 'standard',
+    buttons: overrides.buttons ?? buttons,
+  };
+}
+
+describe('Gamepad pause/resume toggling for EmulatorJS', () => {
+  it('resolves DualSense / Xbox Series extra button candidate without auto-assigning unknown button 17 on generic pads', () => {
+    const dualSenseId = 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)';
+    const xboxSeriesId = 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)';
+    const genericId = '8BitDo Pro 2 Controller (STANDARD GAMEPAD Vendor: 2dc8 Product: 6003)';
+
+    expect(detectGamepadDeviceKind(dualSenseId)).toBe('dualsense');
+    expect(detectGamepadDeviceKind(xboxSeriesId)).toBe('xbox-series');
+    expect(detectGamepadDeviceKind(genericId)).toBe('generic');
+
+    // DualSense with 18 buttons: index 17 candidate + L3+R3 fallback
+    const ds18 = resolveGamepadPauseProfile(
+      { id: dualSenseId, mapping: 'standard', buttonCount: 18 },
+      {}
+    );
+    expect(ds18.hasExtraButtonCandidate).toBe(true);
+    expect(ds18.missingExtraButton).toBe(false);
+    expect(ds18.primaryBinding).toEqual([17]);
+    expect(ds18.activeTriggers).toEqual([[17], [10, 11]]);
+    expect(formatGamepadComboLabel(ds18.primaryBinding, ds18.mapping, ds18.deviceKind)).toBe(
+      'Тачпад (кн. 17)'
+    );
+
+    // DualSense with only 17 buttons (browser/OS does not expose Touchpad): falls back to L3 + R3 & shows hint
+    const ds17 = resolveGamepadPauseProfile(
+      { id: dualSenseId, mapping: 'standard', buttonCount: 17 },
+      {}
+    );
+    expect(ds17.hasExtraButtonCandidate).toBe(false);
+    expect(ds17.missingExtraButton).toBe(true);
+    expect(ds17.primaryBinding).toEqual([...L3_R3_COMBO]);
+    expect(ds17.activeTriggers).toEqual([[10, 11]]);
+
+    // Xbox Series with 18 buttons: index 17 Share candidate + L3+R3 fallback
+    const xbox18 = resolveGamepadPauseProfile(
+      { id: xboxSeriesId, mapping: 'standard', buttonCount: 18 },
+      {}
+    );
+    expect(xbox18.primaryBinding).toEqual([17]);
+    expect(xbox18.activeTriggers).toEqual([[17], [10, 11]]);
+    expect(formatGamepadComboLabel(xbox18.primaryBinding, xbox18.mapping, xbox18.deviceKind)).toBe(
+      'Share (кн. 17)'
+    );
+
+    // Generic controller with 20 buttons: NEVER auto-assigns index 17, uses L3 + R3
+    const generic20 = resolveGamepadPauseProfile(
+      { id: genericId, mapping: 'standard', buttonCount: 20 },
+      {}
+    );
+    expect(generic20.primaryBinding).toEqual([10, 11]);
+    expect(generic20.activeTriggers).toEqual([[10, 11]]);
+
+    // Custom user binding keyed strictly by gamepad.id + gamepad.mapping
+    const key = buildGamepadBindingKey(genericId, 'standard');
+    const stored: Record<string, GamepadPauseBinding> = {
+      [key]: { buttons: [4, 5], source: 'user', updatedAt: 1000 },
+    };
+    const customGeneric = resolveGamepadPauseProfile(
+      { id: genericId, mapping: 'standard', buttonCount: 20 },
+      stored
+    );
+    expect(customGeneric.isCustomBinding).toBe(true);
+    expect(customGeneric.primaryBinding).toEqual([4, 5]);
+    expect(customGeneric.activeTriggers).toEqual([[4, 5]]);
+
+    // Different mapping does NOT inherit the standard-mapping custom binding
+    const nonStandardSameId = resolveGamepadPauseProfile(
+      { id: genericId, mapping: '', buttonCount: 20 },
+      stored
+    );
+    expect(nonStandardSameId.isCustomBinding).toBe(false);
+    expect(nonStandardSameId.primaryBinding).toEqual([]);
+    expect(MISSING_EXTRA_BUTTON_HINT).toBe(
+      'Браузер или ОС не предоставляет эту кнопку. Назначьте другую кнопку или комбинацию'
+    );
+  });
+
+  it('triggers strictly on rising edge, prevents hold repeat, and requires full combo release for L3 + R3', () => {
+    const detector = new GamepadPauseDetector();
+
+    // Baseline frame (no buttons pressed)
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+
+    // Single button (DualSense Touchpad index 17): rising edge fires once
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(true);
+    // Holding button 17 does NOT repeat
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(false);
+    // Release and press again -> fires once more (e.g., resuming from pause)
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(true);
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+
+    // Combo L3 + R3 ([10, 11]): pressing only L3 does not trigger
+    expect(detector.poll([makeMockPad({ pressed: [10] })], {}).triggered).toBe(false);
+    // Pressing both L3 + R3 triggers once
+    expect(detector.poll([makeMockPad({ pressed: [10, 11] })], {}).triggered).toBe(true);
+    // Holding both does NOT repeat
+    expect(detector.poll([makeMockPad({ pressed: [10, 11] })], {}).triggered).toBe(false);
+    // Releasing ONLY R3 (11) while keeping L3 (10) held and re-pressing R3 MUST NOT re-trigger
+    expect(detector.poll([makeMockPad({ pressed: [10] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [10, 11] })], {}).triggered).toBe(false);
+    // Releasing ALL buttons of the combo re-arms it
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [10, 11] })], {}).triggered).toBe(true);
+  });
+
+  it('baselines held buttons on gamepad connect and focus return so no false pause fires', () => {
+    const detector = new GamepadPauseDetector();
+
+    // Gamepad connected while button 17 and L3+R3 are ALREADY pressed -> baseline ignores them
+    expect(detector.poll([makeMockPad({ pressed: [17, 10, 11] })], {}).triggered).toBe(false);
+    // Still held on next frames -> still no false trigger
+    expect(detector.poll([makeMockPad({ pressed: [17, 10, 11] })], {}).triggered).toBe(false);
+    // Release -> then fresh press triggers cleanly
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(true);
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+
+    // Focus lost & returned while button 17 is already held -> markNeedsRebaseline prevents false trigger
+    detector.markNeedsRebaseline();
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(false);
+    // Release and press again works
+    expect(detector.poll([makeMockPad({ pressed: [] })], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(true);
+
+    // Disconnect and reconnect while held -> fresh baseline ignores held state
+    expect(detector.poll([], {}).triggered).toBe(false);
+    expect(detector.poll([makeMockPad({ pressed: [17] })], {}).triggered).toBe(false);
+  });
+
+  it('captures single button and multi-button combinations cleanly while ignoring already-held buttons', () => {
+    const padId = 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)';
+    const key = buildGamepadBindingKey(padId, 'standard');
+
+    // Capture a 2-button combo while button 0 is already held at capture start
+    const session = new GamepadBindingCaptureSession(key);
+    expect(
+      session.poll([makeMockPad({ id: padId, pressed: [0] })])
+    ).toEqual({ activePreview: [], completedCombo: null });
+
+    // Press L1 (4) and R1 (5) while 0 is still held
+    expect(
+      session.poll([makeMockPad({ id: padId, pressed: [0, 4] })])
+    ).toEqual({ activePreview: [4], completedCombo: null });
+    expect(
+      session.poll([makeMockPad({ id: padId, pressed: [0, 4, 5] })])
+    ).toEqual({ activePreview: [4, 5], completedCombo: null });
+
+    // Release 5 while 4 still held -> not complete yet
+    expect(
+      session.poll([makeMockPad({ id: padId, pressed: [0, 4] })])
+    ).toEqual({ activePreview: [4, 5], completedCombo: null });
+
+    // Release 4 -> completes with [4, 5] (baseline button 0 was ignored)
+    expect(
+      session.poll([makeMockPad({ id: padId, pressed: [0] })])
+    ).toEqual({ activePreview: [4, 5], completedCombo: [4, 5] });
+  });
+
+  it('validates EJS_PAUSE_STATE bridge messages and keeps pause adapter isolated from guest mode', () => {
+    expect(
+      isEmulatorIframeMessage({ type: 'EJS_PAUSE_STATE', paused: true, source: 'gamepad' })
+    ).toBe(true);
+    expect(
+      isEmulatorIframeMessage({ type: 'EJS_PAUSE_STATE', paused: false, source: 'ui' })
+    ).toBe(true);
+    expect(
+      isEmulatorIframeMessage({ type: 'EJS_PAUSE_STATE', paused: 'yes', source: 'gamepad' })
+    ).toBe(false);
+    expect(
+      isEmulatorIframeMessage({ type: 'EJS_PAUSE_STATE', paused: true, source: 'invalid' })
+    ).toBe(false);
+
+    const playerHtml = fs.readFileSync(
+      path.join(process.cwd(), 'public/emulator/player.html'),
+      'utf8'
+    );
+    expect(playerHtml).toContain("msgType === 'EJS_TOGGLE_PAUSE'");
+    expect(playerHtml).toContain("type: 'EJS_PAUSE_STATE'");
+    expect(playerHtml).toContain('isEmulatorControlMenuOpen');
+    expect(playerHtml).toContain('togglePlaying');
+    // Must not fake pause by suspending AudioContext
+    expect(playerHtml).not.toContain('AudioContext.prototype.suspend');
+
+    // Guest player must NEVER send EJS_TOGGLE_PAUSE or call local emulator pause methods
+    const guestSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/features/retro/RetroGuestPlayer.tsx'),
+      'utf8'
+    );
+    expect(guestSource).not.toContain('EJS_TOGGLE_PAUSE');
+    expect(guestSource).not.toContain('EJS_PAUSE_STATE');
+    expect(guestSource).not.toContain('togglePlaying');
+  });
+});
+
+
 
 

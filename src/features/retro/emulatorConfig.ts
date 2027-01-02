@@ -83,6 +83,10 @@ export interface RetroGameEntry {
   year?: number;
   /** Необязательное краткое описание. */
   description?: string;
+  /**
+   * Индивидуальные подписи действий кнопок управления (ключ: UP, DOWN, LEFT, RIGHT, A, B, X, Y, L, R, L2, R2, START, SELECT).
+   */
+  controls?: Record<string, string>;
 }
 
 export type Game = RetroGameEntry;
@@ -363,19 +367,23 @@ export function deriveDeterministicGameId(slug: string): number {
   return 100000 + ((hash >>> 0) % 899999999);
 }
 
-/** Читает адрес сервера EmulatorJS Netplay из переменной окружения `VITE_NETPLAY_URL`. */
-export function getConfiguredNetplayUrl(): string {
-  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  const raw = env?.VITE_NETPLAY_URL;
-  return typeof raw === 'string' ? raw.trim() : '';
+/** Возвращает, поддерживает ли игра создание совместной P2P-комнаты (2+ игрока). */
+export function isGameMultiplayerCapable(
+  game: Pick<RetroGameEntry, 'maxPlayers'>
+): boolean {
+  return (game.maxPlayers ?? 1) >= 2;
 }
 
+/** @deprecated Встроенный Netplay EmulatorJS заменён на P2P WebRTC-комнаты. */
+export function getConfiguredNetplayUrl(): string {
+  return '';
+}
+
+/** @deprecated Встроенный Netplay EmulatorJS заменён на P2P WebRTC-комнаты. */
 export function isGameNetplayActive(
-  game: Pick<RetroGameEntry, 'core' | 'netplaySupported'>,
-  netplayUrlOverride?: string
+  game: Pick<RetroGameEntry, 'core' | 'netplaySupported' | 'maxPlayers'>
 ): boolean {
-  const url = (netplayUrlOverride ?? getConfiguredNetplayUrl()).trim();
-  return Boolean(game.netplaySupported === true && isNetplayCapableCore(game.core) && url);
+  return Boolean((game.maxPlayers ?? 1) >= 2 || game.netplaySupported === true);
 }
 
 /**
@@ -488,7 +496,7 @@ export function resolveGameBiosPath(
  */
 export function buildEmulatorPlayerUrl(
   game: RetroGameEntry,
-  options?: { dataPath?: string; sessionNonce?: number; netplayUrl?: string }
+  options?: { dataPath?: string; sessionNonce?: number }
 ): string {
   const params = new URLSearchParams();
   params.set('core', game.core);
@@ -503,16 +511,6 @@ export function buildEmulatorPlayerUrl(
       ? Math.trunc(game.gameId)
       : deriveDeterministicGameId(game.id);
   params.set('gameId', String(numericGameId));
-
-  const effectiveNetplayUrl = (options?.netplayUrl ?? getConfiguredNetplayUrl()).trim();
-  const enableNetplay =
-    game.netplaySupported === true &&
-    isNetplayCapableCore(game.core) &&
-    effectiveNetplayUrl.length > 0;
-  params.set('netplay', enableNetplay ? '1' : '0');
-  if (enableNetplay) {
-    params.set('netplayUrl', effectiveNetplayUrl);
-  }
 
   const effectiveBios = resolveGameBiosPath(game);
   if (effectiveBios) {
@@ -596,6 +594,45 @@ export type EmulatorIframeMessage =
       requestId: string;
       hasInputActivity: boolean;
       frameHash: string;
+    }
+  | {
+      type: 'P2P_HOST_READY';
+      roomId: string;
+      hasVideo: boolean;
+      hasAudio: boolean;
+    }
+  | {
+      type: 'P2P_HOST_OFFER';
+      roomId: string;
+      slotIndex: number;
+      sdp: { type: 'offer'; sdp: string };
+    }
+  | {
+      type: 'P2P_HOST_ICE';
+      roomId: string;
+      slotIndex: number;
+      candidate: RTCIceCandidateInit;
+    }
+  | {
+      type: 'P2P_HOST_PEER_STATE';
+      roomId: string;
+      slotIndex: number;
+      state: string;
+    }
+  | {
+      type: 'P2P_HOST_ERROR';
+      roomId: string;
+      message: string;
+    }
+  | {
+      type: 'EJS_CONTROLS_UPDATED';
+      core: string;
+      controls: Record<string, string | number>;
+    }
+  | {
+      type: 'EJS_PAUSE_STATE';
+      paused: boolean;
+      source: 'gamepad' | 'ui' | 'sync';
     };
 
 export function isEmulatorIframeMessage(data: unknown): data is EmulatorIframeMessage {
@@ -632,6 +669,54 @@ export function isEmulatorIframeMessage(data: unknown): data is EmulatorIframeMe
       typeof candidate.requestId === 'string' &&
       typeof candidate.hasInputActivity === 'boolean' &&
       typeof candidate.frameHash === 'string'
+    );
+  }
+  if (candidate.type === 'P2P_HOST_READY') {
+    return (
+      typeof candidate.roomId === 'string' &&
+      typeof candidate.hasVideo === 'boolean' &&
+      typeof candidate.hasAudio === 'boolean'
+    );
+  }
+  if (candidate.type === 'P2P_HOST_OFFER') {
+    return (
+      typeof candidate.roomId === 'string' &&
+      typeof candidate.slotIndex === 'number' &&
+      typeof candidate.sdp === 'object' &&
+      candidate.sdp !== null
+    );
+  }
+  if (candidate.type === 'P2P_HOST_ICE') {
+    return (
+      typeof candidate.roomId === 'string' &&
+      typeof candidate.slotIndex === 'number' &&
+      typeof candidate.candidate === 'object' &&
+      candidate.candidate !== null
+    );
+  }
+  if (candidate.type === 'P2P_HOST_PEER_STATE') {
+    return (
+      typeof candidate.roomId === 'string' &&
+      typeof candidate.slotIndex === 'number' &&
+      typeof candidate.state === 'string'
+    );
+  }
+  if (candidate.type === 'P2P_HOST_ERROR') {
+    return typeof candidate.roomId === 'string' && typeof candidate.message === 'string';
+  }
+  if (candidate.type === 'EJS_CONTROLS_UPDATED') {
+    return (
+      typeof candidate.core === 'string' &&
+      typeof candidate.controls === 'object' &&
+      candidate.controls !== null
+    );
+  }
+  if (candidate.type === 'EJS_PAUSE_STATE') {
+    return (
+      typeof candidate.paused === 'boolean' &&
+      (candidate.source === 'gamepad' ||
+        candidate.source === 'ui' ||
+        candidate.source === 'sync')
     );
   }
   return false;

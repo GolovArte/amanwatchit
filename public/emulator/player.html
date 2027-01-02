@@ -371,6 +371,62 @@
         window.addEventListener('pagehide', revokeRomBlobUrl);
         window.addEventListener('unload', revokeRomBlobUrl);
 
+        // Early AudioContext output tap for P2P WebRTC audio streaming (installed BEFORE loader.js)
+        var audioTapDestByContext = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+        var latestAudioTapDest = null;
+        var onAudioTapTrackReadyCallback = null;
+        var internalAudioTapConnecting = false;
+        (function installAudioContextTap() {
+          try {
+            if (typeof AudioNode === 'undefined' || !AudioNode.prototype || typeof AudioNode.prototype.connect !== 'function') {
+              return;
+            }
+            var origConnect = AudioNode.prototype.connect;
+            AudioNode.prototype.connect = function (destination) {
+              var result = origConnect.apply(this, arguments);
+              if (
+                !internalAudioTapConnecting &&
+                destination &&
+                this &&
+                this.context &&
+                destination === this.context.destination &&
+                typeof this.context.createMediaStreamDestination === 'function'
+              ) {
+                try {
+                  var ctx = this.context;
+                  var tapDest = audioTapDestByContext ? audioTapDestByContext.get(ctx) : ctx.__ejsMediaStreamDest;
+                  if (!tapDest) {
+                    tapDest = ctx.createMediaStreamDestination();
+                    if (audioTapDestByContext) {
+                      audioTapDestByContext.set(ctx, tapDest);
+                    } else {
+                      ctx.__ejsMediaStreamDest = tapDest;
+                    }
+                  }
+                  latestAudioTapDest = tapDest;
+                  internalAudioTapConnecting = true;
+                  try {
+                    origConnect.call(this, tapDest);
+                  } finally {
+                    internalAudioTapConnecting = false;
+                  }
+                  if (typeof onAudioTapTrackReadyCallback === 'function') {
+                    var tracks = tapDest.stream ? tapDest.stream.getAudioTracks() : [];
+                    if (tracks && tracks.length > 0) {
+                      onAudioTapTrackReadyCallback(tracks[0]);
+                    }
+                  }
+                } catch (_tapErr) {
+                  internalAudioTapConnecting = false;
+                }
+              }
+              return result;
+            };
+          } catch (_installTapErr) {
+            // Ignore environments where AudioNode.prototype.connect is non-writable
+          }
+        })();
+
         function postToParent(payload, transferables) {
           try {
             if (window.parent && window.parent !== window) {
@@ -591,7 +647,336 @@
           return hashFromGameManagerScreenshot(gameManager);
         }
 
-        // Same-origin postMessage bridge for cloud save states & activity sampling
+        // P2P WebRTC Host streaming manager (canvas.captureStream(60) + tapped AudioContext + per-slot RTCDataChannel)
+        var p2pHostRoomId = null;
+        var p2pIceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+        var p2pHostStream = null;
+        var p2pCanvasStream = null;
+        var p2pAttachedAudioTrack = null;
+        var p2pPeers = {};
+        var p2pPendingJoinSlots = [];
+
+        function getSafeGameManager() {
+          return window.EJS_emulator && window.EJS_emulator.gameManager
+            ? window.EJS_emulator.gameManager
+            : null;
+        }
+
+        function simulateGuestButton(slotIndex, button, value) {
+          var gm = getSafeGameManager();
+          if (!gm || typeof gm.simulateInput !== 'function') return;
+          if (!Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 3) return;
+          if (!Number.isInteger(button) || button < 0 || button > 29) return;
+          if (typeof value !== 'number' || !Number.isFinite(value)) return;
+          var clamped = button <= 15 ? (value > 0 ? 1 : 0) : Math.max(0, Math.min(32767, Math.round(value)));
+          try {
+            gm.simulateInput(slotIndex, button, clamped);
+          } catch (_simErr) {
+            // Ignore core simulateInput errors during loading/teardown
+          }
+        }
+
+        function releaseAllHeldButtonsForSlot(slotIndex) {
+          var entry = p2pPeers[slotIndex];
+          if (!entry || !entry.heldButtons) return;
+          var keys = Object.keys(entry.heldButtons);
+          for (var i = 0; i < keys.length; i += 1) {
+            var btnIdx = Number(keys[i]);
+            if (entry.heldButtons[keys[i]]) {
+              simulateGuestButton(slotIndex, btnIdx, 0);
+            }
+          }
+          entry.heldButtons = {};
+        }
+
+        function closeHostPeer(slotIndex) {
+          var entry = p2pPeers[slotIndex];
+          if (!entry) return;
+          releaseAllHeldButtonsForSlot(slotIndex);
+          delete p2pPeers[slotIndex];
+          try {
+            if (entry.dc) {
+              entry.dc.onmessage = null;
+              entry.dc.onclose = null;
+              entry.dc.close();
+            }
+          } catch (_dcErr) {}
+          try {
+            if (entry.pc) {
+              entry.pc.onicecandidate = null;
+              entry.pc.onconnectionstatechange = null;
+              entry.pc.close();
+            }
+          } catch (_pcErr) {}
+        }
+
+        function stopHostMediaStream() {
+          if (p2pCanvasStream) {
+            try {
+              var vTracks = p2pCanvasStream.getTracks();
+              for (var i = 0; i < vTracks.length; i += 1) {
+                vTracks[i].stop();
+              }
+            } catch (_stopErr) {}
+            p2pCanvasStream = null;
+          }
+          p2pHostStream = null;
+          p2pAttachedAudioTrack = null;
+        }
+
+        function stopP2pHostSession() {
+          var slotKeys = Object.keys(p2pPeers);
+          for (var i = 0; i < slotKeys.length; i += 1) {
+            closeHostPeer(Number(slotKeys[i]));
+          }
+          p2pPeers = {};
+          p2pPendingJoinSlots = [];
+          stopHostMediaStream();
+          p2pHostRoomId = null;
+        }
+
+        window.addEventListener('pagehide', stopP2pHostSession);
+        window.addEventListener('unload', stopP2pHostSession);
+
+        function ensureHostMediaStream() {
+          if (p2pHostStream) {
+            var existingVideo = p2pHostStream.getVideoTracks();
+            if (existingVideo.length > 0 && existingVideo[0].readyState === 'live') {
+              if (!p2pAttachedAudioTrack && latestAudioTapDest && latestAudioTapDest.stream) {
+                var lateAudio = latestAudioTapDest.stream.getAudioTracks()[0];
+                if (lateAudio && lateAudio.readyState === 'live') {
+                  p2pHostStream.addTrack(lateAudio);
+                  p2pAttachedAudioTrack = lateAudio;
+                }
+              }
+              return p2pHostStream;
+            }
+            stopHostMediaStream();
+          }
+
+          var canvas = findActiveGameCanvas();
+          if (!canvas || typeof canvas.captureStream !== 'function') {
+            return null;
+          }
+
+          try {
+            p2pCanvasStream = canvas.captureStream(60);
+          } catch (_capErr) {
+            return null;
+          }
+
+          var tracks = [];
+          var videoTracks = p2pCanvasStream.getVideoTracks();
+          if (videoTracks.length > 0) {
+            tracks.push(videoTracks[0]);
+          }
+          if (latestAudioTapDest && latestAudioTapDest.stream) {
+            var audioTracks = latestAudioTapDest.stream.getAudioTracks();
+            if (audioTracks.length > 0 && audioTracks[0].readyState === 'live') {
+              tracks.push(audioTracks[0]);
+              p2pAttachedAudioTrack = audioTracks[0];
+            }
+          }
+
+          p2pHostStream = new MediaStream(tracks);
+          return p2pHostStream;
+        }
+
+        function attachTrackAndRenegotiate(slotIndex, audioTrack) {
+          var entry = p2pPeers[slotIndex];
+          if (!entry || !entry.pc || !p2pHostStream || !p2pHostRoomId) return;
+          if (entry.pc.signalingState === 'closed') return;
+          try {
+            var senders = entry.pc.getSenders ? entry.pc.getSenders() : [];
+            var hasAudioSender = false;
+            for (var i = 0; i < senders.length; i += 1) {
+              if (senders[i].track && senders[i].track.kind === 'audio') {
+                hasAudioSender = true;
+                if (senders[i].track !== audioTrack && typeof senders[i].replaceTrack === 'function') {
+                  senders[i].replaceTrack(audioTrack).catch(function () {});
+                }
+              }
+            }
+            if (!hasAudioSender) {
+              entry.pc.addTrack(audioTrack, p2pHostStream);
+              if (entry.pc.signalingState === 'stable') {
+                var roomIdForOffer = p2pHostRoomId;
+                entry.pc
+                  .createOffer()
+                  .then(function (offer) {
+                    return entry.pc.setLocalDescription(offer).then(function () {
+                      postToParent({
+                        type: 'P2P_HOST_OFFER',
+                        roomId: roomIdForOffer,
+                        slotIndex: slotIndex,
+                        sdp: { type: offer.type, sdp: offer.sdp || '' },
+                      });
+                    });
+                  })
+                  .catch(function () {});
+              }
+            }
+          } catch (_renegErr) {}
+        }
+
+        onAudioTapTrackReadyCallback = function (audioTrack) {
+          if (!p2pHostRoomId || !p2pHostStream || !audioTrack) return;
+          if (p2pAttachedAudioTrack === audioTrack) return;
+          try {
+            if (p2pAttachedAudioTrack) {
+              p2pHostStream.removeTrack(p2pAttachedAudioTrack);
+            }
+            p2pHostStream.addTrack(audioTrack);
+            p2pAttachedAudioTrack = audioTrack;
+            var slotKeys = Object.keys(p2pPeers);
+            for (var i = 0; i < slotKeys.length; i += 1) {
+              attachTrackAndRenegotiate(Number(slotKeys[i]), audioTrack);
+            }
+          } catch (_lateAudioErr) {}
+        };
+
+        function createPeerForGuest(roomId, slotIndex) {
+          if (!p2pHostRoomId || p2pHostRoomId !== roomId) return;
+          if (!Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 3) return;
+
+          var stream = ensureHostMediaStream();
+          if (!stream) {
+            if (p2pPendingJoinSlots.indexOf(slotIndex) === -1) {
+              p2pPendingJoinSlots.push(slotIndex);
+            }
+            return;
+          }
+
+          closeHostPeer(slotIndex);
+
+          var pc;
+          try {
+            pc = new RTCPeerConnection({ iceServers: p2pIceServers });
+          } catch (err) {
+            postToParent({
+              type: 'P2P_HOST_ERROR',
+              roomId: roomId,
+              message: 'WebRTC недоступен в браузере хоста: ' + ((err && err.message) || 'RTCPeerConnection error'),
+            });
+            return;
+          }
+
+          var streamTracks = stream.getTracks();
+          for (var t = 0; t < streamTracks.length; t += 1) {
+            pc.addTrack(streamTracks[t], stream);
+          }
+
+          var dc = pc.createDataChannel('input', {
+            ordered: false,
+            maxRetransmits: 0,
+          });
+
+          var peerEntry = {
+            pc: pc,
+            dc: dc,
+            pendingIce: [],
+            heldButtons: {},
+          };
+          p2pPeers[slotIndex] = peerEntry;
+
+          dc.onmessage = function (ev) {
+            if (typeof ev.data !== 'string') return;
+            var msg;
+            try {
+              msg = JSON.parse(ev.data);
+            } catch (_jsonErr) {
+              return;
+            }
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.t === 'ping' && typeof msg.ts === 'number') {
+              if (dc.readyState === 'open') {
+                try {
+                  dc.send(JSON.stringify({ t: 'pong', ts: msg.ts }));
+                } catch (_pongErr) {}
+              }
+              return;
+            }
+            if (typeof msg.button === 'number' && typeof msg.value === 'number') {
+              var btn = Math.trunc(msg.button);
+              if (btn >= 0 && btn <= 29) {
+                if (msg.value > 0) {
+                  peerEntry.heldButtons[btn] = true;
+                } else {
+                  delete peerEntry.heldButtons[btn];
+                }
+                simulateGuestButton(slotIndex, btn, msg.value);
+              }
+            }
+          };
+
+          dc.onclose = function () {
+            releaseAllHeldButtonsForSlot(slotIndex);
+          };
+
+          pc.onicecandidate = function (ev) {
+            if (!ev.candidate || p2pHostRoomId !== roomId) return;
+            postToParent({
+              type: 'P2P_HOST_ICE',
+              roomId: roomId,
+              slotIndex: slotIndex,
+              candidate: typeof ev.candidate.toJSON === 'function' ? ev.candidate.toJSON() : ev.candidate,
+            });
+          };
+
+          pc.onconnectionstatechange = function () {
+            var state = pc.connectionState || 'new';
+            postToParent({
+              type: 'P2P_HOST_PEER_STATE',
+              roomId: roomId,
+              slotIndex: slotIndex,
+              state: state,
+            });
+            if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+              releaseAllHeldButtonsForSlot(slotIndex);
+            }
+          };
+
+          pc.createOffer()
+            .then(function (offer) {
+              return pc.setLocalDescription(offer).then(function () {
+                if (p2pHostRoomId !== roomId || p2pPeers[slotIndex] !== peerEntry) return;
+                postToParent({
+                  type: 'P2P_HOST_OFFER',
+                  roomId: roomId,
+                  slotIndex: slotIndex,
+                  sdp: { type: offer.type, sdp: offer.sdp || '' },
+                });
+              });
+            })
+            .catch(function (err) {
+              postToParent({
+                type: 'P2P_HOST_ERROR',
+                roomId: roomId,
+                message: 'Не удалось создать WebRTC offer: ' + ((err && err.message) || 'offer error'),
+              });
+            });
+        }
+
+        function flushPendingHostJoins() {
+          if (!p2pHostRoomId) return;
+          var stream = ensureHostMediaStream();
+          if (!stream) return;
+          postToParent({
+            type: 'P2P_HOST_READY',
+            roomId: p2pHostRoomId,
+            hasVideo: stream.getVideoTracks().length > 0,
+            hasAudio: stream.getAudioTracks().length > 0,
+          });
+          if (p2pPendingJoinSlots.length > 0) {
+            var queued = p2pPendingJoinSlots.slice();
+            p2pPendingJoinSlots = [];
+            for (var i = 0; i < queued.length; i += 1) {
+              createPeerForGuest(p2pHostRoomId, queued[i]);
+            }
+          }
+        }
+
+        // Same-origin postMessage bridge for cloud save states, activity sampling & P2P WebRTC host
         window.addEventListener('message', function (event) {
           if (event.origin !== window.location.origin) return;
           if (window.parent && event.source !== window.parent) return;
@@ -599,6 +984,75 @@
           if (!data || typeof data !== 'object') return;
 
           var msgType = data.type;
+
+          if (msgType === 'P2P_HOST_START') {
+            var nextRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
+            if (!nextRoomId) return;
+            if (p2pHostRoomId && p2pHostRoomId !== nextRoomId) {
+              stopP2pHostSession();
+            }
+            p2pHostRoomId = nextRoomId;
+            if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+              p2pIceServers = data.iceServers;
+            }
+            flushPendingHostJoins();
+            return;
+          }
+
+          if (msgType === 'P2P_HOST_STOP') {
+            stopP2pHostSession();
+            return;
+          }
+
+          if (msgType === 'P2P_GUEST_JOINED') {
+            var joinRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
+            var joinSlot = Number(data.slotIndex);
+            createPeerForGuest(joinRoomId, joinSlot);
+            return;
+          }
+
+          if (msgType === 'P2P_GUEST_ANSWER') {
+            var ansRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
+            var ansSlot = Number(data.slotIndex);
+            var ansEntry = p2pPeers[ansSlot];
+            if (!ansEntry || p2pHostRoomId !== ansRoomId || !data.sdp) return;
+            ansEntry.pc
+              .setRemoteDescription(new RTCSessionDescription(data.sdp))
+              .then(function () {
+                var queuedIce = ansEntry.pendingIce.slice();
+                ansEntry.pendingIce = [];
+                for (var i = 0; i < queuedIce.length; i += 1) {
+                  ansEntry.pc.addIceCandidate(new RTCIceCandidate(queuedIce[i])).catch(function () {});
+                }
+              })
+              .catch(function () {});
+            return;
+          }
+
+          if (msgType === 'P2P_GUEST_ICE') {
+            var iceRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
+            var iceSlot = Number(data.slotIndex);
+            var iceEntry = p2pPeers[iceSlot];
+            if (!iceEntry || p2pHostRoomId !== iceRoomId || !data.candidate) return;
+            if (iceEntry.pc.remoteDescription && iceEntry.pc.remoteDescription.type) {
+              iceEntry.pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(function () {});
+            } else {
+              iceEntry.pendingIce.push(data.candidate);
+            }
+            return;
+          }
+
+          if (msgType === 'P2P_GUEST_LEFT') {
+            var leftSlot = Number(data.slotIndex);
+            closeHostPeer(leftSlot);
+            return;
+          }
+
+          if (msgType === 'EJS_TOGGLE_PAUSE') {
+            toggleEmulatorPauseFromGamepad();
+            return;
+          }
+
           if (
             msgType !== 'EJS_GET_STATE' &&
             msgType !== 'EJS_LOAD_STATE' &&
@@ -800,6 +1254,190 @@
           });
         }
 
+        var lastSyncedControlsJson = '';
+        var controlsSyncTimer = null;
+        var RETROPAD_INDEX_TO_KEY = {
+          0: 'B',
+          1: 'Y',
+          2: 'SELECT',
+          3: 'START',
+          4: 'UP',
+          5: 'DOWN',
+          6: 'LEFT',
+          7: 'RIGHT',
+          8: 'A',
+          9: 'X',
+          10: 'L',
+          11: 'R',
+          12: 'L2',
+          13: 'R2',
+        };
+
+        function extractPlayer1ControlsSnapshot() {
+          try {
+            var emu = window.EJS_emulator;
+            var p1 = emu && emu.controls && (emu.controls[0] || emu.controls['0']);
+            if (!p1 || typeof p1 !== 'object') return null;
+            var out = {};
+            var count = 0;
+            var indices = Object.keys(RETROPAD_INDEX_TO_KEY);
+            for (var i = 0; i < indices.length; i += 1) {
+              var idx = indices[i];
+              var entry = p1[idx] || p1[Number(idx)];
+              var rawVal =
+                entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry;
+              if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+                out[RETROPAD_INDEX_TO_KEY[idx]] =
+                  typeof rawVal === 'number' ? rawVal : String(rawVal).trim();
+                count += 1;
+              }
+            }
+            return count > 0 ? out : null;
+          } catch (_ctrlErr) {
+            return null;
+          }
+        }
+
+        function syncEmulatorControlsToParent() {
+          var snapshot = extractPlayer1ControlsSnapshot();
+          if (!snapshot) return;
+          var serialized = '';
+          try {
+            serialized = JSON.stringify(snapshot);
+          } catch (_serErr) {
+            return;
+          }
+          if (!serialized || serialized === lastSyncedControlsJson) return;
+          lastSyncedControlsJson = serialized;
+          try {
+            if (window.localStorage && core) {
+              window.localStorage.setItem('gameflix_ejs_controls_v1:' + core, serialized);
+              window.localStorage.setItem('gameflix_ejs_controls_v1:default', serialized);
+            }
+          } catch (_lsErr) {}
+          postToParent({
+            type: 'EJS_CONTROLS_UPDATED',
+            core: core,
+            controls: snapshot,
+          });
+        }
+
+        var lastPublishedPausedState = null;
+        var pendingPauseToggleSource = null;
+
+        function publishPauseStateToParent(isPaused, source) {
+          var normalized = Boolean(isPaused);
+          var src = source || 'sync';
+          if (lastPublishedPausedState === normalized && src === 'sync') {
+            return;
+          }
+          lastPublishedPausedState = normalized;
+          postToParent({
+            type: 'EJS_PAUSE_STATE',
+            paused: normalized,
+            source: src,
+          });
+        }
+
+        function isEmulatorControlMenuOpen() {
+          try {
+            var emu = window.EJS_emulator;
+            if (!emu) return false;
+            if (
+              emu.controlMenu &&
+              emu.controlMenu.style &&
+              emu.controlMenu.style.display !== 'none'
+            ) {
+              return true;
+            }
+            if (emu.currentPopup !== null && emu.currentPopup !== undefined) {
+              return true;
+            }
+            if (gameRootEl && gameRootEl.querySelector('.ejs_popup_box')) {
+              return true;
+            }
+          } catch (_menuErr) {}
+          return false;
+        }
+
+        function installPauseStateBridge() {
+          try {
+            var emu = window.EJS_emulator;
+            if (!emu) return;
+            if (typeof emu.togglePlaying === 'function' && !emu.__gameflixPauseWrapped) {
+              var origTogglePlaying = emu.togglePlaying;
+              emu.togglePlaying = function (dontUpdate) {
+                var prevPaused = Boolean(emu.paused);
+                var result = origTogglePlaying.apply(this, arguments);
+                var nextPaused = Boolean(emu.paused);
+                if (nextPaused !== prevPaused) {
+                  var src = pendingPauseToggleSource || (dontUpdate ? 'sync' : 'ui');
+                  pendingPauseToggleSource = null;
+                  publishPauseStateToParent(nextPaused, src);
+                }
+                return result;
+              };
+              emu.__gameflixPauseWrapped = true;
+            }
+            publishPauseStateToParent(Boolean(emu.paused), 'sync');
+          } catch (_bridgeErr) {}
+        }
+
+        function toggleEmulatorPauseFromGamepad() {
+          if (!hasSignaledReady || hasFailed) return;
+          var emu = window.EJS_emulator;
+          if (!emu) return;
+          if (isEmulatorControlMenuOpen()) return;
+
+          installPauseStateBridge();
+          var prevPaused = Boolean(emu.paused);
+          pendingPauseToggleSource = 'gamepad';
+          try {
+            if (typeof emu.play === 'function' && typeof emu.pause === 'function') {
+              // Verified EmulatorJS 4.2.3 API: calls togglePlaying(false), updates
+              // elements.bottomBar.playPause buttons, and calls gameManager.toggleMainLoop(0|1).
+              if (prevPaused) {
+                emu.play();
+              } else {
+                emu.pause();
+              }
+            } else if (typeof emu.togglePlaying === 'function') {
+              emu.togglePlaying();
+            } else if (
+              emu.elements &&
+              emu.elements.bottomBar &&
+              Array.isArray(emu.elements.bottomBar.playPause)
+            ) {
+              var pauseBtn = emu.elements.bottomBar.playPause[0];
+              var playBtn = emu.elements.bottomBar.playPause[1];
+              if (prevPaused && playBtn && typeof playBtn.click === 'function') {
+                playBtn.click();
+              } else if (!prevPaused && pauseBtn && typeof pauseBtn.click === 'function') {
+                pauseBtn.click();
+              }
+            } else if (emu.gameManager && typeof emu.gameManager.toggleMainLoop === 'function') {
+              var nextFallbackPaused = !prevPaused;
+              emu.paused = nextFallbackPaused;
+              emu.gameManager.toggleMainLoop(nextFallbackPaused ? 0 : 1);
+            }
+          } catch (_toggleErr) {
+            // Ignore transient EmulatorJS state errors
+          } finally {
+            var afterPaused = Boolean(emu.paused);
+            if (afterPaused !== prevPaused && lastPublishedPausedState !== afterPaused) {
+              publishPauseStateToParent(afterPaused, 'gamepad');
+            }
+            pendingPauseToggleSource = null;
+          }
+        }
+
+        window.addEventListener('pagehide', function () {
+          if (controlsSyncTimer) {
+            window.clearInterval(controlsSyncTimer);
+            controlsSyncTimer = null;
+          }
+        });
+
         function markReady() {
           ensureDockedBarPriority();
           if (gameRootEl) {
@@ -823,6 +1461,18 @@
           try {
             window.dispatchEvent(new Event('resize'));
           } catch (_resizeErr) {}
+          installPauseStateBridge();
+          syncEmulatorControlsToParent();
+          if (!controlsSyncTimer) {
+            controlsSyncTimer = window.setInterval(function () {
+              if (document.visibilityState === 'visible') {
+                syncEmulatorControlsToParent();
+                if (window.EJS_emulator && Boolean(window.EJS_emulator.paused) !== lastPublishedPausedState) {
+                  publishPauseStateToParent(Boolean(window.EJS_emulator.paused), 'sync');
+                }
+              }
+            }, 1200);
+          }
           postToParent({
             type: 'retro-emulator:status',
             status: 'ready',
@@ -830,6 +1480,9 @@
           postToParent({
             type: 'EJS_READY',
           });
+          if (p2pHostRoomId) {
+            flushPendingHostJoins();
+          }
         }
 
         function isSafeRelativePath(value) {
@@ -865,33 +1518,6 @@
             return trimmed.endsWith('/') ? trimmed : trimmed + '/';
           }
           return DEFAULT_DATA_PATH;
-        }
-
-        function isSafeNetplayServerUrl(raw) {
-          if (typeof raw !== 'string') return false;
-          var trimmed = raw.trim();
-          if (!trimmed || /[\u0000-\u001F\u007F<>'"`\s]/.test(trimmed)) return false;
-          try {
-            var parsed = new URL(trimmed, window.location.origin);
-            var host = (parsed.hostname || '').toLowerCase();
-            var currentHost = (window.location.hostname || '').toLowerCase();
-            var isSameHost = Boolean(currentHost) && host === currentHost;
-            var isTrustedEmulatorJsHost =
-              host === 'emulatorjs.org' || host.endsWith('.emulatorjs.org');
-
-            if (!isSameHost && !isTrustedEmulatorJsHost) {
-              return false;
-            }
-            if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') {
-              return true;
-            }
-            if (isSameHost && (parsed.protocol === 'http:' || parsed.protocol === 'ws:')) {
-              return true;
-            }
-            return false;
-          } catch (_e) {
-            return false;
-          }
         }
 
         function stripUploadHashSuffix(stem) {
@@ -942,9 +1568,6 @@
         var romSetParam = (params.get('romSet') || '').trim();
         var fbneoRomSetName = core === 'fbneo' ? resolveFbneoRomSetName(romSetParam, gameUrl) : '';
         var gameTitle = sanitizeGameTitle(params.get('title') || '');
-        var gameIdParam = (params.get('gameId') || '').trim();
-        var netplayParam = (params.get('netplay') || '').trim();
-        var netplayUrlParam = (params.get('netplayUrl') || '').trim();
         var biosUrl = (params.get('bios') || '').trim();
         var fbneoBiosBinary = null;
         var parentUrl = (params.get('parent') || '').trim();
@@ -1548,22 +2171,10 @@
             // Optional parent ROM set for Neo Geo / FBNeo clone games
             window.EJS_gameParentUrl = parentUrl;
           }
-          // Configure EmulatorJS Netplay ONLY when explicitly enabled and a valid allowlisted server URL is provided
-          var parsedGameId = Number(gameIdParam);
-          if (
-            netplayParam === '1' &&
-            netplayUrlParam &&
-            isSafeNetplayServerUrl(netplayUrlParam) &&
-            Number.isFinite(parsedGameId) &&
-            parsedGameId > 0
-          ) {
-            window.EJS_gameID = parsedGameId;
-            window.EJS_netplayServer = netplayUrlParam;
-            window.EJS_netplayICEServers = [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' },
-            ];
-          }
+          // Built-in EmulatorJS Netplay is disabled; multiplayer runs over custom P2P WebRTC streaming
+          window.EJS_Buttons = Object.assign({}, window.EJS_Buttons || {}, {
+            netplay: false,
+          });
           window.EJS_ready = function () {
             markUiMounted();
             // Only signal EJS_READY via fallback if gameManager.getState() AND canvas are genuinely live

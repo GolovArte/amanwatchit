@@ -1452,6 +1452,7 @@ export interface RetroGameDTO {
   sizeMB?: number;
   year?: number;
   description?: string;
+  controls?: Record<string, string>;
   source: 'admin' | 'builtin';
   file_exists: boolean;
   created_at?: string;

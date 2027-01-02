@@ -2466,6 +2466,7 @@ export const api = {
     netplaySupported?: boolean;
     coverName?: string;
     gameParentUrl?: string;
+    controls?: Record<string, string>;
   }): Promise<RetroGameDTO> {
     return requestJson<RetroGameDTO>('/admin/retro/games', {
       method: 'POST',
@@ -2487,6 +2488,7 @@ export const api = {
       netplaySupported?: boolean;
       coverName?: string | null;
       gameParentUrl?: string | null;
+      controls?: Record<string, string> | null;
     }
   ): Promise<RetroGameDTO> {
     return requestJson<RetroGameDTO>(`/admin/retro/games/${encodeURIComponent(gameId)}`, {

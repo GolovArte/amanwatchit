@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Disc3,
   ExternalLink,
@@ -11,6 +13,7 @@ import {
   Globe,
   HardDrive,
   ImagePlus,
+  Keyboard,
   Pencil,
   Plus,
   Save,
@@ -32,7 +35,108 @@ import {
   isNetplayCapableCore,
   type RetroPlatform,
 } from '../retro/emulatorConfig';
+import {
+  PLATFORM_CONTROL_SPECS,
+  resolveControlsPlatformKey,
+  type ControlButtonKey,
+} from '../../data/gameControls';
 import type { RetroGameDTO, RetroPlatformDTO } from '../../types';
+
+function sanitizeControlsForPayload(
+  values: Record<string, string>,
+  allowedButtons: readonly ControlButtonKey[]
+): Record<string, string> | undefined {
+  const allowedSet = new Set<string>(allowedButtons);
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, val] of Object.entries(values)) {
+    if (!allowedSet.has(key)) continue;
+    const trimmed = val.trim();
+    if (!trimmed) continue;
+    out[key] = trimmed;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+const ControlsEditorFields: React.FC<{
+  platform: RetroPlatformDTO;
+  values: Record<string, string>;
+  onChange: (next: Record<string, string>) => void;
+  defaultOpen?: boolean;
+}> = ({ platform, values, onChange, defaultOpen = false }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  const spec = PLATFORM_CONTROL_SPECS[resolveControlsPlatformKey(platform)];
+  const filledCount = spec.buttons.filter((btn) => Boolean(values[btn]?.trim())).length;
+
+  return (
+    <div className="rounded-xl border border-white/[0.08] bg-[#0B0B0E] overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Keyboard className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+          <span className="text-xs font-medium text-[#D4D0C8]">
+            Подписи кнопок управления ({spec.label}, необязательно)
+          </span>
+          {filledCount > 0 && (
+            <span className="rounded border border-[#D4A853]/35 bg-[#D4A853]/12 px-1.5 py-0.5 font-mono text-[10px] text-[#E9CA86]">
+              Заполнено: {filledCount}
+            </span>
+          )}
+        </div>
+        {open ? (
+          <ChevronUp className="w-4 h-4 text-[#9A968E] shrink-0" />
+        ) : (
+          <ChevronDown className="w-4 h-4 text-[#9A968E] shrink-0" />
+        )}
+      </button>
+
+      {open && (
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.06] space-y-2.5">
+          <p className="text-[11px] text-[#9A968E]">
+            Оставьте поля пустыми, чтобы использовать базовые подписи для {spec.label}. Заполненные
+            значения отобразятся в блоке «Управление» на странице игры.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {spec.buttons.map((btn) => {
+              const consoleLabel = spec.consoleLabels[btn] ?? btn;
+              const defaultPlaceholder = spec.defaults[btn] ?? '';
+              return (
+                <label
+                  key={btn}
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-[#141419] px-2.5 py-1.5"
+                >
+                  <span
+                    className="min-w-[44px] text-center rounded border border-[#D4A853]/30 bg-[#D4A853]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#D4A853] shrink-0"
+                    title={`RetroPad: ${btn}`}
+                  >
+                    {consoleLabel}
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={values[btn] ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...values,
+                        [btn]: e.target.value,
+                      })
+                    }
+                    placeholder={defaultPlaceholder}
+                    className="w-full min-w-0 bg-transparent text-xs text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const ACCEPT_BY_PLATFORM: Record<RetroPlatform, string> = {
   NES: '.zip,.nes,.unf,.unif,.fds',
@@ -81,6 +185,7 @@ export function AdminRetroGamesPanel() {
   const [netplaySupported, setNetplaySupported] = useState(false);
   const [coverName, setCoverName] = useState('');
   const [gameParentUrl, setGameParentUrl] = useState('');
+  const [controlsDraft, setControlsDraft] = useState<Record<string, string>>({});
 
   const [romUploading, setRomUploading] = useState(false);
   const [romUploadProgress, setRomUploadProgress] = useState(0);
@@ -96,6 +201,7 @@ export function AdminRetroGamesPanel() {
   const [editNetplaySupported, setEditNetplaySupported] = useState(false);
   const [editCoverName, setEditCoverName] = useState('');
   const [editGameParentUrl, setEditGameParentUrl] = useState('');
+  const [editControlsDraft, setEditControlsDraft] = useState<Record<string, string>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Access & playtime rewards settings state
@@ -194,6 +300,7 @@ export function AdminRetroGamesPanel() {
     setNetplaySupported(false);
     setCoverName('');
     setGameParentUrl('');
+    setControlsDraft({});
     setRomUploadProgress(0);
     if (romInputRef.current) romInputRef.current.value = '';
     if (coverInputRef.current) coverInputRef.current.value = '';
@@ -281,6 +388,8 @@ export function AdminRetroGamesPanel() {
       const trimmedYear = yearInput.trim();
       const parsedYear = trimmedYear ? Number(trimmedYear) : undefined;
       const parsedMaxPlayers = Math.min(8, Math.max(1, Number(maxPlayers) || 1));
+      const spec = PLATFORM_CONTROL_SPECS[resolveControlsPlatformKey(platform)];
+      const sanitizedControls = sanitizeControlsForPayload(controlsDraft, spec.buttons);
       return api.createRetroGame({
         title: title.trim(),
         platform,
@@ -303,6 +412,7 @@ export function AdminRetroGamesPanel() {
         coverName: coverName.trim() || undefined,
         gameParentUrl:
           selectedMeta.core === 'fbneo' && gameParentUrl.trim() ? gameParentUrl.trim() : undefined,
+        controls: sanitizedControls,
       });
     },
     onSuccess: (created) => {
@@ -319,6 +429,8 @@ export function AdminRetroGamesPanel() {
     mutationFn: (game: RetroGameDTO) => {
       const trimmedYear = editYear.trim();
       const parsedMaxPlayers = Math.min(8, Math.max(1, Number(editMaxPlayers) || 1));
+      const spec = PLATFORM_CONTROL_SPECS[resolveControlsPlatformKey(game.platform, game.core)];
+      const sanitizedControls = sanitizeControlsForPayload(editControlsDraft, spec.buttons);
       return api.updateRetroGame(game.id, {
         title: editTitle.trim(),
         year: trimmedYear ? Number(trimmedYear) : null,
@@ -328,6 +440,7 @@ export function AdminRetroGamesPanel() {
         netplaySupported: isNetplayCapableCore(game.core) ? editNetplaySupported : false,
         coverName: editCoverName.trim() || null,
         gameParentUrl: game.core === 'fbneo' ? editGameParentUrl.trim() || null : null,
+        controls: sanitizedControls ?? null,
       });
     },
     onSuccess: (updated) => {
@@ -390,6 +503,7 @@ export function AdminRetroGamesPanel() {
     setEditNetplaySupported(Boolean(game.netplaySupported && isNetplayCapableCore(game.core)));
     setEditCoverName(game.coverName ?? '');
     setEditGameParentUrl(game.gameParentUrl ?? '');
+    setEditControlsDraft(game.controls ? { ...game.controls } : {});
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
@@ -946,6 +1060,12 @@ export function AdminRetroGamesPanel() {
             />
           </div>
 
+          <ControlsEditorFields
+            platform={platform}
+            values={controlsDraft}
+            onChange={setControlsDraft}
+          />
+
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/[0.07]">
             <button
               type="button"
@@ -1198,6 +1318,13 @@ export function AdminRetroGamesPanel() {
                           className="w-full px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0E] text-xs font-mono text-[#F5F3EE] placeholder:text-[#68655F] focus:outline-none focus:border-[#D4A853]/60"
                         />
                       )}
+
+                      <ControlsEditorFields
+                        platform={game.platform}
+                        values={editControlsDraft}
+                        onChange={setEditControlsDraft}
+                        defaultOpen={Boolean(game.controls && Object.keys(game.controls).length > 0)}
+                      />
 
                       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                         <input

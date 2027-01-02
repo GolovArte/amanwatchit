@@ -1,7 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Box, Disc3, Gamepad2, Globe, LayoutGrid, Play, Plus, RotateCcw, Search, Users, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Box,
+  Check,
+  Disc3,
+  Gamepad2,
+  Globe,
+  LayoutGrid,
+  Play,
+  Plus,
+  Radio,
+  RotateCcw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import {
@@ -21,6 +36,8 @@ import {
   setCachedCoverUrl,
 } from './coverArt';
 import { RetroEmulatorPlayer } from './RetroEmulatorPlayer';
+import { RetroGuestPlayer } from './RetroGuestPlayer';
+import { ActiveRoomsPanel } from './ActiveRoomsPanel';
 import { RetroControlsGuide } from './RetroControlsGuide';
 import { RetroShowcaseMascots } from './RetroShowcaseMascots';
 import {
@@ -29,6 +46,8 @@ import {
 } from './shelf3d/RetroCartridgeShelf3D';
 import { unlockRetroLaunchAudio } from './shelf3d/launchAudio';
 import { useConnectedGamepads } from './useConnectedGamepads';
+import { useRetroRooms } from './useRetroRooms';
+import { buildRoomInviteUrl, type RetroRoomDTO } from './webrtcConfig';
 
 function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
   const cacheKey = getCoverCacheKey(game);
@@ -125,6 +144,7 @@ function GameCoverArtwork({ game }: { game: RetroGameEntry }) {
 
 export function RetroEmulatorPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [selectedPlatform, setSelectedPlatform] = useState<RetroPlatform | 'all'>('all');
   const [multiplayerFilter, setMultiplayerFilter] = useState<'all' | 'coop' | 'netplay'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -134,7 +154,37 @@ export function RetroEmulatorPage() {
     phase: RetroLaunchPhase;
     game: RetroGameEntry | null;
   }>({ phase: 'shelf', game: null });
+  const [externalLaunchRequest, setExternalLaunchRequest] = useState<{
+    id: number;
+    game: RetroGameEntry;
+  } | null>(null);
+  const externalLaunchSeqRef = useRef(0);
+
+  // P2P WebRTC Rooms state (Host or Guest)
+  const [hostRoomSnapshot, setHostRoomSnapshot] = useState<RetroRoomDTO | null>(null);
+  const [guestSession, setGuestSession] = useState<{
+    room: RetroRoomDTO;
+    slotIndex: number;
+    game: RetroGameEntry;
+  } | null>(null);
+  const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
+  const [roomNotice, setRoomNotice] = useState<{
+    tone: 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const roomNoticeTimerRef = useRef<number | null>(null);
+  const handledUrlRoomRef = useRef<string | null>(null);
+
   const gamepads = useConnectedGamepads();
+  const {
+    rooms,
+    connected: roomsConnected,
+    sendSignal,
+    subscribe: subscribeRoomSignal,
+    createRoom: sendCreateRoom,
+    joinRoom: sendJoinRoom,
+    leaveRoom: sendLeaveRoom,
+  } = useRetroRooms(Boolean(user));
 
   useEffect(() => {
     if (searchQuery === '') {
@@ -216,24 +266,231 @@ export function RetroEmulatorPage() {
     isEmulatorErrorRef.current = true;
   }, []);
 
-  // React state transition #1: start 3D console insertion animation AND mount hidden iframe in parallel
+  const showRoomNotice = useCallback((tone: 'info' | 'error', text: string) => {
+    setRoomNotice({ tone, text });
+    if (roomNoticeTimerRef.current !== null) {
+      window.clearTimeout(roomNoticeTimerRef.current);
+    }
+    roomNoticeTimerRef.current = window.setTimeout(() => {
+      roomNoticeTimerRef.current = null;
+      setRoomNotice(null);
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (roomNoticeTimerRef.current !== null) {
+        window.clearTimeout(roomNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearRoomQueryParam = useCallback(() => {
+    if (!searchParams.get('room')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('room');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  // Keep host & guest room snapshots synced with live WebSocket rooms list
+  const activeHostRoom = useMemo(() => {
+    if (!hostRoomSnapshot) return null;
+    return rooms.find((r) => r.roomId === hostRoomSnapshot.roomId) ?? hostRoomSnapshot;
+  }, [hostRoomSnapshot, rooms]);
+
+  const activeGuestRoom = useMemo(() => {
+    if (!guestSession) return null;
+    return rooms.find((r) => r.roomId === guestSession.room.roomId) ?? guestSession.room;
+  }, [guestSession, rooms]);
+
+  const triggerGameLaunchWith3D = useCallback(
+    (game: RetroGameEntry) => {
+      isEmulatorReadyRef.current = false;
+      isEmulatorErrorRef.current = false;
+      if (viewMode === 'shelf3d' && catalogGames.some((g) => g.id === game.id)) {
+        // Ensure filters don't hide the cartridge so the 3D shelf can pull and insert it
+        if (!visibleGames.some((g) => g.id === game.id)) {
+          setSelectedPlatform('all');
+          setMultiplayerFilter('all');
+          setSearchQuery('');
+          setDebouncedSearchQuery('');
+        }
+        externalLaunchSeqRef.current += 1;
+        setExternalLaunchRequest({ id: externalLaunchSeqRef.current, game });
+        return;
+      }
+      setLaunchState({ phase: 'playing', game });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [catalogGames, viewMode, visibleGames]
+  );
+
+  // Resolve a catalog game entry from an active room DTO
+  const resolveGameForRoom = useCallback(
+    (room: RetroRoomDTO): RetroGameEntry => {
+      const byId = catalogGames.find((g) => g.id === room.gameId);
+      if (byId) return byId;
+      const byTitle = catalogGames.find(
+        (g) => g.title.toLowerCase() === room.gameTitle.toLowerCase()
+      );
+      if (byTitle) return byTitle;
+      const fallbackPlatform = (
+        Object.prototype.hasOwnProperty.call(PLATFORM_META_BY_NAME, room.platform)
+          ? room.platform
+          : 'NES'
+      ) as RetroPlatform;
+      return {
+        id: room.gameId,
+        gameId: 1,
+        title: room.gameTitle,
+        platform: fallbackPlatform,
+        core: PLATFORM_META_BY_NAME[fallbackPlatform].core,
+        romPath: '/roms/stream.zip',
+        maxPlayers: room.maxPlayers,
+        netplaySupported: true,
+      };
+    },
+    [catalogGames]
+  );
+
+  // Listen to WebSocket room lifecycle responses (room-created, room-joined, room-error)
+  useEffect(() => {
+    return subscribeRoomSignal((msg) => {
+      if (msg.type === 'room-created') {
+        setHostRoomSnapshot(msg.room);
+        const inviteUrl = buildRoomInviteUrl(msg.room.roomId);
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          void navigator.clipboard.writeText(inviteUrl).catch(() => {});
+        }
+        showRoomNotice(
+          'info',
+          `Комната создана (${msg.room.occupiedCount}/${msg.room.maxPlayers}). Ссылка-приглашение скопирована!`
+        );
+        return;
+      }
+
+      if (msg.type === 'room-joined') {
+        setJoiningRoomId(null);
+        const matchedGame = resolveGameForRoom(msg.room);
+        setHostRoomSnapshot(null);
+        setGuestSession({
+          room: msg.room,
+          slotIndex: msg.slotIndex,
+          game: matchedGame,
+        });
+        triggerGameLaunchWith3D(matchedGame);
+        return;
+      }
+
+      if (msg.type === 'room-error') {
+        setJoiningRoomId(null);
+        showRoomNotice('error', msg.message);
+      }
+    });
+  }, [resolveGameForRoom, showRoomNotice, subscribeRoomSignal, triggerGameLaunchWith3D]);
+
+  const handleCreateRoomForGame = useCallback(
+    (game: RetroGameEntry) => {
+      const maxPlayers = Math.min(4, Math.max(2, game.maxPlayers ?? 1));
+      if ((game.maxPlayers ?? 1) < 2) return;
+      unlockRetroLaunchAudio();
+      setGuestSession(null);
+      const sent = sendCreateRoom({
+        gameId: game.id,
+        gameTitle: game.title,
+        platform: game.platform,
+        maxPlayers,
+      });
+      if (!sent) {
+        showRoomNotice('error', 'Нет соединения с сервером комнат. Повторите через секунду.');
+        return;
+      }
+      // If we are not already playing this game, launch it with the 3D animation
+      if (launchState.game?.id !== game.id || launchState.phase === 'shelf') {
+        triggerGameLaunchWith3D(game);
+      }
+    },
+    [
+      launchState.game?.id,
+      launchState.phase,
+      sendCreateRoom,
+      showRoomNotice,
+      triggerGameLaunchWith3D,
+    ]
+  );
+
+  const handleCloseHostRoom = useCallback(() => {
+    if (!hostRoomSnapshot) return;
+    sendLeaveRoom(hostRoomSnapshot.roomId);
+    setHostRoomSnapshot(null);
+    showRoomNotice('info', 'Комната закрыта. Игра продолжается в обычном режиме.');
+  }, [hostRoomSnapshot, sendLeaveRoom, showRoomNotice]);
+
+  const handleJoinRoom = useCallback(
+    (room: RetroRoomDTO) => {
+      unlockRetroLaunchAudio();
+      if (hostRoomSnapshot) {
+        sendLeaveRoom(hostRoomSnapshot.roomId);
+        setHostRoomSnapshot(null);
+      }
+      setJoiningRoomId(room.roomId);
+      const sent = sendJoinRoom(room.roomId);
+      if (!sent) {
+        setJoiningRoomId(null);
+        showRoomNotice('error', 'Нет соединения с сервером комнат. Попробуйте ещё раз.');
+      }
+    },
+    [hostRoomSnapshot, sendJoinRoom, sendLeaveRoom, showRoomNotice]
+  );
+
+  // Auto-join when opening an invite link `/?room=<roomId>`
+  const inviteRoomId = searchParams.get('room')?.trim() ?? '';
+  useEffect(() => {
+    if (!inviteRoomId || !roomsConnected || gamesQuery.isLoading) return;
+    if (handledUrlRoomRef.current === inviteRoomId) return;
+    if (guestSession?.room.roomId === inviteRoomId || hostRoomSnapshot?.roomId === inviteRoomId) {
+      handledUrlRoomRef.current = inviteRoomId;
+      return;
+    }
+    handledUrlRoomRef.current = inviteRoomId;
+    setJoiningRoomId(inviteRoomId);
+    sendJoinRoom(inviteRoomId);
+  }, [
+    inviteRoomId,
+    roomsConnected,
+    gamesQuery.isLoading,
+    guestSession?.room.roomId,
+    hostRoomSnapshot?.roomId,
+    sendJoinRoom,
+  ]);
+
+  // React state transition #1: start 3D console insertion animation AND mount hidden player in parallel
   const handleStartLaunchAnimation = useCallback((game: RetroGameEntry) => {
     isEmulatorReadyRef.current = false;
     isEmulatorErrorRef.current = false;
     setLaunchState({ phase: 'inserting', game });
   }, []);
 
-  // React state transition #2: reveal live EmulatorJS iframe (also used directly in 2D grid mode)
+  // React state transition #2: reveal live EmulatorJS / Guest player (also used directly in 2D grid mode)
   const handleCompleteLaunch = useCallback((game: RetroGameEntry) => {
     setLaunchState({ phase: 'playing', game });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Exit React transition #1: immediately unmount iframe (silencing audio & freeing WASM) and play reverse 3D eject
+  // Exit React transition #1: leave active room, immediately unmount player, and play reverse 3D eject
   const handleExitPlayer = useCallback(() => {
     unlockRetroLaunchAudio();
     isEmulatorReadyRef.current = false;
     isEmulatorErrorRef.current = false;
+    if (hostRoomSnapshot) {
+      sendLeaveRoom(hostRoomSnapshot.roomId);
+      setHostRoomSnapshot(null);
+    }
+    if (guestSession) {
+      sendLeaveRoom(guestSession.room.roomId);
+      setGuestSession(null);
+      clearRoomQueryParam();
+    }
     setLaunchState((prev) => {
       if (
         viewMode === 'shelf3d' &&
@@ -244,7 +501,14 @@ export function RetroEmulatorPage() {
       }
       return { phase: 'shelf', game: null };
     });
-  }, [viewMode, visibleGames]);
+  }, [
+    clearRoomQueryParam,
+    guestSession,
+    hostRoomSnapshot,
+    sendLeaveRoom,
+    viewMode,
+    visibleGames,
+  ]);
 
   // Exit React transition #2: return to interactive shelf mode after eject animation finishes or is skipped
   const handleEjectComplete = useCallback(() => {
@@ -349,8 +613,9 @@ export function RetroEmulatorPage() {
 
   return (
     <div className="relative">
-      {/* Live Emulator Layer: mounts on 'inserting' & 'playing', and unmounts IMMEDIATELY on 'ejecting'
-          to stop audio and release WebAssembly memory before playing the reverse 3D eject animation. */}
+      {/* Live Game Window Layer (Host/Solo EmulatorJS OR Guest WebRTC Stream):
+          mounts on 'inserting' & 'playing' in parallel with the 3D insertion animation,
+          and unmounts IMMEDIATELY on 'ejecting' before playing the reverse 3D eject animation. */}
       {shouldMountPlayer && launchState.game && (
         <div
           aria-hidden={isInserting}
@@ -360,16 +625,44 @@ export function RetroEmulatorPage() {
               : 'relative z-20 space-y-6 opacity-100 pointer-events-auto transition-opacity duration-200'
           }
         >
-          <RetroEmulatorPlayer
-            key={launchState.game.id}
-            game={launchState.game}
-            gamepads={gamepads}
-            hiddenBehindIntro={isInserting}
-            backLabel={viewMode === 'shelf3d' ? 'Назад к полке' : 'Назад к списку'}
-            onEmulatorReady={handleEmulatorReady}
-            onEmulatorError={handleEmulatorError}
-            onBack={handleExitPlayer}
-          />
+          {guestSession && activeGuestRoom ? (
+            <RetroGuestPlayer
+              key={`guest-${activeGuestRoom.roomId}-${guestSession.slotIndex}`}
+              game={guestSession.game}
+              room={activeGuestRoom}
+              slotIndex={guestSession.slotIndex}
+              sendSignal={sendSignal}
+              subscribeSignal={subscribeRoomSignal}
+              hiddenDuringIntro={isInserting}
+              onStreamReady={handleEmulatorReady}
+              onStreamError={handleEmulatorError}
+              onClose={handleExitPlayer}
+            />
+          ) : (
+            <RetroEmulatorPlayer
+              key={launchState.game.id}
+              game={launchState.game}
+              gamepads={gamepads}
+              hiddenBehindIntro={isInserting}
+              backLabel={viewMode === 'shelf3d' ? 'Назад к полке' : 'Назад к списку'}
+              hostRoom={
+                activeHostRoom && activeHostRoom.gameId === launchState.game.id
+                  ? activeHostRoom
+                  : null
+              }
+              onCreateHostRoom={
+                (launchState.game.maxPlayers ?? 1) >= 2
+                  ? () => handleCreateRoomForGame(launchState.game!)
+                  : undefined
+              }
+              onCloseHostRoom={handleCloseHostRoom}
+              sendRoomSignal={sendSignal}
+              subscribeRoomSignal={subscribeRoomSignal}
+              onEmulatorReady={handleEmulatorReady}
+              onEmulatorError={handleEmulatorError}
+              onBack={handleExitPlayer}
+            />
+          )}
         </div>
       )}
 
@@ -433,6 +726,45 @@ export function RetroEmulatorPage() {
           </div>
         </div>
       </header>
+
+      {/* Non-blocking room status toast */}
+      {roomNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+            roomNotice.tone === 'error'
+              ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+              : 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            {roomNotice.tone === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+            ) : (
+              <Check className="h-4 w-4 shrink-0 text-emerald-300" />
+            )}
+            <span>{roomNotice.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setRoomNotice(null)}
+            className="rounded p-1 hover:bg-white/10 cursor-pointer"
+            aria-label="Скрыть уведомление"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Live Active P2P Multiplayer Rooms */}
+      <ActiveRoomsPanel
+        rooms={rooms}
+        connected={roomsConnected}
+        currentHostRoomId={activeHostRoom?.roomId ?? null}
+        joiningRoomId={joiningRoomId}
+        onJoinRoom={handleJoinRoom}
+      />
 
       {/* Platform & Multiplayer Tabs + Search & View Mode Tabs */}
       <section
@@ -544,7 +876,7 @@ export function RetroEmulatorPage() {
               onClick={() =>
                 setMultiplayerFilter((prev) => (prev === 'netplay' ? 'all' : 'netplay'))
               }
-              title="Игры с поддержкой онлайн-мультиплеера (EmulatorJS Netplay)"
+              title="Игры с поддержкой онлайн-комнат (P2P WebRTC)"
               className={`inline-flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed ${
                 multiplayerFilter === 'netplay'
                   ? 'border-[#34D399] text-[#F5F3EE]'
@@ -697,8 +1029,10 @@ export function RetroEmulatorPage() {
             paused={isPlaying || visibleGames.length === 0}
             isEmulatorReadyRef={isEmulatorReadyRef}
             isEmulatorErrorRef={isEmulatorErrorRef}
+            externalLaunchRequest={externalLaunchRequest}
             onLaunchStart={handleStartLaunchAnimation}
             onLaunchGame={handleCompleteLaunch}
+            onCreateRoom={handleCreateRoomForGame}
             onEjectComplete={handleEjectComplete}
           />
           {visibleGames.length === 0 && (
@@ -826,29 +1160,42 @@ export function RetroEmulatorPage() {
                         )}
                         {game.netplaySupported === true && isNetplayCapableCore(game.core) && (
                           <span
-                            title="Онлайн-мультиплеер через EmulatorJS Netplay"
+                            title="Совместная игра по сети через P2P WebRTC-комнату"
                             className="inline-flex items-center gap-1 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2 py-0.5 text-[11px] font-medium text-[#6EE7B7]"
                           >
                             <Globe className="w-3 h-3 text-[#34D399] shrink-0" aria-hidden="true" />
-                            <span>Онлайн (Netplay)</span>
+                            <span>Онлайн (P2P)</span>
                           </span>
                         )}
                       </div>
                     )}
                   </div>
 
-                  <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2">
+                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-mono text-[#68655F] truncate">
                       {meta.mediaLabel}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCompleteLaunch(game)}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                      <span>Играть</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {(game.maxPlayers ?? 1) >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateRoomForGame(game)}
+                          title="Создать P2P-комнату и пригласить друзей"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 text-xs font-semibold hover:bg-emerald-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Radio className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                          <span>Создать комнату</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCompleteLaunch(game)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                        <span>Играть</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </article>

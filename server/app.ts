@@ -13,6 +13,7 @@ import {
   verifyCsrfProtection,
 } from './core/security.ts';
 import type { AppDatabase } from './db/database.ts';
+import { RetroRoomsHub } from './services/retroRoomsHub.ts';
 import { ComicVineClient } from './integrations/comicvineClient.ts';
 import { IgdbClient } from './integrations/igdbClient.ts';
 import { MangaDexClient } from './integrations/mangadexClient.ts';
@@ -340,6 +341,7 @@ export interface CreateAppOptions {
   shopImageFetcher?: ShopImageFetcher;
   proxyFetchFn?: typeof fetch;
   realtimeHub?: RealtimeHub;
+  retroRoomsHub?: RetroRoomsHub;
   getVersion?: () => AppVersionInfo;
   saveStatesRootDir?: string;
 }
@@ -515,6 +517,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const proxyFetchFn = options.proxyFetchFn ?? fetch;
   const getVersion = options.getVersion ?? getCurrentAppVersion;
   const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
+  const retroRoomsHub = options.retroRoomsHub ?? new RetroRoomsHub();
   const saveStatesRootDir = options.saveStatesRootDir;
 
   app.disable('x-powered-by');
@@ -691,6 +694,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
 
   app.use('/api/v1', apiCorsAndCsrfMiddleware);
   app.use('/api/emulator', apiCorsAndCsrfMiddleware);
+  app.use('/api/rooms', apiCorsAndCsrfMiddleware);
 
   // Attach authenticated user from HttpOnly session cookie
   const attachUser = (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
@@ -4085,6 +4089,10 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
     res.json(listRetroGames(db));
   });
 
+  router.get('/retro/rooms', requireRetroAccess, (_req, res) => {
+    res.json({ rooms: retroRoomsHub.listRooms() });
+  });
+
   router.get('/retro/covers/:coverId', requireRetroAccess, (req, res, next) => {
     try {
       const coverId = Array.isArray(req.params.coverId)
@@ -4455,6 +4463,17 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   app.use('/api/emulator', (_req, res) => {
     res.status(404).json({ detail: 'Запрошенный API endpoint эмулятора не найден.' });
   });
+
+  // Active P2P WebRTC multiplayer rooms (in-memory registry, protected by retro access)
+  app.get(
+    '/api/rooms',
+    attachUser,
+    requireTermsAccepted,
+    requireRetroAccess,
+    (_req, res) => {
+      res.json({ rooms: retroRoomsHub.listRooms() });
+    }
+  );
 
   // SSRF-hardened cover image proxies for MangaDex & Comic Vine (strict host + path + magic-bytes allowlists)
   app.get(

@@ -12,6 +12,10 @@ import { syncEnvAdmin } from './server/services/authService.ts';
 import { backfillAllWatchedReviewRewards } from './server/services/watchedRewardService.ts';
 import { RealtimeHub } from './server/services/realtimeHub.ts';
 import {
+  RetroRoomsHub,
+  attachRetroRoomsWebSocket,
+} from './server/services/retroRoomsHub.ts';
+import {
   cleanupOrphanMediaBlobs,
   getImageStorageStats,
   startImageOptimizationJob,
@@ -135,7 +139,8 @@ async function startServer() {
   startupOptimizeTimer.unref();
 
   const realtimeHub = new RealtimeHub();
-  const app = createApiApp(db, { realtimeHub });
+  const retroRoomsHub = new RetroRoomsHub();
+  const app = createApiApp(db, { realtimeHub, retroRoomsHub });
 
   // Isolated Retro Emulator static routes (shared across dev and production):
   // Guards URL-encoded/obfuscated bypasses, enforces admin auth, opt-in COOP/COEP,
@@ -356,6 +361,7 @@ async function startServer() {
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Watchlist Wheel сервер запущен на http://0.0.0.0:${port}`);
   });
+  const roomsWss = attachRetroRoomsWebSocket(server, db, retroRoomsHub);
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {
@@ -363,6 +369,12 @@ async function startServer() {
     shuttingDown = true;
     console.log(`Получен сигнал ${signal}, завершаем работу сервера...`);
     realtimeHub.closeAll();
+    retroRoomsHub.closeAll();
+    try {
+      roomsWss.close();
+    } catch {
+      // ignore ws server close errors
+    }
     const forceTimer = setTimeout(() => {
       try {
         db.close();

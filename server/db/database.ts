@@ -2135,6 +2135,7 @@ export function runMigrations(db: AppDatabase): void {
       netplay_supported INTEGER NOT NULL DEFAULT 0 CHECK (netplay_supported IN (0, 1)),
       cover_name TEXT,
       game_parent_url TEXT,
+      controls_json TEXT,
       is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
       created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2198,6 +2199,7 @@ export function runMigrations(db: AppDatabase): void {
       'netplay_supported',
       'cover_name',
       'game_parent_url',
+      'controls_json',
       'is_uploaded_rom',
       'created_by_user_id',
       'created_at',
@@ -2222,6 +2224,7 @@ export function runMigrations(db: AppDatabase): void {
         netplay_supported INTEGER NOT NULL DEFAULT 0 CHECK (netplay_supported IN (0, 1)),
         cover_name TEXT,
         game_parent_url TEXT,
+        controls_json TEXT,
         is_uploaded_rom INTEGER NOT NULL DEFAULT 1 CHECK (is_uploaded_rom IN (0, 1)),
         created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2257,6 +2260,9 @@ export function runMigrations(db: AppDatabase): void {
   }
   if (!retroGamesColumns.has('game_parent_url')) {
     db.exec(`ALTER TABLE retro_games ADD COLUMN game_parent_url TEXT;`);
+  }
+  if (!retroGamesColumns.has('controls_json')) {
+    db.exec(`ALTER TABLE retro_games ADD COLUMN controls_json TEXT;`);
   }
 
   db.exec(`

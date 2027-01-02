@@ -9,6 +9,7 @@ import {
   FastForward,
   Globe,
   Play,
+  Radio,
   RotateCcw,
   Users,
 } from 'lucide-react';
@@ -68,8 +69,10 @@ interface RetroCartridgeShelf3DProps {
   paused?: boolean;
   isEmulatorReadyRef?: React.MutableRefObject<boolean>;
   isEmulatorErrorRef?: React.MutableRefObject<boolean>;
+  externalLaunchRequest?: { id: number; game: RetroGameEntry } | null;
   onLaunchStart?: (game: RetroGameEntry) => void;
   onLaunchGame: (game: RetroGameEntry) => void;
+  onCreateRoom?: (game: RetroGameEntry) => void;
   onEjectComplete?: () => void;
 }
 
@@ -79,6 +82,11 @@ interface TierRuntime {
   visualKey: MediaVisualKey;
   tierY: number;
   group: THREE.Group;
+  gamesGroup: THREE.Group;
+  rowWidth: number;
+  scrollX: number;
+  targetScrollX: number;
+  maxScrollX: number;
   slots: SlotMeta[];
   backdropMat: THREE.MeshStandardMaterial;
   backdropMesh: THREE.Mesh;
@@ -109,6 +117,9 @@ interface PlatformTierGroup {
 
 const TIER_STEP = 2.68;
 const TIER_PLANK_THICKNESS = 0.18;
+const FIXED_SHELF_WIDTH = 9.6;
+// Inner clipping half-width sits 0.01 units inside the fixed walnut side walls (±4.80)
+const SHELF_INNER_CLIP_HALF_W = FIXED_SHELF_WIDTH * 0.5 - 0.01;
 
 // Harmonized lighting intensities across idle shelf, inspect focus, and console launch/eject
 // (eliminates harsh ~2.6x brightness jumps between transitions)
@@ -230,8 +241,10 @@ export function RetroCartridgeShelf3D({
   paused = false,
   isEmulatorReadyRef,
   isEmulatorErrorRef,
+  externalLaunchRequest = null,
   onLaunchStart,
   onLaunchGame,
+  onCreateRoom,
   onEjectComplete,
 }: RetroCartridgeShelf3DProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -269,9 +282,6 @@ export function RetroCartridgeShelf3D({
   const pointerActiveRef = useRef<boolean>(false);
   const raycastDirtyRef = useRef<boolean>(false);
 
-  const scrollXRef = useRef<number>(0);
-  const targetScrollXRef = useRef<number>(0);
-  const maxScrollXRef = useRef<number>(0);
   const canScrollXRef = useRef<boolean>(false);
 
   const scrollYRef = useRef<number>(0);
@@ -478,6 +488,29 @@ export function RetroCartridgeShelf3D({
     [onLaunchGame, onLaunchStart]
   );
 
+  // Trigger the exact same 3D cartridge/disc insertion animation programmatically (e.g. Join Room or ?room=<id>)
+  const handledExternalLaunchIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalLaunchRequest) return;
+    if (handledExternalLaunchIdRef.current === externalLaunchRequest.id) return;
+    if (!games.some((g) => g.id === externalLaunchRequest.game.id)) return;
+
+    handledExternalLaunchIdRef.current = externalLaunchRequest.id;
+    const reqGame = externalLaunchRequest.game;
+    const rafId = window.requestAnimationFrame(() => {
+      if (isInsertingRef.current || isEjectingRef.current) return;
+      pausedRef.current = false;
+      unlockRetroLaunchAudio();
+      const started = sceneApiRef.current?.startLaunch(reqGame) ?? false;
+      if (started) {
+        onLaunchStart?.(reqGame);
+      } else {
+        onLaunchGame(reqGame);
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [externalLaunchRequest, games, onLaunchGame, onLaunchStart]);
+
   const handleSkipLaunch = useCallback(() => {
     if (isEjectingRef.current) {
       sceneApiRef.current?.skipEject();
@@ -654,6 +687,7 @@ export function RetroCartridgeShelf3D({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.95;
+    renderer.localClippingEnabled = true;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -784,9 +818,15 @@ export function RetroCartridgeShelf3D({
     });
     staticMats.push(backdropVignetteMat);
 
-    // Bookcase root group (translated smoothly by scrollX & scrollY)
+    // Bookcase root group (fixed at x = 0; only translated vertically by scrollY and in Z during transitions)
     const bookcaseGroup = new THREE.Group();
     scene.add(bookcaseGroup);
+
+    // Local clipping planes flush with the fixed left/right wooden cabinet side walls so sliding games vanish cleanly inside the shelf
+    const shelfClipPlanes = [
+      new THREE.Plane(new THREE.Vector3(1, 0, 0), SHELF_INNER_CLIP_HALF_W),
+      new THREE.Plane(new THREE.Vector3(-1, 0, 0), SHELF_INNER_CLIP_HALF_W),
+    ];
 
     // Pool of 3 soft local under-shelf PointLights (decay: 2, no shadows) focusing on the active shelf niche
     const shelfPointLights: THREE.PointLight[] = [];
@@ -813,7 +853,7 @@ export function RetroCartridgeShelf3D({
     scene.add(veilMesh);
 
     // Shared geometry, console material & fallback spine pool (persists across platform filter rebuilds)
-    const cartridgePool = createCartridgeResourcePool(maxAnisotropy, isSoftwareGl);
+    const cartridgePool = createCartridgeResourcePool(maxAnisotropy, isSoftwareGl, shelfClipPlanes);
     const plaquePool = createPlatformPlaquePool(maxAnisotropy);
     const coverQueue = createCoverTextureQueue(maxAnisotropy, 5);
 
@@ -827,7 +867,6 @@ export function RetroCartridgeShelf3D({
     const visibleHitMeshes: THREE.Object3D[] = [];
     let tierYs: number[] = [];
     let lastBuiltSignature = '';
-    let maxRowWidth = 0;
     let bookcaseTopY = 2.6;
     let bookcaseBottomY = -0.3;
     let targetCameraZ = 7.6;
@@ -907,7 +946,27 @@ export function RetroCartridgeShelf3D({
       }
     };
 
-    const recalcScrollBounds = () => {
+    const syncCanScrollX = () => {
+      let anyVisibleScrollable = false;
+      let anyVisibleTier = false;
+      let anyScrollable = false;
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        const scrollable = tier.maxScrollX > 0.15;
+        if (scrollable) anyScrollable = true;
+        if (tier.visible) {
+          anyVisibleTier = true;
+          if (scrollable) anyVisibleScrollable = true;
+        }
+      }
+      const nextCanScrollX = anyVisibleTier ? anyVisibleScrollable : anyScrollable;
+      if (nextCanScrollX !== canScrollXRef.current) {
+        canScrollXRef.current = nextCanScrollX;
+        setCanScrollX(nextCanScrollX);
+      }
+    };
+
+    const recalcScrollBounds = (resetInitial = false) => {
       const fovRad = THREE.MathUtils.degToRad(camera.fov);
       const visibleH = 2 * Math.tan(fovRad / 2) * targetCameraZ;
       const visibleW = visibleH * camera.aspect;
@@ -915,18 +974,24 @@ export function RetroCartridgeShelf3D({
       // so compute vertical scroll bounds against the front-edge frustum height so bottom plaques never clip.
       const frontVisibleH = 2 * Math.tan(fovRad / 2) * Math.max(2.5, targetCameraZ - 1.35);
 
-      // Horizontal bounds
-      const overflowX = Math.max(0, (maxRowWidth - visibleW * 0.76) * 0.5);
-      maxScrollXRef.current = overflowX;
-      targetScrollXRef.current = THREE.MathUtils.clamp(
-        targetScrollXRef.current,
-        -overflowX,
-        overflowX
-      );
-      scrollXRef.current = THREE.MathUtils.clamp(scrollXRef.current, -overflowX, overflowX);
-      const nextCanScrollX = overflowX > 0.15;
-      canScrollXRef.current = nextCanScrollX;
-      setCanScrollX(nextCanScrollX);
+      // Per-tier horizontal bounds within the fixed showcase shelf width (and narrower mobile viewports)
+      const usableShelfW = Math.min(FIXED_SHELF_WIDTH - 0.56, visibleW * 0.84);
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        const overflowX = Math.max(0, (tier.rowWidth - usableShelfW) * 0.5);
+        tier.maxScrollX = overflowX;
+        if (resetInitial) {
+          // Start overflowing rows cleanly aligned from the first game on the left; short rows stay centered
+          const initialX = overflowX > 0.05 ? -overflowX : 0;
+          tier.scrollX = initialX;
+          tier.targetScrollX = initialX;
+        } else {
+          tier.targetScrollX = THREE.MathUtils.clamp(tier.targetScrollX, -overflowX, overflowX);
+          tier.scrollX = THREE.MathUtils.clamp(tier.scrollX, -overflowX, overflowX);
+        }
+        tier.gamesGroup.position.x = -tier.scrollX;
+      }
+      syncCanScrollX();
 
       // Vertical bounds across stacked platform shelves (with generous bottom breathing room)
       const totalH = bookcaseTopY - bookcaseBottomY;
@@ -976,13 +1041,14 @@ export function RetroCartridgeShelf3D({
 
     const applyGlbTemplateToTier = (tier: TierRuntime, template: ReturnType<typeof getCachedCartridgeGlbTemplate>) => {
       if (!template) return;
+      template.setClippingPlanes(shelfClipPlanes);
       template.setShelfDim(dimFactorRef.current);
       for (let i = 0; i < tier.slots.length; i += 1) {
         const slot = tier.slots[i];
         slot.rig.applyGlbTemplate(template);
         slot.baseZ = 0.95 - getHalfExtentZ(slot.rig);
         if (
-          slot.rig.group.parent === tier.group &&
+          slot.rig.group.parent === tier.gamesGroup &&
           selectedIdRef.current !== slot.rig.gameId &&
           activeLaunch?.slot !== slot &&
           activeEject?.slot !== slot
@@ -997,10 +1063,10 @@ export function RetroCartridgeShelf3D({
       const controller = coverAbortController;
       if (!controller || controller.signal.aborted) return;
 
-      // 1. Lazy shelf backdrop artwork load (cap width at baseline 9.6 so wider shelves do not stretch/zoom further)
+      // 1. Lazy shelf backdrop artwork load (fixed cabinet width 9.6 keeps backdrop proportions exact)
       if (!tier.backdropLoaded) {
         tier.backdropLoaded = true;
-        const effectiveBackdropW = Math.min(tier.backdropW, 9.6);
+        const effectiveBackdropW = Math.min(tier.backdropW, FIXED_SHELF_WIDTH);
         void loadShelfBackdropTextureAsync(
           tier.visualKey,
           effectiveBackdropW / tier.backdropH,
@@ -1045,17 +1111,17 @@ export function RetroCartridgeShelf3D({
         }
       }
 
-      // 3. Bounded-concurrency cover texture queue (prioritizes cartridges nearest viewport center)
+      // 3. Bounded-concurrency cover texture queue (prioritizes cartridges nearest this shelf's visible center)
       if (!tier.coversQueued) {
         tier.coversQueued = true;
-        const centerX = scrollXRef.current;
+        const centerX = tier.scrollX;
         const ordered = [...tier.slots].sort(
           (a, b) => Math.abs(a.baseX - centerX) - Math.abs(b.baseX - centerX)
         );
         for (let i = 0; i < ordered.length; i += 1) {
           const slot = ordered[i];
           if (slot.coverLoaded) continue;
-          const isNearHoriz = Math.abs(slot.baseX - centerX) <= 7.5;
+          const isNearHoriz = Math.abs(slot.baseX - centerX) <= SHELF_INNER_CLIP_HALF_W + 1.4;
           coverQueue.enqueue(
             slot.rig.gameId,
             slot.game,
@@ -1080,9 +1146,9 @@ export function RetroCartridgeShelf3D({
       const halfVisH = Math.tan(fovRad * 0.5) * cullDist;
       const halfVisW = halfVisH * camera.aspect;
       const viewCenterLocalY = -bookcaseGroup.position.y;
-      const viewCenterLocalX = -bookcaseGroup.position.x;
       const marginY = TIER_STEP * 0.85;
-      const marginX = 2.4;
+      // Cartridges outside the fixed cabinet side walls are clipped; hide them completely once past wall + half-cartridge extent
+      const horizCullLimit = Math.min(halfVisW + 1.6, SHELF_INNER_CLIP_HALF_W + 1.15);
 
       const selectedId = selectedIdRef.current;
       const hoverId = hoveredIdRef.current;
@@ -1112,6 +1178,7 @@ export function RetroCartridgeShelf3D({
 
         ensureTierAssetsLoaded(tier);
 
+        const rowOffsetX = tier.gamesGroup.position.x;
         for (let i = 0; i < tier.slots.length; i += 1) {
           const slot = tier.slots[i];
           const inScene = slot.rig.group.parent === scene;
@@ -1120,7 +1187,8 @@ export function RetroCartridgeShelf3D({
             continue;
           }
           const isSpecial = slot.rig.gameId === selectedId || slot.rig.gameId === hoverId;
-          const inHorizView = isSpecial || Math.abs(slot.baseX - viewCenterLocalX) <= halfVisW + marginX;
+          const slotWorldX = slot.baseX + rowOffsetX;
+          const inHorizView = isSpecial || Math.abs(slotWorldX) <= horizCullLimit;
           slot.rig.group.visible = inHorizView;
           if (inHorizView) {
             visibleHitMeshes.push(slot.rig.hitMesh);
@@ -1130,6 +1198,8 @@ export function RetroCartridgeShelf3D({
           }
         }
       }
+
+      syncCanScrollX();
     };
 
     const disposeDynamicBookcase = () => {
@@ -1245,11 +1315,10 @@ export function RetroCartridgeShelf3D({
         );
       };
 
-      // Measure widest platform row to size the uniform bookcase cabinet.
+      // Measure each platform row width to compute per-tier horizontal sliding bounds.
       // Create cartridges with deferGlb: true so hidden tiers stay lightweight until scrolled into view.
       const tierBuiltRigs: Array<{ tier: PlatformTierGroup; rigs: CartridgeRig[]; width: number }> =
         [];
-      let widestRow = 0;
 
       for (const tier of tiers) {
         const rigs = tier.games.map((game) =>
@@ -1262,12 +1331,12 @@ export function RetroCartridgeShelf3D({
             rowW += getSlotPitch(rigs[i], rigs[i + 1]);
           }
         }
-        if (rowW > widestRow) widestRow = rowW;
         tierBuiltRigs.push({ tier, rigs, width: rowW });
       }
 
-      maxRowWidth = widestRow;
-      const shelfWidth = Math.max(9.6, widestRow + 3.6);
+      // Fixed-width bookcase cabinet stays centered in front of the stationary camera;
+      // individual game rows slide left/right inside each tier's gamesGroup.
+      const shelfWidth = FIXED_SHELF_WIDTH;
       satinShelfTex.repeat.set(Math.max(3, Math.round(shelfWidth / 2.4)), 2);
 
       const plankGeo = new THREE.BoxGeometry(shelfWidth, TIER_PLANK_THICKNESS, 2.52);
@@ -1348,12 +1417,22 @@ export function RetroCartridgeShelf3D({
         backdropVignettePlane.position.set(0, tierY + backdropH * 0.5, -1.152);
         tierGroup.add(backdropVignettePlane);
 
+        // Dedicated sliding container for this shelf's game list (plank, plaque, walls & backdrop remain fixed)
+        const gamesGroup = new THREE.Group();
+        gamesGroup.name = `shelf-games-${tierVisualKey}`;
+        tierGroup.add(gamesGroup);
+
         const tierRuntime: TierRuntime = {
           core: tier.meta.core,
           platform: tier.meta.platform,
           visualKey: tierVisualKey,
           tierY,
           group: tierGroup,
+          gamesGroup,
+          rowWidth: width,
+          scrollX: 0,
+          targetScrollX: 0,
+          maxScrollX: 0,
           slots: [],
           backdropMat,
           backdropMesh: backdropPlane,
@@ -1383,7 +1462,7 @@ export function RetroCartridgeShelf3D({
           rig.group.position.set(slotX, baseY, baseZ);
           rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
           rig.group.scale.setScalar(shelfScale);
-          tierGroup.add(rig.group);
+          gamesGroup.add(rig.group);
 
           const inspectScale =
             game.core === 'gba'
@@ -1456,37 +1535,65 @@ export function RetroCartridgeShelf3D({
       camera.lookAt(0, 0, 0);
       veilMesh.position.z = 1.75;
 
-      targetScrollXRef.current = 0;
-      scrollXRef.current = 0;
-      recalcScrollBounds();
-      // Start aligned cleanly at the top shelf
+      recalcScrollBounds(true);
+      // Start aligned cleanly at the top shelf with fixed cabinet X = 0
       targetScrollYRef.current = minScrollYRef.current;
       scrollYRef.current = minScrollYRef.current;
-      bookcaseGroup.position.set(-scrollXRef.current, scrollYRef.current, 0);
+      bookcaseGroup.position.set(0, scrollYRef.current, 0);
       updateTierCulling();
       wakeLoop();
     };
 
     const focusGameX = (gameId: string) => {
-      if (maxScrollXRef.current <= 0.05) return;
       const slot = slots.find((s) => s.rig.gameId === gameId);
-      if (!slot) return;
-      targetScrollXRef.current = THREE.MathUtils.clamp(
+      if (!slot || slot.tier.maxScrollX <= 0.05) return;
+      slot.tier.targetScrollX = THREE.MathUtils.clamp(
         slot.baseX,
-        -maxScrollXRef.current,
-        maxScrollXRef.current
+        -slot.tier.maxScrollX,
+        slot.tier.maxScrollX
       );
       wakeLoop();
     };
 
-    const nudgeScrollX = (delta: number) => {
-      if (maxScrollXRef.current <= 0.05) return;
-      targetScrollXRef.current = THREE.MathUtils.clamp(
-        targetScrollXRef.current + delta,
-        -maxScrollXRef.current,
-        maxScrollXRef.current
-      );
-      wakeLoop();
+    const nudgeScrollX = (delta: number, preferredTier?: TierRuntime | null) => {
+      if (preferredTier && preferredTier.maxScrollX > 0.05) {
+        preferredTier.targetScrollX = THREE.MathUtils.clamp(
+          preferredTier.targetScrollX + delta,
+          -preferredTier.maxScrollX,
+          preferredTier.maxScrollX
+        );
+        wakeLoop();
+        return;
+      }
+
+      let moved = false;
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        if (!tier.visible || tier.maxScrollX <= 0.05) continue;
+        tier.targetScrollX = THREE.MathUtils.clamp(
+          tier.targetScrollX + delta,
+          -tier.maxScrollX,
+          tier.maxScrollX
+        );
+        moved = true;
+      }
+
+      if (!moved) {
+        for (let i = 0; i < tiersRuntime.length; i += 1) {
+          const tier = tiersRuntime[i];
+          if (tier.maxScrollX <= 0.05) continue;
+          tier.targetScrollX = THREE.MathUtils.clamp(
+            tier.targetScrollX + delta,
+            -tier.maxScrollX,
+            tier.maxScrollX
+          );
+          moved = true;
+        }
+      }
+
+      if (moved) {
+        wakeLoop();
+      }
     };
 
     const nudgeScrollY = (delta: number) => {
@@ -1654,7 +1761,7 @@ export function RetroCartridgeShelf3D({
         const { rig, tier, baseX, baseY, baseZ, shelfScale } = launch.slot;
         if (rig.group.parent === scene) {
           scene.remove(rig.group);
-          tier.group.add(rig.group);
+          tier.gamesGroup.add(rig.group);
         }
         rig.group.position.set(baseX, baseY, baseZ);
         rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
@@ -1691,6 +1798,21 @@ export function RetroCartridgeShelf3D({
       slot.tier.group.visible = true;
       slot.rig.group.visible = true;
       ensureTierAssetsLoaded(slot.tier);
+
+      // If launching externally (e.g. joining an active room) and the cartridge is slid past the shelf walls,
+      // bring its row into view so it launches cleanly out of the cabinet instead of behind the wall.
+      const slotCurrentWorldX = slot.baseX + slot.tier.gamesGroup.position.x;
+      if (Math.abs(slotCurrentWorldX) > SHELF_INNER_CLIP_HALF_W - 0.5 && slot.tier.maxScrollX > 0.05) {
+        const focusedX = THREE.MathUtils.clamp(
+          slot.baseX,
+          -slot.tier.maxScrollX,
+          slot.tier.maxScrollX
+        );
+        slot.tier.scrollX = focusedX;
+        slot.tier.targetScrollX = focusedX;
+        slot.tier.gamesGroup.position.x = -focusedX;
+        bookcaseGroup.updateMatrixWorld(true);
+      }
 
       const consoleWorldZ = 2.65;
       const dist = Math.max(3.2, targetCameraZ - consoleWorldZ);
@@ -1859,7 +1981,7 @@ export function RetroCartridgeShelf3D({
         const { rig, tier, baseX, baseY, baseZ, shelfScale } = eject.slot;
         if (rig.group.parent === scene) {
           scene.remove(rig.group);
-          tier.group.add(rig.group);
+          tier.gamesGroup.add(rig.group);
         }
         rig.group.position.set(baseX, baseY, baseZ);
         rig.group.rotation.set(0, SHELF_REST_ROTATION_Y, 0);
@@ -1966,10 +2088,14 @@ export function RetroCartridgeShelf3D({
       }
       consoleRig.group.updateMatrixWorld(true);
 
-      // Keep bookcase recessed & dimmed behind console at t = 0
-      scrollXRef.current = targetScrollXRef.current;
+      // Keep bookcase recessed & dimmed behind console at t = 0 (fixed cabinet X = 0)
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        tier.scrollX = tier.targetScrollX;
+        tier.gamesGroup.position.x = -tier.scrollX;
+      }
       scrollYRef.current = targetScrollYRef.current;
-      bookcaseGroup.position.set(-scrollXRef.current, scrollYRef.current, -4.2);
+      bookcaseGroup.position.set(0, scrollYRef.current, -4.2);
       cartridgePool.setShelfDim(1);
       for (let i = 0; i < slots.length; i += 1) {
         slots[i].rig.setHighlighted(false);
@@ -2121,13 +2247,53 @@ export function RetroCartridgeShelf3D({
       }
     };
 
-    // Pointer interaction: hover raycast, drag-to-scroll (X & Y), click-to-inspect, click-anywhere-to-dismiss
+    // Pointer interaction: hover raycast, per-tier drag-to-slide (X) & shelf scroll (Y), click-to-inspect
     let isPointerDown = false;
     let didDrag = false;
     let dragStartX = 0;
     let dragStartY = 0;
-    let dragStartScrollX = 0;
+    let dragTargetTier: TierRuntime | null = null;
+    let dragStartTierScrollX = 0;
     let dragStartScrollY = 0;
+
+    const pickTierAtClientY = (clientY: number): TierRuntime | null => {
+      if (tiersRuntime.length === 0) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.height <= 0) return null;
+      const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const worldY = ndcY * Math.tan(fovRad * 0.5) * targetCameraZ;
+      const localY = worldY - bookcaseGroup.position.y;
+
+      let bestTier: TierRuntime | null = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        const bandBottom = tier.tierY - TIER_PLANK_THICKNESS;
+        const bandTop = tier.tierY + TIER_STEP - TIER_PLANK_THICKNESS;
+        if (localY >= bandBottom && localY <= bandTop) {
+          return tier;
+        }
+        const centerY = tier.tierY + (TIER_STEP - TIER_PLANK_THICKNESS) * 0.5;
+        const dist = Math.abs(localY - centerY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestTier = tier;
+        }
+      }
+      return bestTier;
+    };
+
+    const pickVisibleHitGameId = (hits: THREE.Intersection[]): string | null => {
+      for (let i = 0; i < hits.length; i += 1) {
+        const hit = hits[i];
+        if (Math.abs(hit.point.x) > SHELF_INNER_CLIP_HALF_W) continue;
+        if (typeof hit.object.userData.gameId === 'string') {
+          return hit.object.userData.gameId as string;
+        }
+      }
+      return null;
+    };
 
     const updatePointerNdc = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
@@ -2161,7 +2327,9 @@ export function RetroCartridgeShelf3D({
       didDrag = false;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
-      dragStartScrollX = targetScrollXRef.current;
+      const pickedTier = pickTierAtClientY(e.clientY);
+      dragTargetTier = pickedTier && pickedTier.maxScrollX > 0.05 ? pickedTier : null;
+      dragStartTierScrollX = dragTargetTier ? dragTargetTier.targetScrollX : 0;
       dragStartScrollY = targetScrollYRef.current;
       // On touch devices when shelf doesn't scroll vertically, skip eager capture so native pan-y page scroll works
       if (e.pointerType !== 'touch' || canScrollYRef.current) {
@@ -2184,6 +2352,7 @@ export function RetroCartridgeShelf3D({
           ) {
             isPointerDown = false;
             didDrag = false;
+            dragTargetTier = null;
             return;
           }
           didDrag = true;
@@ -2191,16 +2360,20 @@ export function RetroCartridgeShelf3D({
         }
         if (didDrag) {
           const rect = canvas.getBoundingClientRect();
-          if (maxScrollXRef.current > 0.05) {
-            const dragUnitsX = (dx / Math.max(rect.width, 1)) * 9.5;
-            targetScrollXRef.current = THREE.MathUtils.clamp(
-              dragStartScrollX - dragUnitsX,
-              -maxScrollXRef.current,
-              maxScrollXRef.current
+          const fovRad = THREE.MathUtils.degToRad(camera.fov);
+          const visibleH = 2 * Math.tan(fovRad / 2) * targetCameraZ;
+          const visibleW = visibleH * camera.aspect;
+          if (dragTargetTier && dragTargetTier.maxScrollX > 0.05) {
+            // Slide ONLY the grabbed tier's game row 1:1 with cursor movement while keeping camera & bookcase fixed
+            const dragUnitsX = (dx / Math.max(rect.width, 1)) * visibleW * 1.05;
+            dragTargetTier.targetScrollX = THREE.MathUtils.clamp(
+              dragStartTierScrollX - dragUnitsX,
+              -dragTargetTier.maxScrollX,
+              dragTargetTier.maxScrollX
             );
           }
           if (maxScrollYRef.current - minScrollYRef.current > 0.05) {
-            const dragUnitsY = (dy / Math.max(rect.height, 1)) * 6.5;
+            const dragUnitsY = (dy / Math.max(rect.height, 1)) * visibleH * 1.15;
             targetScrollYRef.current = THREE.MathUtils.clamp(
               dragStartScrollY - dragUnitsY,
               minScrollYRef.current,
@@ -2215,6 +2388,7 @@ export function RetroCartridgeShelf3D({
       if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame) return;
       if (!isPointerDown) return;
       isPointerDown = false;
+      dragTargetTier = null;
       if (canvas.hasPointerCapture(e.pointerId)) {
         canvas.releasePointerCapture(e.pointerId);
       }
@@ -2228,10 +2402,7 @@ export function RetroCartridgeShelf3D({
           _raycaster.layers.set(1);
           _raycaster.setFromCamera(_pointerNdc, camera);
           const hits = _raycaster.intersectObjects(visibleHitMeshes, false);
-          const hitGameId =
-            hits.length > 0 && typeof hits[0].object.userData.gameId === 'string'
-              ? (hits[0].object.userData.gameId as string)
-              : null;
+          const hitGameId = pickVisibleHitGameId(hits);
           if (hitGameId) {
             setSelectedGameId(hitGameId);
           }
@@ -2258,15 +2429,18 @@ export function RetroCartridgeShelf3D({
     const onWheel = (e: WheelEvent) => {
       if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame || selectedIdRef.current) return;
       const canY = maxScrollYRef.current - minScrollYRef.current > 0.05;
-      const canX = maxScrollXRef.current > 0.05;
+      const hoveredTier = pickTierAtClientY(e.clientY);
+      const canX = Boolean(
+        (hoveredTier && hoveredTier.maxScrollX > 0.05) || canScrollXRef.current
+      );
       if (!canY && !canX) return;
 
-      // Shift+wheel or dominant horizontal wheel scrolls horizontally when available
+      // Shift+wheel or dominant horizontal wheel slides the hovered shelf's game list horizontally
       if (canX && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
         const delta = Math.abs(e.deltaX) > 0.5 ? e.deltaX : e.deltaY;
         if (Math.abs(delta) < 0.5) return;
         e.preventDefault();
-        nudgeScrollX(delta * 0.0085);
+        nudgeScrollX(delta * 0.0085, hoveredTier);
         return;
       }
 
@@ -2284,7 +2458,7 @@ export function RetroCartridgeShelf3D({
 
       if (canX && Math.abs(e.deltaY) >= 0.5) {
         e.preventDefault();
-        nudgeScrollX(e.deltaY * 0.0085);
+        nudgeScrollX(e.deltaY * 0.0085, hoveredTier);
       }
     };
 
@@ -2841,7 +3015,7 @@ export function RetroCartridgeShelf3D({
         );
         const shelfDim = 1 - pReturn;
         bookcaseGroup.position.set(
-          -scrollXRef.current,
+          0,
           scrollYRef.current,
           THREE.MathUtils.lerp(-4.2, 0, easeOutCubic(pReturn))
         );
@@ -2889,7 +3063,7 @@ export function RetroCartridgeShelf3D({
         consoleRig.group.updateMatrixWorld(true);
 
         // Compute world-space destination of the cartridge's original shelf slot
-        const slotWorldX = slot.baseX + bookcaseGroup.position.x;
+        const slotWorldX = slot.baseX + slot.tier.gamesGroup.position.x + bookcaseGroup.position.x;
         const slotWorldY = slot.baseY + bookcaseGroup.position.y;
         const slotWorldZ = slot.baseZ + bookcaseGroup.position.z;
 
@@ -3037,16 +3211,13 @@ export function RetroCartridgeShelf3D({
 
       const selectedId = selectedIdRef.current;
 
-      // 1. Hover raycast (only when pointer moved and no cartridge is open)
+      // 1. Hover raycast (only when pointer moved / games slid under cursor and no cartridge is open)
       if (!selectedId && !isPointerDown && pointerActiveRef.current && raycastDirtyRef.current) {
         raycastDirtyRef.current = false;
         _raycaster.layers.set(1);
         _raycaster.setFromCamera(_pointerNdc, camera);
         const hits = _raycaster.intersectObjects(visibleHitMeshes, false);
-        const nextHover =
-          hits.length > 0 && typeof hits[0].object.userData.gameId === 'string'
-            ? (hits[0].object.userData.gameId as string)
-            : null;
+        const nextHover = pickVisibleHitGameId(hits);
         if (nextHover !== hoveredIdRef.current) {
           hoveredIdRef.current = nextHover;
           syncHoverCardDom(nextHover);
@@ -3063,20 +3234,39 @@ export function RetroCartridgeShelf3D({
         }
       }
 
-      // 2. Smooth horizontal & vertical bookcase scrolling
-      scrollXRef.current = THREE.MathUtils.damp(
-        scrollXRef.current,
-        targetScrollXRef.current,
-        9.5,
-        dt
-      );
+      // 2. Smooth per-tier horizontal game-list sliding + vertical bookcase scrolling (camera & cabinet X remain fixed at 0)
+      let anyTierScrollingX = false;
+      let slidUnderCursor = false;
+      for (let t = 0; t < tiersRuntime.length; t += 1) {
+        const tier = tiersRuntime[t];
+        const prevX = tier.scrollX;
+        tier.scrollX = THREE.MathUtils.damp(tier.scrollX, tier.targetScrollX, 9.5, dt);
+        if (Math.abs(tier.scrollX - tier.targetScrollX) > 0.0005) {
+          anyTierScrollingX = true;
+        } else {
+          tier.scrollX = tier.targetScrollX;
+        }
+        if (Math.abs(tier.scrollX - prevX) > 0.002) {
+          slidUnderCursor = true;
+        }
+        tier.gamesGroup.position.x = -tier.scrollX;
+      }
+
+      const prevScrollY = scrollYRef.current;
       scrollYRef.current = THREE.MathUtils.damp(
         scrollYRef.current,
         targetScrollYRef.current,
         9.0,
         dt
       );
-      bookcaseGroup.position.x = -scrollXRef.current;
+      if (Math.abs(scrollYRef.current - prevScrollY) > 0.002) {
+        slidUnderCursor = true;
+      }
+      if (slidUnderCursor && !selectedId && !isPointerDown && pointerActiveRef.current) {
+        raycastDirtyRef.current = true;
+      }
+
+      bookcaseGroup.position.x = 0;
       bookcaseGroup.position.y = scrollYRef.current;
 
       // Update tier/horizontal frustum culling & trigger lazy GLB/cover loading for newly visible tiers
@@ -3101,7 +3291,7 @@ export function RetroCartridgeShelf3D({
       );
       inspectLight.intensity = dim * SHELF_INSPECT_LIGHT_MAX;
 
-      // Position soft local under-shelf PointLights prioritizing the active visible shelf niche
+      // Position soft local under-shelf PointLights centered at x = 0 on the fixed cabinet
       const viewCenterLocalY = -bookcaseGroup.position.y;
       const activeTierLightIntensity = (1 - dim * 0.65) * 2.2;
       let nearestIdx = 0;
@@ -3118,7 +3308,7 @@ export function RetroCartridgeShelf3D({
         for (let i = 0; i < shelfPointLights.length; i += 1) {
           const pt = shelfPointLights[i];
           if (i < tierYs.length) {
-            pt.position.set(scrollXRef.current, tierYs[i] + TIER_STEP - 0.32, 0.85);
+            pt.position.set(0, tierYs[i] + TIER_STEP - 0.32, 0.85);
             pt.intensity =
               i === nearestIdx ? activeTierLightIntensity : activeTierLightIntensity * 0.55;
           } else {
@@ -3131,7 +3321,7 @@ export function RetroCartridgeShelf3D({
           const pt = shelfPointLights[i];
           const tierIdx = startIdx + i;
           const ty = tierYs[tierIdx];
-          pt.position.set(scrollXRef.current, ty + TIER_STEP - 0.32, 0.85);
+          pt.position.set(0, ty + TIER_STEP - 0.32, 0.85);
           pt.intensity =
             tierIdx === nearestIdx ? activeTierLightIntensity : activeTierLightIntensity * 0.55;
         }
@@ -3186,7 +3376,7 @@ export function RetroCartridgeShelf3D({
       // the loop stops at 0 FPS and wakes automatically on pointermove/click/keypress.
       let needsMoreFrames =
         raycastDirtyRef.current ||
-        Math.abs(scrollXRef.current - targetScrollXRef.current) > 0.0005 ||
+        anyTierScrollingX ||
         Math.abs(scrollYRef.current - targetScrollYRef.current) > 0.0005 ||
         Math.abs(dim - targetDim) > 0.0005;
 
@@ -3227,7 +3417,7 @@ export function RetroCartridgeShelf3D({
           const fitScaleW = maxAllowedW / Math.max(0.5, slot.rig.depth);
           const fitScaleH = maxAllowedH / Math.max(0.5, slot.rig.height);
           targetScale = Math.min(fitScaleW, fitScaleH, slot.inspectScale);
-          targetX = inspectWorldX - bookcaseGroup.position.x;
+          targetX = inspectWorldX - slot.tier.gamesGroup.position.x - bookcaseGroup.position.x;
           targetY =
             inspectCenterWorldY -
             slot.rig.height * targetScale * 0.5 -
@@ -3286,9 +3476,8 @@ export function RetroCartridgeShelf3D({
       }
 
       if (!needsMoreFrames) {
-        scrollXRef.current = targetScrollXRef.current;
         scrollYRef.current = targetScrollYRef.current;
-        bookcaseGroup.position.x = -scrollXRef.current;
+        bookcaseGroup.position.x = 0;
         bookcaseGroup.position.y = scrollYRef.current;
       }
 
@@ -3656,11 +3845,11 @@ export function RetroCartridgeShelf3D({
                 {selectedGame.netplaySupported === true &&
                   isNetplayCapableCore(selectedGame.core) && (
                     <span
-                      title="Онлайн-мультиплеер через EmulatorJS Netplay"
+                      title="Совместная игра по сети через P2P WebRTC-комнату"
                       className="inline-flex items-center gap-1.5 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-1 text-[11px] font-medium text-[#6EE7B7]"
                     >
                       <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
-                      <span>Онлайн (Netplay)</span>
+                      <span>Онлайн (P2P)</span>
                     </span>
                   )}
               </div>
@@ -3682,6 +3871,17 @@ export function RetroCartridgeShelf3D({
               <Play className="w-4 h-4 fill-current shrink-0" />
               <span>Играть</span>
             </button>
+
+            {(selectedGame.maxPlayers ?? 1) >= 2 && onCreateRoom && (
+              <button
+                type="button"
+                onClick={() => onCreateRoom(selectedGame)}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 text-sm font-semibold hover:bg-emerald-500/25 transition-colors cursor-pointer"
+              >
+                <Radio className="w-4 h-4 shrink-0 text-emerald-300" />
+                <span>Создать комнату</span>
+              </button>
+            )}
 
             <button
               type="button"

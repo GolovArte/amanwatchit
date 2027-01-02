@@ -57,7 +57,7 @@ const VALID_PLATFORMS = new Set<string>(Object.keys(PLATFORM_META_BY_NAME));
 const RETRO_GAME_SELECT_COLS = `
   id, title, platform, core, rom_path, cover_url, bios_path,
   size_mb, release_year, description, max_players, netplay_supported,
-  cover_name, game_parent_url, is_uploaded_rom, created_by_user_id,
+  cover_name, game_parent_url, controls_json, is_uploaded_rom, created_by_user_id,
   created_at, updated_at
 `;
 
@@ -76,10 +76,78 @@ interface RetroGameRow {
   netplay_supported: number | null;
   cover_name: string | null;
   game_parent_url: string | null;
+  controls_json: string | null;
   is_uploaded_rom: number;
   created_by_user_id: number | null;
   created_at: string;
   updated_at: string;
+}
+
+const VALID_CONTROL_KEYS = new Set([
+  'UP',
+  'DOWN',
+  'LEFT',
+  'RIGHT',
+  'A',
+  'B',
+  'X',
+  'Y',
+  'L',
+  'R',
+  'L2',
+  'R2',
+  'START',
+  'SELECT',
+]);
+
+function parseStoredControlsJson(raw: string | null | undefined): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const upper = k.trim().toUpperCase();
+      if (!VALID_CONTROL_KEYS.has(upper) || typeof v !== 'string') continue;
+      const text = v.trim();
+      if (!text) continue;
+      out[upper] = text.slice(0, 80);
+      count += 1;
+    }
+    return count > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseOptionalControlsInput(rawControls: unknown): string | null {
+  if (rawControls === undefined || rawControls === null || rawControls === '') {
+    return null;
+  }
+  if (typeof rawControls !== 'object' || Array.isArray(rawControls)) {
+    throw new AppError(400, 'Поле controls должно быть объектом вида { кнопка: "действие" }.');
+  }
+  const cleaned: Record<string, string> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(rawControls as Record<string, unknown>)) {
+    const key = rawKey.trim().toUpperCase();
+    if (!VALID_CONTROL_KEYS.has(key)) {
+      throw new AppError(400, `Неизвестная кнопка управления «${rawKey}».`);
+    }
+    if (rawVal === null || rawVal === undefined) continue;
+    const val = String(rawVal).trim();
+    if (!val) continue;
+    if (val.length > 80) {
+      throw new AppError(
+        400,
+        `Подпись для кнопки «${key}» не должна превышать 80 символов.`
+      );
+    }
+    cleaned[key] = val;
+    count += 1;
+  }
+  return count > 0 ? JSON.stringify(cleaned) : null;
 }
 
 export function getPublicRomsRootDir(baseDir?: string): string {
@@ -630,6 +698,7 @@ function mapRowToDto(row: RetroGameRow, romsRootDir?: string): RetroGameDTO {
     sizeMB: typeof row.size_mb === 'number' ? row.size_mb : undefined,
     year: typeof row.release_year === 'number' ? row.release_year : undefined,
     description: row.description ?? undefined,
+    controls: parseStoredControlsJson(row.controls_json) ?? builtinMatch?.controls,
     source: 'admin',
     file_exists: checkRomFileExistsOnDisk(row.rom_path, romsRootDir),
     created_at: row.created_at,
@@ -676,6 +745,7 @@ export function listRetroGames(
       sizeMB: entry.sizeMB,
       year: entry.year,
       description: entry.description,
+      controls: entry.controls,
       source: 'builtin',
       file_exists: fileExists,
     });
@@ -851,6 +921,7 @@ export function createRetroGame(
     netplaySupported?: unknown;
     coverName?: unknown;
     gameParentUrl?: unknown;
+    controls?: unknown;
   },
   romsRootDir?: string
 ): RetroGameDTO {
@@ -883,6 +954,7 @@ export function createRetroGame(
   const netplaySupported = parseOptionalNetplaySupported(input.netplaySupported, core, false);
   const coverName = assertValidOptionalCoverName(input.coverName);
   const gameParentUrl = assertValidOptionalGameParentUrl(input.gameParentUrl);
+  const controlsJson = parseOptionalControlsInput(input.controls);
 
   const descriptionRaw =
     input.description !== undefined && input.description !== null
@@ -900,9 +972,9 @@ export function createRetroGame(
   db.prepare(
     `INSERT INTO retro_games (
        id, title, platform, core, rom_path, cover_url, bios_path, size_mb, release_year,
-       description, max_players, netplay_supported, cover_name, game_parent_url,
+       description, max_players, netplay_supported, cover_name, game_parent_url, controls_json,
        is_uploaded_rom, created_by_user_id, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
   ).run(
     id,
     title,
@@ -918,6 +990,7 @@ export function createRetroGame(
     netplaySupported,
     coverName,
     gameParentUrl,
+    controlsJson,
     isUploadedRom,
     adminUserId
   );
@@ -944,6 +1017,7 @@ export function updateRetroGame(
     netplaySupported?: unknown;
     coverName?: unknown;
     gameParentUrl?: unknown;
+    controls?: unknown;
   },
   romsRootDir?: string
 ): RetroGameDTO {
@@ -1001,6 +1075,10 @@ export function updateRetroGame(
     input.gameParentUrl !== undefined
       ? assertValidOptionalGameParentUrl(input.gameParentUrl)
       : existing.game_parent_url;
+  const nextControlsJson =
+    input.controls !== undefined
+      ? parseOptionalControlsInput(input.controls)
+      : existing.controls_json;
 
   let nextDescription = existing.description;
   if (input.description !== undefined) {
@@ -1015,7 +1093,7 @@ export function updateRetroGame(
     `UPDATE retro_games
      SET title = ?, platform = ?, core = ?, cover_url = ?, bios_path = ?, release_year = ?,
          description = ?, max_players = ?, netplay_supported = ?, cover_name = ?,
-         game_parent_url = ?, updated_at = datetime('now')
+         game_parent_url = ?, controls_json = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
     nextTitle,
@@ -1029,6 +1107,7 @@ export function updateRetroGame(
     nextNetplaySupported,
     nextCoverName,
     nextGameParentUrl,
+    nextControlsJson,
     gameId
   );
 

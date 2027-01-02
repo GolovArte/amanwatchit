@@ -134,6 +134,7 @@ export interface GlbCartridgeTemplate {
   spinePlaneGeometry: THREE.PlaneGeometry;
   spinePlanePosition: THREE.Vector3;
   setShelfDim: (dimFactor: number) => void;
+  setClippingPlanes: (planes: THREE.Plane[] | null) => void;
   dispose: () => void;
 }
 
@@ -2143,6 +2144,7 @@ export function loadCartridgeGlbTemplate(
       );
 
       let lastDim = -1;
+      let currentClipPlanes: THREE.Plane[] | null = null;
       const template: GlbCartridgeTemplate = {
         core,
         spineWidth,
@@ -2160,6 +2162,20 @@ export function loadCartridgeGlbTemplate(
           for (let i = 0; i < dimmables.length; i += 1) {
             const entry = dimmables[i];
             entry.mat.color.copy(entry.baseColor).multiplyScalar(brightness);
+          }
+        },
+        setClippingPlanes(planes: THREE.Plane[] | null) {
+          if (currentClipPlanes === planes) return;
+          currentClipPlanes = planes;
+          const hasClip = Boolean(planes && planes.length > 0);
+          for (let i = 0; i < shellParts.length; i += 1) {
+            const part = shellParts[i];
+            part.shelfMat.clippingPlanes = planes;
+            part.shelfMat.clipShadows = hasClip;
+            part.shelfMat.needsUpdate = true;
+            part.activeMat.clippingPlanes = planes;
+            part.activeMat.clipShadows = hasClip;
+            part.activeMat.needsUpdate = true;
           }
         },
         dispose() {
