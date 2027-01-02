@@ -40,9 +40,18 @@ import {
   detectGamepadDeviceKind,
   formatGamepadComboLabel,
   resolveGamepadPauseProfile,
+  selectFreshestGamepadSnapshot,
   type GamepadLike,
   type GamepadPauseBinding,
 } from '../src/features/retro/gamepadPause';
+import {
+  buildControllerDiagramModel,
+  extractPressedControllerElements,
+  parseGamepadBindingTokenToElement,
+  resolvePauseDiagramCallout,
+} from '../src/features/retro/gamepadDiagramMapping';
+import { pickInitialControlsTab } from '../src/features/retro/RetroGameControlsCard';
+import type { ConnectedGamepadInfo } from '../src/features/retro/useConnectedGamepads';
 import {
   LIBRETRO_THUMBNAIL_REPOS,
   LIBRETRO_THUMBNAIL_REPO_LISTS,
@@ -68,6 +77,7 @@ import {
   getMediaVisualKey,
   hasSpineCover,
 } from '../src/features/retro/shelf3d/textures';
+import { pickTierBandByLocalY } from '../src/features/retro/shelf3d/RetroCartridgeShelf3D';
 import express from 'express';
 import { createApiApp } from '../server/app.ts';
 import { createDatabase } from '../server/db/database.ts';
@@ -2008,6 +2018,14 @@ describe('Gamepad pause/resume toggling for EmulatorJS', () => {
     expect(playerHtml).toContain("type: 'EJS_PAUSE_STATE'");
     expect(playerHtml).toContain('isEmulatorControlMenuOpen');
     expect(playerHtml).toContain('togglePlaying');
+    // Regression: must NEVER use unconditional querySelector('.ejs_popup_box') which matches hidden persistent popups
+    expect(playerHtml).not.toMatch(
+      /if\s*\(\s*gameRootEl\s*&&\s*gameRootEl\.querySelector\(\s*['"]\.ejs_popup_box['"]\s*\)\s*\)/
+    );
+    expect(playerHtml).toContain("querySelectorAll('.ejs_popup_box')");
+    expect(playerHtml).toContain("closest('[hidden]')");
+    expect(playerHtml).toContain('offsetParent !== null');
+    expect(playerHtml).toContain('getComputedStyle');
     // Must not fake pause by suspending AudioContext
     expect(playerHtml).not.toContain('AudioContext.prototype.suspend');
 
@@ -2020,7 +2038,477 @@ describe('Gamepad pause/resume toggling for EmulatorJS', () => {
     expect(guestSource).not.toContain('EJS_PAUSE_STATE');
     expect(guestSource).not.toContain('togglePlaying');
   });
+
+  it('selects the freshest gamepad snapshot between parent window and same-origin iframe accounting for timeOrigin', () => {
+    const parentStale: GamepadLike = {
+      index: 0,
+      id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+      connected: true,
+      mapping: 'standard',
+      timestamp: 3000,
+      buttons: Array.from({ length: 18 }, () => ({ pressed: false, value: 0 })),
+    };
+
+    const iframeFresh: GamepadLike = {
+      index: 0,
+      id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+      connected: true,
+      mapping: 'standard',
+      // Smaller raw timestamp because iframe loaded 2000ms after parent, yet wall-clock time is 1000ms fresher!
+      timestamp: 2000,
+      buttons: Array.from({ length: 18 }, (_, idx) => ({
+        pressed: idx === 17,
+        value: idx === 17 ? 1 : 0,
+      })),
+    };
+
+    // 1. When parent list is empty (focus inside iframe), picks iframe snapshot
+    const fromEmptyParent = selectFreshestGamepadSnapshot([], [iframeFresh]);
+    expect(fromEmptyParent[0]?.buttons[17]?.pressed).toBe(true);
+
+    // 2. When iframe has newer wall-clock timestamp (timeOrigin + timestamp), picks iframe snapshot
+    const mergedWithOrigin = selectFreshestGamepadSnapshot([parentStale], [iframeFresh], {
+      parentTimeOrigin: 1_000_000,
+      iframeTimeOrigin: 1_002_000,
+    });
+    expect(mergedWithOrigin[0]).toBe(iframeFresh);
+    expect(mergedWithOrigin[0]?.buttons[17]?.pressed).toBe(true);
+
+    // 3. When iframe has timestamp 0 (no input yet), keeps parent snapshot with positive timestamp
+    const iframeZeroTs: GamepadLike = { ...iframeFresh, timestamp: 0 };
+    const mergedWithZero = selectFreshestGamepadSnapshot([parentStale], [iframeZeroTs], {
+      parentTimeOrigin: 1_000_000,
+      iframeTimeOrigin: 1_005_000,
+    });
+    expect(mergedWithZero[0]).toBe(parentStale);
+  });
 });
+
+describe('Interactive DualSense & Xbox Series controller diagrams', () => {
+  const dualSensePadInfo: ConnectedGamepadInfo = {
+    index: 0,
+    id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+    mapping: 'standard',
+    buttonCount: 18,
+  };
+
+  const dualSenseNoTouchpadInfo: ConnectedGamepadInfo = {
+    index: 0,
+    id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+    mapping: 'standard',
+    buttonCount: 17,
+  };
+
+  const xboxSeriesPadInfo: ConnectedGamepadInfo = {
+    index: 0,
+    id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)',
+    mapping: 'standard',
+    buttonCount: 18,
+  };
+
+  const nonStandardPadInfo: ConnectedGamepadInfo = {
+    index: 0,
+    id: 'DualSense Wireless Controller (Vendor: 054c Product: 0ce6)',
+    mapping: '',
+    buttonCount: 16,
+  };
+
+  it('shows source console button names (never invented actions) and omits unused buttons for games without individual descriptions', () => {
+    const unknownNesGame = {
+      id: 'nes-unknown-homebrew',
+      platform: 'NES' as const,
+      core: 'nes' as const,
+      romPath: '/roms/nes/homebrew.zip',
+    };
+
+    const model = buildControllerDiagramModel({
+      game: unknownNesGame,
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+    });
+
+    expect(model.hasCustomGameDescriptions).toBe(false);
+
+    // EmulatorJS default: RetroPad B (0) -> BUTTON_2 (face_right = ○), RetroPad A (8) -> BUTTON_1 (face_bottom = ×)
+    const faceRight = model.callouts.find((c) => c.elementId === 'face_right');
+    const faceBottom = model.callouts.find((c) => c.elementId === 'face_bottom');
+    expect(faceRight?.physicalLabel).toBe('○');
+    expect(faceRight?.actionText).toBe('Кнопка B (NES)');
+    expect(faceBottom?.physicalLabel).toBe('×');
+    expect(faceBottom?.actionText).toBe('Кнопка A (NES)');
+
+    // Must never invent generic gameplay actions like "Удар" or "Прыжок"
+    const allTexts = model.callouts.map((c) => c.actionText).join(' ');
+    expect(allTexts).not.toMatch(/Прыжок|Удар|Выстрел/);
+
+    // Unused NES buttons (X/Y/L/R/L2/R2/L3/R3/sticks) must NOT appear as assigned game actions
+    const elementIds = new Set(model.callouts.map((c) => c.elementId));
+    expect(elementIds.has('face_top')).toBe(false);
+    expect(elementIds.has('face_left')).toBe(false);
+    expect(elementIds.has('bumper_l')).toBe(false);
+    expect(elementIds.has('bumper_r')).toBe(false);
+    expect(elementIds.has('trigger_l')).toBe(false);
+    expect(elementIds.has('trigger_r')).toBe(false);
+    expect(elementIds.has('left_stick_move')).toBe(false);
+    expect(elementIds.has('left_stick_press')).toBe(false);
+    expect(elementIds.has('right_stick_press')).toBe(false);
+  });
+
+  it('traces Game Action -> RetroPad -> Actual Gamepad Binding -> Physical DualSense / Xbox element and reflects live remaps', () => {
+    const metalSlug = RETRO_GAMES.find((g) => g.id === 'neogeo-mslug')!;
+    expect(metalSlug).toBeDefined();
+
+    // 1. Default EmulatorJS bindings on DualSense
+    const dsModel = buildControllerDiagramModel({
+      game: metalSlug,
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+    });
+    expect(dsModel.hasCustomGameDescriptions).toBe(true);
+    // RetroPad B ("Выстрел / Нож вблизи") -> EmulatorJS BUTTON_2 -> DualSense ○ (face_right)
+    expect(dsModel.callouts.find((c) => c.elementId === 'face_right')?.actionText).toContain(
+      'Выстрел'
+    );
+    // RetroPad A ("Прыжок") -> EmulatorJS BUTTON_1 -> DualSense × (face_bottom)
+    expect(dsModel.callouts.find((c) => c.elementId === 'face_bottom')?.actionText).toContain(
+      'Прыжок'
+    );
+
+    // 2. Same game on Xbox Series maps physical labels cleanly (A/B/X/Y, View/Menu)
+    const xboxModel = buildControllerDiagramModel({
+      game: metalSlug,
+      variant: 'xbox-series',
+      mode: 'emulator',
+      gamepads: [xboxSeriesPadInfo],
+      storedPauseBindings: {},
+    });
+    expect(xboxModel.callouts.find((c) => c.elementId === 'face_right')?.physicalLabel).toBe('B');
+    expect(xboxModel.callouts.find((c) => c.elementId === 'face_bottom')?.physicalLabel).toBe('A');
+    expect(xboxModel.callouts.find((c) => c.elementId === 'center_left')?.physicalLabel).toBe(
+      'View'
+    );
+    expect(xboxModel.callouts.find((c) => c.elementId === 'center_right')?.physicalLabel).toBe(
+      'Menu'
+    );
+
+    // 3. Live user remap via EJS_CONTROLS_UPDATED swaps A/B and binds Y ("Граната") to LEFT_STICK (L3 press)
+    const remapped = buildControllerDiagramModel({
+      game: metalSlug,
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+      liveEmulatorGamepadControls: {
+        B: 'BUTTON_1',
+        A: 'BUTTON_2',
+        Y: 'LEFT_STICK',
+      },
+    });
+    expect(remapped.mappingSource).toBe('live');
+    expect(remapped.callouts.find((c) => c.elementId === 'face_bottom')?.actionText).toContain(
+      'Выстрел'
+    );
+    expect(remapped.callouts.find((c) => c.elementId === 'face_right')?.actionText).toContain(
+      'Прыжок'
+    );
+    // Stick press (L3) is strictly distinct from stick movement (left_stick_move)
+    expect(remapped.callouts.find((c) => c.elementId === 'left_stick_press')?.actionText).toContain(
+      'гранату'
+    );
+    expect(remapped.callouts.find((c) => c.elementId === 'left_stick_move')).toBeUndefined();
+  });
+
+  it('honestly represents disconnected gamepad state without pretending unconfirmed Touchpad or Share works', () => {
+    const unknownSnes = {
+      id: 'snes-unknown-test',
+      platform: 'SNES' as const,
+      core: 'snes' as const,
+      romPath: '/roms/snes/test.zip',
+    };
+
+    const disconnectedDs = buildControllerDiagramModel({
+      game: unknownSnes,
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [],
+      storedPauseBindings: {},
+    });
+    expect(disconnectedDs.connectedMatchingGamepad).toBeNull();
+    expect(disconnectedDs.sourceNotice).toContain('не подключён');
+    expect(disconnectedDs.sourceNotice).toContain('ориентировочно');
+    // Pause falls back to L3 + R3 rather than claiming unconfirmed Touchpad
+    expect(disconnectedDs.pauseCallout.status).toBe('default-fallback');
+    expect(disconnectedDs.pauseCallout.highlightedElements).toEqual([
+      'left_stick_press',
+      'right_stick_press',
+    ]);
+    expect(disconnectedDs.pauseCallout.highlightedElements).not.toContain('touchpad');
+  });
+
+  it('resolves emulator pause callouts strictly from gamepadPause rules across DualSense, Xbox Series, combos, and guest mode', () => {
+    // 1. DualSense connected with button 17 -> highlights Touchpad
+    const dsWithTouchpad = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+    });
+    expect(dsWithTouchpad.status).toBe('configured');
+    expect(dsWithTouchpad.highlightedElements).toEqual(['touchpad']);
+    expect(dsWithTouchpad.description).toBe('Нажатие тачпада — пауза / продолжить');
+
+    // 2. DualSense connected WITHOUT button 17 -> falls back to L3 + R3 with hint
+    const dsWithoutTouchpad = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSenseNoTouchpadInfo],
+      storedPauseBindings: {},
+    });
+    expect(dsWithoutTouchpad.status).toBe('default-fallback');
+    expect(dsWithoutTouchpad.highlightedElements).toEqual([
+      'left_stick_press',
+      'right_stick_press',
+    ]);
+    expect(dsWithoutTouchpad.description).toBe('Нажать оба стика — пауза / продолжить');
+    expect(dsWithoutTouchpad.missingExtraButton).toBe(true);
+
+    // 3. Xbox Series connected with 18 buttons WITHOUT explicit user Share assignment -> NEVER highlights Share
+    const xboxDefault = resolvePauseDiagramCallout({
+      variant: 'xbox-series',
+      mode: 'emulator',
+      gamepads: [xboxSeriesPadInfo],
+      storedPauseBindings: {},
+    });
+    expect(xboxDefault.highlightedElements).toEqual(['left_stick_press', 'right_stick_press']);
+    expect(xboxDefault.highlightedElements).not.toContain('share');
+
+    // 4. Xbox Series WITH explicit user Share assignment ([17]) while browser exposes button 17 -> highlights Share
+    const xboxKey = buildGamepadBindingKey(xboxSeriesPadInfo.id, xboxSeriesPadInfo.mapping);
+    const xboxCustomShare = resolvePauseDiagramCallout({
+      variant: 'xbox-series',
+      mode: 'emulator',
+      gamepads: [xboxSeriesPadInfo],
+      storedPauseBindings: {
+        [xboxKey]: {
+          buttons: [17],
+          source: 'user',
+          updatedAt: Date.now(),
+        },
+      },
+    });
+    expect(xboxCustomShare.highlightedElements).toEqual(['share']);
+    expect(xboxCustomShare.bindingBadge).toContain('Share');
+
+    // 5. Custom single button ([5]) and custom combo ([4, 5])
+    const dsKey = buildGamepadBindingKey(dualSensePadInfo.id, dualSensePadInfo.mapping);
+    const customSingle = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {
+        [dsKey]: { buttons: [5], source: 'user', updatedAt: Date.now() },
+      },
+    });
+    expect(customSingle.highlightedElements).toEqual(['bumper_r']);
+
+    const customCombo = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {
+        [dsKey]: { buttons: [4, 5], source: 'user', updatedAt: Date.now() },
+      },
+    });
+    expect(customCombo.highlightedElements).toEqual(['bumper_l', 'bumper_r']);
+
+    // 6. Non-standard mapping with no custom binding -> explicitly unassigned
+    const unassigned = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'emulator',
+      gamepads: [nonStandardPadInfo],
+      storedPauseBindings: {},
+    });
+    expect(unassigned.status).toBe('unassigned');
+    expect(unassigned.description).toBe('Пауза не назначена');
+    expect(unassigned.highlightedElements).toEqual([]);
+
+    // 7. Guest streaming mode -> always guest-managed, never highlights pause button
+    const guestPause = resolvePauseDiagramCallout({
+      variant: 'dualsense',
+      mode: 'guest',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+    });
+    expect(guestPause.status).toBe('guest-managed');
+    expect(guestPause.description).toBe('Паузой игры управляет хост');
+    expect(guestPause.highlightedElements).toEqual([]);
+  });
+
+  it('uses STANDARD_GAMEPAD_TO_RETROPAD and left stick mirroring in guest streaming mode', () => {
+    const metalSlug = RETRO_GAMES.find((g) => g.id === 'neogeo-mslug')!;
+    const guestModel = buildControllerDiagramModel({
+      game: metalSlug,
+      variant: 'dualsense',
+      mode: 'guest',
+      gamepads: [dualSensePadInfo],
+      storedPauseBindings: {},
+    });
+
+    expect(guestModel.mappingSource).toBe('guest-standard');
+    expect(guestModel.pauseCallout.status).toBe('guest-managed');
+    // Guest WebRTC maps W3C 0 (× face_bottom) -> RetroPad 0 (B = Выстрел), W3C 1 (○ face_right) -> RetroPad 8 (A = Прыжок)
+    expect(guestModel.callouts.find((c) => c.elementId === 'face_bottom')?.actionText).toContain(
+      'Выстрел'
+    );
+    expect(guestModel.callouts.find((c) => c.elementId === 'face_right')?.actionText).toContain(
+      'Прыжок'
+    );
+    // Guest mode mirrors D-Pad on left analog stick movement
+    expect(guestModel.callouts.find((c) => c.elementId === 'left_stick_move')?.actionText).toContain(
+      'крестовину'
+    );
+  });
+
+  it('auto-selects initial tab for DualSense / Xbox Series and accurately extracts live pressed elements without misclassifying button 17 or stick press', () => {
+    expect(pickInitialControlsTab([])).toBe('dualsense');
+    expect(pickInitialControlsTab([dualSensePadInfo])).toBe('dualsense');
+    expect(pickInitialControlsTab([xboxSeriesPadInfo])).toBe('xbox-series');
+    expect(
+      pickInitialControlsTab([
+        { index: 0, id: 'Generic USB Controller', mapping: 'standard', buttonCount: 16 },
+      ])
+    ).toBe('dualsense');
+
+    // Token parser distinguishes stick press from stick movement and ignores unconfirmed button 17
+    expect(parseGamepadBindingTokenToElement('LEFT_STICK', 'dualsense', true)).toBe(
+      'left_stick_press'
+    );
+    expect(parseGamepadBindingTokenToElement('LEFT_STICK_X:-1', 'dualsense', true)).toBe(
+      'left_stick_move'
+    );
+    expect(parseGamepadBindingTokenToElement(17, 'dualsense', false)).toBeNull();
+    expect(parseGamepadBindingTokenToElement(17, 'dualsense', true)).toBe('touchpad');
+    expect(parseGamepadBindingTokenToElement(17, 'xbox-series', true)).toBe('share');
+
+    // Live pressed extractor separates L3 press (button 10) from left stick movement (axes 0/1)
+    const makeLivePad = (opts: {
+      id: string;
+      pressed?: number[];
+      axes?: number[];
+      buttonCount?: number;
+    }) => {
+      const pressedSet = new Set(opts.pressed ?? []);
+      const count = opts.buttonCount ?? 18;
+      return {
+        index: 0,
+        id: opts.id,
+        connected: true,
+        mapping: 'standard',
+        buttons: Array.from({ length: count }, (_, idx) => ({
+          pressed: pressedSet.has(idx),
+          value: pressedSet.has(idx) ? 1 : 0,
+        })),
+        axes: opts.axes ?? [0, 0, 0, 0],
+      };
+    };
+
+    const dsMovingStick = makeLivePad({
+      id: dualSensePadInfo.id,
+      pressed: [0, 17],
+      axes: [0.9, 0, 0, 0],
+    });
+    expect(extractPressedControllerElements([dsMovingStick], 'dualsense')).toEqual([
+      'face_bottom',
+      'left_stick_move',
+      'touchpad',
+    ]);
+    // On Xbox tab, a DualSense pressing button 17 must NOT light up Xbox Share
+    expect(extractPressedControllerElements([dsMovingStick], 'xbox-series')).toEqual([
+      'face_bottom',
+      'left_stick_move',
+    ]);
+
+    const xboxPressingL3 = makeLivePad({
+      id: xboxSeriesPadInfo.id,
+      pressed: [10, 12],
+      axes: [0, 0, 0, 0],
+    });
+    expect(extractPressedControllerElements([xboxPressingL3], 'xbox-series')).toEqual([
+      'dpad',
+      'dpad_up',
+      'left_stick_press',
+    ]);
+  });
+
+  it('keeps SVG components free of hardcoded game actions and extra Gamepad polling loops, and exposes gamepadControls from player.html', () => {
+    const dualSenseSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/features/retro/controllers/DualSenseSvg.tsx'),
+      'utf8'
+    );
+    const xboxSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/features/retro/controllers/XboxSeriesSvg.tsx'),
+      'utf8'
+    );
+    const diagramViewSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/features/retro/controllers/GamepadDiagramView.tsx'),
+      'utf8'
+    );
+    const playerHtml = fs.readFileSync(
+      path.join(process.cwd(), 'public/emulator/player.html'),
+      'utf8'
+    );
+
+    // Pure SVG controllers must have neither RAF nor Gamepad polling nor hardcoded game descriptions
+    for (const src of [dualSenseSource, xboxSource]) {
+      expect(src).not.toContain('requestAnimationFrame');
+      expect(src).not.toContain('getGamepads');
+      expect(src).not.toContain('Выстрел');
+      expect(src).not.toContain('Граната');
+      expect(src).not.toContain('Прыжок');
+    }
+
+    // Diagram view must NEVER poll navigator.getGamepads directly or hardcode game descriptions
+    expect(diagramViewSource).not.toContain('getGamepads');
+    expect(diagramViewSource).not.toContain('Выстрел');
+    expect(diagramViewSource).not.toContain('Граната');
+    expect(diagramViewSource).not.toContain('Прыжок');
+
+    expect(playerHtml).toContain('gamepadControls');
+    expect(playerHtml).toContain('gameflix_ejs_gamepad_v1:');
+  });
+
+  it('picks only the hovered 3D shelf tier band by localY and renders dedicated per-shelf scroll arrows', () => {
+    const tiers = [
+      { platform: 'NES', tierY: 0 },
+      { platform: 'SNES', tierY: -2.68 },
+      { platform: 'Sega Mega Drive', tierY: -5.36 },
+    ];
+
+    expect(pickTierBandByLocalY(tiers, 1.1)?.platform).toBe('NES');
+    expect(pickTierBandByLocalY(tiers, -1.5)?.platform).toBe('SNES');
+    expect(pickTierBandByLocalY(tiers, -4.2)?.platform).toBe('Sega Mega Drive');
+    // Outside top/bottom bookcase bounds returns null (never scrolls an unrelated shelf)
+    expect(pickTierBandByLocalY(tiers, 4.0)).toBeNull();
+    expect(pickTierBandByLocalY(tiers, -8.0)).toBeNull();
+
+    const shelfSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/features/retro/shelf3d/RetroCartridgeShelf3D.tsx'),
+      'utf8'
+    );
+    expect(shelfSource).toContain('nudgeTierScrollX');
+    expect(shelfSource).toContain('nudgeSingleTierScrollX');
+    expect(shelfSource).toContain('syncTierArrows');
+    expect(shelfSource).toContain('Прокрутить полку ${meta.platform} влево');
+    expect(shelfSource).toContain('Прокрутить полку ${meta.platform} вправо');
+    // Ensure old multi-shelf broadcast helper is gone
+    expect(shelfSource).not.toContain('const nudgeScrollX =');
+  });
+});
+
 
 
 

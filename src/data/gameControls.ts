@@ -1133,6 +1133,8 @@ export interface ResolvedControlEntry {
   consoleLabel: string;
   action: string;
   isDpad: boolean;
+  /** True when the description comes from an explicit per-game profile (`game.controls` or `GAME_CONTROLS_BY_ID`), false when falling back to platform defaults. */
+  isCustomAction: boolean;
 }
 
 export interface ResolvedGameControls {
@@ -1208,9 +1210,16 @@ export function resolveGameControls(
     const consoleLabel = spec.consoleLabels[btn] ?? btn;
 
     if (isDpad) {
-      const action = customControls?.[btn] ?? presetControls?.[btn] ?? spec.defaults[btn];
+      const fromExplicit = customControls?.[btn] ?? presetControls?.[btn];
+      const action = fromExplicit ?? spec.defaults[btn];
       if (action) {
-        dpad.push({ button: btn, consoleLabel, action, isDpad: true });
+        dpad.push({
+          button: btn,
+          consoleLabel,
+          action,
+          isDpad: true,
+          isCustomAction: Boolean(fromExplicit),
+        });
       }
       continue;
     }
@@ -1220,10 +1229,13 @@ export function resolveGameControls(
     const fromDefault = spec.defaults[btn];
 
     let action: string | undefined;
+    let isCustomAction = false;
     if (fromCustom) {
       action = fromCustom;
+      isCustomAction = true;
     } else if (fromPreset) {
       action = fromPreset;
+      isCustomAction = true;
     } else if (presetHasActionButtons && btn !== 'START' && btn !== 'SELECT') {
       // Skip unused face/shoulder buttons when a curated game profile explicitly documents the active buttons
       action = undefined;
@@ -1232,7 +1244,7 @@ export function resolveGameControls(
     }
 
     if (action) {
-      actions.push({ button: btn, consoleLabel, action, isDpad: false });
+      actions.push({ button: btn, consoleLabel, action, isDpad: false, isCustomAction });
     }
   }
 

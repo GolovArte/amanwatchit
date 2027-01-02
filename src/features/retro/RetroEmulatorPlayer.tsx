@@ -46,8 +46,12 @@ import {
   type CloudSaveStateMeta,
 } from './cloudSaveApi';
 import { RetroCloudSavesPanel, type CloudSaveFeedback } from './RetroCloudSavesPanel';
-import { RetroGameControlsCard } from './RetroGameControlsCard';
+import { RetroGameControlsCard, type ControlsViewTab } from './RetroGameControlsCard';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
+import {
+  extractPressedControllerElements,
+  type ControllerElementId,
+} from './gamepadDiagramMapping';
 import {
   GAMEPAD_PAUSE_STORAGE_KEY,
   GAMEPAD_PAUSE_UPDATED_EVENT,
@@ -57,6 +61,7 @@ import {
   clearGamepadPauseBinding,
   loadStoredGamepadPauseBindings,
   saveGamepadPauseBinding,
+  selectFreshestGamepadSnapshot,
   type GamepadPauseBinding,
 } from './gamepadPause';
 import { notifyControlsBindingUpdated, type ControlButtonKey } from '../../data/gameControls';
@@ -164,6 +169,21 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
   const [liveEmulatorControls, setLiveEmulatorControls] = useState<Partial<
     Record<ControlButtonKey, string>
   > | null>(null);
+  const [liveEmulatorGamepadControls, setLiveEmulatorGamepadControls] = useState<Partial<
+    Record<string, string | number>
+  > | null>(null);
+  const [pressedControllerElements, setPressedControllerElements] = useState<ControllerElementId[]>(
+    []
+  );
+  const activeControlsTabRef = useRef<ControlsViewTab>('keyboard');
+  const lastPressedElementsKeyRef = useRef<string>('');
+  const handleActiveControlsTabChange = useCallback((tab: ControlsViewTab) => {
+    activeControlsTabRef.current = tab;
+    if (tab === 'keyboard' && lastPressedElementsKeyRef.current !== '') {
+      lastPressedElementsKeyRef.current = '';
+      setPressedControllerElements([]);
+    }
+  }, []);
   const linkCopiedTimerRef = useRef<number | null>(null);
   const guideAnchorRef = useRef<HTMLDivElement | null>(null);
   const cloudAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -537,6 +557,9 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           }
         }
         setLiveEmulatorControls(mapped);
+        if (event.data.gamepadControls && typeof event.data.gamepadControls === 'object') {
+          setLiveEmulatorGamepadControls(event.data.gamepadControls);
+        }
         notifyControlsBindingUpdated();
       } else if (event.data.type === 'EJS_PAUSE_STATE') {
         setIsEmulatorPaused(event.data.paused);
@@ -613,10 +636,23 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       detector.markNeedsRebaseline();
     };
 
+    const handleWindowBlur = () => {
+      // Moving focus into our own emulator iframe does not leave the app;
+      // only rebaseline when focus actually leaves the page/window.
+      if (typeof document !== 'undefined' && document.activeElement === iframeRef.current) {
+        return;
+      }
+      detector.markNeedsRebaseline();
+    };
+
+    const handleWindowFocus = () => {
+      detector.markNeedsRebaseline();
+    };
+
     window.addEventListener('gamepadconnected', handleRebaseline);
     window.addEventListener('gamepaddisconnected', handleRebaseline);
-    window.addEventListener('focus', handleRebaseline);
-    window.addEventListener('blur', handleRebaseline);
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('visibilitychange', handleRebaseline);
 
     const tick = () => {
@@ -627,10 +663,55 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         return;
       }
 
-      const rawPads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const pads: Array<Gamepad | null> = [];
-      for (let i = 0; i < rawPads.length; i += 1) {
-        pads.push(rawPads[i] ?? null);
+      const parentRaw = navigator.getGamepads ? navigator.getGamepads() : [];
+      const parentPads: Array<Gamepad | null> = [];
+      for (let i = 0; i < parentRaw.length; i += 1) {
+        parentPads.push(parentRaw[i] ?? null);
+      }
+
+      const iframePads: Array<Gamepad | null> = [];
+      let iframeTimeOrigin = 0;
+      try {
+        const iframeWin = iframeRef.current?.contentWindow;
+        if (iframeWin && iframeWin.navigator && typeof iframeWin.navigator.getGamepads === 'function') {
+          const rawIframePads = iframeWin.navigator.getGamepads();
+          if (rawIframePads) {
+            for (let i = 0; i < rawIframePads.length; i += 1) {
+              iframePads.push(rawIframePads[i] ?? null);
+            }
+          }
+          if (iframeWin.performance && typeof iframeWin.performance.timeOrigin === 'number') {
+            iframeTimeOrigin = iframeWin.performance.timeOrigin;
+          }
+        }
+      } catch {
+        // Ignore cross-origin or detached iframe navigator access errors
+      }
+
+      const parentTimeOrigin =
+        typeof window !== 'undefined' &&
+        window.performance &&
+        typeof window.performance.timeOrigin === 'number'
+          ? window.performance.timeOrigin
+          : 0;
+
+      const pads = selectFreshestGamepadSnapshot(parentPads, iframePads, {
+        parentTimeOrigin,
+        iframeTimeOrigin,
+      });
+
+      // Live pressed-button highlight for active gamepad diagram tab (reuses this single RAF loop)
+      const currentTab = activeControlsTabRef.current;
+      if (currentTab === 'dualsense' || currentTab === 'xbox-series') {
+        const pressedNow = extractPressedControllerElements(pads, currentTab);
+        const pressedKey = pressedNow.join(',');
+        if (pressedKey !== lastPressedElementsKeyRef.current) {
+          lastPressedElementsKeyRef.current = pressedKey;
+          setPressedControllerElements(pressedNow);
+        }
+      } else if (lastPressedElementsKeyRef.current !== '') {
+        lastPressedElementsKeyRef.current = '';
+        setPressedControllerElements([]);
       }
 
       // While user is assigning a custom pause button/combo, capture input and NEVER trigger pause
@@ -687,8 +768,8 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('gamepadconnected', handleRebaseline);
       window.removeEventListener('gamepaddisconnected', handleRebaseline);
-      window.removeEventListener('focus', handleRebaseline);
-      window.removeEventListener('blur', handleRebaseline);
+      window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('visibilitychange', handleRebaseline);
       detector.reset();
     };
@@ -828,6 +909,9 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     iframeRespondedRef.current = false;
     setCloudBusyAction(null);
     setLiveEmulatorControls(null);
+    setLiveEmulatorGamepadControls(null);
+    lastPressedElementsKeyRef.current = '';
+    setPressedControllerElements([]);
     setIsEmulatorPaused(false);
     setPauseToast(null);
     captureSessionRef.current = null;
@@ -1770,12 +1854,15 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
         </div>
       </div>
 
-      {/* Per-game interactive Controls block with live keyboard binding sync, gamepad badge & pause hotkey settings */}
+      {/* Per-game interactive Controls block with Keyboard / DualSense / Xbox Series diagrams & pause hotkey settings */}
       <RetroGameControlsCard
         game={game}
         gamepads={gamepads}
         mode="emulator"
         liveEmulatorControls={liveEmulatorControls}
+        liveEmulatorGamepadControls={liveEmulatorGamepadControls}
+        pressedControllerElements={pressedControllerElements}
+        onActiveControlsTabChange={handleActiveControlsTabChange}
         isEmulatorPaused={isEmulatorPaused}
         storedPauseBindings={storedPauseBindings}
         captureTargetDeviceKey={captureTargetDeviceKey}

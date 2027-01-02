@@ -2070,7 +2070,7 @@ export async function createConsoleModelAsync(
           maxCartScale: 0.65,
           slotFitFactor: 0.9,
           entryLift: 0.98,
-          seatDrop: 0.18,
+          seatDrop: 0.16,
         });
       }
       case 'n64': {

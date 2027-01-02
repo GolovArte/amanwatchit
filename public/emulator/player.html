@@ -1272,14 +1272,36 @@
           12: 'L2',
           13: 'R2',
         };
+        var RETROPAD_GAMEPAD_INDEX_TO_KEY = {
+          0: 'B',
+          1: 'Y',
+          2: 'SELECT',
+          3: 'START',
+          4: 'UP',
+          5: 'DOWN',
+          6: 'LEFT',
+          7: 'RIGHT',
+          8: 'A',
+          9: 'X',
+          10: 'L',
+          11: 'R',
+          12: 'L2',
+          13: 'R2',
+          14: 'L3',
+          15: 'R3',
+          16: 'LSTICK_RIGHT',
+          17: 'LSTICK_LEFT',
+          18: 'LSTICK_DOWN',
+          19: 'LSTICK_UP',
+        };
 
         function extractPlayer1ControlsSnapshot() {
           try {
             var emu = window.EJS_emulator;
             var p1 = emu && emu.controls && (emu.controls[0] || emu.controls['0']);
             if (!p1 || typeof p1 !== 'object') return null;
-            var out = {};
-            var count = 0;
+            var keyboardOut = {};
+            var keyboardCount = 0;
             var indices = Object.keys(RETROPAD_INDEX_TO_KEY);
             for (var i = 0; i < indices.length; i += 1) {
               var idx = indices[i];
@@ -1287,12 +1309,34 @@
               var rawVal =
                 entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry;
               if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
-                out[RETROPAD_INDEX_TO_KEY[idx]] =
+                keyboardOut[RETROPAD_INDEX_TO_KEY[idx]] =
                   typeof rawVal === 'number' ? rawVal : String(rawVal).trim();
-                count += 1;
+                keyboardCount += 1;
               }
             }
-            return count > 0 ? out : null;
+
+            var gamepadOut = {};
+            var gamepadCount = 0;
+            var gpIndices = Object.keys(RETROPAD_GAMEPAD_INDEX_TO_KEY);
+            for (var g = 0; g < gpIndices.length; g += 1) {
+              var gpIdx = gpIndices[g];
+              var gpEntry = p1[gpIdx] || p1[Number(gpIdx)];
+              var rawGpVal =
+                gpEntry && typeof gpEntry === 'object' && 'value2' in gpEntry
+                  ? gpEntry.value2
+                  : undefined;
+              if (rawGpVal !== undefined && rawGpVal !== null && String(rawGpVal).trim() !== '') {
+                gamepadOut[RETROPAD_GAMEPAD_INDEX_TO_KEY[gpIdx]] =
+                  typeof rawGpVal === 'number' ? rawGpVal : String(rawGpVal).trim();
+                gamepadCount += 1;
+              }
+            }
+
+            if (keyboardCount === 0 && gamepadCount === 0) return null;
+            return {
+              keyboard: keyboardOut,
+              gamepad: gamepadCount > 0 ? gamepadOut : null,
+            };
           } catch (_ctrlErr) {
             return null;
           }
@@ -1311,14 +1355,31 @@
           lastSyncedControlsJson = serialized;
           try {
             if (window.localStorage && core) {
-              window.localStorage.setItem('gameflix_ejs_controls_v1:' + core, serialized);
-              window.localStorage.setItem('gameflix_ejs_controls_v1:default', serialized);
+              window.localStorage.setItem(
+                'gameflix_ejs_controls_v1:' + core,
+                JSON.stringify(snapshot.keyboard)
+              );
+              window.localStorage.setItem(
+                'gameflix_ejs_controls_v1:default',
+                JSON.stringify(snapshot.keyboard)
+              );
+              if (snapshot.gamepad) {
+                window.localStorage.setItem(
+                  'gameflix_ejs_gamepad_v1:' + core,
+                  JSON.stringify(snapshot.gamepad)
+                );
+                window.localStorage.setItem(
+                  'gameflix_ejs_gamepad_v1:default',
+                  JSON.stringify(snapshot.gamepad)
+                );
+              }
             }
           } catch (_lsErr) {}
           postToParent({
             type: 'EJS_CONTROLS_UPDATED',
             core: core,
-            controls: snapshot,
+            controls: snapshot.keyboard,
+            gamepadControls: snapshot.gamepad || undefined,
           });
         }
 
@@ -1339,6 +1400,34 @@
           });
         }
 
+        function isPopupElementVisible(el) {
+          if (!el) return false;
+          if (el.hidden) return false;
+          if (typeof el.closest === 'function' && el.closest('[hidden]')) {
+            return false;
+          }
+          if (el.style && el.style.display === 'none') {
+            return false;
+          }
+          var computed =
+            typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+          if (computed && (computed.display === 'none' || computed.visibility === 'hidden')) {
+            return false;
+          }
+          if (el.offsetParent === null) {
+            if (!computed || computed.position !== 'fixed') {
+              return false;
+            }
+            if (typeof el.getBoundingClientRect === 'function') {
+              var rect = el.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) {
+                return false;
+              }
+            }
+          }
+          return true;
+        }
+
         function isEmulatorControlMenuOpen() {
           try {
             var emu = window.EJS_emulator;
@@ -1346,15 +1435,50 @@
             if (
               emu.controlMenu &&
               emu.controlMenu.style &&
-              emu.controlMenu.style.display !== 'none'
+              emu.controlMenu.style.display !== 'none' &&
+              isPopupElementVisible(emu.controlMenu)
+            ) {
+              return true;
+            }
+            if (
+              emu.cheatMenu &&
+              emu.cheatMenu.style &&
+              emu.cheatMenu.style.display !== 'none' &&
+              isPopupElementVisible(emu.cheatMenu)
+            ) {
+              return true;
+            }
+            if (
+              emu.netplayMenu &&
+              emu.netplayMenu.style &&
+              emu.netplayMenu.style.display !== 'none' &&
+              isPopupElementVisible(emu.netplayMenu)
             ) {
               return true;
             }
             if (emu.currentPopup !== null && emu.currentPopup !== undefined) {
-              return true;
+              if (typeof Element !== 'undefined' && emu.currentPopup instanceof Element) {
+                if (isPopupElementVisible(emu.currentPopup)) {
+                  return true;
+                }
+              } else {
+                return true;
+              }
             }
-            if (gameRootEl && gameRootEl.querySelector('.ejs_popup_box')) {
-              return true;
+            if (gameRootEl) {
+              var popupBoxes = gameRootEl.querySelectorAll('.ejs_popup_box');
+              for (var i = 0; i < popupBoxes.length; i += 1) {
+                var box = popupBoxes[i];
+                if (
+                  box &&
+                  !box.closest('[hidden]') &&
+                  box.offsetParent !== null &&
+                  window.getComputedStyle(box).display !== 'none' &&
+                  window.getComputedStyle(box).visibility !== 'hidden'
+                ) {
+                  return true;
+                }
+              }
             }
           } catch (_menuErr) {}
           return false;

@@ -1,7 +1,9 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Gamepad2, Keyboard } from 'lucide-react';
 import { PLATFORM_META_BY_NAME, type RetroPlatform } from './emulatorConfig';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
+import type { ControllerElementId } from './gamepadDiagramMapping';
+import { DualSenseSvg } from './controllers/DualSenseSvg';
 
 export interface RetroControlsGuideProps {
   platform?: RetroPlatform;
@@ -52,430 +54,343 @@ const Keycap: React.FC<KeycapProps> = ({ label, sub, active, accentHex, wide }) 
   </span>
 );
 
+const CLASSIC_ASSIGNED_ELEMENTS: ReadonlySet<ControllerElementId> = new Set<ControllerElementId>([
+  'bumper_l',
+  'bumper_r',
+  'trigger_l',
+  'trigger_r',
+  'dpad',
+  'dpad_up',
+  'dpad_down',
+  'dpad_left',
+  'dpad_right',
+  'face_top',
+  'face_right',
+  'face_bottom',
+  'face_left',
+  'center_left',
+  'center_right',
+]);
+
+const EMPTY_ELEMENT_SET: ReadonlySet<ControllerElementId> = new Set<ControllerElementId>();
+
+const CLASSIC_ZONE_ELEMENTS: Record<ClassicZone, readonly ControllerElementId[]> = {
+  shoulders: ['bumper_l', 'bumper_r', 'trigger_l', 'trigger_r'],
+  dpad: ['dpad', 'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right'],
+  actions: ['face_top', 'face_right', 'face_bottom', 'face_left'],
+  system: ['center_left', 'center_right'],
+};
+
+function mapElementToClassicZone(id: ControllerElementId | null): ClassicZone | null {
+  if (!id) return null;
+  if (id === 'bumper_l' || id === 'bumper_r' || id === 'trigger_l' || id === 'trigger_r') {
+    return 'shoulders';
+  }
+  if (
+    id === 'dpad' ||
+    id === 'dpad_up' ||
+    id === 'dpad_down' ||
+    id === 'dpad_left' ||
+    id === 'dpad_right'
+  ) {
+    return 'dpad';
+  }
+  if (id === 'face_top' || id === 'face_right' || id === 'face_bottom' || id === 'face_left') {
+    return 'actions';
+  }
+  if (id === 'center_left' || id === 'center_right') {
+    return 'system';
+  }
+  return null;
+}
+
+interface ClassicCalloutSpec {
+  id: string;
+  side: 'left' | 'right';
+  zone: ClassicZone;
+  targetElementId: ControllerElementId;
+  keysLabel: string;
+  descLabel: string;
+  accentHex: string;
+}
+
+const CLASSIC_LEFT_CALLOUTS: readonly ClassicCalloutSpec[] = [
+  {
+    id: 'classic-l',
+    side: 'left',
+    zone: 'shoulders',
+    targetElementId: 'bumper_l',
+    keysLabel: 'Q',
+    descLabel: 'Шифт L',
+    accentHex: '#D4A853',
+  },
+  {
+    id: 'classic-sel',
+    side: 'left',
+    zone: 'system',
+    targetElementId: 'center_left',
+    keysLabel: 'Shift',
+    descLabel: 'Select',
+    accentHex: '#D4A853',
+  },
+  {
+    id: 'classic-dpad',
+    side: 'left',
+    zone: 'dpad',
+    targetElementId: 'dpad',
+    keysLabel: '↑ ↓ ← →',
+    descLabel: 'Крестовина',
+    accentHex: '#D4A853',
+  },
+];
+
+const CLASSIC_RIGHT_CALLOUTS: readonly ClassicCalloutSpec[] = [
+  {
+    id: 'classic-r',
+    side: 'right',
+    zone: 'shoulders',
+    targetElementId: 'bumper_r',
+    keysLabel: 'E',
+    descLabel: 'Шифт R',
+    accentHex: '#D4A853',
+  },
+  {
+    id: 'classic-start',
+    side: 'right',
+    zone: 'system',
+    targetElementId: 'center_right',
+    keysLabel: 'Enter',
+    descLabel: 'Start',
+    accentHex: '#D4A853',
+  },
+  {
+    id: 'classic-actions',
+    side: 'right',
+    zone: 'actions',
+    targetElementId: 'face_right',
+    keysLabel: 'Z · X · A · S',
+    descLabel: 'A / B / X / Y',
+    accentHex: '#60A5FA',
+  },
+];
+
+interface ClassicLeaderLine {
+  key: string;
+  zone: ClassicZone;
+  points: string;
+  endX: number;
+  endY: number;
+  accentHex: string;
+}
+
 const ClassicControllerDiagram: React.FC<{
   activeZone: ActiveZone;
   onSelectZone: (zone: ActiveZone) => void;
 }> = ({ activeZone, onSelectZone }) => {
-  const uid = useId();
-  const bodyGradId = `${uid}-body-classic`;
-  const wellGradId = `${uid}-well-classic`;
-  const isDpad = activeZone === 'dpad';
-  const isActions = activeZone === 'actions';
-  const isShoulders = activeZone === 'shoulders';
-  const isSystem = activeZone === 'system';
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [leaderLines, setLeaderLines] = useState<ClassicLeaderLine[]>([]);
+
+  const activeElementIds = useMemo<ReadonlySet<ControllerElementId>>(() => {
+    if (!activeZone || !(activeZone in CLASSIC_ZONE_ELEMENTS)) {
+      return EMPTY_ELEMENT_SET;
+    }
+    return new Set<ControllerElementId>(CLASSIC_ZONE_ELEMENTS[activeZone as ClassicZone]);
+  }, [activeZone]);
+
+  const handleElementHover = useCallback(
+    (id: ControllerElementId | null) => {
+      onSelectZone(mapElementToClassicZone(id));
+    },
+    [onSelectZone]
+  );
+
+  const handleElementSelect = useCallback(
+    (id: ControllerElementId) => {
+      const zone = mapElementToClassicZone(id);
+      if (!zone) return;
+      onSelectZone(activeZone === zone ? null : zone);
+    },
+    [activeZone, onSelectZone]
+  );
+
+  const recomputeLines = useCallback(() => {
+    const root = stageRef.current;
+    if (!root) return;
+    const rootRect = root.getBoundingClientRect();
+    if (rootRect.width === 0 || rootRect.height === 0) {
+      setLeaderLines([]);
+      return;
+    }
+
+    const allSpecs = [...CLASSIC_LEFT_CALLOUTS, ...CLASSIC_RIGHT_CALLOUTS];
+    const next: ClassicLeaderLine[] = [];
+
+    for (const spec of allSpecs) {
+      const cardEl = root.querySelector<HTMLElement>(`[data-classic-callout="${spec.id}"]`);
+      const targetEl = root.querySelector<Element>(
+        `[data-controller-element="${spec.targetElementId}"]`
+      );
+      if (!cardEl || !targetEl) continue;
+
+      const cardRect = cardEl.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      if (targetRect.width === 0 && targetRect.height === 0) continue;
+
+      const endX = targetRect.left - rootRect.left + targetRect.width / 2;
+      const endY = targetRect.top - rootRect.top + targetRect.height / 2;
+      const startY = cardRect.top - rootRect.top + cardRect.height / 2;
+
+      if (spec.side === 'left') {
+        const startX = cardRect.right - rootRect.left;
+        const elbowX = startX + Math.min(20, Math.max(10, (endX - startX) * 0.25));
+        next.push({
+          key: spec.id,
+          zone: spec.zone,
+          points: `${startX.toFixed(1)},${startY.toFixed(1)} ${elbowX.toFixed(1)},${startY.toFixed(1)} ${endX.toFixed(1)},${endY.toFixed(1)}`,
+          endX,
+          endY,
+          accentHex: spec.accentHex,
+        });
+      } else {
+        const startX = cardRect.left - rootRect.left;
+        const elbowX = startX - Math.min(20, Math.max(10, (startX - endX) * 0.25));
+        next.push({
+          key: spec.id,
+          zone: spec.zone,
+          points: `${startX.toFixed(1)},${startY.toFixed(1)} ${elbowX.toFixed(1)},${startY.toFixed(1)} ${endX.toFixed(1)},${endY.toFixed(1)}`,
+          endX,
+          endY,
+          accentHex: spec.accentHex,
+        });
+      }
+    }
+
+    setLeaderLines(next);
+  }, []);
+
+  useLayoutEffect(() => {
+    recomputeLines();
+    const root = stageRef.current;
+    if (!root) return undefined;
+
+    let rafId = 0;
+    const schedule = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(recomputeLines);
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(schedule);
+      ro.observe(root);
+    }
+    window.addEventListener('resize', schedule);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', schedule);
+    };
+  }, [recomputeLines]);
+
+  const renderCalloutButton = (spec: ClassicCalloutSpec) => {
+    const isSelected = activeZone === spec.zone;
+    return (
+      <button
+        key={spec.id}
+        type="button"
+        data-classic-callout={spec.id}
+        onMouseEnter={() => onSelectZone(spec.zone)}
+        onMouseLeave={() => onSelectZone(null)}
+        onFocus={() => onSelectZone(spec.zone)}
+        onBlur={() => onSelectZone(null)}
+        onClick={() => onSelectZone(isSelected ? null : spec.zone)}
+        className={`w-full rounded-lg border px-2 py-1.5 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+          spec.side === 'left' ? 'text-right' : 'text-left'
+        } ${
+          isSelected
+            ? 'border-[#D4A853] bg-[#D4A853]/16'
+            : 'border-white/12 bg-[#16161F] hover:border-white/25'
+        }`}
+      >
+        <div
+          className="font-mono text-[11px] font-bold leading-tight whitespace-nowrap"
+          style={{ color: spec.accentHex }}
+        >
+          {spec.keysLabel}
+        </div>
+        <div className="text-[10px] text-[#B8B4AC] leading-tight mt-0.5 whitespace-nowrap">
+          {spec.descLabel}
+        </div>
+      </button>
+    );
+  };
 
   return (
-    <svg
-      viewBox="0 0 560 226"
-      role="img"
-      aria-label="Схема классического геймпада и соответствующих клавиш клавиатуры"
-      className="w-full h-auto block select-none"
-    >
-      <defs>
-        <linearGradient id={bodyGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#262632" />
-          <stop offset="100%" stopColor="#171720" />
-        </linearGradient>
-        <linearGradient id={wellGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#111118" />
-          <stop offset="100%" stopColor="#1C1C26" />
-        </linearGradient>
-      </defs>
-
-      {/* Subtle blueprint grid lines */}
-      <g stroke="rgba(255,255,255,0.035)" strokeWidth="1">
-        <line x1="0" y1="56" x2="560" y2="56" />
-        <line x1="0" y1="118" x2="560" y2="118" />
-        <line x1="0" y1="180" x2="560" y2="180" />
-        <line x1="280" y1="10" x2="280" y2="216" strokeDasharray="3 4" />
-      </g>
-
-      {/* Shoulders L / R */}
-      <g
-        onMouseEnter={() => onSelectZone('shoulders')}
-        onMouseLeave={() => onSelectZone(null)}
-        onClick={() => onSelectZone(isShoulders ? null : 'shoulders')}
-        className="cursor-pointer"
+    <div className="w-full">
+      {/* Desktop / Tablet (sm+): DualSense centered between callout badges with bright leader lines */}
+      <div
+        ref={stageRef}
+        className="relative hidden sm:grid sm:grid-cols-[minmax(108px,124px)_minmax(210px,1fr)_minmax(108px,124px)] gap-4 items-center py-1"
       >
-        {/* L Bumper */}
-        <path
-          d="M 148 53 C 154 41, 184 37, 212 41 L 214 53 Z"
-          fill={isShoulders ? 'rgba(212,168,83,0.32)' : '#2B2B38'}
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.2)'}
-          strokeWidth={isShoulders ? '1.8' : '1.2'}
-        />
-        {/* R Bumper */}
-        <path
-          d="M 412 53 C 406 41, 376 37, 348 41 L 346 53 Z"
-          fill={isShoulders ? 'rgba(212,168,83,0.32)' : '#2B2B38'}
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.2)'}
-          strokeWidth={isShoulders ? '1.8' : '1.2'}
-        />
-
-        {/* Callout L -> Q */}
-        <polyline
-          points="174,40 156,22 106,22"
-          fill="none"
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.22)'}
-          strokeWidth="1.2"
-        />
-        <circle cx="174" cy="40" r="2.5" fill={isShoulders ? '#D4A853' : '#9A968E'} />
-        <rect
-          x="16"
-          y="10"
-          width="90"
-          height="24"
-          rx="6"
-          fill={isShoulders ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text x="34" y="26" fill="#D4A853" fontSize="11" fontWeight="700" fontFamily="monospace">
-          Q
-        </text>
-        <text x="52" y="26" fill="#D4D0C8" fontSize="10.5" fontFamily="sans-serif">
-          Шифт L
-        </text>
-
-        {/* Callout R -> E */}
-        <polyline
-          points="386,40 404,22 454,22"
-          fill="none"
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.22)'}
-          strokeWidth="1.2"
-        />
-        <circle cx="386" cy="40" r="2.5" fill={isShoulders ? '#D4A853' : '#9A968E'} />
-        <rect
-          x="454"
-          y="10"
-          width="90"
-          height="24"
-          rx="6"
-          fill={isShoulders ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isShoulders ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text x="470" y="26" fill="#D4A853" fontSize="11" fontWeight="700" fontFamily="monospace">
-          E
-        </text>
-        <text x="488" y="26" fill="#D4D0C8" fontSize="10.5" fontFamily="sans-serif">
-          Шифт R
-        </text>
-      </g>
-
-      {/* Main Dogbone Controller Shell */}
-      <path
-        d="M 186 52
-           L 374 52
-           C 414 52, 444 82, 444 120
-           C 444 158, 414 186, 376 186
-           C 350 186, 330 172, 317 156
-           L 243 156
-           C 230 172, 210 186, 184 186
-           C 146 186, 116 158, 116 120
-           C 116 82, 146 52, 186 52 Z"
-        fill={`url(#${bodyGradId})`}
-        stroke="rgba(255,255,255,0.14)"
-        strokeWidth="1.5"
-      />
-      {/* Inner faceplate trim */}
-      <path
-        d="M 188 60
-           L 372 60
-           C 407 60, 434 86, 434 120
-           C 434 153, 407 177, 374 177
-           C 352 177, 335 166, 323 149
-           L 237 149
-           C 225 166, 208 177, 186 177
-           C 153 177, 126 153, 126 120
-           C 126 86, 153 60, 188 60 Z"
-        fill="none"
-        stroke="rgba(255,255,255,0.055)"
-        strokeWidth="1"
-      />
-
-      {/* D-Pad Zone */}
-      <g
-        onMouseEnter={() => onSelectZone('dpad')}
-        onMouseLeave={() => onSelectZone(null)}
-        onClick={() => onSelectZone(isDpad ? null : 'dpad')}
-        className="cursor-pointer"
-      >
-        <circle
-          cx="180"
-          cy="118"
-          r="38"
-          fill={`url(#${wellGradId})`}
-          stroke={isDpad ? '#D4A853' : 'rgba(255,255,255,0.08)'}
-          strokeWidth={isDpad ? '1.6' : '1'}
-        />
-        {/* Cross shape */}
-        <path
-          d="M 171 92 H 189 V 109 H 206 V 127 H 189 V 144 H 171 V 127 H 154 V 109 H 171 Z"
-          fill={isDpad ? 'rgba(212,168,83,0.26)' : '#282834'}
-          stroke={isDpad ? '#D4A853' : 'rgba(255,255,255,0.22)'}
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-        {/* Subtle arrows on D-pad arms */}
-        <polygon points="180,96 176,102 184,102" fill={isDpad ? '#F5F3EE' : '#8D8980'} />
-        <polygon points="180,140 176,134 184,134" fill={isDpad ? '#F5F3EE' : '#8D8980'} />
-        <polygon points="158,118 164,114 164,122" fill={isDpad ? '#F5F3EE' : '#8D8980'} />
-        <polygon points="202,118 196,114 196,122" fill={isDpad ? '#F5F3EE' : '#8D8980'} />
-        <circle cx="180" cy="118" r="4.5" fill="#14141C" />
-
-        {/* Callout D-Pad -> Arrows */}
-        <line
-          x1="142"
-          y1="118"
-          x2="106"
-          y2="118"
-          stroke={isDpad ? '#D4A853' : 'rgba(255,255,255,0.22)'}
-          strokeWidth="1.2"
-        />
-        <circle cx="142" cy="118" r="2.5" fill={isDpad ? '#D4A853' : '#9A968E'} />
-        <rect
-          x="10"
-          y="99"
-          width="96"
-          height="38"
-          rx="7"
-          fill={isDpad ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isDpad ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text
-          x="58"
-          y="116"
-          textAnchor="middle"
-          fill="#D4A853"
-          fontSize="11"
-          fontWeight="700"
-          fontFamily="monospace"
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 w-full h-full z-0 overflow-visible"
         >
-          ↑ ↓ ← →
-        </text>
-        <text
-          x="58"
-          y="130"
-          textAnchor="middle"
-          fill="#A7A39A"
-          fontSize="10"
-          fontFamily="sans-serif"
-        >
-          Крестовина
-        </text>
-      </g>
+          {leaderLines.map((line) => {
+            const isHighlighted = activeZone === line.zone;
+            return (
+              <g key={line.key}>
+                <polyline
+                  points={line.points}
+                  fill="none"
+                  stroke={line.accentHex}
+                  strokeWidth={isHighlighted ? 2.5 : 1.75}
+                  strokeOpacity={isHighlighted ? 1 : 0.82}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx={line.endX}
+                  cy={line.endY}
+                  r={isHighlighted ? 4 : 3}
+                  fill={line.accentHex}
+                  fillOpacity={isHighlighted ? 1 : 0.9}
+                />
+              </g>
+            );
+          })}
+        </svg>
 
-      {/* Center System Buttons: Select / Start */}
-      <g
-        onMouseEnter={() => onSelectZone('system')}
-        onMouseLeave={() => onSelectZone(null)}
-        onClick={() => onSelectZone(isSystem ? null : 'system')}
-        className="cursor-pointer"
-      >
-        {/* Select pill */}
-        <g transform="translate(256 122) rotate(-22)">
-          <rect
-            x="-13"
-            y="-4.5"
-            width="26"
-            height="9"
-            rx="4.5"
-            fill={isSystem ? '#D4A853' : '#323242'}
-            stroke={isSystem ? '#F5F3EE' : 'rgba(255,255,255,0.22)'}
-            strokeWidth="1"
+        <div className="relative z-10 flex flex-col gap-3">
+          {CLASSIC_LEFT_CALLOUTS.map(renderCalloutButton)}
+        </div>
+
+        <div className="relative z-10 mx-auto w-full max-w-[300px]">
+          <DualSenseSvg
+            activeElementIds={activeElementIds}
+            assignedElementIds={CLASSIC_ASSIGNED_ELEMENTS}
+            pauseElementIds={EMPTY_ELEMENT_SET}
+            onElementHover={handleElementHover}
+            onElementSelect={handleElementSelect}
           />
-        </g>
-        <text
-          x="253"
-          y="139"
-          textAnchor="middle"
-          fill="#8D8980"
-          fontSize="8.5"
-          fontFamily="monospace"
-        >
-          SEL
-        </text>
+        </div>
 
-        {/* Start pill */}
-        <g transform="translate(304 122) rotate(-22)">
-          <rect
-            x="-13"
-            y="-4.5"
-            width="26"
-            height="9"
-            rx="4.5"
-            fill={isSystem ? '#D4A853' : '#323242'}
-            stroke={isSystem ? '#F5F3EE' : 'rgba(255,255,255,0.22)'}
-            strokeWidth="1"
-          />
-        </g>
-        <text
-          x="304"
-          y="139"
-          textAnchor="middle"
-          fill="#8D8980"
-          fontSize="8.5"
-          fontFamily="monospace"
-        >
-          START
-        </text>
+        <div className="relative z-10 flex flex-col gap-3">
+          {CLASSIC_RIGHT_CALLOUTS.map(renderCalloutButton)}
+        </div>
+      </div>
 
-        {/* Callouts down to Shift & Enter */}
-        <polyline
-          points="256,144 256,184 226,198"
-          fill="none"
-          stroke={isSystem ? '#D4A853' : 'rgba(255,255,255,0.2)'}
-          strokeWidth="1.2"
+      {/* Mobile (< sm): centered DualSense schematic */}
+      <div className="sm:hidden mx-auto w-full max-w-[290px] py-1">
+        <DualSenseSvg
+          activeElementIds={activeElementIds}
+          assignedElementIds={CLASSIC_ASSIGNED_ELEMENTS}
+          pauseElementIds={EMPTY_ELEMENT_SET}
+          onElementHover={handleElementHover}
+          onElementSelect={handleElementSelect}
         />
-        <polyline
-          points="304,144 304,184 334,198"
-          fill="none"
-          stroke={isSystem ? '#D4A853' : 'rgba(255,255,255,0.2)'}
-          strokeWidth="1.2"
-        />
-
-        <rect
-          x="130"
-          y="192"
-          width="116"
-          height="24"
-          rx="6"
-          fill={isSystem ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isSystem ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text x="143" y="208" fill="#D4A853" fontSize="10.5" fontWeight="700" fontFamily="monospace">
-          Shift
-        </text>
-        <text x="184" y="208" fill="#D4D0C8" fontSize="10.5" fontFamily="sans-serif">
-          Select
-        </text>
-
-        <rect
-          x="314"
-          y="192"
-          width="116"
-          height="24"
-          rx="6"
-          fill={isSystem ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isSystem ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text x="328" y="208" fill="#D4A853" fontSize="10.5" fontWeight="700" fontFamily="monospace">
-          Enter
-        </text>
-        <text x="372" y="208" fill="#D4D0C8" fontSize="10.5" fontFamily="sans-serif">
-          Start
-        </text>
-      </g>
-
-      {/* Action Buttons Diamond: X(A) Y(S) A(Z) B(X) */}
-      <g
-        onMouseEnter={() => onSelectZone('actions')}
-        onMouseLeave={() => onSelectZone(null)}
-        onClick={() => onSelectZone(isActions ? null : 'actions')}
-        className="cursor-pointer"
-      >
-        <circle
-          cx="380"
-          cy="118"
-          r="38"
-          fill={`url(#${wellGradId})`}
-          stroke={isActions ? '#D4A853' : 'rgba(255,255,255,0.08)'}
-          strokeWidth={isActions ? '1.6' : '1'}
-        />
-
-        {/* Top: X (key A) */}
-        <circle
-          cx="380"
-          cy="94"
-          r="11.5"
-          fill={isActions ? 'rgba(96,165,250,0.28)' : '#212533'}
-          stroke="#60A5FA"
-          strokeWidth={isActions ? '2' : '1.4'}
-        />
-        <text x="380" y="98" textAnchor="middle" fill="#F5F3EE" fontSize="10" fontWeight="700" fontFamily="monospace">
-          X
-        </text>
-
-        {/* Left: Y (key S) */}
-        <circle
-          cx="356"
-          cy="118"
-          r="11.5"
-          fill={isActions ? 'rgba(52,211,153,0.28)' : '#1D2926'}
-          stroke="#34D399"
-          strokeWidth={isActions ? '2' : '1.4'}
-        />
-        <text x="356" y="122" textAnchor="middle" fill="#F5F3EE" fontSize="10" fontWeight="700" fontFamily="monospace">
-          Y
-        </text>
-
-        {/* Right: A (key Z) */}
-        <circle
-          cx="404"
-          cy="118"
-          r="11.5"
-          fill={isActions ? 'rgba(248,113,113,0.3)' : '#2E1E22'}
-          stroke="#F87171"
-          strokeWidth={isActions ? '2' : '1.4'}
-        />
-        <text x="404" y="122" textAnchor="middle" fill="#F5F3EE" fontSize="10" fontWeight="700" fontFamily="monospace">
-          A
-        </text>
-
-        {/* Bottom: B (key X) */}
-        <circle
-          cx="380"
-          cy="142"
-          r="11.5"
-          fill={isActions ? 'rgba(212,168,83,0.32)' : '#2C261B'}
-          stroke="#D4A853"
-          strokeWidth={isActions ? '2' : '1.4'}
-        />
-        <text x="380" y="146" textAnchor="middle" fill="#F5F3EE" fontSize="10" fontWeight="700" fontFamily="monospace">
-          B
-        </text>
-
-        {/* Callout Actions -> Z X A S */}
-        <line
-          x1="418"
-          y1="118"
-          x2="454"
-          y2="118"
-          stroke={isActions ? '#D4A853' : 'rgba(255,255,255,0.22)'}
-          strokeWidth="1.2"
-        />
-        <circle cx="418" cy="118" r="2.5" fill={isActions ? '#D4A853' : '#9A968E'} />
-        <rect
-          x="454"
-          y="99"
-          width="96"
-          height="38"
-          rx="7"
-          fill={isActions ? 'rgba(212,168,83,0.16)' : '#16161F'}
-          stroke={isActions ? '#D4A853' : 'rgba(255,255,255,0.12)'}
-        />
-        <text
-          x="502"
-          y="116"
-          textAnchor="middle"
-          fill="#D4A853"
-          fontSize="11"
-          fontWeight="700"
-          fontFamily="monospace"
-        >
-          Z · X · A · S
-        </text>
-        <text
-          x="502"
-          y="130"
-          textAnchor="middle"
-          fill="#A7A39A"
-          fontSize="10"
-          fontFamily="sans-serif"
-        >
-          A / B / X / Y
-        </text>
-      </g>
-    </svg>
+      </div>
+    </div>
   );
 };
 

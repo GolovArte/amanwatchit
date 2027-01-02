@@ -155,6 +155,7 @@ const getShelfScale = (core: EmulatorCore): number => (core === 'gb' ? 1.3 : 1);
 // Pre-allocated math helpers at module scope to keep RAF GC-free
 const _raycaster = new THREE.Raycaster();
 const _pointerNdc = new THREE.Vector2(99, 99);
+const _pickNdc = new THREE.Vector2();
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
@@ -234,6 +235,28 @@ function groupGamesByPlatform(games: readonly RetroGameEntry[]): PlatformTierGro
   return tiers;
 }
 
+/**
+ * Pure helper that finds which shelf tier owns a given bookcase-local Y coordinate.
+ * Adjacent tier bands tile seamlessly at each plank's underside (`tierY - plankThickness`)
+ * and return `null` when the pointer is outside all shelf bands.
+ */
+export function pickTierBandByLocalY<T extends { tierY: number }>(
+  tiers: readonly T[],
+  localY: number,
+  tierStep = TIER_STEP,
+  plankThickness = TIER_PLANK_THICKNESS
+): T | null {
+  for (let i = 0; i < tiers.length; i += 1) {
+    const tier = tiers[i];
+    const bandBottom = tier.tierY - plankThickness;
+    const bandTop = tier.tierY + tierStep - plankThickness;
+    if (localY >= bandBottom && localY <= bandTop) {
+      return tier;
+    }
+  }
+  return null;
+}
+
 export function RetroCartridgeShelf3D({
   games,
   launchPhase = 'shelf',
@@ -274,6 +297,7 @@ export function RetroCartridgeShelf3D({
 
   const selectedIdRef = useRef<string | null>(null);
   const hoveredIdRef = useRef<string | null>(null);
+  const hoveredTierPlatformRef = useRef<RetroPlatform | null>(null);
   const pausedRef = useRef<boolean>(paused);
   const isInsertingRef = useRef<boolean>(isInserting);
   const isEjectingRef = useRef<boolean>(isEjecting);
@@ -283,6 +307,9 @@ export function RetroCartridgeShelf3D({
   const raycastDirtyRef = useRef<boolean>(false);
 
   const canScrollXRef = useRef<boolean>(false);
+  const tierArrowRefs = useRef<
+    Map<RetroPlatform, { left: HTMLButtonElement | null; right: HTMLButtonElement | null }>
+  >(new Map());
 
   const scrollYRef = useRef<number>(0);
   const targetScrollYRef = useRef<number>(0);
@@ -365,8 +392,10 @@ export function RetroCartridgeShelf3D({
 
   const sceneApiRef = useRef<{
     rebuildBookcase: (list: readonly RetroGameEntry[]) => void;
-    nudgeScrollX: (delta: number) => void;
+    nudgeTierScrollX: (platform: RetroPlatform, delta: number) => void;
+    nudgeActiveTierScrollX: (delta: number) => void;
     nudgeScrollY: (delta: number) => void;
+    syncTierArrows: () => void;
     focusGameX: (gameId: string) => void;
     preloadConsole: (key: MediaVisualKey) => void;
     startLaunch: (game: RetroGameEntry) => boolean;
@@ -398,7 +427,8 @@ export function RetroCartridgeShelf3D({
     selectedShelfGamesRef.current = selectedShelfGames;
   }, [selectedShelfGames]);
 
-  const tierCount = useMemo(() => groupGamesByPlatform(games).length, [games]);
+  const platformTiers = useMemo(() => groupGamesByPlatform(games), [games]);
+  const tierCount = platformTiers.length;
 
   useEffect(() => {
     const map = new Map<string, RetroGameEntry>();
@@ -532,8 +562,9 @@ export function RetroCartridgeShelf3D({
     sceneApiRef.current?.focusGameX(nextGame.id);
   }, []);
 
-  const handleScrollX = useCallback((direction: -1 | 1) => {
-    sceneApiRef.current?.nudgeScrollX(direction * 2.2);
+  const handleScrollTierX = useCallback((platform: RetroPlatform, direction: -1 | 1) => {
+    hoveredTierPlatformRef.current = platform;
+    sceneApiRef.current?.nudgeTierScrollX(platform, direction * 2.2);
   }, []);
 
   const handleScrollY = useCallback((direction: -1 | 1) => {
@@ -616,7 +647,7 @@ export function RetroCartridgeShelf3D({
       if (e.key === 'ArrowLeft') {
         if (canScrollXRef.current) {
           e.preventDefault();
-          sceneApiRef.current?.nudgeScrollX(-1.8);
+          sceneApiRef.current?.nudgeActiveTierScrollX(-1.8);
         } else if (gamesListRef.current.length > 0) {
           e.preventDefault();
           const last = gamesListRef.current[gamesListRef.current.length - 1];
@@ -625,7 +656,7 @@ export function RetroCartridgeShelf3D({
       } else if (e.key === 'ArrowRight') {
         if (canScrollXRef.current) {
           e.preventDefault();
-          sceneApiRef.current?.nudgeScrollX(1.8);
+          sceneApiRef.current?.nudgeActiveTierScrollX(1.8);
         } else if (gamesListRef.current.length > 0) {
           e.preventDefault();
           setSelectedGameId(gamesListRef.current[0].id);
@@ -946,6 +977,78 @@ export function RetroCartridgeShelf3D({
       }
     };
 
+    const syncTierArrows = () => {
+      camera.updateMatrixWorld();
+      const vpH = Math.max(viewportHeightRef.current, 1);
+      const hideAll =
+        Boolean(selectedIdRef.current) ||
+        isInsertingRef.current ||
+        isEjectingRef.current ||
+        Boolean(activeLaunch) ||
+        Boolean(activeEject);
+      const hoveredPlatform = hoveredTierPlatformRef.current;
+
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        const refs = tierArrowRefs.current.get(tier.platform);
+        if (!refs) continue;
+        const { left: leftBtn, right: rightBtn } = refs;
+        const scrollable = tier.maxScrollX > 0.15;
+
+        let visibleOnScreen = false;
+        let screenY = -999;
+        if (!hideAll && tier.visible && scrollable) {
+          const worldCenterY =
+            tier.tierY + (TIER_STEP - TIER_PLANK_THICKNESS) * 0.48 + bookcaseGroup.position.y;
+          _v1.set(0, worldCenterY, 0.75).project(camera);
+          screenY = (-(_v1.y - 1) * 0.5) * vpH;
+          if (_v1.z >= -1 && _v1.z <= 1 && screenY >= 28 && screenY <= vpH - 28) {
+            visibleOnScreen = true;
+          }
+        }
+
+        const canLeft = tier.targetScrollX > -tier.maxScrollX + 0.04;
+        const canRight = tier.targetScrollX < tier.maxScrollX - 0.04;
+        const isHoveredTier = hoveredPlatform === tier.platform;
+        const activeOpacity = isHoveredTier ? '1' : '0.84';
+        const topPx = `${Math.round(screenY)}px`;
+        const rightPx = canScrollYRef.current && screenY < 112 ? '56px' : '12px';
+
+        if (leftBtn) {
+          if (!visibleOnScreen) {
+            leftBtn.style.opacity = '0';
+            leftBtn.style.pointerEvents = 'none';
+            leftBtn.tabIndex = -1;
+            leftBtn.setAttribute('aria-hidden', 'true');
+          } else {
+            leftBtn.style.top = topPx;
+            leftBtn.style.opacity = canLeft ? activeOpacity : '0.26';
+            leftBtn.style.pointerEvents = canLeft ? 'auto' : 'none';
+            leftBtn.disabled = !canLeft;
+            leftBtn.tabIndex = canLeft ? 0 : -1;
+            leftBtn.removeAttribute('aria-hidden');
+          }
+        }
+
+        if (rightBtn) {
+          if (!visibleOnScreen) {
+            rightBtn.style.opacity = '0';
+            rightBtn.style.pointerEvents = 'none';
+            rightBtn.tabIndex = -1;
+            rightBtn.setAttribute('aria-hidden', 'true');
+          } else {
+            rightBtn.style.top = topPx;
+            rightBtn.style.right = rightPx;
+            rightBtn.style.opacity = canRight ? activeOpacity : '0.26';
+            rightBtn.style.pointerEvents = canRight ? 'auto' : 'none';
+            rightBtn.disabled = !canRight;
+            rightBtn.tabIndex = canRight ? 0 : -1;
+            rightBtn.removeAttribute('aria-hidden');
+          }
+        }
+      }
+    };
+
     const syncCanScrollX = () => {
       let anyVisibleScrollable = false;
       let anyVisibleTier = false;
@@ -964,6 +1067,7 @@ export function RetroCartridgeShelf3D({
         canScrollXRef.current = nextCanScrollX;
         setCanScrollX(nextCanScrollX);
       }
+      syncTierArrows();
     };
 
     const recalcScrollBounds = (resetInitial = false) => {
@@ -1555,45 +1659,50 @@ export function RetroCartridgeShelf3D({
       wakeLoop();
     };
 
-    const nudgeScrollX = (delta: number, preferredTier?: TierRuntime | null) => {
-      if (preferredTier && preferredTier.maxScrollX > 0.05) {
-        preferredTier.targetScrollX = THREE.MathUtils.clamp(
-          preferredTier.targetScrollX + delta,
-          -preferredTier.maxScrollX,
-          preferredTier.maxScrollX
-        );
-        wakeLoop();
-        return;
-      }
+    const nudgeSingleTierScrollX = (tier: TierRuntime | null | undefined, delta: number) => {
+      if (!tier || tier.maxScrollX <= 0.05) return;
+      const nextX = THREE.MathUtils.clamp(
+        tier.targetScrollX + delta,
+        -tier.maxScrollX,
+        tier.maxScrollX
+      );
+      if (Math.abs(nextX - tier.targetScrollX) < 0.0001) return;
+      tier.targetScrollX = nextX;
+      syncTierArrows();
+      wakeLoop();
+    };
 
-      let moved = false;
-      for (let i = 0; i < tiersRuntime.length; i += 1) {
-        const tier = tiersRuntime[i];
-        if (!tier.visible || tier.maxScrollX <= 0.05) continue;
-        tier.targetScrollX = THREE.MathUtils.clamp(
-          tier.targetScrollX + delta,
-          -tier.maxScrollX,
-          tier.maxScrollX
-        );
-        moved = true;
-      }
+    const nudgeTierScrollX = (platform: RetroPlatform, delta: number) => {
+      const targetTier = tiersRuntime.find((t) => t.platform === platform) ?? null;
+      nudgeSingleTierScrollX(targetTier, delta);
+    };
 
-      if (!moved) {
-        for (let i = 0; i < tiersRuntime.length; i += 1) {
-          const tier = tiersRuntime[i];
-          if (tier.maxScrollX <= 0.05) continue;
-          tier.targetScrollX = THREE.MathUtils.clamp(
-            tier.targetScrollX + delta,
-            -tier.maxScrollX,
-            tier.maxScrollX
-          );
-          moved = true;
+    // Keyboard ← / → strictly scrolls ONE shelf: the hovered shelf if scrollable,
+    // otherwise the single visible scrollable shelf closest to the viewport center.
+    const nudgeActiveTierScrollX = (delta: number) => {
+      const hoveredPlatform = hoveredTierPlatformRef.current;
+      if (hoveredPlatform) {
+        const hoveredTier = tiersRuntime.find((t) => t.platform === hoveredPlatform);
+        if (hoveredTier && hoveredTier.visible && hoveredTier.maxScrollX > 0.05) {
+          nudgeSingleTierScrollX(hoveredTier, delta);
+          return;
         }
       }
 
-      if (moved) {
-        wakeLoop();
+      const viewCenterLocalY = -bookcaseGroup.position.y;
+      let bestTier: TierRuntime | null = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < tiersRuntime.length; i += 1) {
+        const tier = tiersRuntime[i];
+        if (!tier.visible || tier.maxScrollX <= 0.05) continue;
+        const centerY = tier.tierY + (TIER_STEP - TIER_PLANK_THICKNESS) * 0.5;
+        const dist = Math.abs(centerY - viewCenterLocalY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestTier = tier;
+        }
       }
+      nudgeSingleTierScrollX(bestTier, delta);
     };
 
     const nudgeScrollY = (delta: number) => {
@@ -2250,38 +2359,40 @@ export function RetroCartridgeShelf3D({
     // Pointer interaction: hover raycast, per-tier drag-to-slide (X) & shelf scroll (Y), click-to-inspect
     let isPointerDown = false;
     let didDrag = false;
+    let dragAxisLock: 'x' | 'y' | null = null;
     let dragStartX = 0;
     let dragStartY = 0;
     let dragTargetTier: TierRuntime | null = null;
     let dragStartTierScrollX = 0;
     let dragStartScrollY = 0;
 
-    const pickTierAtClientY = (clientY: number): TierRuntime | null => {
+    const pickTierAtPointer = (clientX: number, clientY: number): TierRuntime | null => {
       if (tiersRuntime.length === 0) return null;
       const rect = canvas.getBoundingClientRect();
-      if (rect.height <= 0) return null;
-      const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-      const fovRad = THREE.MathUtils.degToRad(camera.fov);
-      const worldY = ndcY * Math.tan(fovRad * 0.5) * targetCameraZ;
-      const localY = worldY - bookcaseGroup.position.y;
+      if (rect.width <= 0 || rect.height <= 0) return null;
 
-      let bestTier: TierRuntime | null = null;
-      let bestDist = Infinity;
-      for (let i = 0; i < tiersRuntime.length; i += 1) {
-        const tier = tiersRuntime[i];
-        const bandBottom = tier.tierY - TIER_PLANK_THICKNESS;
-        const bandTop = tier.tierY + TIER_STEP - TIER_PLANK_THICKNESS;
-        if (localY >= bandBottom && localY <= bandTop) {
-          return tier;
-        }
-        const centerY = tier.tierY + (TIER_STEP - TIER_PLANK_THICKNESS) * 0.5;
-        const dist = Math.abs(localY - centerY);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestTier = tier;
-        }
+      const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+      _pickNdc.set(ndcX, ndcY);
+      _raycaster.layers.set(1);
+      _raycaster.setFromCamera(_pickNdc, camera);
+
+      // 1. Direct hit on a visible cartridge guarantees the exact shelf under the cursor
+      const hits = _raycaster.intersectObjects(visibleHitMeshes, false);
+      const hitGameId = pickVisibleHitGameId(hits);
+      if (hitGameId) {
+        const hitSlot = slots.find((s) => s.rig.gameId === hitGameId);
+        if (hitSlot) return hitSlot.tier;
       }
-      return bestTier;
+
+      // 2. Otherwise intersect the camera ray with the shelf mid-plane (z = 0.25)
+      const rayOrigin = _raycaster.ray.origin;
+      const rayDir = _raycaster.ray.direction;
+      if (Math.abs(rayDir.z) < 0.0001) return null;
+      const tPlane = (0.25 - rayOrigin.z) / rayDir.z;
+      const worldY = rayOrigin.y + rayDir.y * tPlane;
+      const localY = worldY - bookcaseGroup.position.y;
+      return pickTierBandByLocalY(tiersRuntime, localY);
     };
 
     const pickVisibleHitGameId = (hits: THREE.Intersection[]): string | null => {
@@ -2302,6 +2413,12 @@ export function RetroCartridgeShelf3D({
       _pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       pointerActiveRef.current = true;
       raycastDirtyRef.current = true;
+      const hoveredTier = pickTierAtPointer(clientX, clientY);
+      const nextPlatform = hoveredTier ? hoveredTier.platform : null;
+      if (nextPlatform !== hoveredTierPlatformRef.current) {
+        hoveredTierPlatformRef.current = nextPlatform;
+        syncTierArrows();
+      }
       wakeLoop();
     };
 
@@ -2325,9 +2442,10 @@ export function RetroCartridgeShelf3D({
       updatePointerNdc(e.clientX, e.clientY);
       isPointerDown = true;
       didDrag = false;
+      dragAxisLock = null;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
-      const pickedTier = pickTierAtClientY(e.clientY);
+      const pickedTier = pickTierAtPointer(e.clientX, e.clientY);
       dragTargetTier = pickedTier && pickedTier.maxScrollX > 0.05 ? pickedTier : null;
       dragStartTierScrollX = dragTargetTier ? dragTargetTier.targetScrollX : 0;
       dragStartScrollY = targetScrollYRef.current;
@@ -2352,10 +2470,22 @@ export function RetroCartridgeShelf3D({
           ) {
             isPointerDown = false;
             didDrag = false;
+            dragAxisLock = null;
             dragTargetTier = null;
             return;
           }
-          didDrag = true;
+          if (!didDrag) {
+            didDrag = true;
+            const canY = maxScrollYRef.current - minScrollYRef.current > 0.05;
+            const canDragX = Boolean(dragTargetTier && dragTargetTier.maxScrollX > 0.05);
+            if (canDragX && (!canY || Math.abs(dx) >= Math.abs(dy))) {
+              dragAxisLock = 'x';
+            } else if (canY) {
+              dragAxisLock = 'y';
+            } else {
+              dragAxisLock = null;
+            }
+          }
           canvas.style.cursor = 'grabbing';
         }
         if (didDrag) {
@@ -2363,7 +2493,7 @@ export function RetroCartridgeShelf3D({
           const fovRad = THREE.MathUtils.degToRad(camera.fov);
           const visibleH = 2 * Math.tan(fovRad / 2) * targetCameraZ;
           const visibleW = visibleH * camera.aspect;
-          if (dragTargetTier && dragTargetTier.maxScrollX > 0.05) {
+          if (dragAxisLock === 'x' && dragTargetTier && dragTargetTier.maxScrollX > 0.05) {
             // Slide ONLY the grabbed tier's game row 1:1 with cursor movement while keeping camera & bookcase fixed
             const dragUnitsX = (dx / Math.max(rect.width, 1)) * visibleW * 1.05;
             dragTargetTier.targetScrollX = THREE.MathUtils.clamp(
@@ -2371,8 +2501,8 @@ export function RetroCartridgeShelf3D({
               -dragTargetTier.maxScrollX,
               dragTargetTier.maxScrollX
             );
-          }
-          if (maxScrollYRef.current - minScrollYRef.current > 0.05) {
+            syncTierArrows();
+          } else if (dragAxisLock === 'y' && maxScrollYRef.current - minScrollYRef.current > 0.05) {
             const dragUnitsY = (dy / Math.max(rect.height, 1)) * visibleH * 1.15;
             targetScrollYRef.current = THREE.MathUtils.clamp(
               dragStartScrollY - dragUnitsY,
@@ -2388,6 +2518,7 @@ export function RetroCartridgeShelf3D({
       if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame) return;
       if (!isPointerDown) return;
       isPointerDown = false;
+      dragAxisLock = null;
       dragTargetTier = null;
       if (canvas.hasPointerCapture(e.pointerId)) {
         canvas.releasePointerCapture(e.pointerId);
@@ -2429,18 +2560,23 @@ export function RetroCartridgeShelf3D({
     const onWheel = (e: WheelEvent) => {
       if (activeLaunch || pendingLaunchGame || activeEject || pendingEjectGame || selectedIdRef.current) return;
       const canY = maxScrollYRef.current - minScrollYRef.current > 0.05;
-      const hoveredTier = pickTierAtClientY(e.clientY);
-      const canX = Boolean(
-        (hoveredTier && hoveredTier.maxScrollX > 0.05) || canScrollXRef.current
-      );
-      if (!canY && !canX) return;
+      const hoveredTier = pickTierAtPointer(e.clientX, e.clientY);
+      hoveredTierPlatformRef.current = hoveredTier ? hoveredTier.platform : null;
+      const hoveredCanX = Boolean(hoveredTier && hoveredTier.maxScrollX > 0.05);
+      if (!canY && !hoveredCanX) return;
 
-      // Shift+wheel or dominant horizontal wheel slides the hovered shelf's game list horizontally
-      if (canX && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+      // Shift+wheel or dominant horizontal wheel slides ONLY the hovered shelf horizontally
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        if (!hoveredTier || !hoveredCanX) return;
         const delta = Math.abs(e.deltaX) > 0.5 ? e.deltaX : e.deltaY;
         if (Math.abs(delta) < 0.5) return;
-        e.preventDefault();
-        nudgeScrollX(delta * 0.0085, hoveredTier);
+        const scrollingRight = delta > 0;
+        const atRight = hoveredTier.targetScrollX >= hoveredTier.maxScrollX - 0.02;
+        const atLeft = hoveredTier.targetScrollX <= -hoveredTier.maxScrollX + 0.02;
+        if ((scrollingRight && !atRight) || (!scrollingRight && !atLeft)) {
+          e.preventDefault();
+          nudgeSingleTierScrollX(hoveredTier, delta * 0.0085);
+        }
         return;
       }
 
@@ -2456,9 +2592,15 @@ export function RetroCartridgeShelf3D({
         return;
       }
 
-      if (canX && Math.abs(e.deltaY) >= 0.5) {
-        e.preventDefault();
-        nudgeScrollX(e.deltaY * 0.0085, hoveredTier);
+      // Single-shelf / vertically-fit view: vertical wheel slides ONLY the hovered shelf
+      if (hoveredTier && hoveredCanX && Math.abs(e.deltaY) >= 0.5) {
+        const scrollingRight = e.deltaY > 0;
+        const atRight = hoveredTier.targetScrollX >= hoveredTier.maxScrollX - 0.02;
+        const atLeft = hoveredTier.targetScrollX <= -hoveredTier.maxScrollX + 0.02;
+        if ((scrollingRight && !atRight) || (!scrollingRight && !atLeft)) {
+          e.preventDefault();
+          nudgeSingleTierScrollX(hoveredTier, e.deltaY * 0.0085);
+        }
       }
     };
 
@@ -3489,8 +3631,10 @@ export function RetroCartridgeShelf3D({
 
     sceneApiRef.current = {
       rebuildBookcase,
-      nudgeScrollX,
+      nudgeTierScrollX,
+      nudgeActiveTierScrollX,
       nudgeScrollY,
+      syncTierArrows,
       focusGameX,
       preloadConsole,
       startLaunch,
@@ -3587,6 +3731,11 @@ export function RetroCartridgeShelf3D({
     sceneApiRef.current?.rebuildBookcase(games);
   }, [games]);
 
+  // Reposition freshly mounted per-shelf scroll arrow buttons whenever visibility or platform list changes
+  useEffect(() => {
+    sceneApiRef.current?.syncTierArrows();
+  }, [selectedGameId, isAnimatingTransition, platformTiers, canScrollX, canScrollY]);
+
   const handleRetryWebgl = useCallback(() => {
     setWebglError(null);
     setWebglRestartNonce((n) => n + 1);
@@ -3598,6 +3747,12 @@ export function RetroCartridgeShelf3D({
     <section
       ref={sectionRef}
       aria-label="Интерактивная 3D-полка картриджей"
+      onPointerLeave={() => {
+        if (hoveredTierPlatformRef.current !== null) {
+          hoveredTierPlatformRef.current = null;
+          sceneApiRef.current?.syncTierArrows();
+        }
+      }}
       className="relative rounded-2xl border border-white/[0.09] bg-[#09090E] overflow-hidden select-none focus-within:ring-2 focus-within:ring-[#D4A853]/50"
     >
       {/* Dedicated Three.js mount container (kept mounted during WebGL context loss so webglcontextrestored fires) */}
@@ -3683,27 +3838,58 @@ export function RetroCartridgeShelf3D({
         </div>
       )}
 
-      {/* Horizontal scroll arrows when a platform shelf overflows sideways */}
-      {!selectedGame && !isAnimatingTransition && canScrollX && (
-        <>
-          <button
-            type="button"
-            onClick={() => handleScrollX(-1)}
-            aria-label="Прокрутить полку влево"
-            className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl border border-white/15 bg-[#121218]/92 text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleScrollX(1)}
-            aria-label="Прокрутить полку вправо"
-            className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl border border-white/15 bg-[#121218]/92 text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853] flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
-        </>
-      )}
+      {/* Dedicated per-shelf horizontal scroll arrows (positioned imperatively to each shelf's 3D Y center) */}
+      {!selectedGame &&
+        !isAnimatingTransition &&
+        platformTiers.map(({ meta }) => {
+          const registerBtn =
+            (side: 'left' | 'right') => (el: HTMLButtonElement | null) => {
+              const existing = tierArrowRefs.current.get(meta.platform) ?? {
+                left: null,
+                right: null,
+              };
+              existing[side] = el;
+              if (existing.left || existing.right) {
+                tierArrowRefs.current.set(meta.platform, existing);
+              } else {
+                tierArrowRefs.current.delete(meta.platform);
+              }
+            };
+          return (
+            <React.Fragment key={meta.platform}>
+              <button
+                ref={registerBtn('left')}
+                type="button"
+                onClick={() => handleScrollTierX(meta.platform, -1)}
+                onMouseEnter={() => {
+                  hoveredTierPlatformRef.current = meta.platform;
+                  sceneApiRef.current?.syncTierArrows();
+                }}
+                aria-label={`Прокрутить полку ${meta.platform} влево`}
+                title={`Прокрутить полку ${meta.platform} влево`}
+                style={{ opacity: 0, pointerEvents: 'none', top: '-999px' }}
+                className="absolute left-3 z-[5] -translate-y-1/2 w-10 h-10 rounded-xl border border-white/15 bg-[#121218]/92 text-[#F5F3EE] hover:border-[#D4A853]/70 hover:text-[#D4A853] flex items-center justify-center shadow-lg transition-[opacity,border-color,color] duration-150 cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                ref={registerBtn('right')}
+                type="button"
+                onClick={() => handleScrollTierX(meta.platform, 1)}
+                onMouseEnter={() => {
+                  hoveredTierPlatformRef.current = meta.platform;
+                  sceneApiRef.current?.syncTierArrows();
+                }}
+                aria-label={`Прокрутить полку ${meta.platform} вправо`}
+                title={`Прокрутить полку ${meta.platform} вправо`}
+                style={{ opacity: 0, pointerEvents: 'none', top: '-999px', right: '12px' }}
+                className="absolute z-[5] -translate-y-1/2 w-10 h-10 rounded-xl border border-white/15 bg-[#121218]/92 text-[#F5F3EE] hover:border-[#D4A853]/70 hover:text-[#D4A853] flex items-center justify-center shadow-lg transition-[opacity,border-color,color] duration-150 cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </React.Fragment>
+          );
+        })}
 
       {/* Vertical shelf navigation buttons when multiple platform shelves stack */}
       {!selectedGame && !isAnimatingTransition && canScrollY && (

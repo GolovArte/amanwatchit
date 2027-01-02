@@ -628,6 +628,7 @@ export type EmulatorIframeMessage =
       type: 'EJS_CONTROLS_UPDATED';
       core: string;
       controls: Record<string, string | number>;
+      gamepadControls?: Record<string, string | number>;
     }
   | {
       type: 'EJS_PAUSE_STATE';

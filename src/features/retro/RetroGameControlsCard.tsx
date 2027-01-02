@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Gamepad2, Keyboard, Pause, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { PLATFORM_META_BY_NAME, type RetroGameEntry } from './emulatorConfig';
 import type { ConnectedGamepadInfo } from './useConnectedGamepads';
@@ -7,15 +7,25 @@ import {
   L3_R3_COMBO,
   MISSING_EXTRA_BUTTON_HINT,
   buildGamepadBindingKey,
+  detectGamepadDeviceKind,
   formatGamepadComboLabel,
   resolveGamepadPauseProfile,
   type GamepadPauseBinding,
 } from './gamepadPause';
 import {
+  buildControllerDiagramModel,
+  formatSourceConsoleButtonOnly,
+  type ControllerElementId,
+} from './gamepadDiagramMapping';
+import { GamepadDiagramView } from './controllers/GamepadDiagramView';
+import {
+  CONTROLS_UPDATED_EVENT,
   resolveGameControls,
   useRetroKeybindings,
   type ControlButtonKey,
 } from '../../data/gameControls';
+
+export type ControlsViewTab = 'keyboard' | 'dualsense' | 'xbox-series';
 
 export interface RetroGameControlsCardProps {
   game: RetroGameEntry;
@@ -24,6 +34,10 @@ export interface RetroGameControlsCardProps {
   mode?: 'emulator' | 'guest';
   guestKeyMapOverride?: GuestKeyMap | null;
   liveEmulatorControls?: Partial<Record<ControlButtonKey, string>> | null;
+  liveEmulatorGamepadControls?: Partial<Record<string, string | number>> | null;
+  /** Currently physically pressed controller elements computed in the parent's existing RAF loop. */
+  pressedControllerElements?: readonly ControllerElementId[];
+  onActiveControlsTabChange?: (tab: ControlsViewTab) => void;
   onOpenRemap?: () => void;
   /** Emulator-only pause controls (never active in guest mode). */
   isEmulatorPaused?: boolean;
@@ -35,6 +49,18 @@ export interface RetroGameControlsCardProps {
   onSavePauseBinding?: (id: string, mapping: string, buttons: readonly number[]) => void;
   onClearPauseBinding?: (id: string, mapping: string) => void;
   className?: string;
+}
+
+export function pickInitialControlsTab(
+  gamepads?: readonly ConnectedGamepadInfo[]
+): ControlsViewTab {
+  if (!gamepads || gamepads.length === 0) return 'dualsense';
+  for (const pad of gamepads) {
+    const kind = detectGamepadDeviceKind(pad.id);
+    if (kind === 'dualsense') return 'dualsense';
+    if (kind === 'xbox-series') return 'xbox-series';
+  }
+  return 'dualsense';
 }
 
 const KeycapBadge: React.FC<{ label: string; wide?: boolean }> = ({ label, wide }) => (
@@ -83,6 +109,9 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
   mode = 'emulator',
   guestKeyMapOverride = null,
   liveEmulatorControls = null,
+  liveEmulatorGamepadControls = null,
+  pressedControllerElements,
+  onActiveControlsTabChange,
   onOpenRemap,
   isEmulatorPaused = false,
   storedPauseBindings,
@@ -105,6 +134,45 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
     guestKeyMapOverride,
     liveEmulatorControls,
   });
+
+  // Active controls view tab: auto-selects recognized gamepad tab once before any manual selection
+  const hasManualTabChoiceRef = useRef(false);
+  const [activeTab, setActiveTab] = useState<ControlsViewTab>(() =>
+    pickInitialControlsTab(gamepads)
+  );
+  const pauseSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // If a recognized DualSense / Xbox Series connects before the user manually picks a tab,
+  // switch to it once; never override manual user selection on subsequent updates.
+  useEffect(() => {
+    if (hasManualTabChoiceRef.current) return;
+    const autoTab = pickInitialControlsTab(gamepads);
+    if (autoTab !== 'keyboard') {
+      setActiveTab((prev) => (prev === autoTab ? prev : autoTab));
+    }
+  }, [gamepads]);
+
+  useEffect(() => {
+    onActiveControlsTabChange?.(activeTab);
+  }, [activeTab, onActiveControlsTabChange]);
+
+  const handleSelectTab = useCallback((nextTab: ControlsViewTab) => {
+    hasManualTabChoiceRef.current = true;
+    setActiveTab(nextTab);
+  }, []);
+
+  // Reactive revision counter so localStorage / postMessage remaps immediately refresh the SVG diagram
+  const [controlsRevision, setControlsRevision] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const bump = () => setControlsRevision((prev) => prev + 1);
+    window.addEventListener(CONTROLS_UPDATED_EVENT, bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      window.removeEventListener(CONTROLS_UPDATED_EVENT, bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
 
   const gamepadCount =
     typeof connectedGamepadCount === 'number'
@@ -169,10 +237,59 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
       activePauseProfile.primaryBinding[1] === L3_R3_COMBO[1]
   );
 
+  // Build gamepad SVG diagram model from the single source of truth
+  const diagramModel = useMemo(() => {
+    if (activeTab === 'keyboard') return null;
+    // Reference controlsRevision so localStorage updates recompute cleanly
+    void controlsRevision;
+    return buildControllerDiagramModel({
+      game,
+      variant: activeTab,
+      mode,
+      gamepads: gamepads ?? [],
+      storedPauseBindings: storedPauseBindings ?? {},
+      liveEmulatorGamepadControls,
+      resolvedControlsOverride: resolved,
+    });
+  }, [
+    activeTab,
+    controlsRevision,
+    game,
+    mode,
+    gamepads,
+    storedPauseBindings,
+    liveEmulatorGamepadControls,
+    resolved,
+  ]);
+
+  const pressedElementSet = useMemo(
+    () =>
+      pressedControllerElements && pressedControllerElements.length > 0
+        ? new Set<ControllerElementId>(pressedControllerElements)
+        : undefined,
+    [pressedControllerElements]
+  );
+
+  const handleRequestAssignPause = useCallback(
+    (deviceKey?: string) => {
+      if (mode !== 'emulator') return;
+      if (deviceKey && onStartCapturePauseBinding) {
+        onStartCapturePauseBinding(deviceKey);
+      }
+      if (pauseSectionRef.current && typeof pauseSectionRef.current.scrollIntoView === 'function') {
+        pauseSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+    [mode, onStartCapturePauseBinding]
+  );
+
   // Determine if directions have game-specific explanations beyond generic arrows
   const genericDirectionSet = new Set(['Вверх', 'Вниз', 'Влево', 'Вправо', 'Вперёд', 'Назад']);
   const hasSpecificDpadActions = useMemo(
-    () => resolved.dpad.some((entry) => !genericDirectionSet.has(entry.action)),
+    () =>
+      resolved.dpad.some(
+        (entry) => entry.isCustomAction && !genericDirectionSet.has(entry.action)
+      ),
     [resolved.dpad]
   );
 
@@ -186,36 +303,70 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
 
   const showPauseSection = mode === 'emulator' && Boolean(onStartCapturePauseBinding);
 
+  const tabs: { id: ControlsViewTab; label: string }[] = [
+    { id: 'dualsense', label: 'DualSense' },
+    { id: 'xbox-series', label: 'Xbox Series' },
+    { id: 'keyboard', label: 'Клавиатура' },
+  ];
+
   return (
     <section
       aria-label="Управление в игре"
       className={`rounded-xl border border-white/[0.08] bg-[#141419] px-4 py-3.5 sm:px-5 sm:py-4 ${className}`}
     >
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
-        <div className="flex items-center gap-2 min-w-0">
-          <Keyboard className="w-4 h-4 text-[#D4A853] shrink-0" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-[#F5F3EE] whitespace-nowrap">Управление</h2>
-          <span
-            className="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0"
-            style={{
-              borderColor: `${accentHex}45`,
-              color: accentHex,
-              backgroundColor: `${accentHex}12`,
-            }}
+      {/* Header + Segmented View Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Keyboard className="w-4 h-4 text-[#D4A853] shrink-0" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-[#F5F3EE] whitespace-nowrap">Управление</h2>
+            <span className="text-xs text-[#8E8A82]" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className="text-xs font-medium whitespace-nowrap"
+              style={{ color: accentHex }}
+            >
+              {resolved.platformLabel}
+            </span>
+          </div>
+
+          {/* Interactive Tabs: Клавиатура | DualSense | Xbox Series */}
+          <div
+            role="tablist"
+            aria-label="Схема управления"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0B0B10] p-0.5"
           >
-            {resolved.platformLabel}
-          </span>
+            {tabs.map((tab) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => handleSelectTab(tab.id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                    selected
+                      ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                      : 'text-[#B8B4AC] hover:text-[#F5F3EE]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {hasGamepad && (
             <span
               title={gamepadTooltip}
-              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-300"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300"
             >
               <Gamepad2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>
+              <span className="whitespace-nowrap">
                 Геймпад подключён{gamepadCount > 1 ? ` (${gamepadCount})` : ''}
               </span>
             </span>
@@ -225,95 +376,122 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
             <button
               type="button"
               onClick={onOpenRemap}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-[#0E0E14] px-2.5 py-1 text-[11px] font-medium text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-[#0E0E14] px-2.5 py-1 text-[11px] font-medium text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors cursor-pointer whitespace-nowrap"
             >
               <SlidersHorizontal className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>Изменить клавиши</span>
             </button>
           ) : (
             <span className="text-[11px] text-[#8E8A82]">
-              Переназначить клавиши можно в панели эмулятора
+              Переназначить кнопки можно в панели эмулятора
             </span>
           )}
         </div>
       </div>
 
-      {/* Main Layout: Compact D-Pad cluster + 2-column Action Buttons list */}
-      <div className="mt-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-        {/* Directional / D-Pad Cluster */}
-        <div className="md:col-span-4 lg:col-span-3 rounded-lg border border-white/[0.06] bg-[#0D0D12] p-3 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9A968E]">
-              {resolved.dpadLabel}
-            </span>
-            <span className="text-[10px] font-mono text-[#68655F]">D-Pad</span>
-          </div>
-
-          {/* Visual Cross Keycap Layout */}
-          <div className="flex flex-col items-center gap-1 py-1">
-            <KeycapBadge label={keyBindings.UP} />
-            <div className="flex items-center gap-1">
-              <KeycapBadge label={keyBindings.LEFT} />
-              <KeycapBadge label={keyBindings.DOWN} />
-              <KeycapBadge label={keyBindings.RIGHT} />
+      {/* Tab Content: Keyboard OR Interactive Gamepad Diagram */}
+      {activeTab === 'keyboard' ? (
+        <div role="tabpanel" aria-label="Управление с клавиатуры" className="mt-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+          {/* Directional / D-Pad Cluster */}
+          <div className="md:col-span-4 lg:col-span-3 rounded-lg border border-white/[0.06] bg-[#0D0D12] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#9A968E]">
+                {resolved.dpadLabel}
+              </span>
+              <span className="text-[10px] font-mono text-[#68655F]">D-Pad</span>
             </div>
+
+            {/* Visual Cross Keycap Layout */}
+            <div className="flex flex-col items-center gap-1 py-1">
+              <KeycapBadge label={keyBindings.UP} />
+              <div className="flex items-center gap-1">
+                <KeycapBadge label={keyBindings.LEFT} />
+                <KeycapBadge label={keyBindings.DOWN} />
+                <KeycapBadge label={keyBindings.RIGHT} />
+              </div>
+            </div>
+
+            {hasSpecificDpadActions ? (
+              <ul className="space-y-1 border-t border-white/[0.06] pt-2 text-[11px] leading-snug">
+                {resolved.dpad.map((entry) => (
+                  <li key={entry.button} className="flex items-baseline gap-1.5 text-[#D4D0C8]">
+                    <span className="font-mono text-[10px] text-[#D4A853] shrink-0 w-4 text-center">
+                      {entry.consoleLabel}
+                    </span>
+                    <span className="text-[#9A968E] truncate" title={entry.action}>
+                      {entry.action}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="border-t border-white/[0.06] pt-2 text-center text-[11px] text-[#9A968E]">
+                {dpadByKey.UP && dpadByKey.DOWN
+                  ? `${resolved.dpadLabel} (${resolved.platformLabel})`
+                  : 'Направление движения'}
+              </p>
+            )}
           </div>
 
-          {hasSpecificDpadActions ? (
-            <ul className="space-y-1 border-t border-white/[0.06] pt-2 text-[11px] leading-snug">
-              {resolved.dpad.map((entry) => (
-                <li key={entry.button} className="flex items-baseline gap-1.5 text-[#D4D0C8]">
-                  <span className="font-mono text-[10px] text-[#D4A853] shrink-0 w-4 text-center">
-                    {entry.consoleLabel}
-                  </span>
-                  <span className="text-[#9A968E] truncate" title={entry.action}>
-                    {entry.action}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="border-t border-white/[0.06] pt-2 text-center text-[11px] text-[#9A968E]">
-              {dpadByKey.UP && dpadByKey.DOWN
-                ? 'Перемещение и выбор в меню'
-                : 'Направление движения'}
-            </p>
-          )}
-        </div>
-
-        {/* Action & System Buttons (2-column grid, strictly only buttons relevant to this console) */}
-        <div className="md:col-span-8 lg:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {resolved.actions.map((entry) => {
-            const keyLabel = keyBindings[entry.button];
-            return (
-              <div
-                key={entry.button}
-                className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#0D0D12] px-2.5 py-2 min-w-0"
-              >
-                <KeycapBadge label={keyLabel} />
-                <ConsoleButtonTag
-                  label={entry.consoleLabel}
-                  button={entry.button}
-                  accentHex={accentHex}
-                />
-                <span className="text-[#68655F] text-xs select-none shrink-0" aria-hidden="true">
-                  —
-                </span>
-                <span
-                  className="text-xs text-[#E8E6E0] leading-snug truncate"
-                  title={entry.action}
+          {/* Action & System Buttons (2-column grid, strictly only buttons relevant to this console) */}
+          <div className="md:col-span-8 lg:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {resolved.actions.map((entry) => {
+              const keyLabel = keyBindings[entry.button];
+              const displayAction = entry.isCustomAction
+                ? entry.action
+                : formatSourceConsoleButtonOnly(entry, resolved.platformLabel);
+              return (
+                <div
+                  key={entry.button}
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#0D0D12] px-2.5 py-2 min-w-0"
                 >
-                  {entry.action}
-                </span>
-              </div>
-            );
-          })}
+                  <KeycapBadge label={keyLabel} />
+                  <ConsoleButtonTag
+                    label={entry.consoleLabel}
+                    button={entry.button}
+                    accentHex={accentHex}
+                  />
+                  <span className="text-[#68655F] text-xs select-none shrink-0" aria-hidden="true">
+                    —
+                  </span>
+                  <span
+                    className="text-xs text-[#E8E6E0] leading-snug truncate"
+                    title={displayAction}
+                  >
+                    {displayAction}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : (
+        diagramModel && (
+          <div
+            role="tabpanel"
+            aria-label={
+              activeTab === 'dualsense'
+                ? 'Схема геймпада DualSense'
+                : 'Схема геймпада Xbox Series'
+            }
+          >
+            <GamepadDiagramView
+              model={diagramModel}
+              pressedElementIds={pressedElementSet}
+              onRequestAssignPause={
+                mode === 'emulator' ? handleRequestAssignPause : undefined
+              }
+            />
+          </div>
+        )
+      )}
 
       {/* Emulator Pause via Gamepad (Host / Local Emulator only — never rendered in guest mode) */}
       {showPauseSection && (
-        <div className="mt-4 pt-3.5 border-t border-white/[0.07] space-y-2.5">
+        <div
+          ref={pauseSectionRef}
+          className="mt-4 pt-3.5 border-t border-white/[0.07] space-y-2.5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               {isEmulatorPaused ? (
@@ -323,9 +501,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
               )}
               <h3 className="text-xs font-semibold text-[#F5F3EE]">Пауза эмулятора</h3>
               {isEmulatorPaused && (
-                <span className="inline-flex items-center rounded border border-[#D4A853]/40 bg-[#D4A853]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#E9CA86]">
-                  На паузе
-                </span>
+                <span className="text-[11px] font-medium text-[#E9CA86]">· На паузе</span>
               )}
             </div>
 
@@ -365,7 +541,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] text-[#9A968E]">Текущая привязка:</span>
-                    <kbd className="inline-flex items-center rounded-md border border-[#D4A853]/35 bg-[#1B1B24] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#F5F3EE]">
+                    <kbd className="inline-flex items-center rounded-md border border-sky-400/40 bg-[#151A24] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#F5F3EE]">
                       {formatGamepadComboLabel(
                         activePauseProfile.primaryBinding,
                         activePauseProfile.mapping,
@@ -380,7 +556,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                         </span>
                       )}
                     {activePauseProfile.isCustomBinding && (
-                      <span className="text-[10px] text-emerald-300/90">своя</span>
+                      <span className="text-[11px] text-emerald-300/90">своя</span>
                     )}
                   </div>
                   <p className="text-[11px] text-[#7A766F] truncate" title={activeGamepad.id}>
@@ -394,7 +570,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                     <button
                       type="button"
                       onClick={() => onCancelCapturePauseBinding?.()}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/12 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/12 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <X className="w-3 h-3 shrink-0" aria-hidden="true" />
                       <span>Отмена</span>
@@ -407,7 +583,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                           onStartCapturePauseBinding?.(activeDeviceKey);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#D4A853]/45 bg-[#D4A853]/14 px-2.5 py-1.5 text-[11px] font-semibold text-[#F5F3EE] hover:bg-[#D4A853]/24 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#D4A853]/45 bg-[#D4A853]/14 px-2.5 py-1.5 text-[11px] font-semibold text-[#F5F3EE] hover:bg-[#D4A853]/24 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Gamepad2 className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
                       <span>Назначить кнопку</span>
@@ -427,7 +603,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                             L3_R3_COMBO
                           )
                         }
-                        className="inline-flex items-center rounded-md border border-white/12 bg-[#16161F] px-2.5 py-1.5 font-mono text-[11px] text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors cursor-pointer"
+                        className="inline-flex items-center rounded-md border border-white/12 bg-[#16161F] px-2.5 py-1.5 font-mono text-[11px] text-[#D4D0C8] hover:border-[#D4A853]/50 hover:text-[#D4A853] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         L3 + R3
                       </button>
@@ -442,7 +618,7 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                           onClearPauseBinding(activeGamepad.id, activeGamepad.mapping)
                         }
                         title="Вернуть значение по умолчанию"
-                        className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#16161F] px-2 py-1.5 text-[11px] text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#16161F] px-2 py-1.5 text-[11px] text-[#9A968E] hover:border-white/25 hover:text-[#F5F3EE] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
                         <span>Сбросить</span>
@@ -458,7 +634,6 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#D4A853]/50 bg-[#D4A853]/12 px-3 py-2 text-xs text-[#F5F3EE]"
                 >
                   <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-[#D4A853] animate-pulse shrink-0" />
                     <span>
                       {capturePreviewButtons.length > 0 ? (
                         <>
@@ -501,4 +676,5 @@ export const RetroGameControlsCard: React.FC<RetroGameControlsCardProps> = ({
     </section>
   );
 };
+
 

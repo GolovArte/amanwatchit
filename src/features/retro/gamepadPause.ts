@@ -19,6 +19,64 @@ export interface GamepadLike {
   connected: boolean;
   mapping: string;
   buttons: readonly (GamepadLikeButton | null | undefined)[];
+  timestamp?: number;
+}
+
+/**
+ * Selects the freshest connected gamepad snapshot per slot between the parent
+ * window and a same-origin emulator iframe. Accounts for each window's
+ * `performance.timeOrigin` so `pad.timestamp` comparisons remain accurate even
+ * when the iframe booted after the parent page.
+ */
+export function selectFreshestGamepadSnapshot<T extends GamepadLike>(
+  parentPads: readonly (T | null | undefined)[],
+  iframePads: readonly (T | null | undefined)[],
+  options?: {
+    parentTimeOrigin?: number;
+    iframeTimeOrigin?: number;
+  }
+): Array<T | null> {
+  const parentOrigin =
+    typeof options?.parentTimeOrigin === 'number' && Number.isFinite(options.parentTimeOrigin)
+      ? options.parentTimeOrigin
+      : 0;
+  const iframeOrigin =
+    typeof options?.iframeTimeOrigin === 'number' && Number.isFinite(options.iframeTimeOrigin)
+      ? options.iframeTimeOrigin
+      : 0;
+
+  const maxLen = Math.max(parentPads.length, iframePads.length);
+  const merged: Array<T | null> = [];
+
+  for (let i = 0; i < maxLen; i += 1) {
+    const pPad = parentPads[i] ?? null;
+    const iPad = iframePads[i] ?? null;
+    const pConnected = Boolean(pPad && pPad.connected);
+    const iConnected = Boolean(iPad && iPad.connected);
+
+    if (pConnected && !iConnected) {
+      merged.push(pPad);
+      continue;
+    }
+    if (iConnected && !pConnected) {
+      merged.push(iPad);
+      continue;
+    }
+    if (!pConnected && !iConnected) {
+      merged.push(null);
+      continue;
+    }
+
+    // Both windows see a connected gamepad at slot `i`: pick whichever has the fresher timestamp.
+    const pRawTs = typeof pPad?.timestamp === 'number' && Number.isFinite(pPad.timestamp) ? pPad.timestamp : 0;
+    const iRawTs = typeof iPad?.timestamp === 'number' && Number.isFinite(iPad.timestamp) ? iPad.timestamp : 0;
+    const pAbsTs = pRawTs > 0 ? parentOrigin + pRawTs : 0;
+    const iAbsTs = iRawTs > 0 ? iframeOrigin + iRawTs : 0;
+
+    merged.push(iAbsTs > pAbsTs ? iPad : pPad);
+  }
+
+  return merged;
 }
 
 export interface ResolvedGamepadPauseProfile {

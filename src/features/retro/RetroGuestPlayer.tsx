@@ -26,7 +26,12 @@ import {
   type RetroRoomDTO,
   type RoomsServerMessage,
 } from './webrtcConfig';
-import { RetroGameControlsCard } from './RetroGameControlsCard';
+import { RetroGameControlsCard, type ControlsViewTab } from './RetroGameControlsCard';
+import { useConnectedGamepads } from './useConnectedGamepads';
+import {
+  extractPressedControllerElements,
+  type ControllerElementId,
+} from './gamepadDiagramMapping';
 
 interface RetroGuestPlayerProps {
   game: RetroGameEntry;
@@ -58,6 +63,19 @@ export const RetroGuestPlayer: React.FC<RetroGuestPlayerProps> = ({
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const gamepadsInfo = useConnectedGamepads();
+  const [pressedControllerElements, setPressedControllerElements] = useState<ControllerElementId[]>(
+    []
+  );
+  const activeControlsTabRef = useRef<ControlsViewTab>('keyboard');
+  const lastPressedElementsKeyRef = useRef<string>('');
+  const handleActiveControlsTabChange = useCallback((tab: ControlsViewTab) => {
+    activeControlsTabRef.current = tab;
+    if (tab === 'keyboard' && lastPressedElementsKeyRef.current !== '') {
+      lastPressedElementsKeyRef.current = '';
+      setPressedControllerElements([]);
+    }
+  }, []);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const heldButtonsRef = useRef<Map<number, number>>(new Map());
   const streamReadyNotifiedRef = useRef(false);
@@ -492,8 +510,10 @@ export const RetroGuestPlayer: React.FC<RetroGuestPlayerProps> = ({
       const pads = navigator.getGamepads();
       let activePad: Gamepad | null = null;
       let count = 0;
+      const padsList: Array<Gamepad | null> = [];
       for (let i = 0; i < pads.length; i += 1) {
         const p = pads[i];
+        padsList.push(p ?? null);
         if (p && p.connected) {
           count += 1;
           if (!activePad) activePad = p;
@@ -503,6 +523,21 @@ export const RetroGuestPlayer: React.FC<RetroGuestPlayerProps> = ({
         lastCount = count;
         setConnectedGamepads(count);
       }
+
+      // Live pressed-button highlight for active gamepad diagram tab (reuses this single RAF loop)
+      const currentTab = activeControlsTabRef.current;
+      if (currentTab === 'dualsense' || currentTab === 'xbox-series') {
+        const pressedNow = extractPressedControllerElements(padsList, currentTab);
+        const pressedKey = pressedNow.join(',');
+        if (pressedKey !== lastPressedElementsKeyRef.current) {
+          lastPressedElementsKeyRef.current = pressedKey;
+          setPressedControllerElements(pressedNow);
+        }
+      } else if (lastPressedElementsKeyRef.current !== '') {
+        lastPressedElementsKeyRef.current = '';
+        setPressedControllerElements([]);
+      }
+
       if (!activePad) return;
 
       const nextState = new Map<number, number>();
@@ -800,12 +835,15 @@ export const RetroGuestPlayer: React.FC<RetroGuestPlayerProps> = ({
         </div>
       </div>
 
-      {/* Per-game Controls block synced with guest keyMap & connected gamepad */}
+      {/* Per-game Controls block synced with guest keyMap & connected gamepad (guest mode never controls host pause) */}
       <RetroGameControlsCard
         game={game}
+        gamepads={gamepadsInfo}
         mode="guest"
         guestKeyMapOverride={keyMap}
-        connectedGamepadCount={connectedGamepads}
+        connectedGamepadCount={Math.max(connectedGamepads, gamepadsInfo.length)}
+        pressedControllerElements={pressedControllerElements}
+        onActiveControlsTabChange={handleActiveControlsTabChange}
         onOpenRemap={() => {
           releaseAllHeldButtons();
           setIsControlsModalOpen(true);

@@ -986,7 +986,8 @@ export async function loadSegaMdGlbModel(
   alignGroup.add(model);
   alignGroup.updateMatrixWorld(true);
 
-  const rawBox = new THREE.Box3().setFromObject(alignGroup);
+  // Use precise vertex bounds so the 74.11 deg yaw rotation does not inflate the AABB and shrink the console
+  const rawBox = new THREE.Box3().setFromObject(alignGroup, true);
   const rawSize = rawBox.getSize(new THREE.Vector3());
   const rawCenter = rawBox.getCenter(new THREE.Vector3());
 
@@ -1023,15 +1024,15 @@ export async function loadSegaMdGlbModel(
     }
   });
 
-  const normBox = new THREE.Box3().setFromObject(root);
+  const normBox = new THREE.Box3().setFromObject(root, true);
   const normSize = normBox.getSize(new THREE.Vector3());
 
-  // Calibrated to the inner cartridge slot opening inside the circular dome (X in [-0.163, +0.759], Z in [-0.452, -0.273])
+  // Calibrated to the inner cartridge slot opening inside the circular dome (X in [-0.160, +0.755], Z in [-0.464, -0.268])
   const slot = {
     centerX: 0.298,
     topY: normBox.max.y - 0.06,
-    centerZ: -0.362,
-    width: Math.min(normSize.x * 0.335, 0.92),
+    centerZ: -0.365,
+    width: Math.min(normSize.x * 0.334, 0.915),
   };
 
   // Exact 3D location of the circular red Power LED on the front rim of the dome
@@ -1920,7 +1921,8 @@ export function loadCartridgeGlbTemplate(
       }
 
       alignGroup.updateMatrixWorld(true);
-      const rawBox = new THREE.Box3().setFromObject(alignGroup);
+      const usePreciseBounds = core === 'segaMD';
+      const rawBox = new THREE.Box3().setFromObject(alignGroup, usePreciseBounds);
       const rawSize = rawBox.getSize(new THREE.Vector3());
       const rawCenter = rawBox.getCenter(new THREE.Vector3());
 
@@ -1950,7 +1952,7 @@ export function loadCartridgeGlbTemplate(
       normRoot.add(alignGroup);
       normRoot.updateMatrixWorld(true);
 
-      const normBox = new THREE.Box3().setFromObject(normRoot);
+      const normBox = new THREE.Box3().setFromObject(normRoot, usePreciseBounds);
       const normSize = normBox.getSize(new THREE.Vector3());
       const spineWidth = normSize.x;
       const height = normSize.y;
