@@ -75,7 +75,10 @@ export interface RetroEmulatorPlayerProps {
   onCreateHostRoom?: () => void;
   onCloseHostRoom?: () => void;
   sendRoomSignal?: (payload: Record<string, unknown>) => boolean;
-  subscribeRoomSignal?: (listener: (msg: RoomsServerMessage) => void) => () => void;
+  subscribeRoomSignal?: (
+    listener: (msg: RoomsServerMessage) => void,
+    options?: { replayRoomId?: string }
+  ) => () => void;
   onEmulatorReady?: () => void;
   onEmulatorError?: (message: string) => void;
   onBack: () => void;
@@ -775,10 +778,24 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     };
   }, [hiddenBehindIntro, game.id, sessionNonce, handleSavePauseBinding]);
 
+  const readyGuestSlotsRef = useRef<Set<number>>(new Set());
+  const hostStartedSessionRef = useRef<string | null>(null);
+  const sessionNonceRef = useRef(sessionNonce);
+  sessionNonceRef.current = sessionNonce;
+
+  // Reset tracked ready guest slots when switching or closing host room
+  useEffect(() => {
+    readyGuestSlotsRef.current.clear();
+    hostStartedSessionRef.current = null;
+  }, [hostRoom?.roomId]);
+
   // Bridge WebSocket room signaling into player.html iframe when hosting a P2P room
   useEffect(() => {
     const contentWindow = iframeRef.current?.contentWindow;
-    if (!hostRoom) {
+    const currentRoom = hostRoomRef.current;
+    if (!currentRoom) {
+      hostStartedSessionRef.current = null;
+      readyGuestSlotsRef.current.clear();
       setHostStreamError(null);
       if (contentWindow) {
         try {
@@ -790,53 +807,87 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
       return;
     }
 
-    if (loadState === 'ready' && contentWindow) {
-      try {
-        contentWindow.postMessage(
-          {
-            type: 'P2P_HOST_START',
-            roomId: hostRoom.roomId,
-            iceServers: getRtcIceServers(),
-          },
-          window.location.origin
-        );
-        // Connect any guests who already joined while the emulator was still booting
-        for (const slot of hostRoom.slots) {
-          if (slot.slotIndex >= 1 && slot.occupied) {
-            contentWindow.postMessage(
-              {
-                type: 'P2P_GUEST_JOINED',
-                roomId: hostRoom.roomId,
-                slotIndex: slot.slotIndex,
-              },
-              window.location.origin
-            );
-          }
+    if (loadState !== 'ready' || !contentWindow) {
+      hostStartedSessionRef.current = null;
+      return;
+    }
+
+    const sessionKey = `${currentRoom.roomId}:${sessionNonce}`;
+    try {
+      contentWindow.postMessage(
+        {
+          type: 'P2P_HOST_START',
+          roomId: currentRoom.roomId,
+          iceServers: getRtcIceServers(),
+        },
+        window.location.origin
+      );
+      hostStartedSessionRef.current = sessionKey;
+
+      // Connect (or reconnect after host restart) any guests that already announced guest-ready
+      for (const slot of currentRoom.slots) {
+        if (
+          slot.slotIndex >= 1 &&
+          slot.occupied &&
+          readyGuestSlotsRef.current.has(slot.slotIndex)
+        ) {
+          contentWindow.postMessage(
+            {
+              type: 'P2P_GUEST_READY',
+              roomId: currentRoom.roomId,
+              slotIndex: slot.slotIndex,
+            },
+            window.location.origin
+          );
         }
-      } catch {
-        // ignore
       }
+    } catch {
+      // ignore
     }
   }, [hostRoom?.roomId, loadState, sessionNonce]);
 
   useEffect(() => {
     if (!hostRoom || !subscribeRoomSignal) return;
     const activeRoomId = hostRoom.roomId;
-    return subscribeRoomSignal((msg) => {
-      const contentWindow = iframeRef.current?.contentWindow;
-      if (!contentWindow) return;
+    const isIframeHostActive = () =>
+      loadStateRef.current === 'ready' &&
+      hostStartedSessionRef.current === `${activeRoomId}:${sessionNonceRef.current}`;
 
-      if (msg.type === 'join-room' && msg.roomId === activeRoomId) {
-        contentWindow.postMessage(
-          {
-            type: 'P2P_GUEST_JOINED',
-            roomId: activeRoomId,
-            slotIndex: msg.slotIndex,
-          },
-          window.location.origin
-        );
+    return subscribeRoomSignal((msg) => {
+      if (msg.type === 'guest-ready' && msg.roomId === activeRoomId) {
+        readyGuestSlotsRef.current.add(msg.slotIndex);
+        const contentWindow = iframeRef.current?.contentWindow;
+        if (contentWindow && isIframeHostActive()) {
+          contentWindow.postMessage(
+            {
+              type: 'P2P_GUEST_READY',
+              roomId: activeRoomId,
+              slotIndex: msg.slotIndex,
+            },
+            window.location.origin
+          );
+        }
         return;
       }
+
+      if (msg.type === 'leave-room' && msg.roomId === activeRoomId) {
+        readyGuestSlotsRef.current.delete(msg.slotIndex);
+        const contentWindow = iframeRef.current?.contentWindow;
+        if (contentWindow && isIframeHostActive()) {
+          contentWindow.postMessage(
+            {
+              type: 'P2P_GUEST_LEFT',
+              roomId: activeRoomId,
+              slotIndex: msg.slotIndex,
+            },
+            window.location.origin
+          );
+        }
+        return;
+      }
+
+      const contentWindow = iframeRef.current?.contentWindow;
+      if (!contentWindow || !isIframeHostActive()) return;
 
       if (msg.type === 'answer' && msg.roomId === activeRoomId) {
         contentWindow.postMessage(
@@ -862,18 +913,6 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             roomId: activeRoomId,
             slotIndex: msg.slotIndex,
             candidate: msg.candidate,
-          },
-          window.location.origin
-        );
-        return;
-      }
-
-      if (msg.type === 'leave-room' && msg.roomId === activeRoomId) {
-        contentWindow.postMessage(
-          {
-            type: 'P2P_GUEST_LEFT',
-            roomId: activeRoomId,
-            slotIndex: msg.slotIndex,
           },
           window.location.origin
         );
@@ -1327,6 +1366,9 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
     if (!romValidation.ok) return;
     endActivePlaySession(true);
     abortCloudRequests();
+    hostStartedSessionRef.current = null;
+    loadStateRef.current = 'checking';
+    setLoadState('checking');
     setCloudBusyAction(null);
     setCloudLoadingList(false);
     setSessionNonce((prev) => prev + 1);
@@ -1504,32 +1546,50 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyInviteLink}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/15 px-3 py-1.5 text-xs font-semibold text-[#F5F3EE] hover:bg-[#D4A853]/25 transition-colors cursor-pointer"
-            >
-              {linkCopied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-300" />
-                  <span>Ссылка скопирована</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-[#D4A853]" />
-                  <span>Скопировать ссылку</span>
-                </>
-              )}
-            </button>
-            {onCloseHostRoom && (
+            <div className="relative group/tip">
               <button
                 type="button"
-                onClick={onCloseHostRoom}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                onClick={handleCopyInviteLink}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/15 px-3 py-1.5 text-xs font-semibold text-[#F5F3EE] hover:bg-[#D4A853]/25 transition-colors cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" />
-                <span>Закрыть комнату</span>
+                {linkCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>Ссылка скопирована</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-[#D4A853]" />
+                    <span>Скопировать ссылку</span>
+                  </>
+                )}
               </button>
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute right-0 top-full mt-2 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 translate-y-1 transition-all duration-150 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 group-focus-within/tip:opacity-100 group-focus-within/tip:translate-y-0"
+              >
+                <span className="block font-bold text-[#D4A853] mb-0.5">Скопировать приглашение</span>
+                <span>Кладёт ссылку на твою комнату в буфер обмена. Осталось закинуть её другу и ждать, пока он подключится (и забудет кнопку прыжка).</span>
+              </div>
+            </div>
+            {onCloseHostRoom && (
+              <div className="relative group/tip">
+                <button
+                  type="button"
+                  onClick={onCloseHostRoom}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Закрыть комнату</span>
+                </button>
+                <div
+                  role="tooltip"
+                  className="pointer-events-none absolute right-0 top-full mt-2 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 translate-y-1 transition-all duration-150 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 group-focus-within/tip:opacity-100 group-focus-within/tip:translate-y-0"
+                >
+                  <span className="block font-bold text-[#D4A853] mb-0.5">Закрыть комнату</span>
+                  <span>Завершает сетевую сессию и вежливо провожает всех подключённых гостей. Пригодится, когда матч-реванш отложен до завтра.</span>
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -1661,17 +1721,26 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
 
         {/* Action Controls (wrapping row above on mobile/tablet, vertical sidebar further to the right of the full-size window on desktop) */}
         <div className="order-1 lg:order-2 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-2 lg:gap-2.5 lg:w-[228px] lg:shrink-0 lg:rounded-2xl lg:border lg:border-white/[0.08] lg:bg-[#101016]/90 lg:p-3 min-[1760px]:absolute min-[1760px]:left-full min-[1760px]:top-0 min-[1760px]:ml-7">
-          <button
-            type="button"
-            onClick={handleBack}
-            className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-[#EF4444]/70 bg-[#DC2626] text-xs font-semibold text-white hover:bg-[#EF4444] hover:border-[#F87171] shadow-[0_4px_14px_rgba(220,38,38,0.28)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-            <span>{backLabel}</span>
-          </button>
+          <div className="relative group/tip lg:w-full">
+            <button
+              type="button"
+              onClick={handleBack}
+              className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-[#EF4444]/70 bg-[#DC2626] text-xs font-semibold text-white hover:bg-[#EF4444] hover:border-[#F87171] shadow-[0_4px_14px_rgba(220,38,38,0.28)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>{backLabel}</span>
+            </button>
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute left-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+            >
+              <span className="block font-bold text-[#D4A853] mb-0.5">{backLabel}</span>
+              <span>Сворачивает текущую катку и уносит тебя обратно в каталог. Если проходил важного босса, сначала сохранись — приставка шуток не понимает.</span>
+            </div>
+          </div>
 
           {user ? (
-            <div ref={cloudAnchorRef} className="relative lg:w-full">
+            <div ref={cloudAnchorRef} className="relative group/tip lg:w-full">
               <button
                 type="button"
                 onClick={() => {
@@ -1697,6 +1766,16 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
                   Облако ({cloudTotalUsed}/{cloudMaxTotal})
                 </span>
               </button>
+
+              {!showCloudPanel && (
+                <div
+                  role="tooltip"
+                  className="pointer-events-none absolute left-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+                >
+                  <span className="block font-bold text-[#D4A853] mb-0.5">Облачные сохранения</span>
+                  <span>Хранит твои слепки игры на сервере, а не только в этом браузере. Прогресс переживёт чистку кэша, смену ПК и порыв переустановить Windows.</span>
+                </div>
+              )}
 
               {showCloudPanel && (
                 <RetroCloudSavesPanel
@@ -1727,17 +1806,26 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
           )}
 
           {supportsMultiplayerRoom && !hostRoom && onCreateHostRoom && (
-            <button
-              type="button"
-              onClick={onCreateHostRoom}
-              className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-emerald-400/40 bg-emerald-500/15 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Radio className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
-              <span>Создать комнату</span>
-            </button>
+            <div className="relative group/tip lg:w-full">
+              <button
+                type="button"
+                onClick={onCreateHostRoom}
+                className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-emerald-400/40 bg-emerald-500/15 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Radio className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                <span>Создать комнату</span>
+              </button>
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute left-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+              >
+                <span className="block font-bold text-[#D4A853] mb-0.5">Создать онлайн-комнату</span>
+                <span>Превращает твой браузер в хост и выдаёт ссылку для друга по WebRTC. Можно играть вдвоём на расстоянии — без походов в гости и ссор за диван.</span>
+              </div>
+            </div>
           )}
 
-          <div ref={guideAnchorRef} className="relative lg:w-full">
+          <div ref={guideAnchorRef} className="relative group/tip lg:w-full">
             <button
               type="button"
               onClick={() => {
@@ -1755,6 +1843,16 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
               <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#D4A853]" />
               <span>Как играть вдвоём?</span>
             </button>
+
+            {!showMultiplayerGuide && (
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute left-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+              >
+                <span className="block font-bold text-[#D4A853] mb-0.5">Гид по кооперативу</span>
+                <span>Рассказывает, как устроить совместную катку: за одним компом с двумя геймпадами или по сети с другом. Даже если второй игрок жмёт всё подряд.</span>
+              </div>
+            )}
 
             {showMultiplayerGuide && (
               <div
@@ -1828,29 +1926,53 @@ export const RetroEmulatorPlayer: React.FC<RetroEmulatorPlayerProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleRestart}
-            disabled={!romValidation.ok}
-            className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>Перезапустить</span>
-          </button>
+          <div className="relative group/tip lg:w-full">
+            <button
+              type="button"
+              onClick={handleRestart}
+              disabled={!romValidation.ok}
+              className="inline-flex items-center justify-center lg:justify-start gap-2 px-3.5 py-2 min-h-[40px] lg:w-full rounded-lg border border-white/12 bg-[#141419] text-xs font-medium text-[#E8E6E0] hover:border-[#D4A853]/50 hover:text-[#D4A853] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>Перезапустить</span>
+            </button>
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute left-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+            >
+              <span className="block font-bold text-[#D4A853] mb-0.5">Перезапустить плеер</span>
+              <span>Полностью перезагружает окно эмулятора с чистого листа. Верный способ оживить зависшую картинку, но несохранённый прогресс при этом обнулится.</span>
+            </div>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            disabled={loadState === 'error'}
-            className="inline-flex items-center justify-center lg:justify-start gap-2 px-4 py-2 min-h-[40px] lg:w-full rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>{isFullscreen ? 'Свернуть экран' : 'На весь экран'}</span>
-          </button>
+          <div className="relative group/tip lg:w-full">
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              disabled={loadState === 'error'}
+              className="inline-flex items-center justify-center lg:justify-start gap-2 px-4 py-2 min-h-[40px] lg:w-full rounded-lg bg-[#D4A853] text-[#0B0B0E] text-xs font-semibold hover:bg-[#E5BC6B] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{isFullscreen ? 'Свернуть экран' : 'На весь экран'}</span>
+            </button>
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute right-0 top-full mt-2 lg:left-auto lg:right-full lg:top-1/2 lg:-translate-y-1/2 lg:mt-0 lg:mr-3 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-[10px] border border-[#D4A853]/45 bg-[#14141C]/98 px-3 py-2 text-left text-[11.5px] leading-snug text-[#E8E6E0] shadow-[0_14px_34px_rgba(0,0,0,0.78)] opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+            >
+              <span className="block font-bold text-[#D4A853] mb-0.5">
+                {isFullscreen ? 'Свернуть экран' : 'На весь экран'}
+              </span>
+              <span>
+                {isFullscreen
+                  ? 'Возвращает плеер обратно в уютную рамку на странице. Удобно, если вдруг захотелось подглядеть схему кнопок или облачные слоты.'
+                  : 'Разворачивает весь плеер на максимум монитора, пряча всё лишнее. Остаются только ты, пиксели и чувство, что на дворе снова 1996-й.'}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 

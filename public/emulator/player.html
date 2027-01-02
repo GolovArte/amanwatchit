@@ -180,7 +180,8 @@
         transform: none !important;
       }
 
-      /* Keep buttons sleek, uniform, and tactile on both desktop and narrow screens */
+      /* Keep buttons sleek, uniform, and tactile on both desktop and narrow screens
+         without ever overriding inline display: none set by EmulatorJS (e.g. netplay: false) */
       html body #game.ejs_parent .ejs_menu_button,
       html body #game.ejs_parent.ejs_big_screen .ejs_menu_button,
       html body #game.ejs_parent.ejs_small_screen .ejs_menu_button {
@@ -190,12 +191,26 @@
         margin: 0 !important;
         padding: 7px !important;
         border-radius: 8px !important;
-        display: inline-flex !important;
         align-items: center !important;
         justify-content: center !important;
         color: #d4d0c8 !important;
         background: transparent !important;
         transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_button:not([style*='display: none']):not([style*='display:none']):not([hidden]),
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_button:not([style*='display: none']):not([style*='display:none']):not([hidden]),
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:not([style*='display: none']):not([style*='display:none']):not([hidden]) {
+        display: inline-flex !important;
+      }
+
+      html body #game.ejs_parent .ejs_menu_button[style*='display: none'],
+      html body #game.ejs_parent .ejs_menu_button[style*='display:none'],
+      html body #game.ejs_parent .ejs_menu_button[hidden],
+      html body #game.ejs_parent .ejs_menu_button[data-btn='netplay'],
+      html body #game.ejs_parent .ejs_menu_button[data-ejs-netplay='1'],
+      html body #game.ejs_parent .ejs_netplay_button {
+        display: none !important;
       }
 
       html body #game.ejs_parent .ejs_menu_button:hover,
@@ -217,33 +232,42 @@
         flex: 1 1 auto !important;
       }
 
-      /* Crisp dark tooltips popping upward cleanly above the docked bar */
+      /* Rich humorous dark tooltips popping upward cleanly above the docked bar */
       html body #game.ejs_parent .ejs_menu_text,
       html body #game.ejs_parent.ejs_big_screen .ejs_menu_text,
       html body #game.ejs_parent.ejs_small_screen .ejs_menu_text {
         position: absolute !important;
-        bottom: calc(100% + 8px) !important;
+        bottom: calc(100% + 10px) !important;
         left: 0 !important;
+        right: auto !important;
+        width: max-content !important;
+        max-width: min(320px, calc(100vw - 24px)) !important;
+        min-width: min(210px, calc(100vw - 24px)) !important;
         margin-bottom: 0 !important;
-        padding: 4px 8px !important;
-        border-radius: 6px !important;
-        background: #1b1b24 !important;
-        border: 1px solid rgba(212, 168, 83, 0.35) !important;
-        color: #f5f3ee !important;
+        padding: 9px 12px !important;
+        border-radius: 10px !important;
+        background: rgba(20, 20, 28, 0.98) !important;
+        border: 1px solid rgba(212, 168, 83, 0.45) !important;
+        color: #e8e6e0 !important;
         font-size: 12px !important;
-        line-height: 1.3 !important;
-        white-space: nowrap !important;
-        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6) !important;
+        font-weight: 400 !important;
+        line-height: 1.45 !important;
+        text-align: left !important;
+        white-space: normal !important;
+        word-wrap: break-word !important;
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.78) !important;
         opacity: 0 !important;
         pointer-events: none !important;
-        transform: translateY(4px) !important;
-        transition: opacity 0.15s ease, transform 0.15s ease !important;
-        z-index: 40 !important;
+        transform: translate(var(--ejs-tip-shift, 0px), 5px) !important;
+        transition: opacity 0.16s ease, transform 0.16s ease !important;
+        z-index: 60 !important;
       }
 
       html body #game.ejs_parent .ejs_menu_text::before,
-      html body #game.ejs_parent.ejs_big_screen .ejs_menu_text::before {
-        border-top-color: #1b1b24 !important;
+      html body #game.ejs_parent.ejs_big_screen .ejs_menu_text::before,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_text::before {
+        display: none !important;
+        content: none !important;
       }
 
       html body #game.ejs_parent .ejs_menu_text_right,
@@ -254,21 +278,113 @@
       }
 
       html body #game.ejs_parent .ejs_menu_button:hover .ejs_menu_text,
-      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:hover .ejs_menu_text {
+      html body #game.ejs_parent .ejs_menu_button:focus-visible .ejs_menu_text,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:hover .ejs_menu_text,
+      html body #game.ejs_parent.ejs_small_screen .ejs_menu_button:focus-visible .ejs_menu_text {
         opacity: 1 !important;
-        transform: translateY(0) !important;
+        transform: translate(var(--ejs-tip-shift, 0px), 0) !important;
       }
 
-      /* Volume slider tidy inside the docked bar */
+      html body #game.ejs_parent .ejs-tip-title {
+        display: block !important;
+        margin-bottom: 3px !important;
+        color: #d4a853 !important;
+        font-size: 12px !important;
+        font-weight: 700 !important;
+        line-height: 1.3 !important;
+      }
+
+      html body #game.ejs_parent .ejs-tip-body {
+        display: block !important;
+        color: #e8e6e0 !important;
+        font-size: 11.5px !important;
+        font-weight: 400 !important;
+        line-height: 1.42 !important;
+      }
+
+      /* 4x larger volume slider inside the docked bar */
+      html body #game.ejs_parent .ejs_volume_parent:not([style*='display: none']):not([style*='display:none']):not([hidden]) {
+        display: inline-flex !important;
+      }
+
       html body #game.ejs_parent .ejs_volume_parent {
-        max-width: 112px !important;
-        min-width: 72px !important;
-        padding: 0 8px 0 4px !important;
+        position: relative !important;
+        align-items: center !important;
+        flex: 0 1 384px !important;
+        width: 384px !important;
+        min-width: min(288px, calc(100% - 48px)) !important;
+        max-width: min(448px, calc(100% - 48px)) !important;
+        height: 34px !important;
+        padding: 0 12px 0 8px !important;
+        box-sizing: border-box !important;
+        overflow: visible !important;
       }
 
       html body #game.ejs_parent.ejs_small_screen .ejs_volume_parent {
-        max-width: 88px !important;
-        min-width: 60px !important;
+        flex: 1 1 260px !important;
+        width: auto !important;
+        min-width: min(220px, calc(100% - 48px)) !important;
+        max-width: min(352px, calc(100% - 48px)) !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent input[type='range'] {
+        width: 100% !important;
+        min-width: 100% !important;
+        max-width: none !important;
+        flex: 1 1 auto !important;
+        height: 24px !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        cursor: pointer !important;
+        background: transparent !important;
+        accent-color: #d4a853 !important;
+        -webkit-appearance: none !important;
+        appearance: none !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent input[type='range']::-webkit-slider-runnable-track {
+        width: 100% !important;
+        height: 8px !important;
+        border-radius: 999px !important;
+        background: rgba(255, 255, 255, 0.2) !important;
+        border: 1px solid rgba(212, 168, 83, 0.32) !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent input[type='range']::-webkit-slider-thumb {
+        -webkit-appearance: none !important;
+        appearance: none !important;
+        width: 18px !important;
+        height: 18px !important;
+        margin-top: -6px !important;
+        border-radius: 999px !important;
+        background: #d4a853 !important;
+        border: 2px solid #0b0b0e !important;
+        box-shadow: 0 0 0 1px rgba(212, 168, 83, 0.55), 0 2px 8px rgba(0, 0, 0, 0.55) !important;
+        cursor: pointer !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent input[type='range']::-moz-range-track {
+        width: 100% !important;
+        height: 8px !important;
+        border-radius: 999px !important;
+        background: rgba(255, 255, 255, 0.2) !important;
+        border: 1px solid rgba(212, 168, 83, 0.32) !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent input[type='range']::-moz-range-thumb {
+        width: 18px !important;
+        height: 18px !important;
+        border-radius: 999px !important;
+        background: #d4a853 !important;
+        border: 2px solid #0b0b0e !important;
+        box-shadow: 0 0 0 1px rgba(212, 168, 83, 0.55), 0 2px 8px rgba(0, 0, 0, 0.55) !important;
+        cursor: pointer !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent:hover .ejs-volume-tooltip,
+      html body #game.ejs_parent .ejs_volume_parent:focus-within .ejs-volume-tooltip {
+        opacity: 1 !important;
+        transform: translate(var(--ejs-tip-shift, 0px), 0) !important;
       }
 
       /* Keep Settings popup cleanly anchored above the docked bar */
@@ -705,6 +821,7 @@
             if (entry.pc) {
               entry.pc.onicecandidate = null;
               entry.pc.onconnectionstatechange = null;
+              entry.pc.onsignalingstatechange = null;
               entry.pc.close();
             }
           } catch (_pcErr) {}
@@ -737,6 +854,28 @@
 
         window.addEventListener('pagehide', stopP2pHostSession);
         window.addEventListener('unload', stopP2pHostSession);
+
+        function queuePendingJoinSlot(roomId, slotIndex) {
+          if (!roomId || !Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 3) return;
+          for (var i = 0; i < p2pPendingJoinSlots.length; i += 1) {
+            var item = p2pPendingJoinSlots[i];
+            if (item && item.roomId === roomId && item.slotIndex === slotIndex) {
+              return;
+            }
+          }
+          p2pPendingJoinSlots.push({ roomId: roomId, slotIndex: slotIndex });
+        }
+
+        function removePendingJoinSlot(slotIndex) {
+          if (!p2pPendingJoinSlots.length) return;
+          var next = [];
+          for (var i = 0; i < p2pPendingJoinSlots.length; i += 1) {
+            if (p2pPendingJoinSlots[i] && p2pPendingJoinSlots[i].slotIndex !== slotIndex) {
+              next.push(p2pPendingJoinSlots[i]);
+            }
+          }
+          p2pPendingJoinSlots = next;
+        }
 
         function ensureHostMediaStream() {
           if (p2pHostStream) {
@@ -784,7 +923,7 @@
 
         function attachTrackAndRenegotiate(slotIndex, audioTrack) {
           var entry = p2pPeers[slotIndex];
-          if (!entry || !entry.pc || !p2pHostStream || !p2pHostRoomId) return;
+          if (!entry || !entry.pc || !p2pHostStream || !p2pHostRoomId || !audioTrack) return;
           if (entry.pc.signalingState === 'closed') return;
           try {
             var senders = entry.pc.getSenders ? entry.pc.getSenders() : [];
@@ -795,28 +934,56 @@
                 if (senders[i].track !== audioTrack && typeof senders[i].replaceTrack === 'function') {
                   senders[i].replaceTrack(audioTrack).catch(function () {});
                 }
+                entry.needsAudioRenegotiate = false;
+                entry.pendingAudioTrack = null;
               }
             }
             if (!hasAudioSender) {
-              entry.pc.addTrack(audioTrack, p2pHostStream);
-              if (entry.pc.signalingState === 'stable') {
-                var roomIdForOffer = p2pHostRoomId;
-                entry.pc
-                  .createOffer()
-                  .then(function (offer) {
-                    return entry.pc.setLocalDescription(offer).then(function () {
-                      postToParent({
-                        type: 'P2P_HOST_OFFER',
-                        roomId: roomIdForOffer,
-                        slotIndex: slotIndex,
-                        sdp: { type: offer.type, sdp: offer.sdp || '' },
-                      });
-                    });
-                  })
-                  .catch(function () {});
+              if (entry.pc.signalingState !== 'stable') {
+                // Defer addTrack + offer until current SDP handshake completes (signalingState === 'stable')
+                entry.needsAudioRenegotiate = true;
+                entry.pendingAudioTrack = audioTrack;
+                return;
               }
+              entry.needsAudioRenegotiate = false;
+              entry.pendingAudioTrack = null;
+              entry.pc.addTrack(audioTrack, p2pHostStream);
+              var roomIdForOffer = p2pHostRoomId;
+              entry.pc
+                .createOffer()
+                .then(function (offer) {
+                  return entry.pc.setLocalDescription(offer).then(function () {
+                    if (p2pHostRoomId !== roomIdForOffer || p2pPeers[slotIndex] !== entry) return;
+                    postToParent({
+                      type: 'P2P_HOST_OFFER',
+                      roomId: roomIdForOffer,
+                      slotIndex: slotIndex,
+                      sdp: { type: offer.type, sdp: offer.sdp || '' },
+                    });
+                  });
+                })
+                .catch(function () {});
             }
           } catch (_renegErr) {}
+        }
+
+        function maybeFlushPendingAudioRenegotiate(slotIndex) {
+          var entry = p2pPeers[slotIndex];
+          if (!entry || !entry.pc || entry.pc.signalingState !== 'stable') return;
+          var track = entry.pendingAudioTrack || p2pAttachedAudioTrack;
+          if (!track || track.readyState !== 'live') return;
+          if (entry.needsAudioRenegotiate) {
+            attachTrackAndRenegotiate(slotIndex, track);
+            return;
+          }
+          // Safety net: if audio became ready before answer completed and sender still lacks audio
+          var senders = entry.pc.getSenders ? entry.pc.getSenders() : [];
+          for (var i = 0; i < senders.length; i += 1) {
+            if (senders[i].track && senders[i].track.kind === 'audio') {
+              return;
+            }
+          }
+          attachTrackAndRenegotiate(slotIndex, track);
         }
 
         onAudioTapTrackReadyCallback = function (audioTrack) {
@@ -835,18 +1002,33 @@
           } catch (_lateAudioErr) {}
         };
 
-        function createPeerForGuest(roomId, slotIndex) {
-          if (!p2pHostRoomId || p2pHostRoomId !== roomId) return;
-          if (!Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 3) return;
+        function createPeerForGuest(roomId, slotIndex, forceRecreate) {
+          if (!roomId || !Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 3) return;
+          if (!p2pHostRoomId) {
+            // Queue until P2P_HOST_START arrives instead of silently dropping
+            queuePendingJoinSlot(roomId, slotIndex);
+            return;
+          }
+          if (p2pHostRoomId !== roomId) return;
 
-          var stream = ensureHostMediaStream();
-          if (!stream) {
-            if (p2pPendingJoinSlots.indexOf(slotIndex) === -1) {
-              p2pPendingJoinSlots.push(slotIndex);
-            }
+          var existingPeer = p2pPeers[slotIndex];
+          if (
+            !forceRecreate &&
+            existingPeer &&
+            existingPeer.pc &&
+            existingPeer.pc.connectionState !== 'failed' &&
+            existingPeer.pc.connectionState !== 'closed'
+          ) {
             return;
           }
 
+          var stream = ensureHostMediaStream();
+          if (!stream) {
+            queuePendingJoinSlot(roomId, slotIndex);
+            return;
+          }
+
+          removePendingJoinSlot(slotIndex);
           closeHostPeer(slotIndex);
 
           var pc;
@@ -866,9 +1048,9 @@
             pc.addTrack(streamTracks[t], stream);
           }
 
+          // Reliable ordered DataChannel guarantees release (value: 0) packets never drop or reorder
           var dc = pc.createDataChannel('input', {
-            ordered: false,
-            maxRetransmits: 0,
+            ordered: true,
           });
 
           var peerEntry = {
@@ -876,6 +1058,8 @@
             dc: dc,
             pendingIce: [],
             heldButtons: {},
+            needsAudioRenegotiate: false,
+            pendingAudioTrack: null,
           };
           p2pPeers[slotIndex] = peerEntry;
 
@@ -921,6 +1105,13 @@
               slotIndex: slotIndex,
               candidate: typeof ev.candidate.toJSON === 'function' ? ev.candidate.toJSON() : ev.candidate,
             });
+          };
+
+          pc.onsignalingstatechange = function () {
+            if (p2pHostRoomId !== roomId || p2pPeers[slotIndex] !== peerEntry) return;
+            if (pc.signalingState === 'stable') {
+              maybeFlushPendingAudioRenegotiate(slotIndex);
+            }
           };
 
           pc.onconnectionstatechange = function () {
@@ -971,7 +1162,10 @@
             var queued = p2pPendingJoinSlots.slice();
             p2pPendingJoinSlots = [];
             for (var i = 0; i < queued.length; i += 1) {
-              createPeerForGuest(p2pHostRoomId, queued[i]);
+              var entry = queued[i];
+              if (entry && entry.roomId === p2pHostRoomId) {
+                createPeerForGuest(p2pHostRoomId, entry.slotIndex, false);
+              }
             }
           }
         }
@@ -1004,10 +1198,17 @@
             return;
           }
 
+          if (msgType === 'P2P_GUEST_READY') {
+            var readyRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
+            var readySlot = Number(data.slotIndex);
+            createPeerForGuest(readyRoomId, readySlot, true);
+            return;
+          }
+
           if (msgType === 'P2P_GUEST_JOINED') {
             var joinRoomId = typeof data.roomId === 'string' ? data.roomId.trim() : '';
             var joinSlot = Number(data.slotIndex);
-            createPeerForGuest(joinRoomId, joinSlot);
+            createPeerForGuest(joinRoomId, joinSlot, false);
             return;
           }
 
@@ -1019,11 +1220,13 @@
             ansEntry.pc
               .setRemoteDescription(new RTCSessionDescription(data.sdp))
               .then(function () {
+                if (p2pPeers[ansSlot] !== ansEntry) return;
                 var queuedIce = ansEntry.pendingIce.slice();
                 ansEntry.pendingIce = [];
                 for (var i = 0; i < queuedIce.length; i += 1) {
                   ansEntry.pc.addIceCandidate(new RTCIceCandidate(queuedIce[i])).catch(function () {});
                 }
+                maybeFlushPendingAudioRenegotiate(ansSlot);
               })
               .catch(function () {});
             return;
@@ -1044,6 +1247,7 @@
 
           if (msgType === 'P2P_GUEST_LEFT') {
             var leftSlot = Number(data.slotIndex);
+            removePendingJoinSlot(leftSlot);
             closeHostPeer(leftSlot);
             return;
           }
@@ -1233,6 +1437,359 @@
           });
         }
 
+        var EJS_JOKE_TOOLTIPS = {
+          pause: {
+            title: 'Пауза',
+            body: 'Замораживает время и спасает нервы, когда босс уже замахнулся, а на кухне вскипел чайник. Всё замрёт ровно до твоего возвращения — никаких хитрых атак исподтишка.',
+          },
+          play: {
+            title: 'Продолжить игру',
+            body: 'Снимает мир с паузы и возвращает тебя обратно в пиксельную реальность. Вдохни глубже, поправь геймпад — враги снова готовы проверять твою реакцию.',
+          },
+          restart: {
+            title: 'Перезапуск (Reset)',
+            body: 'Нажимает ту самую заветную кнопку Reset на приставке, только дуть в картридж не придётся. Игра начнётся с самого старта — всё несохранённое улетит в прошлое.',
+          },
+          mute: {
+            title: 'Выключить звук',
+            body: 'Мгновенно врубает режим ниндзя и глушит 16-битные взрывы. Незаменимо, если кто-то спит рядом, а ты «просто зашёл на один уровень».',
+          },
+          unmute: {
+            title: 'Включить звук',
+            body: 'Возвращает легендарные писки, бит-рок и крики боссов обратно в динамики. Осторожно: сосед сверху может поймать флешбэки из 90-х.',
+          },
+          volume: {
+            title: 'Громкость звука',
+            body: 'Тяни этот царский ползунок туда-сюда: от тихого шёпота для ночных каток до громкости, от которой вибрирует стол. Теперь в 4 раза больше места для ювелирной настройки!',
+          },
+          saveState: {
+            title: 'Сохранить состояние',
+            body: 'Создаёт мгновенный слепок памяти приставки прямо в браузере — будто поймал этот кадр в банку. Удобно перед прыжком над пропастью, в котором ты вообще не уверен.',
+          },
+          loadState: {
+            title: 'Загрузить состояние',
+            body: 'Машина времени в один клик: откатывает игру ровно в тот момент, где ты сохранился. Все неловкие падения и «ой, я не ту кнопку нажал» официально не считаются.',
+          },
+          quickSave: {
+            title: 'Быстрое сохранение',
+            body: 'Молниеносно прячет текущий момент игры в карман без лишних менюшек. Твой главный инструмент против подлого босса, который любит менять фазу на последнем миллиметре.',
+          },
+          quickLoad: {
+            title: 'Быстрая загрузка',
+            body: 'Мгновенно перематывает неудачный дубль на последнее быстрое сохранение. Никаких слёз и лишних вопросов — попытка номер сто сорок восемь объявляется открытой.',
+          },
+          gamepad: {
+            title: 'Настройка управления',
+            body: 'Открывает переназначение кнопок клавиатуры и геймпада для первого и второго игрока. Если прыгать на «Z» неудобно — здесь можно сделать красиво под свои пальцы.',
+          },
+          cheat: {
+            title: 'Чит-коды',
+            body: 'Тайный сундук с бесконечными жизнями, бессмертием и прочей «чисто для теста» магией. Мы никому не скажем, честно — кроме твоей совести.',
+          },
+          settings: {
+            title: 'Настройки эмулятора',
+            body: 'Пульт управления вселенной: шейдеры под старый кинескоп, графика, звук и прочие крутилки. Покрути осторожно, чтобы вместо героя не вызвать портал в другое измерение.',
+          },
+          saveSavFiles: {
+            title: 'Скачать файл сохранения (.sav)',
+            body: 'Выгружает родное сохранение «с батарейки картриджа» на твой компьютер. Полезно как запасной парашют или чтобы перенести свой прогресс на другое устройство.',
+          },
+          loadSavFiles: {
+            title: 'Загрузить файл сохранения (.sav)',
+            body: 'Запихивает твой файл сохранения с диска обратно в приставку. Магия: продолжаешь проходить с того же места, даже если играл на другом ПК или эмуляторе.',
+          },
+          screenRecordStart: {
+            title: 'Запись видео',
+            body: 'Включает камеру и начинает записывать твой геймплей прямо из экрана игры. Идеально для эпичной победы, в которую иначе никто в чате не поверит.',
+          },
+          screenRecordStop: {
+            title: 'Остановить запись',
+            body: 'Снимает палец с кнопки REC и сохраняет записанный ролик. Можно пересматривать, гордиться или стыдливо удалить — оба варианта достойные.',
+          },
+          screenshot: {
+            title: 'Скриншот',
+            body: 'Делает чёткий фотоснимок текущего кадра игры без лишнего мусора. Отлично подходит для аватарок, мемов и доказательства «я реально дошёл до этого уровня».',
+          },
+          fastForward: {
+            title: 'Ускорение (Fast Forward)',
+            body: 'Включает турбо-режим, проматывая долгие заставки, диалоги и унылую ходьбу в разы быстрее. Осторожно: на поворотах и платформах легко улететь в космос.',
+          },
+          slowMotion: {
+            title: 'Замедление (Slow Motion)',
+            body: 'Включает эффект «Матрицы» и растягивает каждую секунду игры. Когда нужно увернуться от десяти пуль сразу и почувствовать себя Нео.',
+          },
+          rewind: {
+            title: 'Перемотка назад (Rewind)',
+            body: 'Буквально крутит плёнку времени вспять, чтобы отменить ту самую роковую ошибку. Легендарная кнопка для тех, кто любит второй, третий и десятый шанс.',
+          },
+          cacheManager: {
+            title: 'Управление кэшем',
+            body: 'Показывает, какие файлы игры и движка осели в памяти браузера, и позволяет их подчистить. Цифровой субботник для приставки, когда хочется освежить память.',
+          },
+          disk: {
+            title: 'Смена диска',
+            body: 'Открывает виртуальную крышку привода, чтобы поменять компакт-диск в многодисковых играх. Как в старые добрые времена, только без риска поцарапать диск об стол.',
+          },
+          virtualGamepad: {
+            title: 'Виртуальный геймпад',
+            body: 'Показывает или прячет сенсорные кнопки управления прямо поверх экрана. Спасает на телефоне и планшете, если настоящий джойстик остался дома.',
+          },
+          contextMenu: {
+            title: 'Меню и действия',
+            body: 'Открывает расширенный список команд эмулятора — там прячутся дополнительные кнопки, которые не захотели толпиться в нижней панели.',
+          },
+          fullscreen: {
+            title: 'На весь экран',
+            body: 'Растягивает игру на весь монитор, чтобы исчезли вкладки, чаты и реальная жизнь. Максимальное погружение — проверяй, не забыл ли ты про дедлайны.',
+          },
+          exitFullscreen: {
+            title: 'Выйти из полного экрана',
+            body: 'Возвращает игру обратно в аккуратное окно и напоминает, что вокруг всё ещё существует остальной интернет. Всегда можно нажать и снова сбежать.',
+          },
+          exitEmulation: {
+            title: 'Выйти из эмулятора',
+            body: 'Завершает текущую сессию эмуляции. Лучше сначала сохраниться, иначе последний час подвигов красиво испарится.',
+          },
+        };
+
+        var tooltipEventsBound = false;
+
+        function resolveTooltipKeyFromBottomBar(btnEl) {
+          try {
+            var emu = window.EJS_emulator;
+            var bar = emu && emu.elements && emu.elements.bottomBar;
+            if (!bar || typeof bar !== 'object') return null;
+
+            function matchesRef(ref) {
+              if (!ref) return false;
+              if (ref === btnEl) return true;
+              return typeof ref.contains === 'function' && ref.contains(btnEl);
+            }
+
+            if (Array.isArray(bar.playPause)) {
+              if (matchesRef(bar.playPause[0])) return 'pause';
+              if (matchesRef(bar.playPause[1])) return 'play';
+            } else if (matchesRef(bar.playPause)) {
+              return emu.paused ? 'play' : 'pause';
+            }
+
+            if (Array.isArray(bar.mute)) {
+              if (matchesRef(bar.mute[0])) return 'mute';
+              if (matchesRef(bar.mute[1])) return 'unmute';
+            } else if (matchesRef(bar.mute)) {
+              return emu.muted ? 'unmute' : 'mute';
+            }
+
+            if (Array.isArray(bar.fullscreen)) {
+              if (matchesRef(bar.fullscreen[0])) return 'fullscreen';
+              if (matchesRef(bar.fullscreen[1])) return 'exitFullscreen';
+            } else if (matchesRef(bar.fullscreen)) {
+              return document.fullscreenElement ? 'exitFullscreen' : 'fullscreen';
+            }
+
+            if (matchesRef(bar.restart)) return 'restart';
+            if (matchesRef(bar.saveState)) return 'saveState';
+            if (matchesRef(bar.loadState)) return 'loadState';
+            if (matchesRef(bar.quickSave)) return 'quickSave';
+            if (matchesRef(bar.quickLoad)) return 'quickLoad';
+            if (matchesRef(bar.saveSavFiles)) return 'saveSavFiles';
+            if (matchesRef(bar.loadSavFiles)) return 'loadSavFiles';
+            if (matchesRef(bar.cheat)) return 'cheat';
+            if (matchesRef(bar.settings)) return 'settings';
+            if (matchesRef(bar.gamepad) || matchesRef(bar.controls)) return 'gamepad';
+            if (matchesRef(bar.screenshot)) return 'screenshot';
+            if (matchesRef(bar.cacheManager)) return 'cacheManager';
+            if (matchesRef(bar.disk) || matchesRef(bar.disc)) return 'disk';
+            if (matchesRef(bar.fastForward)) return 'fastForward';
+            if (matchesRef(bar.slowMotion)) return 'slowMotion';
+            if (matchesRef(bar.rewind)) return 'rewind';
+            if (matchesRef(bar.virtualGamepad)) return 'virtualGamepad';
+            if (matchesRef(bar.contextMenu)) return 'contextMenu';
+            if (matchesRef(bar.exitEmulation)) return 'exitEmulation';
+            if (matchesRef(bar.screenRecord)) {
+              var origRec = (btnEl.getAttribute('data-ejs-orig-label') || '').toLowerCase();
+              return /stop|останов|стоп/.test(origRec) ? 'screenRecordStop' : 'screenRecordStart';
+            }
+            if (Array.isArray(bar.screenRecord)) {
+              if (matchesRef(bar.screenRecord[0])) return 'screenRecordStart';
+              if (matchesRef(bar.screenRecord[1])) return 'screenRecordStop';
+            }
+          } catch (_barErr) {}
+          return null;
+        }
+
+        function resolveTooltipKeyFromText(rawText) {
+          var t = String(rawText || '').trim().toLowerCase();
+          if (!t) return null;
+          if (/exit\s*full|выйти.*полн|свернуть\s*экран|оконный/.test(t)) return 'exitFullscreen';
+          if (/full\s*screen|весь\s*экран|полноэкран/.test(t)) return 'fullscreen';
+          if (/unmute|включ.*звук|вернуть.*звук/.test(t)) return 'unmute';
+          if (/mute|выключ.*звук|отключ.*звук|без\s*звук/.test(t)) return 'mute';
+          if (/stop.*record|останов.*запис|стоп.*запис/.test(t)) return 'screenRecordStop';
+          if (/screen\s*record|record|запис.*видео|запис.*экран|начать.*запис/.test(t)) return 'screenRecordStart';
+          if (/quick\s*save|быстр.*сохран/.test(t)) return 'quickSave';
+          if (/quick\s*load|быстр.*загруз/.test(t)) return 'quickLoad';
+          if (/save\s*sav|export.*sav|экспорт.*сохран|скач.*сохран|файл.*сохран.*sav/.test(t)) return 'saveSavFiles';
+          if (/load\s*sav|import.*sav|импорт.*сохран|загруз.*файл.*сохран/.test(t)) return 'loadSavFiles';
+          if (/save\s*state|сохран.*сост|сохранить/.test(t)) return 'saveState';
+          if (/load\s*state|загруз.*сост|загрузить/.test(t)) return 'loadState';
+          if (/restart|reset|перезапуск|перезагруз|сброс/.test(t)) return 'restart';
+          if (/pause|пауза/.test(t)) return 'pause';
+          if (/^play$|играть|продолжить|возобнов/.test(t)) return 'play';
+          if (/control|gamepad|геймпад|управлен/.test(t)) return 'gamepad';
+          if (/cheat|чит/.test(t)) return 'cheat';
+          if (/setting|настройк/.test(t)) return 'settings';
+          if (/screenshot|снимок|скриншот/.test(t)) return 'screenshot';
+          if (/fast\s*forward|ускорен|быстр.*перемот/.test(t)) return 'fastForward';
+          if (/slow\s*motion|замедлен/.test(t)) return 'slowMotion';
+          if (/rewind|перемот.*назад|откат/.test(t)) return 'rewind';
+          if (/cache|кэш|кеш/.test(t)) return 'cacheManager';
+          if (/disc|disk|диск/.test(t)) return 'disk';
+          if (/virtual|виртуальн/.test(t)) return 'virtualGamepad';
+          if (/context|menu|меню|ещ[её]|опции/.test(t)) return 'contextMenu';
+          if (/exit|выйти|выход/.test(t)) return 'exitEmulation';
+          if (/volume|громкост/.test(t)) return 'volume';
+          return null;
+        }
+
+        function setRichTooltipContent(tipEl, key, fallbackTitle) {
+          if (!tipEl) return;
+          var data = key && Object.prototype.hasOwnProperty.call(EJS_JOKE_TOOLTIPS, key)
+            ? EJS_JOKE_TOOLTIPS[key]
+            : null;
+          var appliedKey = data ? key : 'custom:' + (fallbackTitle || '');
+          if (tipEl.getAttribute('data-ejs-joke-applied') === appliedKey) return;
+
+          var titleText = data ? data.title : String(fallbackTitle || '').trim();
+          var bodyText = data
+            ? data.body
+            : 'Волшебная кнопка эмулятора: смело нажимай, если знаешь зачем — или ради чистого научного эксперимента.';
+
+          tipEl.textContent = '';
+          var titleSpan = document.createElement('span');
+          titleSpan.className = 'ejs-tip-title';
+          titleSpan.textContent = titleText;
+          var bodySpan = document.createElement('span');
+          bodySpan.className = 'ejs-tip-body';
+          bodySpan.textContent = bodyText;
+          tipEl.appendChild(titleSpan);
+          tipEl.appendChild(bodySpan);
+          tipEl.setAttribute('data-ejs-joke-applied', appliedKey);
+        }
+
+        function clampTooltipPosition(containerEl) {
+          if (!containerEl || !gameRootEl) return;
+          var tipEl =
+            containerEl.querySelector('.ejs_menu_text') ||
+            containerEl.querySelector('.ejs-volume-tooltip');
+          if (!tipEl) return;
+          tipEl.style.setProperty('--ejs-tip-shift', '0px');
+          var rootRect = gameRootEl.getBoundingClientRect();
+          var tipRect = tipEl.getBoundingClientRect();
+          var pad = 10;
+          var shift = 0;
+          if (tipRect.left < rootRect.left + pad) {
+            shift = Math.ceil(rootRect.left + pad - tipRect.left);
+          } else if (tipRect.right > rootRect.right - pad) {
+            shift = -Math.ceil(tipRect.right - (rootRect.right - pad));
+          }
+          if (shift !== 0) {
+            tipEl.style.setProperty('--ejs-tip-shift', shift + 'px');
+          }
+        }
+
+        function bindTooltipClampingEvents() {
+          if (tooltipEventsBound || !gameRootEl) return;
+          tooltipEventsBound = true;
+          var handleReveal = function (evt) {
+            var target = evt && evt.target;
+            if (!target || typeof target.closest !== 'function') return;
+            var btn = target.closest('.ejs_menu_button, .ejs_volume_parent');
+            if (!btn) return;
+            enhanceEmulatorTooltips();
+            window.requestAnimationFrame(function () {
+              clampTooltipPosition(btn);
+            });
+          };
+          gameRootEl.addEventListener('pointerenter', handleReveal, true);
+          gameRootEl.addEventListener('focusin', handleReveal, true);
+        }
+
+        function enhanceEmulatorTooltips() {
+          if (!gameRootEl) return;
+          bindTooltipClampingEvents();
+
+          var buttons = gameRootEl.querySelectorAll('.ejs_menu_bar .ejs_menu_button');
+          for (var i = 0; i < buttons.length; i += 1) {
+            var btn = buttons[i];
+            var tipEl = btn.querySelector('.ejs_menu_text');
+            if (!tipEl) {
+              tipEl = document.createElement('span');
+              tipEl.className = 'ejs_menu_text';
+              btn.appendChild(tipEl);
+            }
+            var hasRichNode = Boolean(tipEl.querySelector('.ejs-tip-title'));
+            var rawCurrentText = (tipEl.textContent || '').trim();
+            if (!btn.hasAttribute('data-ejs-orig-label') || (!hasRichNode && rawCurrentText)) {
+              var initialText = (rawCurrentText || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim();
+              btn.setAttribute('data-ejs-orig-label', initialText);
+              tipEl.removeAttribute('data-ejs-joke-applied');
+            }
+            if (btn.hasAttribute('title')) {
+              btn.removeAttribute('title');
+            }
+            var origLabel = btn.getAttribute('data-ejs-orig-label') || '';
+            var isNetplayBtn =
+              btn.getAttribute('data-btn') === 'netplay' ||
+              /netplay|сетевая\s*игра/i.test(origLabel);
+            if (!isNetplayBtn) {
+              try {
+                var barNetplay =
+                  window.EJS_emulator &&
+                  window.EJS_emulator.elements &&
+                  window.EJS_emulator.elements.bottomBar &&
+                  window.EJS_emulator.elements.bottomBar.netplay;
+                if (
+                  barNetplay &&
+                  (barNetplay === btn ||
+                    (typeof barNetplay.contains === 'function' && barNetplay.contains(btn)))
+                ) {
+                  isNetplayBtn = true;
+                }
+              } catch (_npErr) {}
+            }
+            if (isNetplayBtn) {
+              btn.setAttribute('data-ejs-netplay', '1');
+              btn.style.display = 'none';
+              continue;
+            }
+            var key = resolveTooltipKeyFromBottomBar(btn) || resolveTooltipKeyFromText(origLabel);
+            setRichTooltipContent(tipEl, key, origLabel);
+            if (key && EJS_JOKE_TOOLTIPS[key]) {
+              btn.setAttribute('aria-label', EJS_JOKE_TOOLTIPS[key].title);
+            }
+          }
+
+          var volumeParents = gameRootEl.querySelectorAll('.ejs_volume_parent');
+          for (var v = 0; v < volumeParents.length; v += 1) {
+            var volEl = volumeParents[v];
+            var volTip = volEl.querySelector('.ejs-volume-tooltip');
+            if (!volTip) {
+              volTip = document.createElement('span');
+              volTip.className = 'ejs_menu_text ejs-volume-tooltip';
+              volEl.appendChild(volTip);
+            }
+            setRichTooltipContent(volTip, 'volume', 'Громкость звука');
+            var rangeInput = volEl.querySelector('input[type="range"]');
+            if (rangeInput) {
+              rangeInput.setAttribute('aria-label', 'Громкость звука');
+              if (rangeInput.hasAttribute('title')) {
+                rangeInput.removeAttribute('title');
+              }
+            }
+          }
+        }
+
         function ensureDockedBarPriority() {
           var dockStyleEl = document.getElementById('ejs-docked-bar-styles');
           if (dockStyleEl && document.head && document.head.lastElementChild !== dockStyleEl) {
@@ -1240,6 +1797,7 @@
           }
           if (gameRootEl && gameRootEl.querySelector('.ejs_menu_bar')) {
             gameRootEl.classList.add('has-docked-bar');
+            enhanceEmulatorTooltips();
           }
         }
 
@@ -1591,6 +2149,7 @@
             controlsSyncTimer = window.setInterval(function () {
               if (document.visibilityState === 'visible') {
                 syncEmulatorControlsToParent();
+                enhanceEmulatorTooltips();
                 if (window.EJS_emulator && Boolean(window.EJS_emulator.paused) !== lastPublishedPausedState) {
                   publishPauseStateToParent(Boolean(window.EJS_emulator.paused), 'sync');
                 }

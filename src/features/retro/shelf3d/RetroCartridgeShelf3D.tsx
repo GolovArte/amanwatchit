@@ -16,7 +16,6 @@ import {
 import {
   PLATFORM_META_BY_NAME,
   RETRO_PLATFORMS,
-  isNetplayCapableCore,
   type EmulatorCore,
   type RetroGameEntry,
   type RetroPlatform,
@@ -4011,33 +4010,26 @@ export function RetroCartridgeShelf3D({
               </p>
             )}
 
-            {((selectedGame.maxPlayers ?? 1) >= 2 ||
-              (selectedGame.netplaySupported === true &&
-                isNetplayCapableCore(selectedGame.core))) && (
+            {(selectedGame.maxPlayers ?? 1) >= 2 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {(selectedGame.maxPlayers ?? 1) >= 2 && (
-                  <span
-                    title="Локально за одним ПК / 2 геймпада"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-2.5 py-1 text-[11px] font-medium text-[#E9CA86]"
-                  >
-                    <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
-                    <span>
-                      {(selectedGame.maxPlayers ?? 1) > 2
-                        ? `До ${selectedGame.maxPlayers} игроков`
-                        : '2 игрока'}
-                    </span>
+                <span
+                  title="Локально за одним ПК / 2 геймпада"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-2.5 py-1 text-[11px] font-medium text-[#E9CA86]"
+                >
+                  <Users className="w-3.5 h-3.5 text-[#D4A853] shrink-0" aria-hidden="true" />
+                  <span>
+                    {(selectedGame.maxPlayers ?? 1) > 2
+                      ? `До ${selectedGame.maxPlayers} игроков`
+                      : '2 игрока'}
                   </span>
-                )}
-                {selectedGame.netplaySupported === true &&
-                  isNetplayCapableCore(selectedGame.core) && (
-                    <span
-                      title="Совместная игра по сети через P2P WebRTC-комнату"
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-1 text-[11px] font-medium text-[#6EE7B7]"
-                    >
-                      <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
-                      <span>Онлайн (P2P)</span>
-                    </span>
-                  )}
+                </span>
+                <span
+                  title="Совместная игра по сети через P2P WebRTC-комнату"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2.5 py-1 text-[11px] font-medium text-[#6EE7B7]"
+                >
+                  <Globe className="w-3.5 h-3.5 text-[#34D399] shrink-0" aria-hidden="true" />
+                  <span>Онлайн (P2P)</span>
+                </span>
               </div>
             )}
 

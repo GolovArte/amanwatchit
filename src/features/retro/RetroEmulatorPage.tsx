@@ -24,7 +24,6 @@ import {
   RETRO_PLATFORMS,
   filterRetroGames,
   isDiscCore,
-  isNetplayCapableCore,
   type RetroGameEntry,
   type RetroPlatform,
 } from './emulatorConfig';
@@ -162,6 +161,9 @@ export function RetroEmulatorPage() {
 
   // P2P WebRTC Rooms state (Host or Guest)
   const [hostRoomSnapshot, setHostRoomSnapshot] = useState<RetroRoomDTO | null>(null);
+  const hostRoomSnapshotRef = useRef<RetroRoomDTO | null>(null);
+  hostRoomSnapshotRef.current = hostRoomSnapshot;
+  const hostRoomConfirmedRef = useRef(false);
   const [guestSession, setGuestSession] = useState<{
     room: RetroRoomDTO;
     slotIndex: number;
@@ -208,9 +210,8 @@ export function RetroEmulatorPage() {
 
   const matchesMultiplayerFilter = useCallback(
     (game: RetroGameEntry, filter: 'all' | 'coop' | 'netplay') => {
-      if (filter === 'coop') return (game.maxPlayers ?? 1) >= 2;
-      if (filter === 'netplay') {
-        return game.netplaySupported === true && isNetplayCapableCore(game.core);
+      if (filter === 'coop' || filter === 'netplay') {
+        return (game.maxPlayers ?? 1) >= 2;
       }
       return true;
     },
@@ -237,8 +238,10 @@ export function RetroEmulatorPage() {
     let coop = 0;
     let netplay = 0;
     for (const game of platformScoped) {
-      if ((game.maxPlayers ?? 1) >= 2) coop += 1;
-      if (game.netplaySupported === true && isNetplayCapableCore(game.core)) netplay += 1;
+      if ((game.maxPlayers ?? 1) >= 2) {
+        coop += 1;
+        netplay += 1;
+      }
     }
     return { coop, netplay };
   }, [catalogGames, selectedPlatform]);
@@ -353,10 +356,12 @@ export function RetroEmulatorPage() {
     [catalogGames]
   );
 
-  // Listen to WebSocket room lifecycle responses (room-created, room-joined, room-error)
+  // Listen to WebSocket room lifecycle responses (room-created, room-joined, rooms-updated, room-error)
   useEffect(() => {
     return subscribeRoomSignal((msg) => {
       if (msg.type === 'room-created') {
+        hostRoomConfirmedRef.current = false;
+        hostRoomSnapshotRef.current = msg.room;
         setHostRoomSnapshot(msg.room);
         const inviteUrl = buildRoomInviteUrl(msg.room.roomId);
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -369,9 +374,30 @@ export function RetroEmulatorPage() {
         return;
       }
 
+      if (msg.type === 'rooms-updated') {
+        const currentHostRoom = hostRoomSnapshotRef.current;
+        if (currentHostRoom) {
+          const liveRoom = msg.rooms.find((r) => r.roomId === currentHostRoom.roomId);
+          if (liveRoom) {
+            hostRoomConfirmedRef.current = true;
+          } else if (hostRoomConfirmedRef.current) {
+            hostRoomConfirmedRef.current = false;
+            hostRoomSnapshotRef.current = null;
+            setHostRoomSnapshot(null);
+            showRoomNotice(
+              'error',
+              'Комната была закрыта после обрыва соединения с сервером. При необходимости создайте её заново.'
+            );
+          }
+        }
+        return;
+      }
+
       if (msg.type === 'room-joined') {
         setJoiningRoomId(null);
         const matchedGame = resolveGameForRoom(msg.room);
+        hostRoomConfirmedRef.current = false;
+        hostRoomSnapshotRef.current = null;
         setHostRoomSnapshot(null);
         setGuestSession({
           room: msg.room,
@@ -421,6 +447,8 @@ export function RetroEmulatorPage() {
 
   const handleCloseHostRoom = useCallback(() => {
     if (!hostRoomSnapshot) return;
+    hostRoomConfirmedRef.current = false;
+    hostRoomSnapshotRef.current = null;
     sendLeaveRoom(hostRoomSnapshot.roomId);
     setHostRoomSnapshot(null);
     showRoomNotice('info', 'Комната закрыта. Игра продолжается в обычном режиме.');
@@ -430,6 +458,8 @@ export function RetroEmulatorPage() {
     (room: RetroRoomDTO) => {
       unlockRetroLaunchAudio();
       if (hostRoomSnapshot) {
+        hostRoomConfirmedRef.current = false;
+        hostRoomSnapshotRef.current = null;
         sendLeaveRoom(hostRoomSnapshot.roomId);
         setHostRoomSnapshot(null);
       }
@@ -483,6 +513,8 @@ export function RetroEmulatorPage() {
     isEmulatorReadyRef.current = false;
     isEmulatorErrorRef.current = false;
     if (hostRoomSnapshot) {
+      hostRoomConfirmedRef.current = false;
+      hostRoomSnapshotRef.current = null;
       sendLeaveRoom(hostRoomSnapshot.roomId);
       setHostRoomSnapshot(null);
     }
@@ -889,7 +921,7 @@ export function RetroEmulatorPage() {
                 }`}
                 aria-hidden="true"
               />
-              <span>Онлайн</span>
+              <span>Онлайн (P2P)</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
                   multiplayerFilter === 'netplay' ? 'text-[#34D399]' : 'text-[#68655F]'
@@ -1142,31 +1174,26 @@ export function RetroEmulatorPage() {
                       </p>
                     )}
 
-                    {((game.maxPlayers ?? 1) >= 2 ||
-                      (game.netplaySupported === true && isNetplayCapableCore(game.core))) && (
+                    {(game.maxPlayers ?? 1) >= 2 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        {(game.maxPlayers ?? 1) >= 2 && (
-                          <span
-                            title="Локально за одним ПК / 2 геймпада"
-                            className="inline-flex items-center gap-1 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-2 py-0.5 text-[11px] font-medium text-[#E9CA86]"
-                          >
-                            <Users className="w-3 h-3 text-[#D4A853] shrink-0" aria-hidden="true" />
-                            <span>
-                              {(game.maxPlayers ?? 1) > 2
-                                ? `До ${game.maxPlayers} игроков`
-                                : '2 игрока'}
-                            </span>
+                        <span
+                          title="Локально за одним ПК / 2 геймпада"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#D4A853]/35 bg-[#D4A853]/10 px-2 py-0.5 text-[11px] font-medium text-[#E9CA86]"
+                        >
+                          <Users className="w-3 h-3 text-[#D4A853] shrink-0" aria-hidden="true" />
+                          <span>
+                            {(game.maxPlayers ?? 1) > 2
+                              ? `До ${game.maxPlayers} игроков`
+                              : '2 игрока'}
                           </span>
-                        )}
-                        {game.netplaySupported === true && isNetplayCapableCore(game.core) && (
-                          <span
-                            title="Совместная игра по сети через P2P WebRTC-комнату"
-                            className="inline-flex items-center gap-1 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2 py-0.5 text-[11px] font-medium text-[#6EE7B7]"
-                          >
-                            <Globe className="w-3 h-3 text-[#34D399] shrink-0" aria-hidden="true" />
-                            <span>Онлайн (P2P)</span>
-                          </span>
-                        )}
+                        </span>
+                        <span
+                          title="Совместная игра по сети через P2P WebRTC-комнату"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#34D399]/35 bg-[#34D399]/10 px-2 py-0.5 text-[11px] font-medium text-[#6EE7B7]"
+                        >
+                          <Globe className="w-3 h-3 text-[#34D399] shrink-0" aria-hidden="true" />
+                          <span>Онлайн (P2P)</span>
+                        </span>
                       </div>
                     )}
                   </div>

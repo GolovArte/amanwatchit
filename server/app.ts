@@ -517,7 +517,7 @@ export function createApiApp(db: AppDatabase, options: CreateAppOptions = {}): e
   const proxyFetchFn = options.proxyFetchFn ?? fetch;
   const getVersion = options.getVersion ?? getCurrentAppVersion;
   const realtimeHub = options.realtimeHub ?? new RealtimeHub(getVersion);
-  const retroRoomsHub = options.retroRoomsHub ?? new RetroRoomsHub();
+  const retroRoomsHub = options.retroRoomsHub ?? new RetroRoomsHub({ db });
   const saveStatesRootDir = options.saveStatesRootDir;
 
   app.disable('x-powered-by');

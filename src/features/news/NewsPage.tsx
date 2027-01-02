@@ -1600,7 +1600,11 @@ export function NewsPage() {
           transition={{ duration: 0.42, delay: 0.06, ease: EASE_OUT_EXPO }}
           className="space-y-3.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className={`${
+              feedTab === 'posts' && feedScale !== 'compact' ? 'max-w-3xl' : 'max-w-5xl'
+            } mx-auto flex flex-wrap items-center justify-center gap-2.5`}
+          >
             <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0">
               <div
                 role="tablist"
@@ -1721,7 +1725,9 @@ export function NewsPage() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
                 transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
-                className="rounded-xl border border-white/15 bg-[#141419]/60 backdrop-blur-md px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(0,0,0,0.42)]"
+                className={`${
+                  feedTab === 'posts' && feedScale !== 'compact' ? 'max-w-3xl' : 'max-w-5xl'
+                } mx-auto rounded-xl border border-white/15 bg-[#141419]/60 backdrop-blur-md px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(0,0,0,0.42)]`}
               >
                 {/* Feed scale switcher */}
                 <div className="flex flex-wrap items-center gap-2.5">

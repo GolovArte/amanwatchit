@@ -36,6 +36,12 @@ export type RoomsServerMessage =
       guestUserId: number;
     }
   | {
+      type: 'guest-ready';
+      roomId: string;
+      slotIndex: number;
+      guestName?: string;
+    }
+  | {
       type: 'leave-room';
       roomId: string;
       slotIndex: number;
@@ -58,7 +64,8 @@ export const DEFAULT_STUN_SERVER = 'stun:stun.l.google.com:19302';
 /**
  * Returns WebRTC ICE server list:
  * - Always includes public STUN `stun:stun.l.google.com:19302`
- * - Optionally appends TURN server configured via `VITE_TURN_URL`, `VITE_TURN_USER`, `VITE_TURN_PASS`
+ * - Optionally appends TURN server(s) configured via `VITE_TURN_URL` (supports comma-separated
+ *   list, e.g. `turn:host:3478?transport=udp,turns:host:5349?transport=tcp`), `VITE_TURN_USER`, `VITE_TURN_PASS`
  */
 export function getRtcIceServers(envOverride?: Record<string, string | undefined>): RTCIceServer[] {
   const env =
@@ -67,11 +74,17 @@ export function getRtcIceServers(envOverride?: Record<string, string | undefined
 
   const servers: RTCIceServer[] = [{ urls: DEFAULT_STUN_SERVER }];
 
-  const turnUrl = typeof env.VITE_TURN_URL === 'string' ? env.VITE_TURN_URL.trim() : '';
-  if (turnUrl) {
+  const rawTurnUrl = typeof env.VITE_TURN_URL === 'string' ? env.VITE_TURN_URL : '';
+  const turnUrls = rawTurnUrl
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (turnUrls.length > 0) {
     const turnUser = typeof env.VITE_TURN_USER === 'string' ? env.VITE_TURN_USER.trim() : '';
     const turnPass = typeof env.VITE_TURN_PASS === 'string' ? env.VITE_TURN_PASS.trim() : '';
-    const turnEntry: RTCIceServer = { urls: turnUrl };
+    const turnEntry: RTCIceServer = {
+      urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
+    };
     if (turnUser) turnEntry.username = turnUser;
     if (turnPass) turnEntry.credential = turnPass;
     servers.push(turnEntry);
@@ -214,3 +227,32 @@ export const STANDARD_GAMEPAD_TO_RETROPAD: readonly [number, number][] = [
   [14, 6],
   [15, 7],
 ] as const;
+
+export const ANALOG_STICK_CORES = new Set<string>(['n64', 'psx', 'segaSaturn']);
+export const ANALOG_STICK_DEADZONE = 0.15;
+export const ANALOG_STICK_MAX_VALUE = 32767;
+
+export function supportsAnalogSticks(core: string): boolean {
+  return ANALOG_STICK_CORES.has(core);
+}
+
+/**
+ * Maps a raw Gamepad API axis (-1..1) into EmulatorJS RetroPad analog half-axis values (0..32767)
+ * with deadzone clamping.
+ */
+export function encodeAnalogStickAxis(
+  rawAxis: number,
+  deadzone: number = ANALOG_STICK_DEADZONE
+): { negative: number; positive: number } {
+  if (!Number.isFinite(rawAxis)) {
+    return { negative: 0, positive: 0 };
+  }
+  const absVal = Math.abs(rawAxis);
+  if (absVal <= deadzone) {
+    return { negative: 0, positive: 0 };
+  }
+  const clamped = Math.min(1, (absVal - deadzone) / Math.max(0.01, 1 - deadzone));
+  const scaled = Math.round(clamped * ANALOG_STICK_MAX_VALUE);
+  return rawAxis < 0 ? { negative: scaled, positive: 0 } : { negative: 0, positive: scaled };
+}
+

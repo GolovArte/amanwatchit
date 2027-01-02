@@ -139,7 +139,7 @@ async function startServer() {
   startupOptimizeTimer.unref();
 
   const realtimeHub = new RealtimeHub();
-  const retroRoomsHub = new RetroRoomsHub();
+  const retroRoomsHub = new RetroRoomsHub({ db });
   const app = createApiApp(db, { realtimeHub, retroRoomsHub });
 
   // Isolated Retro Emulator static routes (shared across dev and production):

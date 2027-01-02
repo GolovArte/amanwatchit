@@ -6,6 +6,7 @@ import type { AppDatabase } from '../db/database.ts';
 import { SESSION_COOKIE_NAME } from '../core/security.ts';
 import { getSessionContextByToken } from './authService.ts';
 import { canUserAccessRetro } from './retroRewardsService.ts';
+import { RETRO_GAMES } from '../../src/features/retro/games.ts';
 
 export interface RetroRoomSlotDTO {
   slotIndex: number;
@@ -36,6 +37,25 @@ export interface RoomClientConnection {
   close?: () => void;
 }
 
+export interface RetroRoomGameInfo {
+  id: string;
+  title: string;
+  platform: string;
+  maxPlayers: number;
+}
+
+export type RetroGameResolver = (gameId: string) => RetroRoomGameInfo | null;
+
+export interface RetroRoomsHubOptions {
+  db?: AppDatabase;
+  gameResolver?: RetroGameResolver;
+  includeBuiltinsInDbResolver?: boolean;
+  hostDisconnectGraceMs?: number;
+  rateLimitWindowMs?: number;
+  rateLimitMaxMessages?: number;
+  rateLimitMaxIceMessages?: number;
+}
+
 interface InternalSlot {
   slotIndex: number;
   role: 'host' | 'guest';
@@ -48,16 +68,68 @@ interface InternalRoom {
   gameTitle: string;
   platform: string;
   hostClient: RoomClientConnection;
+  hostDisconnectedAt: number | null;
+  hostGraceTimer: ReturnType<typeof setTimeout> | null;
   maxPlayers: number;
   slots: InternalSlot[];
   createdAt: string;
+}
+
+interface SocketRateBucket {
+  general: number[];
+  ice: number[];
 }
 
 const MAX_ACTIVE_ROOMS = 50;
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024;
 const MAX_SDP_LENGTH = 32 * 1024;
 const MAX_ICE_CANDIDATE_JSON_LENGTH = 4 * 1024;
+const DEFAULT_HOST_DISCONNECT_GRACE_MS = 9_000;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000;
+const DEFAULT_RATE_LIMIT_MAX_MESSAGES = 60;
+const DEFAULT_RATE_LIMIT_MAX_ICE_MESSAGES = 240;
 const ROOM_ID_RE = /^[a-zA-Z0-9_-]{4,40}$/;
+
+const BUILTIN_RETRO_GAMES_BY_ID = new Map<string, RetroRoomGameInfo>(
+  RETRO_GAMES.map((g) => [
+    g.id,
+    {
+      id: g.id,
+      title: g.title,
+      platform: g.platform,
+      maxPlayers: g.maxPlayers ?? 1,
+    },
+  ])
+);
+
+export function createRetroGameResolverFromDb(
+  db: AppDatabase,
+  options?: { includeBuiltins?: boolean }
+): RetroGameResolver {
+  const includeBuiltins = options?.includeBuiltins ?? true;
+  return (gameId: string): RetroRoomGameInfo | null => {
+    const row = db
+      .prepare('SELECT id, title, platform, max_players FROM retro_games WHERE id = ? LIMIT 1')
+      .get(gameId) as
+      | { id: string; title: string; platform: string; max_players: number }
+      | undefined;
+
+    if (row) {
+      return {
+        id: row.id,
+        title: row.title,
+        platform: row.platform,
+        maxPlayers: Number(row.max_players ?? 1),
+      };
+    }
+
+    if (includeBuiltins) {
+      return BUILTIN_RETRO_GAMES_BY_ID.get(gameId) ?? null;
+    }
+
+    return null;
+  };
+}
 
 function sanitizeShortText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -94,27 +166,135 @@ function isValidIceCandidatePayload(raw: unknown): raw is Record<string, unknown
 export class RetroRoomsHub {
   private readonly clients = new Map<string, RoomClientConnection>();
   private readonly rooms = new Map<string, InternalRoom>();
+  private readonly rateBuckets = new Map<string, SocketRateBucket>();
+  private gameResolver: RetroGameResolver | null;
+  private readonly hostDisconnectGraceMs: number;
+  private readonly rateLimitWindowMs: number;
+  private readonly rateLimitMaxMessages: number;
+  private readonly rateLimitMaxIceMessages: number;
+
+  constructor(options: RetroRoomsHubOptions = {}) {
+    if (options.gameResolver) {
+      this.gameResolver = options.gameResolver;
+    } else if (options.db) {
+      this.gameResolver = createRetroGameResolverFromDb(options.db, {
+        includeBuiltins: options.includeBuiltinsInDbResolver ?? true,
+      });
+    } else {
+      this.gameResolver = null;
+    }
+    this.hostDisconnectGraceMs =
+      typeof options.hostDisconnectGraceMs === 'number' && options.hostDisconnectGraceMs >= 0
+        ? options.hostDisconnectGraceMs
+        : DEFAULT_HOST_DISCONNECT_GRACE_MS;
+    this.rateLimitWindowMs =
+      typeof options.rateLimitWindowMs === 'number' && options.rateLimitWindowMs > 0
+        ? options.rateLimitWindowMs
+        : DEFAULT_RATE_LIMIT_WINDOW_MS;
+    this.rateLimitMaxMessages =
+      typeof options.rateLimitMaxMessages === 'number' && options.rateLimitMaxMessages > 0
+        ? options.rateLimitMaxMessages
+        : DEFAULT_RATE_LIMIT_MAX_MESSAGES;
+    this.rateLimitMaxIceMessages =
+      typeof options.rateLimitMaxIceMessages === 'number' && options.rateLimitMaxIceMessages > 0
+        ? options.rateLimitMaxIceMessages
+        : DEFAULT_RATE_LIMIT_MAX_ICE_MESSAGES;
+  }
+
+  attachDatabaseIfUnset(db: AppDatabase): void {
+    if (!this.gameResolver) {
+      this.gameResolver = createRetroGameResolverFromDb(db, { includeBuiltins: true });
+    }
+  }
+
+  checkRateLimit(clientId: string, messageType: string, now = Date.now()): boolean {
+    let bucket = this.rateBuckets.get(clientId);
+    if (!bucket) {
+      bucket = { general: [], ice: [] };
+      this.rateBuckets.set(clientId, bucket);
+    }
+
+    const cutoff = now - this.rateLimitWindowMs;
+    const isIce = messageType === 'ice-candidate';
+    const list = isIce ? bucket.ice : bucket.general;
+    const maxCount = isIce ? this.rateLimitMaxIceMessages : this.rateLimitMaxMessages;
+
+    while (list.length > 0 && list[0] <= cutoff) {
+      list.shift();
+    }
+
+    if (list.length >= maxCount) {
+      return false;
+    }
+
+    list.push(now);
+    return true;
+  }
 
   registerClient(client: RoomClientConnection): void {
     this.clients.set(client.id, client);
+
+    // If this user had a room inside the host disconnect grace period, cleanly reattach them as host
+    let restoredAny = false;
+    for (const room of this.rooms.values()) {
+      if (room.hostClient.userId === client.userId && room.hostDisconnectedAt !== null) {
+        if (room.hostGraceTimer) {
+          clearTimeout(room.hostGraceTimer);
+          room.hostGraceTimer = null;
+        }
+        room.hostDisconnectedAt = null;
+        room.hostClient = client;
+        if (room.slots[0]) {
+          room.slots[0].client = client;
+        }
+        restoredAny = true;
+      }
+    }
+
     client.sendJson({
       type: 'rooms-updated',
       rooms: this.listRooms(),
     });
+
+    if (restoredAny) {
+      this.broadcastRoomsUpdated();
+    }
   }
 
   unregisterClient(clientId: string): void {
     const client = this.clients.get(clientId);
     this.clients.delete(clientId);
+    this.rateBuckets.delete(clientId);
     if (!client) return;
 
     let changed = false;
 
-    // 1. If this client hosted any room, close and delete it
+    // 1. If this client hosted any room, apply short grace-period (or delete immediately if 0ms)
     for (const [roomId, room] of Array.from(this.rooms.entries())) {
       if (room.hostClient.id === clientId) {
-        this.deleteRoomInternal(roomId, 'Хост закрыл комнату или отключился.');
-        changed = true;
+        if (this.hostDisconnectGraceMs <= 0) {
+          this.deleteRoomInternal(roomId, 'Хост закрыл комнату или отключился.');
+          changed = true;
+        } else {
+          if (room.hostGraceTimer) {
+            clearTimeout(room.hostGraceTimer);
+            room.hostGraceTimer = null;
+          }
+          room.hostDisconnectedAt = Date.now();
+          const timer = setTimeout(() => {
+            const current = this.rooms.get(roomId);
+            if (!current || current !== room || current.hostDisconnectedAt === null) {
+              return;
+            }
+            current.hostGraceTimer = null;
+            this.deleteRoomInternal(roomId, 'Хост закрыл комнату или отключился.');
+            this.broadcastRoomsUpdated();
+          }, this.hostDisconnectGraceMs);
+          if (typeof timer.unref === 'function') {
+            timer.unref();
+          }
+          room.hostGraceTimer = timer;
+        }
       }
     }
 
@@ -125,12 +305,14 @@ export class RetroRoomsHub {
         if (slot.client && slot.client.id === clientId) {
           const departingName = slot.client.username;
           slot.client = null;
-          room.hostClient.sendJson({
-            type: 'leave-room',
-            roomId: room.roomId,
-            slotIndex: i,
-            guestName: departingName,
-          });
+          if (room.hostDisconnectedAt === null) {
+            room.hostClient.sendJson({
+              type: 'leave-room',
+              roomId: room.roomId,
+              slotIndex: i,
+              guestName: departingName,
+            });
+          }
           changed = true;
         }
       }
@@ -154,17 +336,13 @@ export class RetroRoomsHub {
     hostClient: RoomClientConnection,
     params: {
       gameId: unknown;
-      gameTitle: unknown;
-      platform: unknown;
-      maxPlayers: unknown;
+      gameTitle?: unknown;
+      platform?: unknown;
+      maxPlayers?: unknown;
     }
   ): RetroRoomDTO | null {
     const gameId = sanitizeShortText(params.gameId, 120);
-    const gameTitle = sanitizeShortText(params.gameTitle, 160);
-    const platform = sanitizeShortText(params.platform, 64);
-    const maxPlayersRaw = Number(params.maxPlayers);
-
-    if (!gameId || !gameTitle || !platform) {
+    if (!gameId) {
       hostClient.sendJson({
         type: 'room-error',
         code: 'invalid_room_params',
@@ -173,18 +351,71 @@ export class RetroRoomsHub {
       return null;
     }
 
-    if (!Number.isInteger(maxPlayersRaw) || maxPlayersRaw < 2 || maxPlayersRaw > 4) {
-      hostClient.sendJson({
-        type: 'room-error',
-        code: 'invalid_max_players',
-        message: 'Комната поддерживается только для игр от 2 до 4 игроков.',
-      });
-      return null;
+    let gameTitle: string;
+    let platform: string;
+    let maxPlayers: number;
+
+    if (this.gameResolver) {
+      const resolved = this.gameResolver(gameId);
+      if (!resolved) {
+        hostClient.sendJson({
+          type: 'room-error',
+          code: 'game_not_found',
+          message: 'Игра не найдена в каталоге.',
+        });
+        return null;
+      }
+      if (!Number.isInteger(resolved.maxPlayers) || resolved.maxPlayers < 2) {
+        hostClient.sendJson({
+          type: 'room-error',
+          code: 'invalid_max_players',
+          message: 'Комната поддерживается только для игр от 2 до 4 игроков.',
+        });
+        return null;
+      }
+      gameTitle = sanitizeShortText(resolved.title, 160);
+      platform = sanitizeShortText(resolved.platform, 64);
+      maxPlayers = Math.min(4, Math.max(2, Math.trunc(resolved.maxPlayers)));
+      if (!gameTitle || !platform) {
+        hostClient.sendJson({
+          type: 'room-error',
+          code: 'invalid_room_params',
+          message: 'Некорректные данные игры для создания комнаты.',
+        });
+        return null;
+      }
+    } else {
+      gameTitle = sanitizeShortText(params.gameTitle, 160);
+      platform = sanitizeShortText(params.platform, 64);
+      const maxPlayersRaw = Number(params.maxPlayers);
+
+      if (!gameTitle || !platform) {
+        hostClient.sendJson({
+          type: 'room-error',
+          code: 'invalid_room_params',
+          message: 'Некорректные данные игры для создания комнаты.',
+        });
+        return null;
+      }
+
+      if (!Number.isInteger(maxPlayersRaw) || maxPlayersRaw < 2 || maxPlayersRaw > 4) {
+        hostClient.sendJson({
+          type: 'room-error',
+          code: 'invalid_max_players',
+          message: 'Комната поддерживается только для игр от 2 до 4 игроков.',
+        });
+        return null;
+      }
+      maxPlayers = maxPlayersRaw;
     }
 
-    // Close any previous room hosted by the exact same connection
+    // Close any previous room hosted by the exact same connection or pending grace-period room for this user
     for (const [existingId, existingRoom] of Array.from(this.rooms.entries())) {
-      if (existingRoom.hostClient.id === hostClient.id) {
+      if (
+        existingRoom.hostClient.id === hostClient.id ||
+        (existingRoom.hostClient.userId === hostClient.userId &&
+          existingRoom.hostDisconnectedAt !== null)
+      ) {
         this.deleteRoomInternal(existingId, 'Хост создал новую комнату.');
       }
     }
@@ -204,7 +435,7 @@ export class RetroRoomsHub {
     }
 
     // Strictly allocate EXACTLY `maxPlayers` slots (no extra slots 3/4 for 2-player games)
-    const slots: InternalSlot[] = Array.from({ length: maxPlayersRaw }, (_, index) => ({
+    const slots: InternalSlot[] = Array.from({ length: maxPlayers }, (_, index) => ({
       slotIndex: index,
       role: index === 0 ? 'host' : 'guest',
       client: index === 0 ? hostClient : null,
@@ -216,7 +447,9 @@ export class RetroRoomsHub {
       gameTitle,
       platform,
       hostClient,
-      maxPlayers: maxPlayersRaw,
+      hostDisconnectedAt: null,
+      hostGraceTimer: null,
+      maxPlayers,
       slots,
       createdAt: new Date().toISOString(),
     };
@@ -297,13 +530,15 @@ export class RetroRoomsHub {
       slotIndex: freeSlot.slotIndex,
     });
 
-    room.hostClient.sendJson({
-      type: 'join-room',
-      roomId: room.roomId,
-      slotIndex: freeSlot.slotIndex,
-      guestName: guestClient.username,
-      guestUserId: guestClient.userId,
-    });
+    if (room.hostDisconnectedAt === null) {
+      room.hostClient.sendJson({
+        type: 'join-room',
+        roomId: room.roomId,
+        slotIndex: freeSlot.slotIndex,
+        guestName: guestClient.username,
+        guestUserId: guestClient.userId,
+      });
+    }
 
     this.broadcastRoomsUpdated();
     return { room: dto, slotIndex: freeSlot.slotIndex };
@@ -317,6 +552,7 @@ export class RetroRoomsHub {
       if (requestedRoomId && roomId !== requestedRoomId) continue;
 
       if (room.hostClient.id === client.id) {
+        // Explicit leave-room closes the room immediately (no grace period)
         this.deleteRoomInternal(roomId, 'Хост закрыл комнату.');
         changed = true;
         continue;
@@ -327,12 +563,14 @@ export class RetroRoomsHub {
         if (slot.client && slot.client.id === client.id) {
           const guestName = slot.client.username;
           slot.client = null;
-          room.hostClient.sendJson({
-            type: 'leave-room',
-            roomId: room.roomId,
-            slotIndex: i,
-            guestName,
-          });
+          if (room.hostDisconnectedAt === null) {
+            room.hostClient.sendJson({
+              type: 'leave-room',
+              roomId: room.roomId,
+              slotIndex: i,
+              guestName,
+            });
+          }
           changed = true;
         }
       }
@@ -348,6 +586,15 @@ export class RetroRoomsHub {
     const msg = rawData as Record<string, unknown>;
     const type = typeof msg.type === 'string' ? msg.type : '';
 
+    if (!this.checkRateLimit(client.id, type)) {
+      client.sendJson({
+        type: 'room-error',
+        code: 'rate_limited',
+        message: 'Слишком много запросов. Подождите несколько секунд.',
+      });
+      return;
+    }
+
     if (type === 'create-room') {
       this.createRoom(client, {
         gameId: msg.gameId,
@@ -360,6 +607,22 @@ export class RetroRoomsHub {
 
     if (type === 'join-room') {
       this.joinRoom(client, msg.roomId);
+      return;
+    }
+
+    if (type === 'guest-ready') {
+      const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim() : '';
+      const room = this.rooms.get(roomId);
+      if (!room || room.hostDisconnectedAt !== null) return;
+      const guestSlot = room.slots.find((s, idx) => idx >= 1 && s.client?.id === client.id);
+      if (!guestSlot) return;
+
+      room.hostClient.sendJson({
+        type: 'guest-ready',
+        roomId: room.roomId,
+        slotIndex: guestSlot.slotIndex,
+        guestName: client.username,
+      });
       return;
     }
 
@@ -390,7 +653,7 @@ export class RetroRoomsHub {
     if (type === 'answer') {
       const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim() : '';
       const room = this.rooms.get(roomId);
-      if (!room) return;
+      if (!room || room.hostDisconnectedAt !== null) return;
       if (!isValidSdpPayload(msg.sdp, 'answer')) return;
 
       const guestSlot = room.slots.find((s, idx) => idx >= 1 && s.client?.id === client.id);
@@ -428,6 +691,7 @@ export class RetroRoomsHub {
         return;
       }
 
+      if (room.hostDisconnectedAt !== null) return;
       const guestSlot = room.slots.find((s, idx) => idx >= 1 && s.client?.id === client.id);
       if (!guestSlot) return;
       room.hostClient.sendJson({
@@ -452,6 +716,7 @@ export class RetroRoomsHub {
       }
     }
     this.clients.clear();
+    this.rateBuckets.clear();
   }
 
   private removeGuestFromOtherRooms(clientId: string, keepRoomId: string): void {
@@ -463,12 +728,14 @@ export class RetroRoomsHub {
         if (slot.client && slot.client.id === clientId) {
           const guestName = slot.client.username;
           slot.client = null;
-          room.hostClient.sendJson({
-            type: 'leave-room',
-            roomId: room.roomId,
-            slotIndex: i,
-            guestName,
-          });
+          if (room.hostDisconnectedAt === null) {
+            room.hostClient.sendJson({
+              type: 'leave-room',
+              roomId: room.roomId,
+              slotIndex: i,
+              guestName,
+            });
+          }
           changed = true;
         }
       }
@@ -481,6 +748,10 @@ export class RetroRoomsHub {
   private deleteRoomInternal(roomId: string, reason: string): void {
     const room = this.rooms.get(roomId);
     if (!room) return;
+    if (room.hostGraceTimer) {
+      clearTimeout(room.hostGraceTimer);
+      room.hostGraceTimer = null;
+    }
     this.rooms.delete(roomId);
     for (let i = 1; i < room.slots.length; i += 1) {
       const guest = room.slots[i].client;
@@ -607,6 +878,8 @@ export function attachRetroRoomsWebSocket(
   db: AppDatabase,
   hub: RetroRoomsHub
 ): WebSocketServer {
+  hub.attachDatabaseIfUnset(db);
+
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
@@ -707,6 +980,14 @@ export function attachRetroRoomsWebSocket(
           const parsed: unknown = JSON.parse(text);
           hub.handleMessage(connection, parsed);
         } catch {
+          if (!hub.checkRateLimit(clientId, 'invalid')) {
+            connection.sendJson({
+              type: 'room-error',
+              code: 'rate_limited',
+              message: 'Слишком много запросов. Подождите несколько секунд.',
+            });
+            return;
+          }
           connection.sendJson({
             type: 'room-error',
             code: 'invalid_json',

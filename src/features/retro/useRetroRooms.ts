@@ -7,11 +7,25 @@ import {
 
 type RoomSignalListener = (message: RoomsServerMessage) => void;
 
+export interface SubscribeSignalOptions {
+  replayRoomId?: string;
+}
+
+interface BufferedRoomSignals {
+  offer?: RoomsServerMessage;
+  candidates: RoomsServerMessage[];
+  updatedAt: number;
+  unobservedByAny: boolean;
+}
+
+const SIGNAL_BUFFER_TTL_MS = 12_000;
+const MAX_BUFFERED_ICE_CANDIDATES = 64;
+
 export interface UseRetroRoomsResult {
   rooms: RetroRoomDTO[];
   connected: boolean;
   sendSignal: (payload: Record<string, unknown>) => boolean;
-  subscribe: (listener: RoomSignalListener) => () => void;
+  subscribe: (listener: RoomSignalListener, options?: SubscribeSignalOptions) => () => void;
   refreshRooms: () => Promise<void>;
   createRoom: (params: {
     gameId: string;
@@ -29,9 +43,20 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
 
   const wsRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Set<RoomSignalListener>>(new Set());
+  const roomSubscriberCountsRef = useRef<Map<string, number>>(new Map());
+  const signalBufferRef = useRef<Map<string, BufferedRoomSignals>>(new Map());
   const pendingQueueRef = useRef<string[]>([]);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
+
+  const pruneExpiredBuffers = useCallback(() => {
+    const now = Date.now();
+    for (const [roomId, entry] of signalBufferRef.current.entries()) {
+      if (now - entry.updatedAt > SIGNAL_BUFFER_TTL_MS) {
+        signalBufferRef.current.delete(roomId);
+      }
+    }
+  }, []);
 
   const refreshRooms = useCallback(async () => {
     if (!enabled) return;
@@ -71,12 +96,70 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
     return false;
   }, []);
 
-  const subscribe = useCallback((listener: RoomSignalListener) => {
-    listenersRef.current.add(listener);
-    return () => {
-      listenersRef.current.delete(listener);
-    };
-  }, []);
+  const subscribe = useCallback(
+    (listener: RoomSignalListener, options?: SubscribeSignalOptions) => {
+      pruneExpiredBuffers();
+      listenersRef.current.add(listener);
+
+      const replayRoomId = options?.replayRoomId?.trim() || '';
+      if (replayRoomId) {
+        roomSubscriberCountsRef.current.set(
+          replayRoomId,
+          (roomSubscriberCountsRef.current.get(replayRoomId) ?? 0) + 1
+        );
+        const buffered = signalBufferRef.current.get(replayRoomId);
+        if (buffered) {
+          signalBufferRef.current.delete(replayRoomId);
+          if (buffered.offer) {
+            try {
+              listener(buffered.offer);
+            } catch {
+              // Isolate listener errors
+            }
+          }
+          for (const cand of buffered.candidates) {
+            try {
+              listener(cand);
+            } catch {
+              // Isolate listener errors
+            }
+          }
+        }
+      } else {
+        for (const [roomId, buffered] of Array.from(signalBufferRef.current.entries())) {
+          if (!buffered.unobservedByAny) continue;
+          signalBufferRef.current.delete(roomId);
+          if (buffered.offer) {
+            try {
+              listener(buffered.offer);
+            } catch {
+              // Isolate listener errors
+            }
+          }
+          for (const cand of buffered.candidates) {
+            try {
+              listener(cand);
+            } catch {
+              // Isolate listener errors
+            }
+          }
+        }
+      }
+
+      return () => {
+        listenersRef.current.delete(listener);
+        if (replayRoomId) {
+          const nextCount = (roomSubscriberCountsRef.current.get(replayRoomId) ?? 1) - 1;
+          if (nextCount <= 0) {
+            roomSubscriberCountsRef.current.delete(replayRoomId);
+          } else {
+            roomSubscriberCountsRef.current.set(replayRoomId, nextCount);
+          }
+        }
+      };
+    },
+    [pruneExpiredBuffers]
+  );
 
   const createRoom = useCallback(
     (params: { gameId: string; gameTitle: string; platform: string; maxPlayers: number }) =>
@@ -100,8 +183,14 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
   );
 
   const leaveRoom = useCallback(
-    (roomId?: string) =>
-      sendSignal(roomId ? { type: 'leave-room', roomId } : { type: 'leave-room' }),
+    (roomId?: string) => {
+      if (roomId) {
+        signalBufferRef.current.delete(roomId);
+      } else {
+        signalBufferRef.current.clear();
+      }
+      return sendSignal(roomId ? { type: 'leave-room', roomId } : { type: 'leave-room' });
+    },
     [sendSignal]
   );
 
@@ -109,6 +198,7 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
     if (!enabled) {
       setRooms([]);
       setConnected(false);
+      signalBufferRef.current.clear();
       return;
     }
 
@@ -161,6 +251,34 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
 
         if (parsed.type === 'rooms-updated' && Array.isArray(parsed.rooms)) {
           setRooms(parsed.rooms);
+        } else if (parsed.type === 'room-closed') {
+          signalBufferRef.current.delete(parsed.roomId);
+        } else if (parsed.type === 'offer') {
+          pruneExpiredBuffers();
+          const hasRoomSub = (roomSubscriberCountsRef.current.get(parsed.roomId) ?? 0) > 0;
+          if (!hasRoomSub) {
+            signalBufferRef.current.set(parsed.roomId, {
+              offer: parsed,
+              candidates: [],
+              updatedAt: Date.now(),
+              unobservedByAny: listenersRef.current.size === 0,
+            });
+          }
+        } else if (parsed.type === 'ice-candidate' && parsed.from === 'host') {
+          pruneExpiredBuffers();
+          const hasRoomSub = (roomSubscriberCountsRef.current.get(parsed.roomId) ?? 0) > 0;
+          if (!hasRoomSub) {
+            const existing = signalBufferRef.current.get(parsed.roomId) ?? {
+              candidates: [],
+              updatedAt: Date.now(),
+              unobservedByAny: listenersRef.current.size === 0,
+            };
+            if (existing.candidates.length < MAX_BUFFERED_ICE_CANDIDATES) {
+              existing.candidates.push(parsed);
+            }
+            existing.updatedAt = Date.now();
+            signalBufferRef.current.set(parsed.roomId, existing);
+          }
         }
 
         for (const listener of listenersRef.current) {
@@ -199,6 +317,7 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
     return () => {
       cancelled = true;
       pendingQueueRef.current = [];
+      signalBufferRef.current.clear();
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -213,7 +332,7 @@ export function useRetroRooms(enabled: boolean): UseRetroRoomsResult {
       }
       setConnected(false);
     };
-  }, [enabled, refreshRooms]);
+  }, [enabled, refreshRooms, pruneExpiredBuffers]);
 
   return {
     rooms,

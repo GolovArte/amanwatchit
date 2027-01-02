@@ -4,7 +4,7 @@ import path from 'path';
 import { Readable } from 'stream';
 import zlib from 'zlib';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CPS_QSOUND_BIOS_PATH,
   EMULATOR_DATA_PATH,
@@ -100,8 +100,11 @@ import {
   type RoomClientConnection,
 } from '../server/services/retroRoomsHub.ts';
 import {
+  ANALOG_STICK_MAX_VALUE,
   DEFAULT_STUN_SERVER,
+  encodeAnalogStickAxis,
   getRtcIceServers,
+  supportsAnalogSticks,
 } from '../src/features/retro/webrtcConfig';
 
 process.env.NODE_ENV = 'test';
@@ -1500,7 +1503,7 @@ describe('P2P WebRTC Rooms hub, /api/rooms auth, ICE config & player.html host b
   };
 
   it('enforces exact slots.length === maxPlayers, routes WebRTC signaling strictly, and deletes room on host disconnect', () => {
-    const hub = new RetroRoomsHub();
+    const hub = new RetroRoomsHub({ hostDisconnectGraceMs: 0 });
     const host = createMockClient('c-host', 1, 'host_admin');
     const guest1 = createMockClient('c-g1', 2, 'player_two');
     const guest2 = createMockClient('c-g2', 3, 'player_three');
@@ -1591,7 +1594,27 @@ describe('P2P WebRTC Rooms hub, /api/rooms auth, ICE config & player.html host b
       slotIndex: 1,
     });
 
-    // Host disconnects -> room deleted, guest1 notified room-closed, rooms-updated broadcast empty
+    // Guest 1 sends guest-ready -> routed to host with verified slotIndex 1
+    hub.handleMessage(guest1.client, {
+      type: 'guest-ready',
+      roomId: room!.roomId,
+    });
+    expect(host.messages.at(-1)).toMatchObject({
+      type: 'guest-ready',
+      roomId: room!.roomId,
+      slotIndex: 1,
+      guestName: 'player_two',
+    });
+
+    // Non-guest (guest2) cannot spoof guest-ready
+    const hostCountBefore = host.messages.length;
+    hub.handleMessage(guest2.client, {
+      type: 'guest-ready',
+      roomId: room!.roomId,
+    });
+    expect(host.messages.length).toBe(hostCountBefore);
+
+    // Host disconnects -> room deleted (when grace is 0ms), guest1 notified room-closed, rooms-updated broadcast empty
     hub.unregisterClient(host.client.id);
     expect(hub.listRooms()).toHaveLength(0);
     expect(guest1.messages.some((m) => m.type === 'room-closed' && m.roomId === room!.roomId)).toBe(
@@ -1665,6 +1688,23 @@ describe('P2P WebRTC Rooms hub, /api/rooms auth, ICE config & player.html host b
       { urls: 'turn:turn.example.com:3478', username: 'club', credential: 'secret' },
     ]);
 
+    const multiTurnIce = getRtcIceServers({
+      VITE_TURN_URL: 'turn:turn1.example.com:3478?transport=udp, turns:turn2.example.com:5349?transport=tcp',
+      VITE_TURN_USER: 'club',
+      VITE_TURN_PASS: 'secret',
+    });
+    expect(multiTurnIce).toEqual([
+      { urls: DEFAULT_STUN_SERVER },
+      {
+        urls: [
+          'turn:turn1.example.com:3478?transport=udp',
+          'turns:turn2.example.com:5349?transport=tcp',
+        ],
+        username: 'club',
+        credential: 'secret',
+      },
+    ]);
+
     const playerHtml = fs.readFileSync(
       path.resolve(process.cwd(), 'public', 'emulator', 'player.html'),
       'utf8'
@@ -1673,10 +1713,181 @@ describe('P2P WebRTC Rooms hub, /api/rooms auth, ICE config & player.html host b
     expect(playerHtml).toContain('netplay: false');
     expect(playerHtml).toContain('canvas.captureStream(60)');
     expect(playerHtml).toContain('createMediaStreamDestination');
-    expect(playerHtml).toContain('ordered: false');
-    expect(playerHtml).toContain('maxRetransmits: 0');
+    expect(playerHtml).toContain('ordered: true');
+    expect(playerHtml).not.toContain('maxRetransmits: 0');
+    expect(playerHtml).toContain('needsAudioRenegotiate');
+    expect(playerHtml).toContain('P2P_GUEST_READY');
+    expect(playerHtml).toContain(":not([style*='display: none'])");
+    expect(playerHtml).toContain("[data-btn='netplay']");
     expect(playerHtml).toContain('gm.simulateInput(slotIndex, button, clamped)');
     expect(playerHtml).toContain('EJS_CONTROLS_UPDATED');
+  });
+
+  it('keeps room alive during host disconnect grace period, rebinds reconnecting host, and closes immediately on explicit leave-room', () => {
+    vi.useFakeTimers();
+    const hub = new RetroRoomsHub({ hostDisconnectGraceMs: 9_000 });
+    try {
+      const host = createMockClient('host-1', 10, 'host_grace');
+      const guest = createMockClient('guest-1', 20, 'guest_grace');
+      hub.registerClient(host.client);
+      hub.registerClient(guest.client);
+
+      const room = hub.createRoom(host.client, {
+        gameId: 'snes-contra',
+        gameTitle: 'Contra III',
+        platform: 'SNES',
+        maxPlayers: 2,
+      });
+      expect(room).not.toBeNull();
+      hub.joinRoom(guest.client, room!.roomId);
+
+      // Temporary disconnect keeps room alive inside 9s window
+      hub.unregisterClient(host.client.id);
+      expect(hub.listRooms()).toHaveLength(1);
+
+      vi.advanceTimersByTime(4_000);
+      expect(hub.listRooms()).toHaveLength(1);
+
+      // Reconnecting host with same userId cleanly rebinds
+      const hostReconnected = createMockClient('host-2', 10, 'host_grace');
+      hub.registerClient(hostReconnected.client);
+      vi.advanceTimersByTime(10_000);
+      expect(hub.listRooms()).toHaveLength(1);
+
+      // Guest ready now reaches the rebound host socket
+      hub.handleMessage(guest.client, { type: 'guest-ready', roomId: room!.roomId });
+      expect(hostReconnected.messages.at(-1)).toMatchObject({
+        type: 'guest-ready',
+        roomId: room!.roomId,
+        slotIndex: 1,
+      });
+
+      // Explicit leave-room closes immediately (no grace period)
+      hub.handleMessage(hostReconnected.client, { type: 'leave-room', roomId: room!.roomId });
+      expect(hub.listRooms()).toHaveLength(0);
+      expect(guest.messages.some((m) => m.type === 'room-closed' && m.roomId === room!.roomId)).toBe(
+        true
+      );
+
+      // Disconnect without reconnecting expires after grace period
+      const room2 = hub.createRoom(hostReconnected.client, {
+        gameId: 'snes-contra',
+        gameTitle: 'Contra III',
+        platform: 'SNES',
+        maxPlayers: 2,
+      });
+      expect(room2).not.toBeNull();
+      hub.unregisterClient(hostReconnected.client.id);
+      expect(hub.listRooms()).toHaveLength(1);
+      vi.advanceTimersByTime(9_001);
+      expect(hub.listRooms()).toHaveLength(0);
+    } finally {
+      hub.closeAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('validates create-room against retro_games DB using authoritative title/platform/maxPlayers and enforces per-socket rate limiting', () => {
+    const db = createDatabase(':memory:');
+    try {
+      db.prepare(
+        `INSERT INTO retro_games (id, title, platform, core, rom_path, max_players, netplay_supported)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run('db-coop-6', 'Authoritative Co-op', 'SNES', 'snes', '/roms/snes/coop.zip', 6, 1);
+      db.prepare(
+        `INSERT INTO retro_games (id, title, platform, core, rom_path, max_players, netplay_supported)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run('db-solo-1', 'Solo Only DB', 'NES', 'nes', '/roms/nes/solo.zip', 1, 0);
+
+      const hub = new RetroRoomsHub({
+        db,
+        includeBuiltinsInDbResolver: false,
+        rateLimitWindowMs: 10_000,
+        rateLimitMaxMessages: 3,
+        rateLimitMaxIceMessages: 5,
+      });
+      const host = createMockClient('db-host', 1, 'db_admin');
+      hub.registerClient(host.client);
+
+      // Missing game rejected
+      const missing = hub.createRoom(host.client, {
+        gameId: 'non-existent-game',
+        gameTitle: 'Spoofed Title',
+        platform: 'NES',
+        maxPlayers: 2,
+      });
+      expect(missing).toBeNull();
+      expect(host.messages.at(-1)).toMatchObject({
+        type: 'room-error',
+        code: 'game_not_found',
+      });
+
+      // Solo game rejected even if client sends maxPlayers: 4
+      const solo = hub.createRoom(host.client, {
+        gameId: 'db-solo-1',
+        gameTitle: 'Spoofed Coop',
+        platform: 'SNES',
+        maxPlayers: 4,
+      });
+      expect(solo).toBeNull();
+      expect(host.messages.at(-1)).toMatchObject({
+        type: 'room-error',
+        code: 'invalid_max_players',
+      });
+
+      // Valid game uses DB metadata and clamps maxPlayers into 2..4
+      const created = hub.createRoom(host.client, {
+        gameId: 'db-coop-6',
+        gameTitle: 'Client Spoofed Title',
+        platform: 'Game Boy / Color',
+        maxPlayers: 2,
+      });
+      expect(created).not.toBeNull();
+      expect(created!.gameTitle).toBe('Authoritative Co-op');
+      expect(created!.platform).toBe('SNES');
+      expect(created!.maxPlayers).toBe(4);
+      expect(created!.slots).toHaveLength(4);
+
+      // Per-socket rate limit: 3 general messages allowed, 4th rejected with rate_limited
+      hub.handleMessage(host.client, { type: 'leave-room', roomId: 'missing' });
+      hub.handleMessage(host.client, { type: 'leave-room', roomId: 'missing' });
+      hub.handleMessage(host.client, { type: 'leave-room', roomId: 'missing' });
+      hub.handleMessage(host.client, { type: 'leave-room', roomId: 'missing' });
+      expect(host.messages.at(-1)).toMatchObject({
+        type: 'room-error',
+        code: 'rate_limited',
+      });
+
+      // ICE candidates have a separate softer budget
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(true);
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(true);
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(true);
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(true);
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(true);
+      expect(hub.checkRateLimit(host.client.id, 'ice-candidate')).toBe(false);
+
+      hub.closeAll();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('encodes analog stick axes with deadzone for 3D cores only', () => {
+    expect(supportsAnalogSticks('n64')).toBe(true);
+    expect(supportsAnalogSticks('psx')).toBe(true);
+    expect(supportsAnalogSticks('segaSaturn')).toBe(true);
+    expect(supportsAnalogSticks('nes')).toBe(false);
+    expect(supportsAnalogSticks('snes')).toBe(false);
+
+    expect(encodeAnalogStickAxis(0)).toEqual({ negative: 0, positive: 0 });
+    expect(encodeAnalogStickAxis(0.1)).toEqual({ negative: 0, positive: 0 });
+    expect(encodeAnalogStickAxis(-0.14)).toEqual({ negative: 0, positive: 0 });
+    expect(encodeAnalogStickAxis(1)).toEqual({ negative: 0, positive: ANALOG_STICK_MAX_VALUE });
+    expect(encodeAnalogStickAxis(-1)).toEqual({ negative: ANALOG_STICK_MAX_VALUE, positive: 0 });
+    const mid = encodeAnalogStickAxis(0.575);
+    expect(mid.negative).toBe(0);
+    expect(mid.positive).toBeGreaterThan(15000);
+    expect(mid.positive).toBeLessThan(18000);
   });
 });
 
