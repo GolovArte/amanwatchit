@@ -271,7 +271,42 @@ function loadViewerUsernamesByPostIds(
   return result;
 }
 
-function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPostDTO {
+function loadLikerUsernamesByPostIds(
+  db: AppDatabase,
+  postIds: number[]
+): Map<number, string[]> {
+  const result = new Map<number, string[]>();
+  if (postIds.length === 0) return result;
+
+  const uniqueIds = Array.from(new Set(postIds));
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT l.post_id, u.username
+       FROM news_post_likes l
+       INNER JOIN users u ON u.id = l.user_id
+       WHERE l.post_id IN (${placeholders})
+       ORDER BY l.created_at ASC, u.username ASC`
+    )
+    .all(...uniqueIds) as Array<{ post_id: number; username: string }>;
+
+  for (const row of rows) {
+    const list = result.get(row.post_id);
+    if (list) {
+      list.push(row.username);
+    } else {
+      result.set(row.post_id, [row.username]);
+    }
+  }
+
+  return result;
+}
+
+function toNewsPostDTO(
+  row: NewsPostRow,
+  viewerUsernames: string[] = [],
+  likerUsernames: string[] = []
+): NewsPostDTO {
   const imageUrls = parseImageUrlsJson(row.image_urls_json);
   const imageUrlSet = new Set(imageUrls);
   const censoredImageUrls = row.censored_image_urls_json
@@ -291,6 +326,7 @@ function toNewsPostDTO(row: NewsPostRow, viewerUsernames: string[] = []): NewsPo
     collapsed_by_me: Boolean(row.is_pinned && row.collapsed_by_me),
     likes_count: Number(row.likes_count) || 0,
     liked_by_me: Boolean(row.liked_by_me),
+    liker_usernames: likerUsernames,
     comments_count: Number(row.comments_count) || 0,
     views_count: viewerUsernames.length,
     viewer_usernames: viewerUsernames,
@@ -638,11 +674,12 @@ export function listNewsPosts(
           )
           .all(viewerUserId, viewerUserId, viewerUserId, viewerUserId, safeLimit) as NewsPostRow[]);
 
-  const viewersByPost = loadViewerUsernamesByPostIds(
-    db,
-    rows.map((r) => r.id)
+  const postIds = rows.map((r) => r.id);
+  const viewersByPost = loadViewerUsernamesByPostIds(db, postIds);
+  const likersByPost = loadLikerUsernamesByPostIds(db, postIds);
+  return rows.map((row) =>
+    toNewsPostDTO(row, viewersByPost.get(row.id) ?? [], likersByPost.get(row.id) ?? [])
   );
-  return rows.map((row) => toNewsPostDTO(row, viewersByPost.get(row.id) ?? []));
 }
 
 export function getNewsPostById(
@@ -655,7 +692,8 @@ export function getNewsPostById(
     throw new AppError(404, 'Новость не найдена.');
   }
   const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
-  return toNewsPostDTO(row, viewers);
+  const likers = loadLikerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+  return toNewsPostDTO(row, viewers, likers);
 }
 
 export function createNewsPost(
@@ -801,7 +839,8 @@ export function updateNewsPost(
     throw new AppError(404, 'Новость не найдена.');
   }
   const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
-  return toNewsPostDTO(updated, viewers);
+  const likers = loadLikerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+  return toNewsPostDTO(updated, viewers, likers);
 }
 
 export function deleteNewsPost(
@@ -958,7 +997,8 @@ export function toggleNewsPostLike(
     }
 
     const viewers = loadViewerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
-    const post = toNewsPostDTO(updatedPostRow, viewers);
+    const likers = loadLikerUsernamesByPostIds(db, [postId]).get(postId) ?? [];
+    const post = toNewsPostDTO(updatedPostRow, viewers, likers);
     return {
       post,
       liked,

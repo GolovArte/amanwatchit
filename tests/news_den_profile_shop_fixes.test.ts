@@ -96,9 +96,10 @@ describe('Исправления Новостей, Берлоги, Профил�
     const page3 = listNewsPosts(db, 2, aliceUser.id, p2.id);
     expect(page3.map((p) => p.id)).toEqual([p1.id]);
 
-    // Like p1 -> awards 5 coins to adminUser
+    // Like p1 -> awards 5 coins to adminUser and includes alice in liker_usernames
     const like1 = toggleNewsPostLike(db, aliceUser, p1.id);
     expect(like1.coins_awarded).toBe(5);
+    expect(like1.post.liker_usernames).toEqual([aliceUser.username]);
 
     // Add comment + reply on p1 so unread notifications exist for adminUser and aliceUser
     const c1 = createNewsPostComment(db, aliceUser, p1.id, { body: 'Top comment' });
@@ -130,10 +131,16 @@ describe('Исправления Новостей, Берлоги, Профил�
     // Now alice likes a new post by adminUser on the same day -> blocked (0 coins) due to deleted rewarded post
     const like2 = toggleNewsPostLike(db, aliceUser, p2.id);
     expect(like2.coins_awarded).toBe(0);
+    expect(like2.post.liker_usernames).toEqual([aliceUser.username]);
 
-    // Bob (different liker) still awards coins normally
+    // Bob (different liker) still awards coins normally and both likers appear in feed listing
     const bobLike = toggleNewsPostLike(db, bobUser, p2.id);
     expect(bobLike.coins_awarded).toBe(5);
+    expect(bobLike.post.liker_usernames).toEqual([aliceUser.username, bobUser.username]);
+
+    const feedAfterLikes = listNewsPosts(db, 10, adminUser.id);
+    const p2InFeed = feedAfterLikes.find((p) => p.id === p2.id);
+    expect(p2InFeed?.liker_usernames).toEqual([aliceUser.username, bobUser.username]);
   });
 
   it('компактирует z_index в Берлоге в 1..N при поднятии наверх и удалении', async () => {

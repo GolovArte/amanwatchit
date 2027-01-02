@@ -63,18 +63,13 @@ export const SnezhokNewsMascotStage: React.FC<SnezhokNewsMascotStageProps> = ({
 }) => {
   const isLeftEdge = edge === 'left';
   const {
-    enabled: anyMascotEnabled,
     snezhokEnabled,
     ugolyokEnabled,
     isDesktop,
     prefersReducedMotion,
   } = useMascotEnabled();
   const isUgolyokInstance = cacheKey.startsWith('ugolyok') || isLeftEdge;
-  const enabled = isUgolyokInstance
-    ? cryingMode
-      ? anyMascotEnabled
-      : ugolyokEnabled
-    : snezhokEnabled;
+  const enabled = isUgolyokInstance ? ugolyokEnabled : snezhokEnabled;
   const spriteSizePx = getNewsMascotDisplaySizePx(isDesktop);
 
   const actorRef = useRef<HTMLDivElement | null>(null);

@@ -1051,6 +1051,7 @@ export interface NewsPostDTO {
   collapsed_by_me?: boolean;
   likes_count: number;
   liked_by_me: boolean;
+  liker_usernames?: string[];
   comments_count: number;
   views_count: number;
   viewer_usernames: string[];

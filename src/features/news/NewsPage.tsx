@@ -18,6 +18,7 @@ import {
   ArrowDown,
   Calendar,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -30,6 +31,7 @@ import {
   Plus,
   Send,
   SlidersHorizontal,
+  Sparkles,
   Trophy,
   X,
 } from 'lucide-react';
@@ -63,6 +65,10 @@ import { NewsGifVideo } from './NewsGifVideo';
 import { NewsPostAgreementModal } from './NewsPostAgreementModal';
 import { NewsStoriesViewer } from './NewsStoriesViewer';
 import { SnezhokNewsMascotStage } from '../mascot/SnezhokNewsMascotStage';
+import {
+  useMascotEnabled,
+  type MascotPresenceMode,
+} from '../mascot/useMascotEnabled';
 import { useUgolyokUnlocked } from '../mascot/ugolyokUnlock';
 import { UGOLYOK_V2_MASCOT_SPRITE_URLS } from '../dev/ugolyokAssets';
 import { useNyQuest } from '../nyQuest/NyQuestProvider';
@@ -675,11 +681,38 @@ function NewsEditorForm({
 export function NewsPage() {
   const { user, acceptNewsPostTerms } = useAuth();
   const { unlocked: ugolyokUnlocked } = useUgolyokUnlocked();
+  const {
+    globalEnabled: globalMascotsEnabled,
+    presenceMode,
+    setPresenceMode,
+  } = useMascotEnabled();
   const { snezhokMissing, ugolyokCrying, collectedCount, requiredClues } = useNyQuest();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const prefersReducedMotion = useReducedMotion();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [settingsTabOpen, setSettingsTabOpen] = useState(false);
+
+  const isSnezhokOn = presenceMode === 'both' || presenceMode === 'snezhok';
+  const isUgolyokOn = presenceMode === 'both' || presenceMode === 'ugolyok';
+  const isUgolyokToggleLocked = !ugolyokUnlocked && !ugolyokCrying;
+
+  const updateMascotToggles = useCallback(
+    (nextSnezhok: boolean, nextUgolyok: boolean) => {
+      let nextMode: MascotPresenceMode;
+      if (nextSnezhok && nextUgolyok) {
+        nextMode = 'both';
+      } else if (nextSnezhok) {
+        nextMode = 'snezhok';
+      } else if (nextUgolyok) {
+        nextMode = 'ugolyok';
+      } else {
+        nextMode = 'hidden';
+      }
+      setPresenceMode(nextMode);
+    },
+    [setPresenceMode]
+  );
 
   const canPublish = canUserPostNews(user);
   const isAdmin = user?.role === 'admin';
@@ -1568,120 +1601,252 @@ export function NewsPage() {
           className="space-y-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div
-              role="tablist"
-              aria-label="Раздел ленты новостей"
-              className="inline-flex items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0"
-            >
-              {FEED_TAB_OPTIONS.map((opt) => {
-                const active = feedTab === opt.value;
-                const count = opt.value === 'posts' ? totalPosts : totalWinners;
-                const showTabDot = opt.value === 'posts' && !active && hasUnreadPosts;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setFeedTab(opt.value)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                        : showTabDot
-                          ? 'text-[#F5F3EE] ring-1 ring-[#D4A853]/70 bg-[#D4A853]/10'
-                          : 'text-[#9A968E] hover:text-[#F5F3EE]'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    <span
-                      className={`font-mono tabular-nums text-[11px] ${
-                        active ? 'text-[#0B0B0E]/80' : 'text-[#68655F]'
+            <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0">
+              <div
+                role="tablist"
+                aria-label="Раздел ленты новостей"
+                className="inline-flex items-center"
+              >
+                {FEED_TAB_OPTIONS.map((opt) => {
+                  const active = feedTab === opt.value;
+                  const count = opt.value === 'posts' ? totalPosts : totalWinners;
+                  const showTabDot = opt.value === 'posts' && !active && hasUnreadPosts;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setFeedTab(opt.value)}
+                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                          : showTabDot
+                            ? 'text-[#F5F3EE] ring-1 ring-[#D4A853]/70 bg-[#D4A853]/10'
+                            : 'text-[#9A968E] hover:text-[#F5F3EE]'
                       }`}
                     >
-                      {count}
-                    </span>
-                    {showTabDot && (
+                      <span>{opt.label}</span>
                       <span
-                        aria-label="Есть непрочитанные посты"
-                        className="w-2 h-2 rounded-full bg-[#FB7185] shadow-[0_0_8px_rgba(251,113,133,0.85)] shrink-0"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                        className={`font-mono tabular-nums text-[11px] ${
+                          active ? 'text-[#0B0B0E]/80' : 'text-[#68655F]'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                      {showTabDot && (
+                        <span
+                          aria-label="Есть непрочитанные посты"
+                          className="w-2 h-2 rounded-full bg-[#FB7185] shadow-[0_0_8px_rgba(251,113,133,0.85)] shrink-0"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
-            {feedTab === 'posts' && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {upcomingStoriesQueue.length > 0 && (
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-white/12 shrink-0" />
+
+              <button
+                type="button"
+                aria-expanded={settingsTabOpen}
+                aria-controls="news-feed-settings-panel"
+                onClick={() => setSettingsTabOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  settingsTabOpen
+                    ? 'bg-[#D4A853]/18 text-[#E5BC6B] ring-1 ring-[#D4A853]/50 font-semibold'
+                    : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Настройки</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                    settingsTabOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {feedTab === 'posts' && upcomingStoriesQueue.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="mx-1 h-4 w-px bg-white/12 shrink-0" />
                   <button
                     type="button"
                     onClick={handleOpenStories}
                     title="Смотреть посты в формате Stories"
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold text-white transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer hover:brightness-110 active:scale-[0.98] ${
                       unseenStoriesCount > 0
-                        ? 'border-[#D4A853]/70 bg-[#D4A853]/15 text-[#E5BC6B] hover:bg-[#D4A853] hover:text-[#0B0B0E]'
-                        : 'border-white/15 bg-[#141419]/50 backdrop-blur-md text-[#F5F3EE] hover:border-[#D4A853]/60 hover:text-[#D4A853]'
+                        ? 'bg-gradient-to-r from-[#E11D48] via-[#F43F5E] to-[#F59E0B] ring-1 ring-[#FDA4AF]/70 shadow-[0_0_18px_rgba(244,63,94,0.48)]'
+                        : 'bg-gradient-to-r from-[#BE123C]/90 via-[#E11D48]/85 to-[#D97706]/90 ring-1 ring-[#FB7185]/50 shadow-[0_0_12px_rgba(244,63,94,0.3)]'
                     }`}
                   >
                     <Play className="w-3.5 h-3.5 fill-current shrink-0" />
                     <span>Stories</span>
                     {unseenStoriesCount > 0 && (
-                      <span className="font-mono text-[11px] tabular-nums opacity-90">
+                      <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[11px] font-bold leading-none tabular-nums text-white">
                         {unseenStoriesCount}
                       </span>
                     )}
                   </button>
-                )}
-                {user && unreadPostsCount > 0 && (
-                  <button
-                    type="button"
-                    disabled={markAllReadMutation.isPending}
-                    onClick={() => markAllReadMutation.mutate()}
-                    title="Отметить все новости прочитанными"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#141419]/50 backdrop-blur-md text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {markAllReadMutation.isPending
-                        ? 'Сохраняем...'
-                        : `Прочитать все (${unreadPostsCount})`}
-                    </span>
-                  </button>
-                )}
-                <span className="inline-flex items-center gap-1.5 text-xs text-[#9A968E] whitespace-nowrap shrink-0">
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">На экране:</span>
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="Масштаб ленты новостей"
-                  className="inline-flex items-center p-1 rounded-lg bg-[#141419]/40 backdrop-blur-md border border-white/15 shrink-0"
+                </>
+              )}
+            </div>
+
+            {feedTab === 'posts' && user && unreadPostsCount > 0 && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={markAllReadMutation.isPending}
+                  onClick={() => markAllReadMutation.mutate()}
+                  title="Отметить все новости прочитанными"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D4A853]/40 bg-[#141419]/50 backdrop-blur-md text-xs font-medium text-[#D4A853] hover:bg-[#D4A853]/15 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {NEWS_FEED_SCALE_OPTIONS.map((opt) => {
-                    const active = feedScale === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        title={opt.description}
-                        onClick={() => handleSelectFeedScale(opt.value)}
-                        className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          active
-                            ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
-                            : 'text-[#9A968E] hover:text-[#F5F3EE]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {markAllReadMutation.isPending
+                      ? 'Сохраняем...'
+                      : `Прочитать все (${unreadPostsCount})`}
+                  </span>
+                </button>
               </div>
             )}
           </div>
+
+          {/* Collapsible Settings Tab Panel: Feed Scale + Snezhok/Ugolyok Toggles */}
+          <AnimatePresence initial={false}>
+            {settingsTabOpen && (
+              <motion.div
+                id="news-feed-settings-panel"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="rounded-xl border border-white/15 bg-[#141419]/60 backdrop-blur-md px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(0,0,0,0.42)]"
+              >
+                {/* Feed scale switcher */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9A968E] whitespace-nowrap shrink-0">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>На экране:</span>
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Масштаб ленты новостей"
+                    className="inline-flex items-center p-1 rounded-lg bg-[#0B0B0E]/65 border border-white/12 shrink-0"
+                  >
+                    {NEWS_FEED_SCALE_OPTIONS.map((opt) => {
+                      const active = feedScale === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          title={opt.description}
+                          onClick={() => handleSelectFeedScale(opt.value)}
+                          className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#D4A853] text-[#0B0B0E] font-semibold'
+                              : 'text-[#9A968E] hover:text-[#F5F3EE]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Snezhok & Ugolyok on/off switches */}
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9A968E] whitespace-nowrap shrink-0">
+                    <Sparkles className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                    <span>Спутницы:</span>
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 select-none cursor-pointer">
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap ${
+                          isSnezhokOn ? 'text-[#F5F3EE]' : 'text-[#9A968E]'
+                        }`}
+                      >
+                        Снежок
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isSnezhokOn}
+                        aria-label="Включить или отключить Снежка"
+                        onClick={() => updateMascotToggles(!isSnezhokOn, isUgolyokOn)}
+                        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer ${
+                          isSnezhokOn
+                            ? 'border-[#D4A853] bg-[#D4A853]/85'
+                            : 'border-white/15 bg-[#0B0B0E]/70'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full transition-transform duration-200 ${
+                            isSnezhokOn
+                              ? 'translate-x-5 bg-[#0B0B0E]'
+                              : 'translate-x-1 bg-[#9A968E]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+
+                    <label
+                      className={`inline-flex items-center gap-2 select-none ${
+                        isUgolyokToggleLocked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                      }`}
+                      title={
+                        isUgolyokToggleLocked
+                          ? 'Откройте Уголька в Элдории, чтобы включить её'
+                          : 'Включить или отключить Уголька'
+                      }
+                    >
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap ${
+                          isUgolyokOn && !isUgolyokToggleLocked
+                            ? 'text-[#F5F3EE]'
+                            : 'text-[#9A968E]'
+                        }`}
+                      >
+                        Уголёк
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isUgolyokOn && !isUgolyokToggleLocked}
+                        aria-label="Включить или отключить Уголька"
+                        disabled={isUgolyokToggleLocked}
+                        onClick={() => updateMascotToggles(isSnezhokOn, !isUgolyokOn)}
+                        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer disabled:cursor-not-allowed ${
+                          isUgolyokOn && !isUgolyokToggleLocked
+                            ? 'border-[#D4A853] bg-[#D4A853]/85'
+                            : 'border-white/15 bg-[#0B0B0E]/70'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full transition-transform duration-200 ${
+                            isUgolyokOn && !isUgolyokToggleLocked
+                              ? 'translate-x-5 bg-[#0B0B0E]'
+                              : 'translate-x-1 bg-[#9A968E]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  </div>
+
+                  {!globalMascotsEnabled && (
+                    <span className="text-[11px] text-[#D4A853]/85">
+                      Отключено администратором
+                    </span>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Chapter Quick-Jump Rail for Winners */}
           {feedTab === 'winners' && winnerChapters.length > 1 && (

@@ -757,47 +757,77 @@ export function NewsPostTimelineCard({
           } border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2`}
         >
           <div className="flex flex-wrap items-center gap-2">
-            {isOwnPost ? (
-              <span
-                title="Нельзя ставить лайк на свой собственный пост"
-                aria-label={`Лайки: ${post.likes_count}`}
-                className={`inline-flex items-center gap-1.5 ${
-                  isCompact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
-                } rounded-lg border border-white/10 bg-[#0B0B0E]/45 text-[#9A968E] select-none`}
-              >
-                <Heart className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
-                <span className="font-mono tabular-nums font-medium text-[#D4D0C8]">
-                  {post.likes_count}
+            {/* Like button/counter with hover/focus liker list */}
+            <div className="relative group/likes shrink-0">
+              {isOwnPost ? (
+                <span
+                  tabIndex={0}
+                  aria-label={`Лайки: ${post.likes_count}`}
+                  className={`inline-flex items-center gap-1.5 ${
+                    isCompact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+                  } rounded-lg border border-white/10 bg-[#0B0B0E]/45 text-[#9A968E] hover:border-[#FB7185]/35 hover:text-[#F5F3EE] focus-visible:outline-2 focus-visible:outline-[#D4A853] transition-colors select-none cursor-default`}
+                >
+                  <Heart className="w-3.5 h-3.5 text-[#68655F] shrink-0" />
+                  <span className="font-mono tabular-nums font-medium text-[#D4D0C8]">
+                    {post.likes_count}
+                  </span>
                 </span>
-              </span>
-            ) : (
-              <button
-                type="button"
-                disabled={isLiking}
-                onClick={() => onToggleLike(post.id)}
-                aria-pressed={post.liked_by_me}
-                title={post.liked_by_me ? 'Убрать лайк' : 'Поставить лайк'}
-                aria-label={
-                  post.liked_by_me ? 'Убрать лайк с поста' : 'Поставить лайк на пост'
-                }
-                className={`inline-flex items-center gap-1.5 ${
-                  isCompact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
-                } rounded-lg border font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                  post.liked_by_me
-                    ? 'border-[#FB7185]/45 bg-[#FB7185]/12 text-[#FDA4AF] hover:bg-[#FB7185]/18'
-                    : 'border-white/12 bg-[#0B0B0E]/50 text-[#D4D0C8] hover:border-[#FB7185]/45 hover:text-[#FDA4AF]'
-                }`}
-              >
-                <Heart
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                    post.liked_by_me ? 'fill-[#FB7185] text-[#FB7185] scale-105' : ''
+              ) : (
+                <button
+                  type="button"
+                  disabled={isLiking}
+                  onClick={() => onToggleLike(post.id)}
+                  aria-pressed={post.liked_by_me}
+                  aria-label={
+                    post.liked_by_me ? 'Убрать лайк с поста' : 'Поставить лайк на пост'
+                  }
+                  className={`inline-flex items-center gap-1.5 ${
+                    isCompact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+                  } rounded-lg border font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                    post.liked_by_me
+                      ? 'border-[#FB7185]/45 bg-[#FB7185]/12 text-[#FDA4AF] hover:bg-[#FB7185]/18'
+                      : 'border-white/12 bg-[#0B0B0E]/50 text-[#D4D0C8] hover:border-[#FB7185]/45 hover:text-[#FDA4AF]'
                   }`}
-                />
-                <span className="font-mono tabular-nums font-semibold">
-                  {post.likes_count}
-                </span>
-              </button>
-            )}
+                >
+                  <Heart
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                      post.liked_by_me ? 'fill-[#FB7185] text-[#FB7185] scale-105' : ''
+                    }`}
+                  />
+                  <span className="font-mono tabular-nums font-semibold">
+                    {post.likes_count}
+                  </span>
+                </button>
+              )}
+
+              <div
+                role="tooltip"
+                className="pointer-events-none opacity-0 translate-y-1 group-hover/likes:pointer-events-auto group-hover/likes:opacity-100 group-hover/likes:translate-y-0 group-focus-within/likes:pointer-events-auto group-focus-within/likes:opacity-100 group-focus-within/likes:translate-y-0 transition-all duration-150 absolute bottom-full left-0 mb-2 z-30 w-56 max-w-[75vw] rounded-xl border border-white/15 bg-[#121217]/95 backdrop-blur-xl shadow-[0_14px_34px_rgba(0,0,0,0.7)] p-3"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/[0.08] text-[11px] text-[#9A968E]">
+                  <span className="font-medium text-[#FB7185]">Понравилось</span>
+                  <span className="font-mono tabular-nums text-[#F5F3EE]">
+                    {post.likes_count}
+                  </span>
+                </div>
+                {(post.liker_usernames?.length ?? 0) > 0 ? (
+                  <ul className="max-h-44 overflow-y-auto space-y-1 text-xs text-[#E6E1D6] pr-1">
+                    {post.liker_usernames!.map((username) => (
+                      <li key={username} className="truncate">
+                        {username}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-[#68655F]">Пока никто не лайкнул</p>
+                )}
+                {isOwnPost && (
+                  <p className="mt-2 pt-1.5 border-t border-white/[0.06] text-[11px] text-[#68655F]">
+                    Нельзя поставить лайк своему посту
+                  </p>
+                )}
+              </div>
+            </div>
 
             {!isOwnPost && coinsPerLike > 0 && (
               <span
