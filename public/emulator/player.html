@@ -185,6 +185,8 @@
       html body #game.ejs_parent .ejs_menu_button,
       html body #game.ejs_parent.ejs_big_screen .ejs_menu_button,
       html body #game.ejs_parent.ejs_small_screen .ejs_menu_button {
+        position: relative !important;
+        flex: 0 0 auto !important;
         width: auto !important;
         min-width: 34px !important;
         height: 34px !important;
@@ -302,7 +304,7 @@
         line-height: 1.42 !important;
       }
 
-      /* 4x larger volume slider inside the docked bar */
+      /* Volume slider inside the docked bar (20% shorter, strictly contained inside flex box) */
       html body #game.ejs_parent .ejs_volume_parent:not([style*='display: none']):not([style*='display:none']):not([hidden]) {
         display: inline-flex !important;
       }
@@ -310,31 +312,43 @@
       html body #game.ejs_parent .ejs_volume_parent {
         position: relative !important;
         align-items: center !important;
-        flex: 0 1 384px !important;
-        width: 384px !important;
-        min-width: min(288px, calc(100% - 48px)) !important;
-        max-width: min(448px, calc(100% - 48px)) !important;
+        gap: 6px !important;
+        flex: 0 1 307px !important;
+        width: 307px !important;
+        min-width: 120px !important;
+        max-width: min(358px, calc(100% - 48px)) !important;
         height: 34px !important;
-        padding: 0 12px 0 8px !important;
+        padding: 0 10px 0 4px !important;
+        margin-right: 4px !important;
         box-sizing: border-box !important;
         overflow: visible !important;
       }
 
       html body #game.ejs_parent.ejs_small_screen .ejs_volume_parent {
-        flex: 1 1 260px !important;
+        flex: 1 1 208px !important;
         width: auto !important;
-        min-width: min(220px, calc(100% - 48px)) !important;
-        max-width: min(352px, calc(100% - 48px)) !important;
+        min-width: 110px !important;
+        max-width: min(282px, calc(100% - 48px)) !important;
+      }
+
+      html body #game.ejs_parent .ejs_volume_parent > .ejs_menu_button {
+        flex: 0 0 auto !important;
       }
 
       html body #game.ejs_parent .ejs_volume_parent input[type='range'] {
-        width: 100% !important;
-        min-width: 100% !important;
-        max-width: none !important;
-        flex: 1 1 auto !important;
+        position: relative !important;
+        left: auto !important;
+        right: auto !important;
+        top: auto !important;
+        transform: none !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: 1 1 0% !important;
         height: 24px !important;
         margin: 0 !important;
         padding: 0 !important;
+        box-sizing: border-box !important;
         cursor: pointer !important;
         background: transparent !important;
         accent-color: #d4a853 !important;
@@ -1596,14 +1610,16 @@
             if (matchesRef(bar.loadSavFiles)) return 'loadSavFiles';
             if (matchesRef(bar.cheat)) return 'cheat';
             if (matchesRef(bar.settings)) return 'settings';
+            if (matchesRef(bar.cacheManager) || matchesRef(bar.cacheManage) || matchesRef(bar.cache)) {
+              return 'cacheManager';
+            }
+            if (matchesRef(bar.virtualGamepad)) return 'virtualGamepad';
             if (matchesRef(bar.gamepad) || matchesRef(bar.controls)) return 'gamepad';
             if (matchesRef(bar.screenshot)) return 'screenshot';
-            if (matchesRef(bar.cacheManager)) return 'cacheManager';
             if (matchesRef(bar.disk) || matchesRef(bar.disc)) return 'disk';
             if (matchesRef(bar.fastForward)) return 'fastForward';
             if (matchesRef(bar.slowMotion)) return 'slowMotion';
             if (matchesRef(bar.rewind)) return 'rewind';
-            if (matchesRef(bar.virtualGamepad)) return 'virtualGamepad';
             if (matchesRef(bar.contextMenu)) return 'contextMenu';
             if (matchesRef(bar.exitEmulation)) return 'exitEmulation';
             if (matchesRef(bar.screenRecord)) {
@@ -1631,21 +1647,22 @@
           if (/quick\s*load|быстр.*загруз/.test(t)) return 'quickLoad';
           if (/save\s*sav|export.*sav|экспорт.*сохран|скач.*сохран|файл.*сохран.*sav/.test(t)) return 'saveSavFiles';
           if (/load\s*sav|import.*sav|импорт.*сохран|загруз.*файл.*сохран/.test(t)) return 'loadSavFiles';
+          // Check specific labels containing "управление"/"control" before generic gamepad rule
+          if (/cache|кэш|кеш/.test(t)) return 'cacheManager';
+          if (/virtual|виртуальн/.test(t)) return 'virtualGamepad';
           if (/save\s*state|сохран.*сост|сохранить/.test(t)) return 'saveState';
           if (/load\s*state|загруз.*сост|загрузить/.test(t)) return 'loadState';
           if (/restart|reset|перезапуск|перезагруз|сброс/.test(t)) return 'restart';
           if (/pause|пауза/.test(t)) return 'pause';
           if (/^play$|играть|продолжить|возобнов/.test(t)) return 'play';
-          if (/control|gamepad|геймпад|управлен/.test(t)) return 'gamepad';
           if (/cheat|чит/.test(t)) return 'cheat';
           if (/setting|настройк/.test(t)) return 'settings';
           if (/screenshot|снимок|скриншот/.test(t)) return 'screenshot';
           if (/fast\s*forward|ускорен|быстр.*перемот/.test(t)) return 'fastForward';
           if (/slow\s*motion|замедлен/.test(t)) return 'slowMotion';
           if (/rewind|перемот.*назад|откат/.test(t)) return 'rewind';
-          if (/cache|кэш|кеш/.test(t)) return 'cacheManager';
           if (/disc|disk|диск/.test(t)) return 'disk';
-          if (/virtual|виртуальн/.test(t)) return 'virtualGamepad';
+          if (/control|gamepad|геймпад|управлен/.test(t)) return 'gamepad';
           if (/context|menu|меню|ещ[её]|опции/.test(t)) return 'contextMenu';
           if (/exit|выйти|выход/.test(t)) return 'exitEmulation';
           if (/volume|громкост/.test(t)) return 'volume';
